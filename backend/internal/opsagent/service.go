@@ -303,8 +303,12 @@ const sessionListOrder = `CASE WHEN status IN ('running','waiting_confirm') THEN
 // MarkSessionViewed 标记会话已查看（前端打开会话、或正查看的会话收到终态帧时调用）。
 // 用 UpdateColumn 只写 viewed_at：GORM 的 Update 会顺带把 updated_at 刷成稍晚的当前时间，
 // 反而让 viewed_at < updated_at 永远成立、会话永远判为未读；且标记已读也不应改变会话在已读组内的位置。
-func (s *Service) MarkSessionViewed(id uint) error {
-	return s.db.Model(&model.OpsAgentSession{}).Where("id = ?", id).UpdateColumn("viewed_at", time.Now()).Error
+// 返回写入的时间：前端拿服务端时钟回写本地状态——浏览器自己 new Date() 是 UTC「Z」格式，
+// 与服务端「+08:00」偏移格式的 updatedAt 做字符串比较必错，会造成「打开了仍显示未读」。
+func (s *Service) MarkSessionViewed(id uint) (time.Time, error) {
+	now := time.Now()
+	err := s.db.Model(&model.OpsAgentSession{}).Where("id = ?", id).UpdateColumn("viewed_at", now).Error
+	return now, err
 }
 
 func (s *Service) GetSession(id uint) (*model.OpsAgentSession, error) {

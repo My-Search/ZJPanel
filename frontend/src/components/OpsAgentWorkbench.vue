@@ -238,7 +238,7 @@ import {
   MenuFoldOutlined, MenuUnfoldOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, type OpsSession, type OpsMode } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, type OpsSession, type OpsMode } from '../store/opsagent'
 import { wsTopic, get } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -360,12 +360,8 @@ const statusLabel = (s: string) =>
   ({ running: '运行中', waiting_confirm: '待确认', idle: '已完成', interrupted: '已中断', error: '出错' }[s] || s)
 const sourceLabel = (s: OpsSession) =>
   s.source === 'inspect' ? '巡检' : s.source.startsWith('event:') ? '事件' : ''
-// 已查看判定（与后端分组口径一致）：终态且 viewedAt 不早于 updatedAt = 已查看；
-// 进行中的会话天然属于「进行中」组，不算未读。
-const isRead = (s: OpsSession) => {
-  if (s.status === 'running' || s.status === 'waiting_confirm') return true
-  return !!s.viewedAt && s.viewedAt >= s.updatedAt
-}
+// 已查看判定统一走 store 的 isSessionRead（时间戳解析比较，兼容 Z/时区偏移两种格式）
+const isRead = isSessionRead
 const dotClass = (s: OpsSession) => {
   if (s.status === 'running') return 'run'
   if (s.status === 'waiting_confirm') return 'confirm'

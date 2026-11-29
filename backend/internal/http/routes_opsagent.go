@@ -68,13 +68,15 @@ func (s *Server) registerOpsAgentRoutes() {
 			"contextTokens": tokens, "contextLimit": limit,
 		})
 	})
-	// 标记已查看：前端打开会话 / 正查看的会话收到终态帧时调用，支撑「完成未查看」分组排序
+	// 标记已查看：前端打开会话 / 正查看的会话收到终态帧时调用，支撑「完成未查看」分组排序。
+	// 回传服务端写入的 viewedAt，前端用它回写本地状态（浏览器本地时间格式与时钟不可靠）。
 	g.POST("/sessions/:id/view", func(c *gin.Context) {
-		if err := s.OpsAgent.MarkSessionViewed(idParam(c)); err != nil {
+		t, err := s.OpsAgent.MarkSessionViewed(idParam(c))
+		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "viewedAt": t})
 	})
 	g.GET("/sessions/:id/messages", func(c *gin.Context) {
 		after, _ := strconv.Atoi(c.Query("afterId"))

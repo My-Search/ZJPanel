@@ -25,6 +25,18 @@ export const OPS_MODE_OPTIONS: { value: OpsMode; label: string; hint: string }[]
 ]
 export const opsModeLabel = (m?: string) => OPS_MODE_OPTIONS.find(o => o.value === m)?.label || ''
 
+/**
+ * 会话是否已查看：终态且 viewedAt 不早于 updatedAt。
+ * 必须按时间戳解析比较、不能直接比字符串：服务端时间是「+08:00」偏移格式，
+ * 而本地补写的是 toISOString() 的 UTC「Z」格式，跨格式字符串比较必错（表现为打开了仍显示未读）。
+ * 进行中的会话天然属于「进行中」组，不算未读。
+ */
+export function isSessionRead(s: Pick<OpsSession, 'status' | 'viewedAt' | 'updatedAt'>): boolean {
+  if (s.status === 'running' || s.status === 'waiting_confirm') return true
+  if (!s.viewedAt) return false
+  return new Date(s.viewedAt).getTime() >= new Date(s.updatedAt).getTime()
+}
+
 export interface OpsMessage {
   id: number
   sessionId: number
@@ -155,13 +167,18 @@ export const api: OpsAgentAPI = reactive({
       loadingMore = false
     }
   },
-  /** 标记会话已查看（打开会话时调用）；活跃会话无需标记。 */
+  /**
+   * 标记会话已查看（打开会话时调用）。已读/活跃会话直接跳过，避免每次点击都发请求。
+   * 回写服务端返回的 viewedAt（服务端时钟与格式，与 updatedAt 同源可比）；
+   * 未读 → 已读会让会话沉入「已查看」组，防抖刷新让排序立即跟上。
+   */
   async markViewed(id: number) {
     const s = api.sessions.find(x => x.id === id)
-    if (!s || s.status === 'running' || s.status === 'waiting_confirm') return
+    if (!s || isSessionRead(s)) return
     try {
-      await post(`/api/opsagent/sessions/${id}/view`, {})
-      s.viewedAt = new Date().toISOString()
+      const r = await post<any>(`/api/opsagent/sessions/${id}/view`, {})
+      s.viewedAt = r.viewedAt || new Date().toISOString()
+      scheduleSessionsRefresh()
     } catch { /* ignore */ }
   },
   async fetchMessages(id: number, afterId = 0) {

@@ -98,8 +98,12 @@ func TestMarkSessionViewed(t *testing.T) {
 	items, _ := s.ListSessions(20, 0, "")
 	assertOrder(t, []uint{r.ID, a.ID, b.ID}, ids(items))
 
-	if err := s.MarkSessionViewed(a.ID); err != nil {
+	vt, err := s.MarkSessionViewed(a.ID)
+	if err != nil {
 		t.Fatalf("标记已查看失败: %v", err)
+	}
+	if vt.IsZero() {
+		t.Fatalf("应返回写入的 viewed_at 时间")
 	}
 	// 标记后 a 移入已读组（updated_at 不被触碰，组内仍按原 updated_at 排序 → 落在 b 之后）
 	items, _ = s.ListSessions(20, 0, "")
