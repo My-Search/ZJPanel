@@ -76,7 +76,7 @@ nginx access_log(zjp 格式)
 2. **SQLi 双信号**：libinjection 词法命中后，仍要求出现 `' " -- /*` 或 `union select … from`、`sleep(`、`information_schema` 等结构词/等号，避免 `1<2 and 3>2` 这类散文比较被误判。
 3. **XSS 双信号**：libinjection 命中 + `<字母/!/‌`、`on…=`、`javascript:`、`srcdoc=`、`data:text/html` 之一。
 4. **命令执行用强特征**：`${jndi:`、`Runtime.getRuntime().exec`、`ProcessBuilder`、`exec/system/passthru(`、`;|&& cmd` 等，不做「单个单词黑名单」。
-5. **敏感路径默认观察**：`/.env`、`/wp-login.php`、`/actuator` 也是正常运维/健康检查的常见路径，先记录让用户确认。
+5. **敏感路径默认观察**：`/.env`、`/wp-login.php`、`/actuator` 也是正常运维/健康检查的常见路径，先记录让用户确认。`/api/*` 是应用代码路由，不参与敏感路径判定（面板自身轮询 `/api/backup/*` 曾产生大量误报）；API 上的注入/命令执行仍由 sqli/xss/rce/webshell 规则检测。
 6. **扫描器 UA 不含 curl/wget/python-requests**：通用客户端有大量正常用途。
 7. **豁免地址**：默认含本机回环；面板自检、同机运维走 127.0.0.1 不应被判成攻击。
 8. **观察模式是默认**：与安全中心既有哲学一致（先跑一天观察），页面切到拦截需要一次显式确认。
@@ -85,11 +85,27 @@ nginx access_log(zjp 格式)
 
 - `Settings.enabled`：总开关（关闭后不判定、不封禁）。
 - `Settings.blockMode`：`observe`（全部规则降级为只记录）/ `block`（按规则动作执行）。默认 `observe`。
-- `Settings.autoBan`：block 命中是否真正落封禁；关闭后仅记录（用于「先看这波是不是误判」）。
+- **自动封禁开关只有一份**：`data/security/policy.json` 的 `autoBan`。WAF 与服务端的扫描/爆破检测都走 `security.BanAuto`，关闭时命中只记录、不写封禁；`waf_stats` 与 `security_overview` 因此返回一致状态。旧的 `data/waf/config.json` `autoBan` 字段已废弃（读取时忽略，下次保存自动移除）。
 - `Settings.banLadder`：封禁阶梯（分钟），自动封禁**不允许 0/负数**（永久封禁只保留人工操作入口，避免手滑锁死整片网段），单级上限 7 天。
 - `Settings.exempt`：豁免 IP/CIDR。
 - 累犯语义：**解封后再次作恶才升级**。封禁期内重复命中只累加计数，不刷新 TTL、不升级阶梯。
 - 解封：走安全中心「当前封禁」列表（WAF 封禁与 CC/手动封禁同一份 `policy.json`）。
+- **CDN 节点免封**：`realIpFrom` 内的网段 + 内置 Cloudflare 网段永远不会被自动封禁。realip 未生效时日志来源是 CF 边缘 IP，若写进 geo 会在 reload 后切断全部 CF 站点；此时日志会告警「WAF 命中来源是 Cloudflare 节点地址」。
+
+## 5.1 真实 IP 还原（CDN 后站点）
+
+GeoIP、WAF 命中、封禁与 CC 限速全部依赖 nginx 的 `$remote_addr`。站点在 Cloudflare（橙云）或自建反代后面时，直连地址是 CDN/反代节点，必须还原：
+
+- 安全策略渲染 `conf.d/zjp-security.conf` 时写入：
+  ```nginx
+  set_real_ip_from <realIpFrom 每个网段>;
+  real_ip_header CF-Connecting-IP;   # 可在页面改成 X-Forwarded-For
+  real_ip_recursive on;
+  ```
+- 默认 `realIpFrom` 为 Cloudflare 官方网段、请求头 `CF-Connecting-IP`；`realip` 只信任这些来源，直连客户端伪造请求头无效。
+- 下发前用 `nginx -V` 探测 `--with-http_realip_module`；未编译时跳过指令并在页面/日志告警（否则 `nginx -t` 会失败并回滚整份策略）。Alpine 官方 nginx 包已内置该模块。
+- 还原后 `$remote_addr`/`$binary_remote_addr` 都是真实客户端地址：日志、`geo $zjp_blocked`、`limit_req_zone` 同时生效。
+- 只影响回源请求；Cloudflare 已缓存的响应不经过 nginx，WAF 看不见，需要在 Cloudflare 侧另配规则。
 
 ## 6. 接口
 
@@ -118,7 +134,8 @@ nginx access_log(zjp 格式)
 
 `backend/internal/waf` 单测覆盖：
 
-- 内置规则正/负样本（SQLi 布尔盲注/union、XSS 双重编码、JNDI、穿越、webshell、扫描器 UA、敏感路径、正常搜索/中文参数/curl 客户端/富文本比较）
+- 内置规则正/负样本（SQLi 布尔盲注/union、XSS 双重编码、JNDI、穿越、webshell、扫描器 UA、敏感路径、正常搜索/中文参数/curl 客户端/富文本比较、`/api/backup/*` 不误报）
 - 观察模式降级、规则开关、自定义规则命中
 - 多轮解码、HTML 实体还原、阶梯封禁取值
-- 服务层：命中聚合去重、封禁下发、封禁期内不升级、到期累犯升级、豁免地址、总开关关闭、设置校验
+- 服务层：命中聚合去重、封禁下发、封禁期内不升级、到期累犯升级、豁免地址、总开关关闭、设置校验、自动封禁统一开关
+- 安全策略：真实 IP 还原渲染（模块可用/缺失/关闭）、老策略默认网段迁移、/0 与非法头校验、CDN 节点自动封禁保护、`/api/` 敏感路径忽略

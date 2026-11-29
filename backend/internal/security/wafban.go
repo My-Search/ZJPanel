@@ -1,6 +1,7 @@
 package security
 
 import (
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -23,6 +24,11 @@ func (s *Service) BanAuto(reqs []BanRequest) (int, error) {
 	}
 	now := time.Now()
 	s.polMu.Lock()
+	// 自动封禁的唯一开关：WAF 与扫描/爆破检测都走这里，policy.autoBan 关闭时一律拒绝。
+	if s.pol == nil || !s.pol.AutoBan {
+		s.polMu.Unlock()
+		return 0, nil
+	}
 	wl := append([]string(nil), s.pol.Whitelist...)
 	exists := map[string]int{}
 	for i, b := range s.pol.BlockIPs {
@@ -30,12 +36,19 @@ func (s *Service) BanAuto(reqs []BanRequest) (int, error) {
 	}
 	added := 0
 	changed := false
+	skippedProtected := 0
 	for _, r := range reqs {
 		ip := strings.TrimSpace(r.IP)
 		if ip == "" || ipInList(ip, wl) {
 			continue
 		}
 		if err := validIPOrCIDR(ip); err != nil {
+			continue
+		}
+		// CDN/反代节点地址永远不自动封：realip 未生效时日志里全是 CF 边缘 IP，
+		// 写进 geo 会在下一次 reload 后切断所有 CF 站点。人工封禁不受此限制。
+		if s.isProtectedProxy(ip) {
+			skippedProtected++
 			continue
 		}
 		var until time.Time
@@ -62,14 +75,27 @@ func (s *Service) BanAuto(reqs []BanRequest) (int, error) {
 		added++
 		changed = true
 	}
+	warnProtected := false
+	if skippedProtected > 0 && now.Sub(s.protectWarnAt) > 10*time.Minute {
+		s.protectWarnAt = now
+		warnProtected = true
+	}
 	if !changed {
 		s.polMu.Unlock()
+		if warnProtected {
+			slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
+				"count", skippedProtected)
+		}
 		return 0, nil
 	}
 	p := *s.pol
 	p.UpdatedAt = now
 	s.polMu.Unlock()
 
+	if warnProtected {
+		slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
+			"count", skippedProtected)
+	}
 	if err := s.savePolicy(&p); err != nil {
 		return added, err
 	}

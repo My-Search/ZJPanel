@@ -170,6 +170,8 @@ ZJPanel/
 
 - 面板为单管理员模型，登录会话 HttpOnly Cookie；登录限速（8 次/分钟，按真实 IP 与用户名双维度计数）
 - 仅信任 `ZJPANEL_TRUSTED_PROXIES` 配置的反代 CIDR 解析 `X-Forwarded-For`（默认仅回环；直连伪造该头不影响限速与审计 IP）；面板直接暴露公网时建议设为 `none`
+- WAF/安全中心默认信任 Cloudflare 官方回源网段并读取 `CF-Connecting-IP` 还原真实客户端 IP（仅来自这些网段的请求头有效）；CDN/反代节点地址永远不会被自动封禁。可在「WAF → 策略与规则 → 真实 IP 还原」调整网段与请求头；nginx 未编译 `http_realip_module` 时页面会明确告警
+- WAF 自动封禁与扫描/爆破自动封禁共用安全策略 `autoBan` 一个开关；关闭时所有检测只记录，不再出现两处配置状态不一致
 - SSH 密码/私钥、ACME 账户私钥、DNS 凭证均 AES-256-GCM 加密落库，v2 密文带 AAD 字段绑定（密文不可跨字段互换），启动时自动从旧格式无感升级；主密钥默认 `data/secret.key`，可用 `ZJPANEL_SECRET_KEY`（`openssl rand -hex 32`）改为环境注入实现密钥与数据分离
 - 会话与登录时的密码哈希绑定：修改密码后其他设备全部下线，带外篡改用户表哈希所签发的会话在哈希还原后立即失效
 - MCP API Key 仅存哈希；API Key 只能访问 `/mcp`，不能访问面板 UI 与 WS；持有 API Key 即可驱动全部 MCP 工具（含封禁、容器操作等处置类），请按需签发并妥善保管

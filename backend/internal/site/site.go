@@ -43,8 +43,12 @@ func (s *Service) SSLDir(domain string) string {
 	return filepath.Join(s.cfg.NginxPrefix, "ssl", domain)
 }
 
-func (s *Service) SSLCertPath(domain string) string  { return filepath.Join(s.SSLDir(domain), "fullchain.pem") }
-func (s *Service) SSLKeyPath(domain string) string   { return filepath.Join(s.SSLDir(domain), "privkey.pem") }
+func (s *Service) SSLCertPath(domain string) string {
+	return filepath.Join(s.SSLDir(domain), "fullchain.pem")
+}
+func (s *Service) SSLKeyPath(domain string) string {
+	return filepath.Join(s.SSLDir(domain), "privkey.pem")
+}
 
 // resolveSSLPaths 站点 SSL 证书路径解析：手动指定（成对填写）优先，否则回退约定目录。
 func (s *Service) resolveSSLPaths(domain, certPath, keyPath string) (string, string) {
@@ -254,16 +258,16 @@ server {
 // ---- CRUD ----
 
 type SaveReq struct {
-	Domain          string  `json:"domain"`
-	Type            string  `json:"type"` // proxy | static
-	Upstream        string  `json:"upstream"`
-	Root            string  `json:"root"`
-	SSL             bool    `json:"ssl"`
-	SSLCertPath     string  `json:"sslCertPath"`   // 手动指定证书文件路径（与 SSLKeyPath 成对填写才生效）
-	SSLKeyPath      string  `json:"sslKeyPath"`    // 手动指定私钥文件路径
-	SSLCertInfoID   *uint   `json:"sslCertInfoId"` // 从证书仓库选择：保存时一次性复制到站点约定 SSL 目录，不落库
-	MaintenanceHTML string  `json:"maintenanceHtml"`
-	Remark          string  `json:"remark"`
+	Domain           string `json:"domain"`
+	Type             string `json:"type"` // proxy | static
+	Upstream         string `json:"upstream"`
+	Root             string `json:"root"`
+	SSL              bool   `json:"ssl"`
+	SSLCertPath      string `json:"sslCertPath"`   // 手动指定证书文件路径（与 SSLKeyPath 成对填写才生效）
+	SSLKeyPath       string `json:"sslKeyPath"`    // 手动指定私钥文件路径
+	SSLCertInfoID    *uint  `json:"sslCertInfoId"` // 从证书仓库选择：保存时一次性复制到站点约定 SSL 目录，不落库
+	MaintenanceHTML  string `json:"maintenanceHtml"`
+	Remark           string `json:"remark"`
 	ComposeProjectID *uint  `json:"composeProjectId"`
 }
 
@@ -614,8 +618,10 @@ func (s *Service) SetState(id uint, state string) error {
 }
 
 // WriteMaintenanceConf 渲染维护 conf 并落盘。
+// 维护态同样要注入安全策略 include：被攻击打进维护页后，封禁/CC 规则不能失效。
 func (s *Service) WriteMaintenanceConf(site *model.Site) error {
 	content := s.GenerateMaintenanceConf(site.Domain, site.SSL, site.SSLCertPath, site.SSLKeyPath)
+	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
 	return os.WriteFile(s.ng.MaintenancePath(site.Domain), []byte(content), 0o644)
 }
 
@@ -638,11 +644,13 @@ func (s *Service) GetConf(id uint) (string, error) {
 }
 
 // SaveConf 高级模式保存 conf：写文件 → 测试 → reload（失败回滚）。
+// 保存前补一次安全策略 include，避免用户手改 conf 时删掉它导致封禁对本站完全失效。
 func (s *Service) SaveConf(id uint, content string) error {
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
+	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
 	_, err := s.ng.SaveAndReload("nginx", "sites-available/"+site.Domain+".conf", content)
 	if err == nil {
 		s.db.Model(&site).Update("advanced", true)

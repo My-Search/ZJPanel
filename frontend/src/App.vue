@@ -101,10 +101,10 @@ html[data-theme='dark'] .provider-card.active,
 html[data-theme='dark'] .proj-card.active { background: #16243f !important; border-color: #3b82f6; }
 html[data-theme='dark'] .dir-item:hover { background: #16243f !important; }
 
-/* 滚动条主题化：跟随深浅主题（表格纵向滚动、长列表、日志等所有滚动区域） */
-::-webkit-scrollbar { width: 8px; height: 8px; }
+/* 滚动条主题化：跟随深浅主题（表格纵向滚动、长列表、日志等所有滚动区域）；6px 细杆不抢内容视觉 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 html[data-theme='dark'] ::-webkit-scrollbar-thumb { background: #4b4b4b; }
 html[data-theme='dark'] ::-webkit-scrollbar-thumb:hover { background: #5f5f5f; }

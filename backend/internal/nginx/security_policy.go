@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -16,31 +17,41 @@ func SecurityIncludeLine(prefix string) string {
 	return fmt.Sprintf("    include %s;", filepath.ToSlash(filepath.Join(prefix, SecurityIncludeRel)))
 }
 
+// serverNameRe 只匹配真正的 server_name 指令行（行首可空白），
+// 避免把注释里的 server_name 或 server_names_hash_bucket_size 误当锚点。
+var serverNameRe = regexp.MustCompile(`(?m)^[ \t]*server_name[ \t]`)
+
 // EnsureSecurityInclude 幂等注入安全 include：每个 server 块的 server_name 行后各插一行。
 // 一个站点 conf 可能有 80/443 两个 server 块，只插第一个会导致 HTTPS 完全不受策略约束，
-// 所以这里按出现次数逐个插入，而不是只处理首处。
+// 所以这里按出现次数逐个检查；某块已有 include 时跳过该块，不因其它块已有就整份跳过。
 func EnsureSecurityInclude(content, prefix string) string {
-	if strings.Contains(content, SecurityIncludeRel) {
-		return content
-	}
 	line := SecurityIncludeLine(prefix) + "\n"
 	var b strings.Builder
 	rest := content
 	for {
-		idx := strings.Index(rest, "server_name")
-		if idx < 0 {
+		loc := serverNameRe.FindStringIndex(rest)
+		if loc == nil {
 			b.WriteString(rest)
 			break
 		}
-		end := strings.Index(rest[idx:], "\n")
+		end := strings.Index(rest[loc[1]:], "\n")
 		if end < 0 {
 			b.WriteString(rest)
-			b.WriteString("\n" + line)
+			if !strings.Contains(rest[loc[1]:], SecurityIncludeRel) {
+				b.WriteString("\n" + line)
+			}
 			break
 		}
-		pos := idx + end + 1
+		pos := loc[1] + end + 1
+		// 当前 server 块的检查区间：本条 server_name 到下一个 server_name / 文件末尾。
+		segEnd := len(rest)
+		if next := serverNameRe.FindStringIndex(rest[pos:]); next != nil {
+			segEnd = pos + next[0]
+		}
 		b.WriteString(rest[:pos])
-		b.WriteString(line)
+		if !strings.Contains(rest[pos:segEnd], SecurityIncludeRel) {
+			b.WriteString(line)
+		}
 		rest = rest[pos:]
 	}
 	return b.String()

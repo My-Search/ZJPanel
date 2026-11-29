@@ -25,6 +25,11 @@ type Service struct {
 	runMu sync.Mutex
 	runOK bool
 	runAt time.Time
+
+	// realipOnce 缓存 nginx -V 的模块能力：真实 IP 还原配置只在编译了
+	// http_realip_module 时下发，否则 nginx -t 会直接失败。
+	realipOnce sync.Once
+	realipOK   bool
 }
 
 func New(cfg *pkg.Config) *Service { return &Service{cfg: cfg} }
@@ -42,8 +47,10 @@ func ValidateName(name string) error {
 	return nil
 }
 
-func (s *Service) SitesAvailableDir() string { return filepath.Join(s.cfg.NginxPrefix, "sites-available") }
-func (s *Service) SitesEnabledDir() string   { return filepath.Join(s.cfg.NginxPrefix, "sites-enabled") }
+func (s *Service) SitesAvailableDir() string {
+	return filepath.Join(s.cfg.NginxPrefix, "sites-available")
+}
+func (s *Service) SitesEnabledDir() string { return filepath.Join(s.cfg.NginxPrefix, "sites-enabled") }
 
 func (s *Service) AvailablePath(domain string) string {
 	return filepath.Join(s.SitesAvailableDir(), domain+".conf")
@@ -69,6 +76,22 @@ func runCmd(bin string, args ...string) (string, error) {
 func (s *Service) nginxAvailable() bool {
 	_, err := exec.LookPath(s.cfg.NginxBin)
 	return err == nil
+}
+
+// RealIPSupported 当前 nginx 是否编译了 http_realip_module。
+// 只读一次 nginx -V 并缓存；nginx 未安装（本地开发）时返回 false。
+func (s *Service) RealIPSupported() bool {
+	s.realipOnce.Do(func() {
+		if !s.nginxAvailable() {
+			return
+		}
+		out, err := runCmd(s.cfg.NginxBin, "-V")
+		if err != nil && strings.TrimSpace(out) == "" {
+			return
+		}
+		s.realipOK = strings.Contains(out, "--with-http_realip_module")
+	})
+	return s.realipOK
 }
 
 // TestConfig nginx -t

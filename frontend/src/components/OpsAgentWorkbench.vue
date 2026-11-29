@@ -230,7 +230,7 @@
             </span>
             <span class="om-kbd om-hint">Enter 发送 · Shift+Enter 换行</span>
             <a-tooltip v-if="curSession && curSession.status === 'running'" title="停止会话">
-              <a-button size="small" danger class="om-stop" @click="ops.stop(curSession.id)">
+              <a-button size="small" type="primary" danger class="om-stop" @click="ops.stop(curSession.id)">
                 <template #icon><PoweroffOutlined /></template>
               </a-button>
             </a-tooltip>
@@ -462,6 +462,10 @@ async function openWorkbench() {
   ops.open = true
   await Promise.all([ops.fetchSessions(), ops.loadSettings(), loadHosts()])
   if (ops.currentId == null && ops.sessions.length) ops.selectSession(ops.sessions[0].id)
+  // 会话在后台持续运行：重开工作台先全量回补当前会话（覆盖关闭/断连期间的缺帧），再贴底
+  if (ops.currentId != null) {
+    try { await ops.fetchMessages(ops.currentId) } catch { /* ignore */ }
+  }
   resetToBottom()
 }
 
@@ -488,10 +492,36 @@ const stopWs = wsTopic('opsagent', (frame: any) => {
   ops.onWsFrame(frame)
 })
 usePolling(() => ops.fetchRunning(), 60000, { immediate: false })
+
+// 后台往返重同步：会话在服务端持续运行，页面隐藏期间 WS 可能断连丢帧（回来时间线缺内容/卡在旧位置）。
+// 回前台且工作台开着时全量回补当前会话消息，再强制贴底到最新。
+let hiddenAt = 0
+async function resyncToLatest() {
+  try {
+    const tasks: Promise<unknown>[] = [ops.fetchSessions()]
+    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId))
+    await Promise.all(tasks)
+  } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
+  resetToBottom()
+}
+const onVisibility = () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0
+  hiddenAt = 0
+  // 短暂切窗（<10s）不打扰阅读位置；长时间离开回来一律聚到最新
+  if (!ops.open || away < 10000) return
+  void resyncToLatest()
+}
+document.addEventListener('visibilitychange', onVisibility)
+
 const onResize = () => { isMobile.value = window.innerWidth < 768 }
 window.addEventListener('resize', onResize)
 onMounted(() => { ops.fetchRunning() })
-onUnmounted(() => { stopWs(); window.removeEventListener('resize', onResize) })
+onUnmounted(() => {
+  stopWs()
+  document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('resize', onResize)
+})
 </script>
 
 <style scoped>
@@ -518,8 +548,13 @@ onUnmounted(() => { stopWs(); window.removeEventListener('resize', onResize) })
   transition: color .15s, background .15s, opacity .15s;
 }
 .om-search-toggle:hover { color: var(--color-ink); background: rgba(128,128,128,.14); opacity: 1; }
-/* 关闭搜索：幽灵按钮，与输入框同高（32px），无底色不抢视觉 */
-.om-search-close { flex-shrink: 0; width: 32px; height: 32px; border-radius: 8px; color: var(--color-slate); }
+/* 关闭搜索：幽灵按钮，与输入框同高（32px），无底色不抢视觉；
+   必须 padding:0 + flex 居中——antd 按钮默认 padding 4px 15px 会把 32px 内容盒压成 0 宽，图标溢出右偏 */
+.om-search-close {
+  flex-shrink: 0; width: 32px; height: 32px; padding: 0; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--color-slate); font-size: 15px; transition: color .15s, background .15s;
+}
 .om-search-close:hover { color: var(--color-ink); background: rgba(128,128,128,.14); }
 .om-sessions { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .om-sess {
@@ -697,6 +732,12 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .om-ctx + .om-kbd { margin-left: 0; padding-left: 8px; }
 .om-ctx.warn { color: #f59e0b; font-weight: 600; }
 .om-send { border-radius: 8px; font-weight: 600; margin-left: 6px; }
+/* 停止按钮：实心红方块（24×24 + 白色电源图标），与左侧提示文字留出间距；
+   padding:0 + flex 居中，避免 antd 默认内边距把内容盒压扁导致图标偏移 */
+.om-stop {
+  flex-shrink: 0; width: 24px; padding: 0; border-radius: 6px; margin-left: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 
 @media (max-width: 768px) {
   .om-side { width: 168px; padding: 10px 8px; }

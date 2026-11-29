@@ -211,18 +211,13 @@
                       <div class="hint">观察只记录不封禁</div>
                     </a-form-item>
                   </a-col>
-                  <a-col :xs="12" :md="4">
-                    <a-form-item label="自动封禁">
-                      <a-switch v-model:checked="form.autoBan" checked-children="开" un-checked-children="关" />
-                      <div class="hint">仅拦截模式生效</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="4">
+                  <a-col :xs="12" :md="5">
                     <a-form-item label="累犯清零（小时）">
                       <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
+                      <div class="hint">自动封禁开关在下方「封禁下发」统一配置</div>
                     </a-form-item>
                   </a-col>
-                  <a-col :xs="24" :md="7">
+                  <a-col :xs="24" :md="10">
                     <a-form-item label="封禁阶梯（分钟）">
                       <a-input v-model:value="ladderText" placeholder="10,60,1440" />
                       <div class="hint">第 1/2/3… 次命中依次取阶梯，超出取最后一级</div>
@@ -259,16 +254,16 @@
                       <div class="hint">关闭后只观测，不改 nginx</div>
                     </a-form-item>
                   </a-col>
-                  <a-col :xs="12" :md="5">
+                  <a-col :xs="12" :md="4">
                     <a-form-item label="观察模式">
                       <a-switch v-model:checked="pol.observe" />
                       <div class="hint">判定照常，下发只记录</div>
                     </a-form-item>
                   </a-col>
-                  <a-col :xs="12" :md="5">
-                    <a-form-item label="扫描/爆破自动封禁">
+                  <a-col :xs="12" :md="6">
+                    <a-form-item label="自动封禁（WAF / 扫描）">
                       <a-switch v-model:checked="pol.autoBan" />
-                      <div class="hint">超阈值自动封 60 分钟</div>
+                      <div class="hint">统一开关；关闭后所有检测只记录</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="4">
@@ -298,11 +293,49 @@
                     <a-form-item label=" ">
                       <a-space direction="vertical">
                         <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存并下发</a-button>
-                        <div class="hint">WAF 自动封禁、手动/地区封禁共用这份策略；保存写入 nginx 并 reload，失败自动回滚。</div>
+                        <div class="hint">自动/手动/地区封禁和真实 IP 还原共用这份策略；保存写入 nginx 并 reload，失败自动回滚。</div>
                       </a-space>
                     </a-form-item>
                   </a-col>
                 </a-row>
+              </a-form>
+            </a-card>
+
+            <a-card size="small" title="真实 IP 还原（CDN / 反代后站点）" :body-style="{ paddingTop: '12px' }">
+              <template #extra>
+                <a-tag v-if="!pol.realIpEnabled" color="default">已关闭</a-tag>
+                <a-tag v-else-if="realIpSupported === false" color="red">nginx 不可用或缺 realip 模块</a-tag>
+                <a-tag v-else-if="realIpSupported === true" color="green">按真实客户端 IP 记录/封禁</a-tag>
+                <a-tag v-else color="default">检测 nginx 能力…</a-tag>
+              </template>
+              <a-alert
+                v-if="pol.realIpEnabled && realIpSupported === false"
+                type="warning" show-icon style="margin-bottom: 12px"
+                message="当前 nginx 未安装或未编译 http_realip_module，本配置不会下发"
+                description="日志、geo 封禁和 CC 限速仍按直连地址工作（CF 后站点看到的是节点 IP）。请换成带 realip 模块的 nginx，或改用 Cloudflare 侧 WAF。"
+              />
+              <a-form layout="vertical">
+                <a-row :gutter="16">
+                  <a-col :xs="12" :md="4">
+                    <a-form-item label="启用还原">
+                      <a-switch v-model:checked="pol.realIpEnabled" />
+                      <div class="hint">仅信任下列网段</div>
+                    </a-form-item>
+                  </a-col>
+                  <a-col :xs="12" :md="8">
+                    <a-form-item label="真实 IP 请求头">
+                      <a-input v-model:value="pol.realIpHeader" placeholder="CF-Connecting-IP" />
+                      <div class="hint">Cloudflare 用 CF-Connecting-IP；自建反代常用 X-Forwarded-For</div>
+                    </a-form-item>
+                  </a-col>
+                  <a-col :xs="24" :md="12">
+                    <a-form-item label="可信 CDN / 反代网段（每行一个 CIDR）">
+                      <a-textarea v-model:value="realIpFromText" :rows="3" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
+                      <div class="hint">默认内置 Cloudflare 网段；这些网段同时受保护，自动封禁绝不会写入它们</div>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存并下发</a-button>
               </a-form>
             </a-card>
 
@@ -472,27 +505,31 @@ import { del, fmtBytes, get, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
 
 interface Rule { id: string; name: string; category: string; severity: string; action: string; scope?: string[]; pattern?: string; enabled: boolean; builtin: boolean; desc?: string }
-interface Settings { enabled: boolean; blockMode: string; autoBan: boolean; banLadder: number[]; banResetHours: number; exempt: string[] }
+interface Settings { enabled: boolean; blockMode: string; banLadder: number[]; banResetHours: number; exempt: string[] }
 interface Hit { time: string; ruleId: string; ruleName: string; category: string; severity: string; action: string; site?: string; ip: string; country?: string; method?: string; path: string; snippet?: string; ua?: string; count: number }
 
 type TabKey = 'overview' | 'policy' | 'hits'
 
 // ---- 安全中心（nginx 侧态势与封禁下发） ----
 const snap = ref<any>({ status: {}, events: [], topCountries: [], topIps: [], l4: {}, policy: {} })
-const pol = reactive<any>({ enabled: true, observe: false, autoBan: false, ccEnabled: false, ccRate: 20, ccBurst: 30, status: 444 })
+const pol = reactive<any>({
+  enabled: true, observe: false, autoBan: false, ccEnabled: false, ccRate: 20, ccBurst: 30, status: 444,
+  realIpEnabled: true, realIpHeader: 'CF-Connecting-IP', realIpFrom: [] as string[],
+})
 const blocks = reactive<{ blockIps: any[]; blockCountries: any[] }>({ blockIps: [], blockCountries: [] })
 const whitelistText = ref('')
+const realIpFromText = ref('')
 const ipInput = ref('')
 const ipMinutes = ref(60)
 const savingPolicy = ref(false)
 
 // ---- WAF 规则引擎（日志侧检测与命中日志） ----
 const cfg = reactive<{ settings: Settings; rules: Rule[] }>({
-  settings: { enabled: true, blockMode: 'observe', autoBan: true, banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] },
+  settings: { enabled: true, blockMode: 'observe', banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] },
   rules: [],
 })
 const stats = reactive<any>({ lastHour: 0, byAction: {}, topIps: [] })
-const form = reactive<Settings>({ enabled: true, blockMode: 'observe', autoBan: true, banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] })
+const form = reactive<Settings>({ enabled: true, blockMode: 'observe', banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] })
 const ladderText = ref('10,60,1440')
 const exemptText = ref('')
 const savingWaf = ref(false)
@@ -582,11 +619,13 @@ const levelText = computed(() => {
 const enabledRules = computed(() => cfg.rules.filter(r => r.enabled).length)
 const hitModeText = computed(() => (cfg.settings.blockMode === 'block' ? '拦截' : '观察'))
 const enforceText = computed(() => (!pol.enabled ? '已关闭' : pol.observe ? '观察' : '拦截'))
+const realIpSupported = computed(() => snap.value.policy?.realIpSupported)
 
 // 未能真正封禁的原因：按「下发 → 检测」的拦截面从外到内归因，只提示最早挡住的一层
 const blockReason = computed(() => {
   if (!pol.enabled) return '安全中心已关闭封禁下发'
   if (pol.observe) return '安全中心处于观察模式'
+  if (!pol.autoBan) return '自动封禁总开关已关闭'
   if (!cfg.settings.enabled) return 'WAF 总开关已关闭'
   if (cfg.settings.blockMode !== 'block') return 'WAF 命中处置为观察模式'
   return ''
@@ -598,9 +637,9 @@ const pipeline = computed(() => {
   const detect = !s.enabled
     ? { label: '规则检测', text: '已关闭', state: 'off' }
     : { label: '规则检测', text: s.blockMode === 'block' ? '拦截' : '观察', state: s.blockMode === 'block' ? 'on' : 'warn' }
-  const auto = !s.autoBan
+  const auto = !pol.autoBan
     ? { label: '自动封禁', text: '关', state: 'off' }
-    : { label: '自动封禁', text: '开', state: s.enabled && s.blockMode === 'block' ? 'on' : 'warn' }
+    : { label: '自动封禁', text: '开', state: s.enabled && s.blockMode === 'block' && pol.enabled && !pol.observe ? 'on' : 'warn' }
   const enforce = !pol.enabled
     ? { label: 'nginx 下发', text: '已关闭', state: 'off' }
     : { label: 'nginx 下发', text: pol.observe ? '观察' : '拦截', state: pol.observe ? 'warn' : 'on' }
@@ -673,8 +712,13 @@ const loadPolicy = async (withDraft = false) => {
   Object.assign(pol, {
     enabled: p.enabled, observe: p.observe, autoBan: p.autoBan,
     ccEnabled: p.ccEnabled, ccRate: p.ccRate, ccBurst: p.ccBurst, status: p.status,
+    realIpEnabled: p.realIpEnabled !== false, realIpHeader: p.realIpHeader || 'CF-Connecting-IP',
+    realIpFrom: p.realIpFrom || [],
   })
-  if (withDraft) whitelistText.value = (p.whitelist || []).join('\n')
+  if (withDraft) {
+    whitelistText.value = (p.whitelist || []).join('\n')
+    realIpFromText.value = (p.realIpFrom || []).join('\n')
+  }
 }
 // 自动封禁/到期回收频繁发生：只同步封禁列表，不动用户正在编辑的策略开关
 const refreshBlocks = async () => {
@@ -685,7 +729,6 @@ const syncForm = () => {
   Object.assign(form, {
     enabled: cfg.settings.enabled,
     blockMode: cfg.settings.blockMode,
-    autoBan: cfg.settings.autoBan,
     banLadder: [...(cfg.settings.banLadder || [])],
     banResetHours: cfg.settings.banResetHours,
     exempt: [...(cfg.settings.exempt || [])],
@@ -844,9 +887,11 @@ const savePolicy = async () => {
   savingPolicy.value = true
   try {
     const wl = whitelistText.value.split('\n').map(s => s.trim()).filter(Boolean)
+    const realIpFrom = realIpFromText.value.split('\n').map(s => s.trim()).filter(Boolean)
     await put('/api/security/policy', {
       ...pol,
       whitelist: wl,
+      realIpFrom,
       blockIps: blocks.blockIps,
       blockCountries: blocks.blockCountries,
     })

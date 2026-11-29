@@ -86,6 +86,9 @@ func TestBuiltinDetection(t *testing.T) {
 		{name: "正常数值参数", req: Request{Path: `/index.php?id=100&sort=desc`}, neg: true},
 		{name: "curl 客户端", req: Request{Path: `/health`, UA: "curl/8.4.0"}, neg: true},
 		{name: "富文本散文", req: Request{Path: `/post?content=1%3C2%20and%203%3E2`}, neg: true},
+		// 面板自身前端轮询 /api/backup/*：API 路由不是静态泄漏面，不能被 sensitive 规则误报
+		{name: "面板备份接口", req: Request{Path: `/api/backup/items`, Status: 200}, neg: true},
+		{name: "面板备份列表", req: Request{Path: `/api/backup/list`, Status: 200}, neg: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

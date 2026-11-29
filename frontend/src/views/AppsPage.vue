@@ -970,9 +970,9 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
     overflow-y: auto;
     padding-right: 4px;
   }
-  .proj-col::-webkit-scrollbar, .detail-col::-webkit-scrollbar { width: 8px; }
+  .proj-col::-webkit-scrollbar, .detail-col::-webkit-scrollbar { width: 6px; }
   .proj-col::-webkit-scrollbar-thumb, .detail-col::-webkit-scrollbar-thumb {
-    background: rgba(128,128,128,.3); border-radius: 4px;
+    background: rgba(128,128,128,.3); border-radius: 3px;
   }
   .proj-col::-webkit-scrollbar-thumb:hover, .detail-col::-webkit-scrollbar-thumb:hover { background: rgba(128,128,128,.5); }
 }

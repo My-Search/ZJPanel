@@ -153,15 +153,22 @@ type Service struct {
 	attackMu   sync.Mutex
 	lastAttack map[string]time.Time
 
-	polMu     sync.Mutex
-	pol       *Policy
-	cidrMu    sync.Mutex
-	cidrCache map[string]cidrEntry
-	applyMu   sync.Mutex
+	polMu         sync.Mutex
+	pol           *Policy
+	cidrMu        sync.Mutex
+	cidrCache     map[string]cidrEntry
+	applyMu       sync.Mutex
+	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 polMu 保护）
+
+	// autoBanOn 自动封禁总开关的原子视图：WAF 热路径逐条查询，不能每次抢策略锁。
+	autoBanOn atomic.Bool
 
 	// trusted 本机回环 + 白名单来源：完全跳过秒级聚合与攻击判定
 	//（面板自身/站点探测/同机运维不应被判定为 CC、爆破或扫描）。
 	trusted atomic.Pointer[trustedSet]
+
+	// protected 自动封禁免封网段（CDN/反代节点地址）
+	protected atomic.Pointer[protectedSet]
 
 	// ignoredSites 停用应用关联网站：人工关停的站点掉线/5xx 不属于安全事件，
 	// 整条来源从聚合里跳过（与可信来源区别：这里按站点名过滤，不看来源 IP）。
@@ -192,8 +199,14 @@ func New(cfg *pkg.Config, lm *logmap.Service, ng *nginx.Service, hub *ws.Hub, ev
 		stop:       make(chan struct{}),
 	}
 	s.setTrusted(pol.Whitelist)
+	s.setProtected(pol.RealIPFrom)
+	s.autoBanOn.Store(pol.AutoBan)
+	s.view = s.withRealIPSupport(s.view)
 	return s
 }
+
+// AutoBanEnabled 自动封禁总开关（WAF 与扫描/爆破检测共用 policy.autoBan 这一份配置）。
+func (s *Service) AutoBanEnabled() bool { return s.autoBanOn.Load() }
 
 // SetNotify 注入统一通知回调（P2：严重事件自动告警）。
 func (s *Service) SetNotify(fn func(title, body string)) {
@@ -813,6 +826,12 @@ func topK(m map[string]int64, n int) []KV {
 
 func isSensitivePath(p string) bool {
 	lp := strings.ToLower(p)
+	// /api/ 是应用代码路由，不是静态泄漏面：面板自身前端轮询 /api/backup/* 会命中
+	// 下面的 "/backup"，把管理员自己的正常操作记成「扫描探测」甚至自动封禁。
+	// API 上的注入/命令执行等攻击由 WAF 内容规则负责，不靠路径猜。
+	if strings.HasPrefix(lp, "/api/") {
+		return false
+	}
 	for _, s := range sensitivePaths {
 		if strings.Contains(lp, s) {
 			return true

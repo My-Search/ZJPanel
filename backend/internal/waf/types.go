@@ -50,8 +50,9 @@ type Settings struct {
 	// BlockMode 全局处置模式：block=按规则动作拦截；observe=所有规则降级为只记录。
 	// 默认 observe：与安全中心「上线前先跑一天观察」的一致哲学，避免一开启就误封真实用户。
 	BlockMode string `json:"blockMode"`
-	// AutoBan block 命中时是否真正写封禁；关闭后命中只记录，用于「先看日志再决定封谁」。
-	AutoBan bool `json:"autoBan"`
+	// 自动封禁开关已统一到安全策略 data/security/policy.json 的 autoBan：
+	// WAF 命中的 block 事件统一交给 security.BanAuto，由后者按唯一开关决定是否落封禁。
+	//
 	// BanLadder 阶梯封禁时长（分钟）：同一 IP 第 1/2/3…次命中依次取阶梯，超出则取最后一级。
 	BanLadder []int `json:"banLadder"`
 	// BanResetHours 累犯计数清零窗口（小时）：超过该时长没有新命中，重新从第一级算起。
@@ -131,7 +132,6 @@ func defaultSettings() Settings {
 	return Settings{
 		Enabled:       true,
 		BlockMode:     ActionObserve,
-		AutoBan:       true,
 		BanLadder:     []int{10, 60, 1440},
 		BanResetHours: 24,
 		Exempt:        []string{"127.0.0.1", "::1"},

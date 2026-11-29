@@ -36,6 +36,10 @@ FROM alpine:3.20
 # git 供 Webhooks 插件在容器内执行 git pull 部署
 RUN apk add --no-cache nginx docker-cli docker-cli-compose bash curl git ca-certificates tzdata s6-overlay 2>/dev/null || \
     apk add --no-cache nginx docker-cli docker-cli-compose bash curl git ca-certificates tzdata
+# CDN 后站点依赖真实 IP 还原：构建期确认 nginx 带 http_realip_module（Alpine 官方包已内置）。
+# 缺了它安全策略会跳过 set_real_ip_from（日志/geo 只能看到 CDN 节点地址），这里直接让镜像构建失败。
+RUN nginx -V 2>&1 | grep -q 'with-http_realip_module' || \
+    (echo "ERROR: 当前 nginx 包未编译 http_realip_module，CDN 后站点无法还原真实 IP" >&2; exit 1)
 ENV TZ=Asia/Shanghai
 ARG TARGETARCH=amd64
 COPY --from=be /out/zjpanel /app/zjpanel

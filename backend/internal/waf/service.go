@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	hitRing      = 1000             // （已废弃内存环）保留常量仅作占位，命中记录现持久化 SQLite
-	dedupeWindow = 30 * time.Second // 同 IP + 同规则在窗口内合并为一条，只累加次数
-	notifyGap    = 10 * time.Minute // 同类严重告警节流
+	hitRing      = 1000                // （已废弃内存环）保留常量仅作占位，命中记录现持久化 SQLite
+	dedupeWindow = 30 * time.Second    // 同 IP + 同规则在窗口内合并为一条，只累加次数
+	notifyGap    = 10 * time.Minute    // 同类严重告警节流
 	hitRetention = 90 * 24 * time.Hour // 命中记录保留期：全局清理任务每日删除到期记录
 	maxImport    = 50_000              // 一次性导入历史证据文件的行数上限（防超大文件拖慢启动）
 )
@@ -57,6 +57,11 @@ type Service struct {
 	pend     map[string]BanRequest
 
 	exempt atomic.Pointer[exemptSet]
+
+	// autoBan 唯一自动封禁开关的读侧（boot 注入 security.Service.AutoBanEnabled）。
+	// 为空时退化为「允许下发」：测试/独立使用时由 BanFunc 自行决定。
+	autoBan     atomic.Pointer[autoBanFunc]
+	lastCDNWarn atomic.Int64 // CDN 节点来源告警节流（Unix 秒）
 
 	banFn    BanFunc
 	notifyMu sync.Mutex
@@ -91,6 +96,27 @@ func (s *Service) SetBanFunc(fn BanFunc) {
 	s.mu.Lock()
 	s.banFn = fn
 	s.mu.Unlock()
+}
+
+// autoBanFunc 自动封禁开关读取器（返回 false 时不进入累犯/封禁判定）。
+type autoBanFunc func() bool
+
+// SetAutoBanFunc 注入自动封禁总开关（boot 接到 security.Service.AutoBanEnabled）。
+// WAF 不再保存自己的 autoBan 配置，避免 config.json 与 policy.json 两个开关互相矛盾。
+func (s *Service) SetAutoBanFunc(fn func() bool) {
+	if fn == nil {
+		return
+	}
+	f := autoBanFunc(fn)
+	s.autoBan.Store(&f)
+}
+
+func (s *Service) autoBanEnabled() bool {
+	f := s.autoBan.Load()
+	if f == nil {
+		return true
+	}
+	return (*f)()
 }
 
 // SetNotify 注入统一通知回调。
@@ -211,7 +237,22 @@ func (s *Service) handle(e logmap.Entry) {
 	if len(hits) == 0 {
 		return
 	}
+	// 来源仍是 CF 边缘地址 → realip 没生效。记录照常，但给出明确告警：
+	// 后续自动封禁会拒绝这类地址（避免封掉 CF 段切断全部站点），排查入口在这里。
+	if pkg.IsCloudflareIP(e.IP) {
+		s.warnCDNSource(e.IP)
+	}
 	s.record(hits)
+}
+
+// warnCDNSource 10 分钟最多告警一次，避免被扫时日志刷屏。
+func (s *Service) warnCDNSource(ip string) {
+	now := time.Now().Unix()
+	last := s.lastCDNWarn.Load()
+	if now-last < 600 || !s.lastCDNWarn.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Warn("WAF 命中来源是 Cloudflare 节点地址：真实 IP 还原可能未生效（CDN 节点不会被自动封禁）", "ip", ip)
 }
 
 // record 命中聚合 → 落库/落盘 → 累犯计数 → 排队封禁。
@@ -226,6 +267,8 @@ func (s *Service) record(hits []Hit) {
 	var freshKeys []string
 	var bumps []countBump
 	var bans []BanRequest
+	// 唯一开关来自安全策略 policy.autoBan；关闭时命中照常记录，但不进入累犯/下发。
+	autoBan := s.autoBanEnabled()
 	s.mu.Lock()
 	for i := range hits {
 		h := hits[i]
@@ -243,7 +286,7 @@ func (s *Service) record(hits []Hit) {
 		fresh = append(fresh, hp)
 		freshKeys = append(freshKeys, key)
 
-		if hp.Action != ActionBlock || !s.settings.AutoBan {
+		if hp.Action != ActionBlock || !autoBan {
 			continue
 		}
 		// 已在封禁期内不再重复升级：阶梯只惩罚"解封后再次作恶"的累犯，
@@ -511,11 +554,13 @@ type Stats struct {
 func (s *Service) Stat() Stats {
 	s.mu.Lock()
 	st := Stats{
-		Enabled: s.settings.Enabled, BlockMode: s.settings.BlockMode, AutoBan: s.settings.AutoBan,
+		Enabled: s.settings.Enabled, BlockMode: s.settings.BlockMode,
 		Rules: len(s.rules), ByCat: map[string]int{}, ByAction: map[string]int{},
 		UpdatedAt: s.settings.UpdatedAt,
 	}
 	s.mu.Unlock()
+	// autoBan 报告实际生效值（安全策略唯一开关），避免 waf_stats 与 security_overview 各说各话。
+	st.AutoBan = s.autoBanEnabled()
 	if s.db == nil {
 		return st
 	}

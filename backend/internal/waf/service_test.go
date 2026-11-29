@@ -139,6 +139,34 @@ func TestSettingsValidation(t *testing.T) {
 	}
 }
 
+// 自动封禁只有安全策略一份开关：关闭时命中照常记录但不进入累犯/下发。
+func TestServiceAutoBanSwitch(t *testing.T) {
+	s, bans := newTestService(t)
+	s.SetAutoBanFunc(func() bool { return false })
+	now := time.Now()
+	s.handle(entry("203.0.113.9", `/search?q=1%27%20OR%201%3D1--`, now))
+	s.flushBans()
+	if len(*bans) != 0 {
+		t.Fatalf("自动封禁关闭时不应下发: %+v", *bans)
+	}
+	if got := len(s.Hits(HitFilter{Limit: 10})); got != 1 {
+		t.Fatalf("命中记录仍应保留，实际 %d 条", got)
+	}
+	if s.Stat().AutoBan {
+		t.Fatal("Stat.autoBan 应反映安全策略开关（关闭）")
+	}
+
+	s.SetAutoBanFunc(func() bool { return true })
+	s.handle(entry("203.0.113.10", `/search?q=1%27%20OR%201%3D1--`, now.Add(time.Second)))
+	s.flushBans()
+	if len(*bans) != 1 || (*bans)[0].IP != "203.0.113.10" {
+		t.Fatalf("开启后应下发封禁: %+v", *bans)
+	}
+	if !s.Stat().AutoBan {
+		t.Fatal("Stat.autoBan 应反映安全策略开关（开启）")
+	}
+}
+
 // 命中记录持久化：入库后换一个全新 Service 实例（模拟面板重启）仍能查到——重启不丢。
 func TestHitPersistenceSurvivesRestart(t *testing.T) {
 	cfg := &pkg.Config{DataDir: t.TempDir()}

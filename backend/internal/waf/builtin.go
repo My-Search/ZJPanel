@@ -238,6 +238,12 @@ var sensitivePaths = []string{
 
 func checkSensitive(s *scan) (string, bool) {
 	lp := strings.ToLower(s.pathD)
+	// /api/ 是应用代码路由，不是静态泄漏面。面板自身前端轮询 /api/backup/* 会命中
+	// 下列 "/backup" 子串，产生成百上千条「敏感路径探测」误报；API 上的注入/命令执行
+	// 仍由 sqli/xss/rce/webshell 规则检测，不靠路径猜。
+	if strings.HasPrefix(lp, "/api/") {
+		return "", false
+	}
 	for _, p := range sensitivePaths {
 		if strings.Contains(lp, p) {
 			return clip(s.pathD, 160), true

@@ -3,9 +3,11 @@ package security
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 	maxminddb "github.com/oschwald/maxminddb-golang"
 
 	"zjpanel/backend/internal/nginx"
+	"zjpanel/backend/internal/pkg"
 )
 
 // Block 一条封禁记录：Until 为零值表示永久；Auto=true 表示规则引擎自动下发。
@@ -26,17 +29,22 @@ type Block struct {
 
 // Policy 安全策略（持久化到 data/security/policy.json，配置文件由它渲染）。
 type Policy struct {
-	Enabled        bool      `json:"enabled"`
-	Observe        bool      `json:"observe"` // 观察模式：只判定不拦截（上线前先跑一天）
-	AutoBan        bool      `json:"autoBan"` // P2：规则触发自动封禁
-	Whitelist      []string  `json:"whitelist"`
-	BlockIPs       []Block   `json:"blockIps"`
-	BlockCountries []Block   `json:"blockCountries"`
-	CCEnabled      bool      `json:"ccEnabled"`
-	CCRate         int       `json:"ccRate"`
-	CCBurst        int       `json:"ccBurst"`
-	Status         int       `json:"status"` // 444 直接断连 / 403
-	UpdatedAt      time.Time `json:"updatedAt"`
+	Enabled        bool     `json:"enabled"`
+	Observe        bool     `json:"observe"` // 观察模式：只判定不拦截（上线前先跑一天）
+	AutoBan        bool     `json:"autoBan"` // P2：规则触发自动封禁（WAF + 扫描/爆破共用这一份开关）
+	Whitelist      []string `json:"whitelist"`
+	BlockIPs       []Block  `json:"blockIps"`
+	BlockCountries []Block  `json:"blockCountries"`
+	CCEnabled      bool     `json:"ccEnabled"`
+	CCRate         int      `json:"ccRate"`
+	CCBurst        int      `json:"ccBurst"`
+	Status         int      `json:"status"` // 444 直接断连 / 403
+	// RealIPEnabled 开启 CDN/反代真实 IP 还原：nginx 只信任 RealIPFrom 网段送来的
+	// RealIPHeader，用它覆盖 $remote_addr，日志/geo/limit_req 才按真实客户端地址工作。
+	RealIPEnabled bool      `json:"realIpEnabled"`
+	RealIPHeader  string    `json:"realIpHeader"` // 如 CF-Connecting-IP / X-Forwarded-For
+	RealIPFrom    []string  `json:"realIpFrom"`   // 可信 CDN/反代网段；同时作为自动封禁的免封段
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 // PolicyView 快照里的策略摘要（不把完整 CIDR 列表每秒推给前端）。
@@ -51,13 +59,21 @@ type PolicyView struct {
 	CCRate           int       `json:"ccRate"`
 	CCBurst          int       `json:"ccBurst"`
 	Status           int       `json:"status"`
+	RealIPEnabled    bool      `json:"realIpEnabled"`
+	RealIPHeader     string    `json:"realIpHeader"`
+	RealIPFrom       int       `json:"realIpFrom"`
+	RealIPSupported  bool      `json:"realIpSupported"` // nginx 是否编译了 http_realip_module
+	RealIPWarning    string    `json:"realIpWarning,omitempty"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 func defaultPolicy() *Policy {
 	return &Policy{
 		Enabled: true, Status: 444, CCRate: 20, CCBurst: 30,
-		Whitelist: []string{"127.0.0.1", "::1"},
+		Whitelist:     []string{"127.0.0.1", "::1"},
+		RealIPEnabled: true,
+		RealIPHeader:  "CF-Connecting-IP",
+		RealIPFrom:    append([]string(nil), pkg.CloudflareCIDRs...),
 	}
 }
 
@@ -66,8 +82,16 @@ func policyViewOf(p *Policy) PolicyView {
 		Enabled: p.Enabled, Observe: p.Observe, AutoBan: p.AutoBan,
 		BlockedIPs: len(p.BlockIPs), BlockedCountries: len(p.BlockCountries),
 		Whitelist: len(p.Whitelist), CCEnabled: p.CCEnabled, CCRate: p.CCRate,
-		CCBurst: p.CCBurst, Status: p.Status, UpdatedAt: p.UpdatedAt,
+		CCBurst: p.CCBurst, Status: p.Status,
+		RealIPEnabled: p.RealIPEnabled, RealIPHeader: p.RealIPHeader, RealIPFrom: len(p.RealIPFrom),
+		UpdatedAt: p.UpdatedAt,
 	}
+}
+
+// withRealIPSupport 补上运行态能力标记：模块缺失时前端明确提示，而不是静默不生效。
+func (s *Service) withRealIPSupport(v PolicyView) PolicyView {
+	v.RealIPSupported = s.nginx != nil && s.nginx.RealIPSupported()
+	return v
 }
 
 func (s *Service) policyPath() string {
@@ -90,9 +114,11 @@ func (s *Service) loadPolicy() error {
 	s.polMu.Lock()
 	s.pol = &p
 	s.polMu.Unlock()
+	s.autoBanOn.Store(p.AutoBan)
 	s.setTrusted(p.Whitelist)
+	s.setProtected(p.RealIPFrom)
 	s.mu.Lock()
-	s.view = policyViewOf(&p)
+	s.view = s.withRealIPSupport(policyViewOf(&p))
 	s.mu.Unlock()
 	return nil
 }
@@ -132,7 +158,9 @@ func (s *Service) SetPolicy(p Policy) error {
 	s.polMu.Lock()
 	s.pol = &p
 	s.polMu.Unlock()
+	s.autoBanOn.Store(p.AutoBan)
 	s.setTrusted(p.Whitelist)
+	s.setProtected(p.RealIPFrom)
 	if err := s.savePolicy(&p); err != nil {
 		return err
 	}
@@ -156,6 +184,27 @@ func normalizePolicy(p *Policy) {
 	if p.CCBurst > 2000 {
 		p.CCBurst = 2000
 	}
+	// 真实 IP 还原：老版本 policy.json 没有这三个字段（RealIPFrom 为 nil）时补默认 CF 配置；
+	// 用户显式清空（[]）则尊重其选择，不反复回填。
+	p.RealIPHeader = strings.TrimSpace(p.RealIPHeader)
+	if p.RealIPHeader == "" {
+		p.RealIPHeader = "CF-Connecting-IP"
+	}
+	if p.RealIPFrom == nil {
+		p.RealIPFrom = append([]string(nil), pkg.CloudflareCIDRs...)
+		p.RealIPEnabled = true
+	}
+	seenRealIP := map[string]bool{}
+	var realIPFrom []string
+	for _, v := range p.RealIPFrom {
+		v = strings.TrimSpace(v)
+		if v == "" || seenRealIP[v] {
+			continue
+		}
+		seenRealIP[v] = true
+		realIPFrom = append(realIPFrom, v)
+	}
+	p.RealIPFrom = realIPFrom
 	var wl []string
 	seen := map[string]bool{}
 	for _, w := range p.Whitelist {
@@ -190,6 +239,18 @@ func normalizePolicy(p *Policy) {
 	p.BlockCountries = cs
 }
 
+var realIPHeaderRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// realIPRangeTooBroad 拒绝 /0：真实 IP 头由客户端控制，信任全部来源等于允许伪造 IP。
+func realIPRangeTooBroad(v string) bool {
+	_, n, err := net.ParseCIDR(v)
+	if err != nil || n == nil {
+		return false
+	}
+	ones, _ := n.Mask.Size()
+	return ones == 0
+}
+
 func (s *Service) validatePolicy(p *Policy) error {
 	for _, w := range p.Whitelist {
 		if err := validIPOrCIDR(w); err != nil {
@@ -199,6 +260,20 @@ func (s *Service) validatePolicy(p *Policy) error {
 	for _, b := range p.BlockIPs {
 		if err := validIPOrCIDR(b.Value); err != nil {
 			return fmt.Errorf("封禁项 %q 不是合法 IP/CIDR", b.Value)
+		}
+	}
+	if !realIPHeaderRe.MatchString(p.RealIPHeader) {
+		return fmt.Errorf("真实 IP 头 %q 非法（只允许字母、数字、下划线、连字符）", p.RealIPHeader)
+	}
+	if p.RealIPEnabled && len(p.RealIPFrom) == 0 {
+		return fmt.Errorf("启用真实 IP 还原时，可信 CDN/反代网段不能为空")
+	}
+	for _, v := range p.RealIPFrom {
+		if err := validIPOrCIDR(v); err != nil {
+			return fmt.Errorf("真实 IP 可信网段 %q 不是合法 IP/CIDR", v)
+		}
+		if realIPRangeTooBroad(v) {
+			return fmt.Errorf("真实 IP 可信网段 %q 过大（不能信任全部地址，否则可伪造来源 IP）", v)
 		}
 	}
 	return nil
@@ -256,14 +331,23 @@ func (s *Service) BlockBatch(bans []autoBan) error {
 	}
 	now := time.Now()
 	s.polMu.Lock()
+	if s.pol == nil || !s.pol.AutoBan {
+		s.polMu.Unlock()
+		return nil
+	}
 	wl := append([]string(nil), s.pol.Whitelist...)
 	exists := map[string]bool{}
 	for _, b := range s.pol.BlockIPs {
 		exists[b.Value] = true
 	}
 	added := 0
+	skippedProtected := 0
 	for _, b := range bans {
 		if exists[b.IP] || ipInList(b.IP, wl) {
+			continue
+		}
+		if s.isProtectedProxy(b.IP) {
+			skippedProtected++
 			continue
 		}
 		s.pol.BlockIPs = append(s.pol.BlockIPs, Block{
@@ -273,13 +357,26 @@ func (s *Service) BlockBatch(bans []autoBan) error {
 		exists[b.IP] = true
 		added++
 	}
+	warnProtected := false
+	if skippedProtected > 0 && now.Sub(s.protectWarnAt) > 10*time.Minute {
+		s.protectWarnAt = now
+		warnProtected = true
+	}
 	if added == 0 {
 		s.polMu.Unlock()
+		if warnProtected {
+			slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
+				"count", skippedProtected)
+		}
 		return nil
 	}
 	p := *s.pol
 	p.UpdatedAt = now
 	s.polMu.Unlock()
+	if warnProtected {
+		slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
+			"count", skippedProtected)
+	}
 	if err := s.savePolicy(&p); err != nil {
 		return err
 	}
@@ -497,11 +594,44 @@ func (s *Service) cidrsFor(code string) ([]string, error) {
 	return cidrs, nil
 }
 
+// realIPConfig 渲染 http 级真实 IP 还原配置。
+// 必须放在 conf.d（http 上下文）里才能同时作用于日志、geo 与 limit_req；模块缺失时跳过，
+// 否则 nginx -t 会直接失败，整个策略下发回滚。
+func (s *Service) realIPConfig(p *Policy) (string, []string) {
+	return renderRealIP(p, s.nginx != nil && s.nginx.RealIPSupported())
+}
+
+// renderRealIP 纯渲染（supported 由调用方探测），便于单测覆盖模块缺失分支。
+func renderRealIP(p *Policy, supported bool) (string, []string) {
+	if !p.RealIPEnabled {
+		return "# 真实 IP 还原：已关闭\n\n", nil
+	}
+	if len(p.RealIPFrom) == 0 {
+		return "# 真实 IP 还原：未配置可信网段，已跳过\n\n",
+			[]string{"已启用真实 IP 还原但可信网段为空，配置未下发"}
+	}
+	if !supported {
+		return "# 真实 IP 还原：当前 nginx 未安装或未编译 http_realip_module，已跳过\n\n",
+			[]string{"当前 nginx 未安装或未编译 http_realip_module，真实 IP 还原未生效（日志仍记录直连地址）"}
+	}
+	var b strings.Builder
+	b.WriteString("# 真实 IP 还原：仅信任下列 CDN/反代网段送来的 " + p.RealIPHeader + "\n")
+	for _, v := range p.RealIPFrom {
+		b.WriteString("set_real_ip_from " + v + ";\n")
+	}
+	b.WriteString("real_ip_header " + p.RealIPHeader + ";\n")
+	b.WriteString("real_ip_recursive on;\n\n")
+	return b.String(), nil
+}
+
 // render 渲染 http 级策略与站点级 include。
 func (s *Service) render(p *Policy) (conf string, inc string, warnings []string) {
 	var b strings.Builder
 	b.WriteString("# 由 ZJPanel 安全中心自动生成，请勿手动修改（下次保存策略会覆盖）\n")
 	b.WriteString("# 生成时间 " + time.Now().Format("2006-01-02 15:04:05") + "\n\n")
+	realIP, realIPWarns := s.realIPConfig(p)
+	b.WriteString(realIP)
+	warnings = append(warnings, realIPWarns...)
 	b.WriteString("geo $zjp_blocked {\n    default 0;\n")
 	// 封禁在前、白名单在后：同前缀重复时白名单覆盖；更具体的前缀始终优先
 	for _, blk := range p.BlockIPs {
@@ -566,7 +696,10 @@ func (s *Service) applyPolicy() (string, error) {
 	p := *s.pol
 	s.polMu.Unlock()
 
-	conf, inc, _ := s.render(&p)
+	conf, inc, warnings := s.render(&p)
+	for _, w := range warnings {
+		slog.Warn("安全策略下发告警", "warn", w)
+	}
 	out, err := s.nginx.SaveFilesAndReload(map[string]string{
 		"conf.d/zjp-security.conf": conf,
 		nginx.SecurityIncludeRel:   inc,
@@ -580,8 +713,12 @@ func (s *Service) applyPolicy() (string, error) {
 			[]byte("# ZJPanel 安全策略：上次下发失败，已回退为空策略\n"), 0o644)
 		return out, err
 	}
+	v := s.withRealIPSupport(policyViewOf(&p))
+	if len(warnings) > 0 {
+		v.RealIPWarning = strings.Join(warnings, "；")
+	}
 	s.mu.Lock()
-	s.view = policyViewOf(&p)
+	s.view = v
 	s.mu.Unlock()
 	return out, nil
 }
@@ -589,29 +726,35 @@ func (s *Service) applyPolicy() (string, error) {
 // ensureIncludes 把安全 include 迁移进已存在的站点 conf（含高级模式手写 conf）。
 // 幂等；只在缺少 include 时插入一行，不改动其他内容。
 func (s *Service) ensureIncludes() {
-	dir := filepath.Join(s.cfg.NginxPrefix, "sites-available")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+	dirs := []string{
+		filepath.Join(s.cfg.NginxPrefix, "sites-available"),
+		filepath.Join(s.cfg.NginxPrefix, "sites-enabled"),
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
-			continue
-		}
-		p := filepath.Join(dir, e.Name())
-		b, err := os.ReadFile(p)
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
-		content := string(b)
-		if strings.Contains(content, nginx.SecurityIncludeRel) {
-			continue
+		for _, e := range entries {
+			// sites-enabled 里的软链指向 sites-available，跟随后会重复处理；
+			// 只处理“直接放在 enabled 目录里的真实文件”（常见于手工迁移的外部站点 conf）。
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			content := string(b)
+			// 不在整份文件层面跳过：一个 conf 可能有 80/443 两个 server 块，
+			// 只保护了其中一个也要把另一个补上（EnsureSecurityInclude 按块幂等）。
+			upd := nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+			if upd == content {
+				continue
+			}
+			_ = os.WriteFile(p, []byte(upd), 0o644)
 		}
-		upd := nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
-		if upd == content {
-			continue
-		}
-		_ = os.WriteFile(p, []byte(upd), 0o644)
 	}
 }
 

@@ -48,24 +48,51 @@ export function wsTopic(topic: string, onData: (msg: any) => void, isBinary = fa
   const connect = () => {
     if (closed) return
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    ws = new WebSocket(`${proto}://${location.host}/api/ws?topic=${encodeURIComponent(topic)}`)
-    ws.onopen = () => { attempt = 0 }
-    ws.onmessage = (ev) => {
+    const sock = new WebSocket(`${proto}://${location.host}/api/ws?topic=${encodeURIComponent(topic)}`)
+    ws = sock
+    sock.onopen = () => { if (sock === ws) attempt = 0 }
+    sock.onmessage = (ev) => {
       if (isBinary) onData(ev.data)
       else {
         try { onData(JSON.parse(ev.data)) } catch { /* ignore */ }
       }
     }
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (sock !== ws) return // 被强制重建的旧连接：关闭事件不再触发退避重连
+      ws = null
       if (closed) return
       attempt++
       const delay = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) + Math.random() * 500
+      clearTimeout(timer)
       timer = setTimeout(connect, delay)
     }
-    ws.onerror = () => ws?.close()
+    sock.onerror = () => sock.close()
   }
   connect()
-  return () => { closed = true; clearTimeout(timer); ws?.close() }
+  // 后台往返自愈：标签页隐藏期间连接可能被系统/中间层静默掐断（僵尸连接 onclose 不触发），
+  // 退避重连定时器在隐藏页还会被节流到分钟级——回前台且离开超过 5s 直接重建连接，
+  // 不等 onclose、不赌 readyState（僵尸连接状态仍是 OPEN）。
+  let hiddenAt = 0
+  const onVisibility = () => {
+    if (closed) return
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
+    const away = hiddenAt ? Date.now() - hiddenAt : 0
+    hiddenAt = 0
+    if (away < 5000) return
+    clearTimeout(timer)
+    attempt = 0
+    const old = ws
+    ws = null
+    if (old) { try { old.close() } catch { /* ignore */ } }
+    connect()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  return () => {
+    closed = true
+    document.removeEventListener('visibilitychange', onVisibility)
+    clearTimeout(timer)
+    ws?.close()
+  }
 }
 
 // SSE 事件流订阅（同源 EventSource 自动携带登录 Cookie）。
