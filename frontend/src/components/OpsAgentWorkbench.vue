@@ -57,7 +57,7 @@
                 <template #prefix><SearchOutlined class="om-search-prefix" /></template>
               </a-input>
               <a-tooltip title="关闭搜索">
-                <a-button class="om-search-toggle" @click="toggleSearch">
+                <a-button type="text" class="om-search-close" @click="toggleSearch">
                   <CloseOutlined />
                 </a-button>
               </a-tooltip>
@@ -173,9 +173,8 @@
             v-model="input"
             class="om-input"
             rows="3"
-            placeholder="描述任务，Ctrl+Enter 发送…"
-            @keydown.ctrl.enter.prevent="send"
-            @keydown.meta.enter.prevent="send"
+            placeholder="描述任务，Enter 发送；Shift+Enter 换行…"
+            @keydown="onComposerKeydown"
             @focus="composerFocus = true"
             @blur="composerFocus = false"
           ></textarea>
@@ -211,7 +210,7 @@
             <span class="om-kbd om-ctx" :class="{ warn: ctxRatio > 0.75 }" v-if="curSession?.contextLimit" :title="'估算值，超过窗口 75% 时自动压缩上下文'">
               ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
             </span>
-            <span class="om-kbd om-hint">Ctrl + Enter 发送</span>
+            <span class="om-kbd om-hint">Enter 发送 · Shift+Enter 换行</span>
             <a-tooltip v-if="curSession && curSession.status === 'running'" title="停止会话">
               <a-button size="small" danger class="om-stop" @click="ops.stop(curSession.id)">
                 <template #icon><PoweroffOutlined /></template>
@@ -388,6 +387,23 @@ const fillExample = (t: string) => {
   input.value = t
   nextTick(() => taRef.value?.focus())
 }
+
+// 回车发送；Shift/Ctrl/Cmd+回车在光标处换行。isComposing 守卫：中文输入法里按回车是
+// 确认候选词，不能当成发送（keyCode 229 = 输入法组合中的按键）。
+const onComposerKeydown = (e: KeyboardEvent) => {
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  if (e.shiftKey || e.ctrlKey || e.metaKey) {
+    const ta = taRef.value
+    if (!ta) return
+    const start = ta.selectionStart ?? input.value.length
+    const end = ta.selectionEnd ?? start
+    input.value = input.value.slice(0, start) + '\n' + input.value.slice(end)
+    nextTick(() => { ta.selectionStart = ta.selectionEnd = start + 1 })
+    return
+  }
+  send()
+}
 // 新会话：回到空态引导页并聚焦输入框（输入区常驻，发送即创建会话）；先清掉搜索过滤，避免新会话被滤掉
 const startNew = () => {
   if (searchOpen.value) toggleSearch()
@@ -468,6 +484,9 @@ onUnmounted(() => { stopWs(); window.removeEventListener('resize', onResize) })
 .om-search { flex: 1; }
 .om-search-prefix { color: var(--color-slate); }
 .om-search-toggle { flex-shrink: 0; width: 36px; border-radius: 8px; }
+/* 关闭搜索：幽灵按钮，与输入框同高（32px），无底色不抢视觉 */
+.om-search-close { flex-shrink: 0; width: 32px; height: 32px; border-radius: 8px; color: var(--color-slate); }
+.om-search-close:hover { color: var(--color-ink); background: rgba(128,128,128,.14); }
 .om-sessions { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .om-sess {
   padding: 9px 11px; border-radius: 10px; cursor: pointer; position: relative;
