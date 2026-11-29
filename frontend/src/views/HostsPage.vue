@@ -274,6 +274,15 @@
             </div>
           </a-tab-pane>
 
+          <a-tab-pane key="firewall" tab="防火墙">
+            <div class="pane fw-pane">
+              <HostFirewall
+                :host-id="current.id" :local="!!current.local" :online="!!current.online"
+                :active="tab === 'firewall'"
+              />
+            </div>
+          </a-tab-pane>
+
           <a-tab-pane key="events" tab="事件">
             <div class="pane">
               <a-table
@@ -403,6 +412,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { Empty, message } from 'ant-design-vue'
 import { PlusOutlined, ApiOutlined, CodeSandboxOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
+import HostFirewall from '../components/HostFirewall.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
@@ -414,7 +424,7 @@ const tab = ref('overview')
 // 刷新/从菜单返回时回到上次的主机与标签：终端会话按主机常驻，恢复后直接 attach
 const HOST_KEY = 'zj.hosts.current'
 const TAB_KEY = 'zj.hosts.tab'
-const TABS = ['overview', 'defense', 'events', 'terminal', 'settings']
+const TABS = ['overview', 'defense', 'firewall', 'events', 'terminal', 'settings']
 const m = ref<any>({})
 const ports = ref<any[]>([])
 const events = ref<any[]>([])

@@ -520,15 +520,14 @@ func parseBans(out string) []banItem {
 }
 
 func firewallStatus() (bool, string) {
-	fw := detectFirewall()
-	b, _ := json.Marshal(map[string]any{
-		"backend": fw.Backend, "active": fw.Active, "rules": fw.Rules,
-		"bans": listBans(), "checkedAt": time.Now(),
-	})
-	return true, string(b)
+	// 统一出口：系统防火墙状态 + 动态封禁 + 面板托管状态（见 firewall.go）。
+	return true, firewallStatusJSON()
 }
 
 func banIP(p map[string]any) (bool, string) {
+	// 与规则集重建互斥：apply 会整表替换并带回封禁集合，并发写入可能丢封禁。
+	fwMu.Lock()
+	defer fwMu.Unlock()
 	ip := str(p["ip"])
 	secs := intOf(p["seconds"], 3600)
 	if ip == "" {
@@ -564,6 +563,8 @@ func banIP(p map[string]any) (bool, string) {
 }
 
 func unbanIP(p map[string]any) (bool, string) {
+	fwMu.Lock()
+	defer fwMu.Unlock()
 	ip := str(p["ip"])
 	parsed := net.ParseIP(ip)
 	if parsed == nil || parsed.To4() == nil {

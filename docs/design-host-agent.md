@@ -289,6 +289,26 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 
 事件 kinds：`ssh_bruteforce`（warning/critical，action=banned/alert）、`ssh_breakin`（critical）。bus 载荷含 hostId/kind/severity/ip/user/count/action/detail，`eventKey` 按 ip 去重（同 IP 10 分钟一个会话）。
 
+### 主机防火墙托管（2026-11-29）
+
+从「只做封禁的叠加层」升级为可选「完全托管」：面板是规则事实源，Agent 把完整规则集声明式落到独立表 `inet zjpanel`，不修改 ufw/firewalld 既有规则。
+
+| 能力 | 实现 | 代码位置 |
+|---|---|---|
+| 共享规则模型 | `Policy{Mode,DefaultInput,DeadmanSeconds}` + `Rule{Direction,Action,Proto,PortLo/Hi,Source,Note,Enabled,Order}`；校验端口/协议/IPv4 CIDR，overlay 拒绝 accept，forward 只允许 drop | `backend/internal/firewall/firewall.go` |
+| nft 生成 | 先 `nft -c` 校验再单事务替换；不可变放行（lo、established、ICMP、DHCP、SSH 实际端口 + 面板端口）；动态封禁 set 重建时保留 TTL；端口封禁自动镜像 FORWARD（`ct status dnat ct original proto-dst`）覆盖容器发布端口 | 同上 |
+| 两种模式 | overlay（默认）：`policy accept` + 只叠加封禁；managed：面板接管 INPUT 默认策略，可放行/封禁 | 同上 |
+| deadman | 应用后进入 pending，面板确认才落为 confirmed；超时/Agent 重启发现 pending → 自动回滚 apply 前现场；本地 CLI `zjagent firewall panic` 应急清空 | `backend/cmd/zjagent/firewall.go` |
+| 开机自恢复 | Agent 启动先于连接面板恢复已确认规则；未确认变更先回滚，避免重启后裸奔或带半套规则 | 同上 |
+| 接管 | 显式动作停用并禁用 ufw/firewalld，原状态备份到 `/var/lib/zjagent/firewall.*.bak`；检测到 nftables/iptables 默认拒绝时要求「知晓风险继续」 | 同上 |
+| 面板编排 | 策略/规则 CRUD、revision 快照、apply/confirm/rollback、状态合并、deadman 自动回滚同步 | `backend/internal/agent/firewall.go` |
+| 接口 | `GET /api/hosts/:id/firewall/state\|config\|revisions`、`PUT .../policy`、`POST/PUT/DELETE .../rules`、`POST .../apply\|confirm\|rollback\|takeover\|panic` | `backend/internal/http/routes_host_firewall.go` |
+| 前端 | 主机详情「防火墙」Tab：模式/默认策略/deadman、规则表、系统防火墙只读摘要、冲突与漂移提示、pending 倒计时确认/回滚、应用历史 | `frontend/src/components/HostFirewall.vue`、`HostsPage.vue` |
+
+验证：`go test ./...`；`nft -c -f` 在 nftables v1.1.6 容器中通过；`TestFirewallManagedLifecycle` 在 `--cap-add NET_ADMIN` 容器内跑通 apply → confirm → rollback → 封禁保留 → 重启恢复 → pending 回滚 → panic 全链路（默认跳过，`ZJ_TEST_NFT=1` 开启）。
+
+已知边界：IPv4 来源匹配（端口规则对 inet 双栈生效）；FORWARD 默认放行，只叠加封禁；云安全组/上游 NAT 不在控制范围；MCP 写工具暂未开放（避免 AI 自主改默认策略）。规则优先级固定为：动态封禁 > 不可变管理放行（SSH/面板/ICMP/DHCP）> 静态封禁 > 已建立连接 > 静态放行 > 默认策略，因此封禁始终优先于放行；需要「仅允许某来源」时用托管默认拒绝 + 该来源放行。
+
 
 ### 更早遗留（P1+）
 

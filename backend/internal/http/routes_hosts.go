@@ -41,6 +41,9 @@ func hostListStatus(local, online bool, stored string) string {
 func (s *Server) registerHostRoutes() {
 	g := s.r.Group("/api/hosts", s.auth.Require())
 
+	// 防火墙托管（策略/规则/应用/确认/回滚）单独一个文件，避免本文件继续膨胀。
+	s.registerHostFirewallRoutes(g)
+
 	list := func(c *gin.Context) {
 		var hosts []model.SshHost
 		s.db.Order("local desc, id").Find(&hosts)

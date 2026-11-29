@@ -123,6 +123,14 @@ systemctl stop zjagent 2>/dev/null || true
 systemctl disable zjagent 2>/dev/null || true
 rm -f /etc/systemd/system/zjagent.service
 systemctl daemon-reload 2>/dev/null || true
+# 清理面板托管的独立 nft 表，避免卸载后残留 default drop 把管理面关在门外
+command -v nft >/dev/null 2>&1 && nft delete table inet zjpanel 2>/dev/null || true
+if [ -f /var/lib/zjagent/firewall.ufw.bak ]; then
+  say "检测到曾接管 ufw：如需恢复请执行 ufw enable（原状态见 /var/lib/zjagent/firewall.ufw.bak）"
+fi
+if [ -f /var/lib/zjagent/firewall.firewalld.bak ]; then
+  say "检测到曾接管 firewalld：如需恢复请执行 systemctl enable --now firewalld"
+fi
 rm -rf /usr/local/lib/zjagent
 rm -f /usr/local/bin/zjagent
 rm -rf /etc/zjagent

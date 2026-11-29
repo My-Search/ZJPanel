@@ -88,6 +88,8 @@ func main() {
 		doctor()
 	case "audit":
 		auditCLI()
+	case "firewall":
+		firewallCLI()
 	case "update":
 		fmt.Println("请由面板下发升级指令（主机页 → 升级），或重新执行安装脚本")
 	default:
@@ -96,10 +98,11 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|update>")
+	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|firewall|update>")
 	fmt.Println("  run        前台运行（systemd 调用）")
 	fmt.Println("  uninstall  卸载（--purge 同时清理状态目录）")
 	fmt.Println("  audit      <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON")
+	fmt.Println("  firewall   <status|panic> 查看/应急清空面板托管防火墙")
 }
 
 // auditCLI 让运维可在目标机直接跑只读检查（与面板下发同一套实现）。
@@ -167,6 +170,8 @@ func run() {
 		os.Exit(1)
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
+	// 先恢复本机已确认的防火墙规则，再连面板：面板宕机 + 主机重启时不能裸奔。
+	restoreFirewallOnBoot()
 	c := &client{cfg: cfg, seen: map[string]string{}}
 	c.host, _ = os.Hostname()
 	c.agentID = readOrCreateID()
@@ -351,6 +356,16 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return webshellAudit()
 	case "firewall_status":
 		return firewallStatus()
+	case "firewall_apply":
+		return firewallApplyCmd(p)
+	case "firewall_confirm":
+		return firewallConfirmCmd(p)
+	case "firewall_rollback":
+		return firewallRollbackCmd(p)
+	case "firewall_takeover":
+		return firewallTakeoverCmd(p)
+	case "firewall_panic":
+		return firewallPanicCmd(p)
 	case "ban_ip":
 		return banIP(p)
 	case "unban_ip":

@@ -93,6 +93,48 @@ type QuickCmd struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// HostFirewallPolicy 每台主机的防火墙策略（一台一行）。面板是规则事实源，
+// Agent 只负责把完整规则集声明式落到独立表 inet zjpanel。
+type HostFirewallPolicy struct {
+	HostID         uint      `gorm:"primaryKey" json:"hostId"`
+	Mode           string    `gorm:"size:16" json:"mode"`        // overlay | managed
+	DefaultInput   string    `gorm:"size:8" json:"defaultInput"` // accept | drop（仅 managed）
+	DeadmanSeconds int       `json:"deadmanSeconds"`
+	Dirty          bool      `json:"dirty"` // 有未应用改动
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// HostFirewallRule 面板侧规则；应用时整包下发给 Agent 生成 nftables。
+type HostFirewallRule struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	HostID    uint      `gorm:"index" json:"hostId"`
+	Direction string    `gorm:"size:16" json:"direction"` // input | forward
+	Action    string    `gorm:"size:8" json:"action"`     // accept | drop
+	Proto     string    `gorm:"size:16" json:"proto"`     // any | tcp | udp | tcp/udp
+	PortLo    int       `json:"portLo"`
+	PortHi    int       `json:"portHi"`
+	Source    string    `gorm:"size:64" json:"source"`
+	Note      string    `gorm:"size:255" json:"note"`
+	Enabled   bool      `json:"enabled"`
+	SortOrder int       `gorm:"column:sort_order" json:"order"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// HostFirewallRevision 一次应用快照，用于历史、审计与回滚定位。
+type HostFirewallRevision struct {
+	ID          uint       `gorm:"primaryKey" json:"id"`
+	HostID      uint       `gorm:"index" json:"hostId"`
+	Revision    int64      `gorm:"index" json:"revision"`
+	PolicyJSON  string     `gorm:"type:text" json:"-"`
+	RulesJSON   string     `gorm:"type:text" json:"-"`
+	Hash        string     `gorm:"size:64" json:"hash"`
+	Status      string     `gorm:"size:16" json:"status"` // applying|pending|confirmed|rolled_back|failed
+	Error       string     `gorm:"type:text" json:"error"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	AppliedAt   *time.Time `json:"appliedAt"`
+	ConfirmedAt *time.Time `json:"confirmedAt"`
+}
+
 // Site 站点（nginx vhost 的面板元数据；配置实体在 sites-available/<domain>.conf）
 type Site struct {
 	ID         uint   `gorm:"primaryKey" json:"id"`
@@ -270,13 +312,13 @@ type Notification struct {
 // OpsAgentSession AI 运维会话。会话在后端 goroutine 里运行（前端只是视图），
 // 页面刷新/关闭不影响执行；面板重启后 running 会话被标记 interrupted，可发消息续聊。
 type OpsAgentSession struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	Title       string    `gorm:"size:255" json:"title"`
-	Source      string    `gorm:"size:64" json:"source"`       // manual | event:<topic> | inspect
-	Status      string    `gorm:"size:16;index" json:"status"` // running|waiting_confirm|idle|interrupted|error
-	DefenseMode string    `gorm:"size:16" json:"defenseMode"`  // 会话级防御模式（创建时快照，空闲可切换）：observe|confirm|auto
-	HostID      *uint     `json:"hostId"`                      // 可选：会话绑定的主机上下文
-	Error       string    `gorm:"type:text" json:"error"`
+	ID          uint   `gorm:"primaryKey" json:"id"`
+	Title       string `gorm:"size:255" json:"title"`
+	Source      string `gorm:"size:64" json:"source"`       // manual | event:<topic> | inspect
+	Status      string `gorm:"size:16;index" json:"status"` // running|waiting_confirm|idle|interrupted|error
+	DefenseMode string `gorm:"size:16" json:"defenseMode"`  // 会话级防御模式（创建时快照，空闲可切换）：observe|confirm|auto
+	HostID      *uint  `json:"hostId"`                      // 可选：会话绑定的主机上下文
+	Error       string `gorm:"type:text" json:"error"`
 	// ViewedAt 用户最后一次打开会话的时间（前端打开会话/正查看的会话跑完时调用标记接口）。
 	// 未读 = 终态(idle/interrupted/error) 且 viewed_at 为空或早于 updated_at（即"完成后没再看过"），
 	// 列表据此把未读完成/失败的会话排在已读之前。
