@@ -26,7 +26,6 @@
           <b>运维Agent</b>
           <small>会话在服务器后台运行 · 关闭/刷新页面不中断</small>
         </span>
-        <a-tag v-if="modeLabel" class="owm-mode" :color="modeColor" style="margin-right: 0">{{ modeLabel }}</a-tag>
       </div>
     </template>
 
@@ -40,7 +39,7 @@
                 <PlusOutlined /> 新会话
               </a-button>
               <a-tooltip title="搜索会话">
-                <a-button class="om-search-toggle" @click="toggleSearch">
+                <a-button type="text" class="om-search-toggle" @click="toggleSearch">
                   <SearchOutlined />
                 </a-button>
               </a-tooltip>
@@ -173,40 +172,59 @@
             v-model="input"
             class="om-input"
             rows="3"
-            placeholder="描述任务，Enter 发送；Shift+Enter 换行…"
+            placeholder="描述任务…"
             @keydown="onComposerKeydown"
             @focus="composerFocus = true"
             @blur="composerFocus = false"
           ></textarea>
           <div class="om-composer-bar">
-            <!-- 防御模式：会话级授权级别，新建时选、空闲时可切换（运行中锁定） -->
-            <a-tooltip :title="modeTip">
-              <a-select
-                class="om-mode"
-                size="small"
-                :bordered="false"
-                :value="curSession ? curSession.defenseMode : newMode"
-                :disabled="modeLocked"
-                :popup-match-select-width="false"
-                @change="(v: any) => onModeChange(v as OpsMode)"
-              >
-                <a-select-option v-for="m in OPS_MODE_OPTIONS" :key="m.value" :value="m.value">
-                  {{ m.label }}
-                </a-select-option>
-              </a-select>
+            <!-- 新建会话：与左栏「新会话」同一动作，侧栏收起/移动端下也能快速开新会话 -->
+            <a-tooltip title="新建会话">
+              <button type="button" class="om-plus" @click="startNew"><PlusOutlined /></button>
             </a-tooltip>
-            <a-select
-              v-model:value="hostSel"
-              class="om-host"
-              size="small"
-              :placeholder="curSession ? '未绑定主机' : '绑定主机（可选）'"
-              :disabled="!!curSession"
-              allow-clear
-              :bordered="false"
-              :popup-match-select-width="false"
-            >
-              <a-select-option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}</a-select-option>
-            </a-select>
+            <!-- 防御模式：会话级授权级别，新建时选、空闲时可切换（运行中锁定） -->
+            <a-dropdown :trigger="['click']" placement="topLeft" :disabled="modeLocked">
+              <button type="button" class="om-pill om-pill-mode" :class="['om-md-' + curMode, { locked: modeLocked }]" :title="modeTip">
+                <SafetyOutlined class="om-pill-icon" />
+                <span class="om-pill-label">{{ modeLabel }}</span>
+                <LockOutlined v-if="modeLocked" class="om-pill-caret" />
+                <DownOutlined v-else class="om-pill-caret" />
+              </button>
+              <template #overlay>
+                <a-menu class="om-pill-menu om-mode-menu" :selected-keys="[curMode]" @click="onModeMenu">
+                  <a-menu-item v-for="m in OPS_MODE_OPTIONS" :key="m.value">
+                    <div class="om-mode-opt">
+                      <span class="om-mode-dot" :class="'dot-' + m.value"></span>
+                      <span class="om-mode-txt">
+                        <b>{{ m.label }}</b>
+                        <small>{{ m.hint }}</small>
+                      </span>
+                      <CheckOutlined v-if="m.value === curMode" class="om-mode-check" />
+                    </div>
+                  </a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
+            <!-- 绑定主机：新建会话时可选的草稿，已有会话只读回显 -->
+            <a-dropdown :trigger="['click']" placement="topLeft" :disabled="!!curSession">
+              <button
+                type="button"
+                class="om-pill om-pill-host"
+                :class="{ 'is-empty': !hostLabelName, locked: !!curSession }"
+                :title="curSession ? '会话已创建，绑定主机不可更改' : '选择本次会话要操作的主机（可选）'"
+              >
+                <CloudServerOutlined class="om-pill-icon" />
+                <span class="om-pill-label">{{ hostLabel }}</span>
+                <LockOutlined v-if="curSession" class="om-pill-caret" />
+                <DownOutlined v-else class="om-pill-caret" />
+              </button>
+              <template #overlay>
+                <a-menu class="om-pill-menu om-host-menu" :selected-keys="hostSel != null ? [String(hostSel)] : ['none']" @click="onHostMenu">
+                  <a-menu-item key="none"><span class="om-host-none">不绑定主机</span></a-menu-item>
+                  <a-menu-item v-for="h in hosts" :key="String(h.id)">{{ h.name }}</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
             <span class="om-kbd om-ctx" :class="{ warn: ctxRatio > 0.75 }" v-if="curSession?.contextLimit" :title="'估算值，超过窗口 75% 时自动压缩上下文'">
               ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
             </span>
@@ -234,7 +252,7 @@ import {
   LoadingOutlined, ExclamationCircleOutlined, SearchOutlined, CloseOutlined,
   CloseCircleOutlined, DashboardOutlined,
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
-  MenuFoldOutlined, MenuUnfoldOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, type OpsSession, type OpsMode } from '../store/opsagent'
@@ -314,10 +332,21 @@ const { setScrollEl, showBackToBottom, onContentChanged, resetToBottom } = useTi
 const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId) || null)
 // 绑定主机回显：选中会话时只读展示该会话绑定的主机（数据在会话上，此前的草稿 ref 看不到它）；
 // 未选会话时是待创建会话的草稿选择
-const hostSel = computed<number | undefined>({
-  get: () => (curSession.value ? curSession.value.hostId ?? undefined : hostId.value),
-  set: v => { hostId.value = v },
+const hostSel = computed<number | undefined>(() =>
+  curSession.value ? curSession.value.hostId ?? undefined : hostId.value)
+// 主机胶囊文案：优先显示主机名；未选/未绑定时给占位文案
+const hostLabelName = computed(() => {
+  const id = curSession.value ? curSession.value.hostId ?? undefined : hostId.value
+  return hosts.value.find(h => h.id === id)?.name || ''
 })
+const hostLabel = computed(() => hostLabelName.value || (curSession.value ? '未绑定主机' : '绑定主机'))
+// 自定义下拉（胶囊触发器 + a-menu）：模式/主机都不再依赖 a-select 的边框样式
+const onModeMenu = (info: { key: string | number }) => { void onModeChange(String(info.key) as OpsMode) }
+const onHostMenu = (info: { key: string | number }) => {
+  if (curSession.value) return // 已有会话主机只读
+  const k = String(info.key)
+  hostId.value = k === 'none' ? undefined : Number(k)
+}
 const curMessages = computed(() => (ops.currentId != null ? ops.messages[ops.currentId] || [] : []))
 const curError = computed(() => curSession.value?.error || '')
 const projection = useConversationTurns(
@@ -330,8 +359,6 @@ const modeLocked = computed(() => {
   return st === 'running' || st === 'waiting_confirm'
 })
 const modeLabel = computed(() => opsModeLabel(curMode.value))
-const modeColor = computed(() =>
-  ({ observe: 'blue', confirm: 'orange', auto: 'red' } as Record<string, string>)[curMode.value] || 'default')
 const modeTip = computed(() => {
   if (!curSession.value) return '本次会话的防御模式：仅观察只做分析建议，执行前确认需人工放行，自动处置直接执行（全程审计）'
   if (modeLocked.value) return '会话运行中不可切换防御模式，停止后可改'
@@ -483,7 +510,14 @@ onUnmounted(() => { stopWs(); window.removeEventListener('resize', onResize) })
 .om-new { flex: 1; border-radius: 8px; font-weight: 600; }
 .om-search { flex: 1; }
 .om-search-prefix { color: var(--color-slate); }
-.om-search-toggle { flex-shrink: 0; width: 36px; border-radius: 8px; }
+/* 搜索入口：幽灵图标按钮，与「新会话」同高同组，不再是一个突兀的空方块 */
+.om-search-toggle {
+  flex-shrink: 0; width: 32px; height: 32px; padding: 0; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--color-ink); opacity: .78; font-size: 15px;
+  transition: color .15s, background .15s, opacity .15s;
+}
+.om-search-toggle:hover { color: var(--color-ink); background: rgba(128,128,128,.14); opacity: 1; }
 /* 关闭搜索：幽灵按钮，与输入框同高（32px），无底色不抢视觉 */
 .om-search-close { flex-shrink: 0; width: 32px; height: 32px; border-radius: 8px; color: var(--color-slate); }
 .om-search-close:hover { color: var(--color-ink); background: rgba(128,128,128,.14); }
@@ -625,14 +659,44 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
-.om-composer-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px 4px; flex-wrap: wrap; }
-.om-host { min-width: 170px; flex-shrink: 0; }
-.om-mode { min-width: 112px; flex-shrink: 0; font-weight: 600; }
+.om-composer-bar { display: flex; align-items: center; gap: 2px; padding: 5px 10px 9px 8px; flex-wrap: wrap; row-gap: 6px; }
+
+/* 左下工具行：幽灵「+」图标 + 胶囊下拉，图标/文字/箭头紧贴成组（参考 Claude 输入框） */
+.om-plus {
+  flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%;
+  background: transparent; color: var(--color-ink); opacity: .78; font-size: 15px; cursor: pointer;
+  display: inline-grid; place-items: center; outline: none;
+  transition: background .15s, color .15s, opacity .15s;
+}
+.om-plus:hover { background: rgba(128,128,128,.14); color: var(--color-ink); opacity: 1; }
+.om-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 200px;
+  padding: 0 7px; border: none; border-radius: 8px; background: transparent;
+  font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1; cursor: pointer;
+  color: var(--color-slate); outline: none;
+  transition: background .15s, color .15s;
+}
+.om-pill:hover { background: rgba(128,128,128,.14); }
+.om-pill:focus-visible, .om-plus:focus-visible { outline: 2px solid rgba(22,119,255,.45); outline-offset: 1px; }
+.om-pill.locked { cursor: default; opacity: .6; }
+.om-pill.locked:hover { background: transparent; }
+.om-pill-icon { font-size: 13.5px; line-height: 1; }
+.om-pill-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.om-pill-caret { font-size: 10px; opacity: .75; flex-shrink: 0; }
+/* 模式等级配色（唯一展示位在输入区胶囊，替代原标题栏标签）：仅观察=蓝、执行前确认=琥珀、自动处置=红 */
+.om-pill.om-md-observe { color: var(--color-action-blue); }
+.om-pill.om-md-confirm { color: #b45309; }
+.om-pill.om-md-auto { color: #dc2626; }
+html[data-theme='dark'] .om-pill.om-md-confirm { color: #fbbf24; }
+html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
+.om-pill-mode { font-weight: 600; }
+.om-pill-host { color: var(--color-slate); }
+.om-pill-host.is-empty .om-pill-label { opacity: .78; }
 .om-kbd { margin-left: auto; font-size: 11px; color: var(--color-slate); }
 .om-ctx { margin-left: auto; font-family: ui-monospace, Consolas, monospace; }
-.om-ctx + .om-kbd { margin-left: 0; }
+.om-ctx + .om-kbd { margin-left: 0; padding-left: 8px; }
 .om-ctx.warn { color: #f59e0b; font-weight: 600; }
-.om-send { border-radius: 8px; font-weight: 600; }
+.om-send { border-radius: 8px; font-weight: 600; margin-left: 6px; }
 
 @media (max-width: 768px) {
   .om-side { width: 168px; padding: 10px 8px; }
@@ -640,7 +704,6 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   .om-guide-card { width: 100%; }
   .om-msgs { padding: 12px 10px 6px; }
   .om-hint { display: none; }
-  .om-host { min-width: 140px; }
   .om-input { min-height: 56px; }
   .om-composer { width: calc(100% - 20px); }
   /* 移动端左栏改为浮层：展开时不挤压聊天列，遮罩点击收起；铺不透明底防止聊天文字透出 */
@@ -685,5 +748,26 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .owm-name { display: flex; flex-direction: column; gap: 1px; line-height: 1.3; min-width: 0; }
 .owm-name b { font-size: 15px; color: var(--color-ink, #fff); }
 .owm-name small { font-size: 11px; font-weight: 400; color: var(--color-slate, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.owm-mode { margin-left: auto !important; flex-shrink: 0; }
+
+/* ---- 输入区胶囊下拉菜单（teleport 到 body，需非 scoped 样式） ---- */
+.om-pill-menu { min-width: 190px; padding: 4px; border-radius: 10px; }
+.om-pill-menu .ant-menu-item,
+.om-pill-menu .ant-dropdown-menu-item {
+  height: auto; line-height: 1.35; margin: 0; padding: 7px 9px !important; border-radius: 8px;
+}
+.om-pill-menu .om-mode-opt { display: flex; align-items: center; gap: 9px; }
+.om-pill-menu .om-mode-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.om-mode-dot.dot-observe { background: var(--color-action-blue, #1677ff); }
+.om-mode-dot.dot-confirm { background: #f59e0b; }
+.om-mode-dot.dot-auto { background: #ef4444; }
+.om-pill-menu .om-mode-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.om-pill-menu .om-mode-txt b { font-size: 12.5px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
+.om-pill-menu .om-mode-txt small { font-size: 11px; color: var(--color-slate, #94a3b8); }
+.om-pill-menu .om-mode-check { font-size: 12px; color: var(--color-action-blue, #1677ff); flex-shrink: 0; }
+.om-pill-menu .ant-menu-item-selected,
+.om-pill-menu .ant-dropdown-menu-item-selected { background: transparent !important; }
+.om-pill-menu .ant-menu-item:hover,
+.om-pill-menu .ant-dropdown-menu-item:hover { background: rgba(128,128,128,.14) !important; }
+.om-host-menu { max-height: 300px; overflow-y: auto; min-width: 180px; }
+.om-pill-menu .om-host-none { color: var(--color-slate, #94a3b8); }
 </style>
