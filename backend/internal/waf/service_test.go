@@ -1,16 +1,38 @@
 package waf
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+
 	"zjpanel/backend/internal/logmap"
+	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
 
+// testWafDB 内存库（:memory: 每个连接是独立库，限单连接保证迁移与读写都在同一连接上）。
+func testWafDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开内存库失败: %v", err)
+	}
+	if err := db.AutoMigrate(&model.WafHit{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	return db
+}
+
 func newTestService(t *testing.T) (*Service, *[]BanRequest) {
 	t.Helper()
-	s := New(&pkg.Config{DataDir: t.TempDir()}, nil)
+	s := New(&pkg.Config{DataDir: t.TempDir()}, nil, testWafDB(t))
 	st := defaultSettings()
 	st.Enabled = true
 	st.BlockMode = ActionBlock
@@ -114,5 +136,110 @@ func TestSettingsValidation(t *testing.T) {
 	st.BanLadder = []int{0, -5, 1440, 99999}
 	if err := s.SetSettings(st); err != nil {
 		t.Fatalf("阶梯应被归一化而不是拒绝: %v", err)
+	}
+}
+
+// 命中记录持久化：入库后换一个全新 Service 实例（模拟面板重启）仍能查到——重启不丢。
+func TestHitPersistenceSurvivesRestart(t *testing.T) {
+	cfg := &pkg.Config{DataDir: t.TempDir()}
+	db := testWafDB(t)
+	s := New(cfg, nil, db)
+	st := defaultSettings()
+	st.Enabled = true
+	st.BlockMode = ActionBlock
+	s.settings = st
+	s.rules = builtinRules()
+	s.engine.Rebuild(s.rules, st.BlockMode)
+	t.Cleanup(s.Close)
+
+	now := time.Now()
+	s.handle(entry("203.0.113.9", `/search?q=1%27%20OR%201%3D1--`, now))
+	s.handle(entry("203.0.113.10", `/x?q=%3Cscript%3Ealert(1)%3C/script%3E`, now.Add(time.Minute)))
+
+	// 模拟重启：同库新建 Service，内存聚合全空
+	reborn := New(cfg, nil, db)
+	t.Cleanup(reborn.Close)
+
+	hits := reborn.Hits(HitFilter{Limit: 10})
+	if len(hits) != 2 {
+		t.Fatalf("重启后应仍能查到 2 条命中，实际 %d", len(hits))
+	}
+	if hits[0].IP != "203.0.113.10" || hits[1].IP != "203.0.113.9" {
+		t.Fatalf("应按时间倒序: %v", hits)
+	}
+	// 过滤条件仍可用
+	if got := reborn.Hits(HitFilter{IP: "203.0.113.9", Limit: 10}); len(got) != 1 || got[0].RuleID != "sqli" {
+		t.Fatalf("按 IP 过滤应只剩 SQLi 命中: %+v", got)
+	}
+	// 统计从库表聚合：总量 2，近 1 小时 2
+	stats := reborn.Stat()
+	if stats.Hits != 2 || stats.LastHour != 2 {
+		t.Fatalf("Stat 应来自库表聚合: hits=%d lastHour=%d", stats.Hits, stats.LastHour)
+	}
+	if len(stats.TopIPs) == 0 {
+		t.Fatalf("TopIPs 应有数据: %+v", stats.TopIPs)
+	}
+}
+
+// 历史证据文件导入：升级前写在 data/waf/hits.jsonl（及滚动归档 hits.1.jsonl）里的命中，
+// 首次启用持久化时一次性导入 SQLite，旧记录不丢。
+func TestImportEvidenceFiles(t *testing.T) {
+	dir := t.TempDir()
+	wafDir := filepath.Join(dir, "waf")
+	if err := os.MkdirAll(wafDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"time":"2026-11-01T10:00:00+08:00","ruleId":"sqli","ruleName":"SQL 注入","category":"sqli","severity":"high","action":"block","site":"a.example.com","ip":"203.0.113.77","path":"/old?q=1","count":3}`
+	live := `{"time":"2026-11-02T11:00:00+08:00","ruleId":"xss","ruleName":"XSS","category":"xss","severity":"medium","action":"observe","site":"a.example.com","ip":"203.0.113.78","path":"/live?q=2","count":1}` + "\n" + `这不是一行JSON`
+	if err := os.WriteFile(filepath.Join(wafDir, "hits.1.jsonl"), []byte(old+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wafDir, "hits.jsonl"), []byte(live+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db := testWafDB(t)
+	s := New(&pkg.Config{DataDir: dir}, nil, db)
+	t.Cleanup(s.Close)
+	s.importEvidence()
+
+	hits := s.Hits(HitFilter{Limit: 10})
+	if len(hits) != 2 {
+		t.Fatalf("应从证据文件导入 2 条，实际 %d", len(hits))
+	}
+	if hits[0].IP != "203.0.113.78" || hits[0].Count != 1 {
+		t.Fatalf("时间倒序应先出活档记录: %+v", hits[0])
+	}
+	if hits[1].IP != "203.0.113.77" || hits[1].Count != 3 {
+		t.Fatalf("滚动归档记录应被导入: %+v", hits[1])
+	}
+	// 再导入一次不重复（仅在库空时执行）
+	s.importEvidence()
+	if got := len(s.Hits(HitFilter{Limit: 10})); got != 2 {
+		t.Fatalf("重复导入不应产生新记录，实际 %d", got)
+	}
+}
+
+// 保留期清理器：超过 90 天的命中记录被删除，近期记录保留。
+func TestHitCleanerRetention(t *testing.T) {
+	db := testWafDB(t)
+	s := New(&pkg.Config{DataDir: t.TempDir()}, nil, db)
+	t.Cleanup(s.Close)
+	now := time.Now()
+	rows := []model.WafHit{
+		{IP: "10.0.0.1", RuleID: "sqli", Time: now.Add(-91 * 24 * time.Hour), Count: 1},
+		{IP: "10.0.0.2", RuleID: "sqli", Time: now.Add(-30 * 24 * time.Hour), Count: 1},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.HitCleaner().Cleanup(now)
+	if err != nil || n != 1 {
+		t.Fatalf("应清理 1 条过期记录, n=%d err=%v", n, err)
+	}
+	var remain int64
+	db.Model(&model.WafHit{}).Count(&remain)
+	if remain != 1 {
+		t.Fatalf("近期记录应保留，剩余 %d", remain)
 	}
 }

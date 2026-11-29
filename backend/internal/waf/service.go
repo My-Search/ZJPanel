@@ -1,6 +1,7 @@
 package waf
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -15,14 +16,20 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gorm.io/gorm"
+
+	"zjpanel/backend/internal/cleanup"
 	"zjpanel/backend/internal/logmap"
+	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
 
 const (
-	hitRing      = 1000             // 命中事件环形容量（聚合后）
+	hitRing      = 1000             // （已废弃内存环）保留常量仅作占位，命中记录现持久化 SQLite
 	dedupeWindow = 30 * time.Second // 同 IP + 同规则在窗口内合并为一条，只累加次数
 	notifyGap    = 10 * time.Minute // 同类严重告警节流
+	hitRetention = 90 * 24 * time.Hour // 命中记录保留期：全局清理任务每日删除到期记录
+	maxImport    = 50_000              // 一次性导入历史证据文件的行数上限（防超大文件拖慢启动）
 )
 
 var nowFunc = time.Now
@@ -37,13 +44,14 @@ type offense struct {
 type Service struct {
 	cfg *pkg.Config
 	lm  *logmap.Service
+	db  *gorm.DB
 
 	mu       sync.Mutex
 	settings Settings
 	rules    []Rule
 	engine   *Engine
-	hits     []*Hit
 	agg      map[string]*Hit
+	aggIDs   map[string]uint // 聚合键 -> 库行 ID（窗口内合并时同步更新库里的 count/time）
 	offenses map[string]*offense
 	banned   map[string]time.Time // IP -> 当前封禁到期时刻（未到期不重复升级阶梯）
 	pend     map[string]BanRequest
@@ -68,10 +76,11 @@ type exemptSet struct {
 	nets  []*net.IPNet
 }
 
-func New(cfg *pkg.Config, lm *logmap.Service) *Service {
+func New(cfg *pkg.Config, lm *logmap.Service, db *gorm.DB) *Service {
 	return &Service{
-		cfg: cfg, lm: lm, engine: NewEngine(),
-		agg: map[string]*Hit{}, offenses: map[string]*offense{}, banned: map[string]time.Time{}, pend: map[string]BanRequest{},
+		cfg: cfg, lm: lm, db: db, engine: NewEngine(),
+		agg: map[string]*Hit{}, aggIDs: map[string]uint{}, offenses: map[string]*offense{},
+		banned: map[string]time.Time{}, pend: map[string]BanRequest{},
 		lastNote: map[string]time.Time{},
 		stop:     make(chan struct{}),
 	}
@@ -91,7 +100,7 @@ func (s *Service) SetNotify(fn func(title, body string)) {
 	s.notifyMu.Unlock()
 }
 
-// Start 加载配置 → 订阅日志 → 起判定与处置循环。
+// Start 加载配置 → 导入历史证据 → 订阅日志 → 起判定与处置循环。
 func (s *Service) Start() {
 	st, rules, err := loadConfig(s.cfg.DataDir)
 	if err != nil {
@@ -106,6 +115,7 @@ func (s *Service) Start() {
 			slog.Warn("waf 规则加载", "warn", w)
 		}
 	}
+	s.importEvidence()
 
 	ch, unreg := s.lm.SubscribeFast(true)
 	go func() {
@@ -204,9 +214,17 @@ func (s *Service) handle(e logmap.Entry) {
 	s.record(hits)
 }
 
-// record 命中聚合 → 落盘 → 累犯计数 → 排队封禁。
+// record 命中聚合 → 落库/落盘 → 累犯计数 → 排队封禁。
+// 窗口内合并：内存 agg 累加次数，库里对应行同步更新 count/time（bump），列表与统计口径一致。
 func (s *Service) record(hits []Hit) {
+	type countBump struct {
+		id    uint
+		count int
+		at    time.Time
+	}
 	var fresh []*Hit
+	var freshKeys []string
+	var bumps []countBump
 	var bans []BanRequest
 	s.mu.Lock()
 	for i := range hits {
@@ -215,15 +233,15 @@ func (s *Service) record(hits []Hit) {
 		if old, ok := s.agg[key]; ok && h.Time.Sub(old.Time) <= dedupeWindow && h.Time.After(old.Time) {
 			old.Count++
 			old.Time = h.Time
+			if id := s.aggIDs[key]; id > 0 {
+				bumps = append(bumps, countBump{id: id, count: old.Count, at: old.Time})
+			}
 			continue
 		}
 		hp := &h
-		s.hits = append(s.hits, hp)
-		if len(s.hits) > hitRing {
-			s.hits = s.hits[len(s.hits)-hitRing:]
-		}
 		s.agg[key] = hp
 		fresh = append(fresh, hp)
+		freshKeys = append(freshKeys, key)
 
 		if hp.Action != ActionBlock || !s.settings.AutoBan {
 			continue
@@ -246,9 +264,18 @@ func (s *Service) record(hits []Hit) {
 	}
 	s.mu.Unlock()
 
-	for _, h := range fresh {
+	for i, h := range fresh {
+		if id := s.saveHit(h); id > 0 {
+			s.mu.Lock()
+			s.aggIDs[freshKeys[i]] = id
+			s.mu.Unlock()
+		}
 		s.persist(h)
 		s.maybeNotify(h)
+	}
+	for _, b := range bumps {
+		s.db.Model(&model.WafHit{}).Where("id = ?", b.id).
+			Updates(map[string]any{"count": b.count, "time": b.at})
 	}
 	if len(bans) > 0 {
 		s.mergeBans(bans)
@@ -317,6 +344,7 @@ func (s *Service) prune(now time.Time) {
 		for k, h := range s.agg {
 			if now.Sub(h.Time) > dedupeWindow*2 {
 				delete(s.agg, k)
+				delete(s.aggIDs, k)
 			}
 		}
 	}
@@ -340,6 +368,7 @@ func (s *Service) maybeNotify(h *Hit) {
 }
 
 // persist 命中证据落盘（data/waf/hits.jsonl，8MB 滚动一份），用于事后回溯攻击载荷。
+// 与 saveHit 并存：jsonl 存原始证据（含滚动归档），SQLite 存可查询的列表与统计来源。
 func (s *Service) persist(h *Hit) {
 	dir := filepath.Join(s.cfg.DataDir, "waf")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -381,6 +410,34 @@ func (s *Service) persist(h *Hit) {
 	}
 }
 
+// saveHit 命中事件入库（SQLite）。重启不丢，供攻击日志查询与统计聚合；失败只告警不阻断热路径。
+// 返回库行 ID（0=入库失败），供窗口内合并时定位更新行。
+func (s *Service) saveHit(h *Hit) uint {
+	if s.db == nil {
+		return 0
+	}
+	row := model.WafHit{
+		IP: h.IP, Country: h.Country, Site: h.Site, Method: h.Method, Path: h.Path,
+		Snippet: h.Snippet, UA: h.UA, Status: h.Status,
+		RuleID: h.RuleID, RuleName: h.RuleName, Category: h.Category,
+		Severity: h.Severity, Action: h.Action, Count: h.Count, Time: h.Time,
+	}
+	if err := s.db.Create(&row).Error; err != nil {
+		slog.Warn("waf 命中记录入库失败", "err", err)
+		return 0
+	}
+	return row.ID
+}
+
+// toHit 库行 → API 视图。
+func toHit(r *model.WafHit) Hit {
+	return Hit{
+		Time: r.Time, RuleID: r.RuleID, RuleName: r.RuleName, Category: r.Category,
+		Severity: r.Severity, Action: r.Action, Site: r.Site, IP: r.IP, Country: r.Country,
+		Method: r.Method, Path: r.Path, Snippet: r.Snippet, UA: r.UA, Status: r.Status, Count: r.Count,
+	}
+}
+
 // HitFilter 命中日志查询条件。
 type HitFilter struct {
 	IP       string
@@ -390,31 +447,43 @@ type HitFilter struct {
 	Limit    int
 }
 
-// Hits 查询最近命中（按时间倒序）。
+// Hits 查询命中记录（按时间倒序，SQLite 持久化——重启不丢）。
 func (s *Service) Hits(f HitFilter) []Hit {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.db == nil {
+		return []Hit{}
+	}
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
-	out := make([]Hit, 0, f.Limit)
-	for i := len(s.hits) - 1; i >= 0 && len(out) < f.Limit; i-- {
-		h := s.hits[i]
-		if f.IP != "" && h.IP != f.IP {
-			continue
-		}
-		if f.Category != "" && h.Category != f.Category {
-			continue
-		}
-		if f.RuleID != "" && h.RuleID != f.RuleID {
-			continue
-		}
-		if f.Site != "" && h.Site != f.Site {
-			continue
-		}
-		out = append(out, *h)
+	q := s.db.Model(&model.WafHit{})
+	if f.IP != "" {
+		q = q.Where("ip = ?", f.IP)
+	}
+	if f.Category != "" {
+		q = q.Where("category = ?", f.Category)
+	}
+	if f.RuleID != "" {
+		q = q.Where("rule_id = ?", f.RuleID)
+	}
+	if f.Site != "" {
+		q = q.Where("site = ?", f.Site)
+	}
+	var rows []model.WafHit
+	if err := q.Order("time desc").Limit(f.Limit).Find(&rows).Error; err != nil {
+		slog.Warn("waf 命中记录查询失败", "err", err)
+		return []Hit{}
+	}
+	out := make([]Hit, 0, len(rows))
+	for i := range rows {
+		out = append(out, toHit(&rows[i]))
 	}
 	return out
+}
+
+// aggRow GROUP BY 聚合行（key 由各查询的 Select 别名决定）。
+type aggRow struct {
+	Key   string
+	Total int64
 }
 
 // KV 排行项。
@@ -429,62 +498,64 @@ type Stats struct {
 	BlockMode string         `json:"blockMode"`
 	AutoBan   bool           `json:"autoBan"`
 	Rules     int            `json:"rules"`
-	Hits      int            `json:"hits"`
+	Hits      int64          `json:"hits"`
 	ByCat     map[string]int `json:"byCat"`
 	ByAction  map[string]int `json:"byAction"`
 	TopIPs    []KV           `json:"topIps"`
 	TopRules  []KV           `json:"topRules"`
-	LastHour  int            `json:"lastHour"`
+	LastHour  int64          `json:"lastHour"`
 	UpdatedAt time.Time      `json:"updatedAt"`
 }
 
-// Stat 统计最近一小时的命中分布。
+// Stat WAF 概况：命中统计从库表聚合（跨重启累计），活跃信息取内存设置。
 func (s *Service) Stat() Stats {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := Stats{
 		Enabled: s.settings.Enabled, BlockMode: s.settings.BlockMode, AutoBan: s.settings.AutoBan,
-		Rules: len(s.rules), Hits: len(s.hits), ByCat: map[string]int{}, ByAction: map[string]int{},
+		Rules: len(s.rules), ByCat: map[string]int{}, ByAction: map[string]int{},
 		UpdatedAt: s.settings.UpdatedAt,
 	}
-	cut := nowFunc().Add(-time.Hour)
-	ips := map[string]int64{}
-	ruleNames := map[string]int64{}
-	for _, h := range s.hits {
-		if h.Time.Before(cut) {
-			continue
-		}
-		st.LastHour += h.Count
-		st.ByCat[h.Category] += h.Count
-		if h.Action == ActionBlock {
-			st.ByAction["block"] += h.Count
-		} else {
-			st.ByAction["observe"] += h.Count
-		}
-		ips[h.IP] += int64(h.Count)
-		ruleNames[h.RuleName] += int64(h.Count)
+	s.mu.Unlock()
+	if s.db == nil {
+		return st
 	}
-	st.TopIPs = topK(ips, 5)
-	st.TopRules = topK(ruleNames, 5)
+	cut := nowFunc().Add(-time.Hour)
+	var total int64
+	s.db.Model(&model.WafHit{}).Count(&total)
+	st.Hits = total
+	s.db.Model(&model.WafHit{}).Select("COALESCE(SUM(count),0)").Where("time > ?", cut).Scan(&st.LastHour)
+
+	cats := []aggRow{}
+	s.db.Model(&model.WafHit{}).Select("category as key, COALESCE(SUM(count),0) as total").
+		Where("time > ?", cut).Group("category").Scan(&cats)
+	for _, r := range cats {
+		st.ByCat[r.Key] = int(r.Total)
+	}
+	acts := []aggRow{}
+	s.db.Model(&model.WafHit{}).Select("action as key, COALESCE(SUM(count),0) as total").
+		Where("time > ?", cut).Group("action").Scan(&acts)
+	for _, r := range acts {
+		if r.Key == ActionBlock {
+			st.ByAction["block"] = int(r.Total)
+		} else {
+			st.ByAction["observe"] = int(r.Total)
+		}
+	}
+	ips := []aggRow{}
+	s.db.Model(&model.WafHit{}).Select("ip as key, COALESCE(SUM(count),0) as total").
+		Where("time > ?", cut).Group("ip").Order("total desc").Limit(5).Scan(&ips)
+	st.TopIPs = toKV(ips)
+	rules := []aggRow{}
+	s.db.Model(&model.WafHit{}).Select("rule_name as key, COALESCE(SUM(count),0) as total").
+		Where("time > ?", cut).Group("rule_name").Order("total desc").Limit(5).Scan(&rules)
+	st.TopRules = toKV(rules)
 	return st
 }
 
-func topK(m map[string]int64, n int) []KV {
-	type pair struct {
-		k string
-		v int64
-	}
-	list := make([]pair, 0, len(m))
-	for k, v := range m {
-		list = append(list, pair{k, v})
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].v > list[j].v })
-	if len(list) > n {
-		list = list[:n]
-	}
-	out := make([]KV, 0, len(list))
-	for _, p := range list {
-		out = append(out, KV{Name: p.k, Count: p.v})
+func toKV(rows []aggRow) []KV {
+	out := make([]KV, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, KV{Name: r.Key, Count: r.Total})
 	}
 	return out
 }
@@ -631,6 +702,69 @@ func (s *Service) Test(req Request) []Hit {
 		req.IP = "127.0.0.1"
 	}
 	return s.engine.Evaluate(req)
+}
+
+// importEvidence 首次启用持久化时，把历史证据文件（hits.1.jsonl 滚动归档 + hits.jsonl）
+// 一次性导入 SQLite——升级前的命中记录不因重启/升级丢失。仅在库内尚无记录时执行。
+func (s *Service) importEvidence() {
+	if s.db == nil {
+		return
+	}
+	var n int64
+	if err := s.db.Model(&model.WafHit{}).Count(&n).Error; err != nil || n > 0 {
+		return
+	}
+	dir := filepath.Join(s.cfg.DataDir, "waf")
+	imported := 0
+	for _, name := range []string{"hits.1.jsonl", "hits.jsonl"} { // 时间正序：先旧档再活档
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 1<<20)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var h Hit
+			if json.Unmarshal([]byte(line), &h) != nil || h.RuleID == "" {
+				continue
+			}
+			s.saveHit(&h)
+			imported++
+			if imported >= maxImport {
+				break
+			}
+		}
+		_ = f.Close()
+		if imported >= maxImport {
+			break
+		}
+	}
+	if imported > 0 {
+		slog.Info("waf 历史命中证据已导入数据库", "count", imported)
+	}
+}
+
+// hitRetentionDays 命中记录保留天数（安全证据，默认比通知类数据更久）。
+const hitRetentionDays = 90
+
+// HitCleaner 命中记录保留期清理器：注册进全局 cleanup.Manager（boot 装配），
+// 每日删除超过保留期的记录，防止攻击高发期库无限增长。
+func (s *Service) HitCleaner() cleanup.Cleaner { return hitCleaner{s} }
+
+type hitCleaner struct{ s *Service }
+
+func (hitCleaner) Name() string { return "waf.hits" }
+
+func (c hitCleaner) Cleanup(now time.Time) (int, error) {
+	if c.s.db == nil {
+		return 0, nil
+	}
+	res := c.s.db.Where("time < ?", now.AddDate(0, 0, -hitRetentionDays)).Delete(&model.WafHit{})
+	return int(res.RowsAffected), res.Error
 }
 
 func normalizeScope(in []string) []string {

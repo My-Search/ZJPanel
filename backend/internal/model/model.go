@@ -285,6 +285,29 @@ type OpsAgentSession struct {
 	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
+// WafHit WAF 命中事件（聚合后一条：同 IP+同规则 30s 窗口内合并计数）。
+// 持久化到 SQLite：重启不丢失——此前只存内存环形缓冲（上限 1000 条），重启即清零；
+// 另有 data/waf/hits.jsonl 证据文件回溯原始载荷，两者并存（库表供查询列表，jsonl 供取证）。
+type WafHit struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	IP        string    `gorm:"size:64;index" json:"ip"`
+	Country   string    `gorm:"size:32" json:"country"`
+	Site      string    `gorm:"size:128;index" json:"site"`
+	Method    string    `gorm:"size:8" json:"method"`
+	Path      string    `gorm:"size:512" json:"path"`
+	Snippet   string    `gorm:"type:text" json:"snippet"`
+	UA        string    `gorm:"size:255" json:"ua"`
+	Status    int       `json:"status"`
+	RuleID    string    `gorm:"size:64;index" json:"ruleId"`
+	RuleName  string    `gorm:"size:128" json:"ruleName"`
+	Category  string    `gorm:"size:32;index" json:"category"`
+	Severity  string    `gorm:"size:16" json:"severity"`
+	Action    string    `gorm:"size:16" json:"action"`
+	Count     int       `json:"count"`
+	Time      time.Time `gorm:"index" json:"time"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // OpsAgentMessage 会话消息。role=user|assistant|tool|event；tool 消息记录工具名/参数，
 // Meta 存 JSON（confirm 模式下待确认动作的完整信息，前端据此渲染确认卡片）；
 // Reasoning 仅 assistant 行使用（思考模型的推理过程，仅前端展示，不回流模型上下文）。

@@ -128,7 +128,8 @@ func Run() {
 
 	// WAF 规则引擎：对访问日志的 URI/查询串/UA/Referer 做内容级检测，
 	// 命中后按 IP 累犯阶梯封禁，封禁批量交给安全中心下发（一次策略保存 + 一次 nginx reload）。
-	wafSvc := waf.New(cfg, logmapSvc)
+	// 命中记录持久化 SQLite（重启不丢），历史证据文件首启导入。
+	wafSvc := waf.New(cfg, logmapSvc, db)
 	wafSvc.SetBanFunc(func(reqs []waf.BanRequest) (int, error) {
 		secReqs := make([]security.BanRequest, 0, len(reqs))
 		for _, r := range reqs {
@@ -241,6 +242,7 @@ func Run() {
 	// 全局定时清理：每日低峰跑一轮 + 启动补跑一次（各模块把过期数据清理实现为 Cleaner 注册进来，见 internal/cleanup）
 	cleanupMgr := cleanup.New()
 	cleanupMgr.Register(opsAgentSvc.SessionCleaner()) // 运维会话按保留天数清理（设置页可配，默认永久）
+	cleanupMgr.Register(wafSvc.HitCleaner())          // WAF 命中记录保留 90 天（攻击高发期防库无限增长）
 	cleanupMgr.Start(cronSvc, "30 3 * * *")
 	srv.RegisterStatic(srv.Engine())
 	srv.RegisterRoutes()
