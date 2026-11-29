@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // httptest 假 OpenAI 服务：校验请求组装（模型/消息/工具/auth），返回固定 tool_calls 响应。
@@ -135,5 +137,67 @@ func TestAuthErrorNoRetry(t *testing.T) {
 		[]Message{{Role: "user", Content: "hi"}}, nil)
 	if err == nil || strings.Contains(err.Error(), "1") && n != 1 {
 		t.Fatalf("401 应只请求一次: n=%d err=%v", n, err)
+	}
+}
+
+// 流式空闲看门狗：对端吐一段推理后静默挂死（不再有字节），应在空闲上限内主动断开，
+// 返回 ErrStreamIdle 且把已流出的增量推给回调（调用方可定稿半截内容后自愈重试）。
+func TestChatStreamIdleTimeout(t *testing.T) {
+	old := streamIdleTimeout
+	streamIdleTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { streamIdleTimeout = old })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"半截思考\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// 挂死：直到客户端看门狗取消请求；硬超时兜底，保证 srv.Close() 不被 handler 卡死
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c := NewClient()
+	var deltas []string
+	msg, err := c.ChatStream(ctx, Config{BaseURL: srv.URL, Model: "m"},
+		[]Message{{Role: "user", Content: "hi"}}, nil,
+		func(d StreamDelta) error { deltas = append(deltas, d.Text); return nil })
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("应归类为 ErrStreamIdle: %v", err)
+	}
+	if len(deltas) != 1 || deltas[0] != "半截思考" {
+		t.Fatalf("挂死前流出的增量应已推送: %v", deltas)
+	}
+	_ = msg // 部分结果（reasoning 不回流，仅正文累积）
+}
+
+// 空闲看门狗覆盖响应头等待期：对端连响应头都不发（连接挂死），同样应在上限内断开。
+func TestChatStreamIdleTimeoutBeforeHeaders(t *testing.T) {
+	old := streamIdleTimeout
+	streamIdleTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { streamIdleTimeout = old })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 连响应头都不写，直接挂死；硬超时兜底，保证 srv.Close() 不被 handler 卡死
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c := NewClient()
+	_, err := c.ChatStream(ctx, Config{BaseURL: srv.URL, Model: "m"},
+		[]Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("响应头阶段挂死也应归类为 ErrStreamIdle: %v", err)
 	}
 }

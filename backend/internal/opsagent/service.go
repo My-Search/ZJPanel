@@ -526,27 +526,57 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec))
 
-		// 流式调用：正文/思考增量经 sink 合并广播（delta 帧），定稿在调用结束后统一落库
-		sink := newStreamSink(s, id)
-		resp, err := s.llm.ChatStream(ctx, cfg, messages, tools, sink.delta)
-		if errors.Is(err, llm.ErrContextLength) {
-			// 模型报上下文超限：强制压缩（更激进的压缩目标）后重试一次；仍超限才真正失败
-			if ok, cerr := s.compactContext(sess, ctx, cfg, s.sessionRows(id)); ok {
-				messages = s.buildContext(sess, hosts, siteDomains)
-				sink = newStreamSink(s, id)
-				resp, err = s.llm.ChatStream(ctx, cfg, messages, tools, sink.delta)
-			} else if cerr != nil {
-				err = fmt.Errorf("上下文超限且自动压缩失败（%v），请手动精简会话或调大模型上下文窗口", cerr)
+		// 流式调用：正文/思考增量经 sink 合并广播（delta 帧），定稿在调用结束后统一落库。
+		// 自愈重试（最多 3 轮，不退避），保证"卡住"总能恢复：
+		//   - 流式空闲挂死（ErrStreamIdle）：先定稿已流出的半截内容为独立一行，立即重试重新生成；
+		//   - 上下文超限（ErrContextLength）：压缩后重试，每轮重新估计，压到能放下为止；
+		// 3 轮仍失败才真正终止会话（fail）——宁可明确失败可续聊，不再无限卡住。
+		var resp llm.Message
+		var sink *streamSink
+		callErr := error(nil)
+		callOK := false
+		for attempt := 0; attempt < 3; attempt++ {
+			sink = newStreamSink(s, id)
+			var err error
+			resp, err = s.llm.ChatStream(ctx, cfg, messages, tools, sink.delta)
+			if err == nil {
+				callOK = true
+				break
 			}
-		}
-		if err != nil {
-			// 已流出的部分内容先定稿保留（无增量时为空操作），再走中断/失败收尾
-			sink.finish("")
 			if ctx.Err() != nil {
+				sink.finish("")
 				s.finish(id, "interrupted", "已手动停止")
 				return
 			}
-			s.fail(id, err)
+			if errors.Is(err, llm.ErrStreamIdle) {
+				sink.finish("") // 半截内容定稿保留；重试走新行重新生成，不会向前端重复推送
+				slog.Warn("模型流式响应空闲超时，定稿半截内容后自动重试", "session", id, "attempt", attempt+1)
+				continue
+			}
+			if errors.Is(err, llm.ErrContextLength) {
+				ok, cerr := s.compactContext(sess, ctx, cfg, s.sessionRows(id))
+				if ctx.Err() != nil {
+					s.finish(id, "interrupted", "已手动停止")
+					return
+				}
+				if ok {
+					messages = s.buildContext(sess, hosts, siteDomains)
+					slog.Warn("模型报上下文超限，已压缩上下文后重试", "session", id, "attempt", attempt+1)
+					continue
+				}
+				if cerr != nil {
+					err = fmt.Errorf("上下文超限且自动压缩失败（%v），请手动精简会话或调大模型上下文窗口", cerr)
+				}
+				callErr = err
+				break
+			}
+			callErr = err
+			break
+		}
+		if !callOK {
+			// 已流出的部分内容先定稿保留（无增量时为空操作），再走失败收尾
+			sink.finish("")
+			s.fail(id, callErr)
 			return
 		}
 		// 广播当前上下文用量（composer 实时显示）

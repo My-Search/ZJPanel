@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -150,6 +151,22 @@ func NewClient() *Client {
 
 // ErrContextLength 上下文超限：调用方应压缩上下文后重试（可用 errors.Is 判定）。
 var ErrContextLength = errors.New("上下文超限")
+
+// ErrStreamIdle 流式响应空闲超时：连接静默挂死（网关半开/服务端生成挂住），流上长时间没有任何字节。
+// 不在本层重试/降级，原样返回给调用方——调用方可定稿已流出的半截内容后立即重试（runner 自愈）。
+var ErrStreamIdle = errors.New("流式响应空闲超时")
+
+// streamIdleTimeout 流式请求的空闲上限：超过该时长没有任何字节（含响应头等待期）即判定连接挂死，
+// 主动断开。流式客户端不带整体超时（长思考/长工具生成合法），只能靠空闲判活；
+// 没有它，半开连接会让 sc.Scan() 永久阻塞，而会话 ctx 只在手动停止时才取消 → 运行卡死。
+var streamIdleTimeout = 180 * time.Second
+
+// SetStreamIdleTimeout 调整流式空闲上限（<=0 忽略）。供测试缩短周期用，正常运行用默认 180s。
+func SetStreamIdleTimeout(d time.Duration) {
+	if d > 0 {
+		streamIdleTimeout = d
+	}
+}
 
 // isContextLengthError 按各厂商报错关键词识别上下文超限（OpenAI/DeepSeek/Qwen/GLM/Ollama 等）。
 func isContextLengthError(msg string) bool {
@@ -359,6 +376,10 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 		if err == nil {
 			return msg, nil
 		}
+		if errors.Is(err, ErrStreamIdle) {
+			// 空闲挂死不在本层重试也不降级非流式（大概率同样挂死），交调用方自愈
+			return msg, err
+		}
 		if emitted {
 			// 已推送过增量：不可重试（重放会重复输出），交调用方收尾
 			return msg, err
@@ -384,12 +405,17 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 
 // callOnceStream 发起一次流式请求并消费 SSE。
 // 返回 emitted 标记是否已向 onDelta 推送过内容；出错时携带已累积的部分结果。
+// 带空闲看门狗：整条链路（含响应头等待、SSE 读取）超过 streamIdleTimeout 没有任何字节
+// 就主动断开并返回 ErrStreamIdle——流式客户端无整体超时，没有看门狗时半开连接会永久阻塞读取。
 func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest, onDelta func(StreamDelta) error) (Message, bool, bool, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Message{}, false, false, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(cfg.BaseURL), bytes.NewReader(body))
+	// 可独立取消的请求 ctx：看门狗只杀这次请求，不影响会话级 ctx
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint(cfg.BaseURL), bytes.NewReader(body))
 	if err != nil {
 		return Message{}, false, false, err
 	}
@@ -398,8 +424,37 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 	if cfg.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	}
+	// 空闲看门狗：最近一次收到字节的时间戳，静默超过上限即取消请求（覆盖连接/响应头/SSE 全程）
+	var lastActive int64 = time.Now().UnixNano()
+	var idleFired atomic.Bool
+	touch := func() { atomic.StoreInt64(&lastActive, time.Now().UnixNano()) }
+	go func() {
+		// 检查间隔 = 上限的 1/4（下限 50ms，方便测试把上限调小）
+		interval := streamIdleTimeout / 4
+		if interval < 50*time.Millisecond {
+			interval = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-reqCtx.Done():
+				return
+			case <-ticker.C:
+				last := time.Unix(0, atomic.LoadInt64(&lastActive))
+				if time.Since(last) > streamIdleTimeout {
+					idleFired.Store(true)
+					cancelReq()
+					return
+				}
+			}
+		}
+	}()
 	resp, err := c.streamHTTP.Do(httpReq)
 	if err != nil {
+		if idleFired.Load() {
+			return Message{}, false, false, fmt.Errorf("%w（等待响应头超过 %v）", ErrStreamIdle, streamIdleTimeout)
+		}
 		return Message{}, false, true, fmt.Errorf("请求模型服务失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -445,6 +500,7 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
+		touch() // 任何字节流动都算存活
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
 			continue
@@ -490,6 +546,10 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 		}
 	}
 	if err := sc.Err(); err != nil {
+		if idleFired.Load() {
+			// 看门狗触发：连接静默挂死被主动断开。已累积内容随错误返回（emitted 由调用方定稿），不重试
+			return out, emitted, false, fmt.Errorf("%w（超过 %v 没有收到任何数据）", ErrStreamIdle, streamIdleTimeout)
+		}
 		// 网络中断/ctx 取消：已累积内容随结果返回（emitted 决定是否可重试）
 		return out, emitted, true, fmt.Errorf("读取模型流式响应失败: %w", err)
 	}
