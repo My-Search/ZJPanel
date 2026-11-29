@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/model"
 )
@@ -36,7 +38,7 @@ func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		p = model.HostFirewallPolicy{
 			HostID: hostID, Mode: firewall.ModeOverlay, DefaultInput: firewall.ActionAccept,
-			DeadmanSeconds: firewall.DefaultDeadman, AllowPrivate: true,
+			DeadmanSeconds: firewall.DefaultDeadman,
 		}
 		if err := s.db.Create(&p).Error; err != nil {
 			return nil, err
@@ -79,7 +81,7 @@ func (s *Service) SaveFirewallPolicy(hostID uint, req firewall.Policy) (*Firewal
 	prevMode := cur.Mode
 	err = s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
 		"mode": pol.Mode, "default_input": pol.DefaultInput,
-		"deadman_seconds": pol.DeadmanSeconds, "allow_private": pol.AllowPrivate, "dirty": true,
+		"deadman_seconds": pol.DeadmanSeconds, "dirty": true,
 	}).Error
 	if err != nil {
 		return nil, err
@@ -117,6 +119,30 @@ func (s *Service) ruleMode(hostID uint) (string, error) {
 	return pol.Mode, nil
 }
 
+// firewallInternalAllowSince 是「内网天然放行」开始生效的 Agent 版本。
+// 更老的 Agent 没有这段无条件 accept，且会静默忽略新策略，必须拦住应用，
+// 否则会出现「面板说内网放行、实际仍被封」的假象。
+const firewallInternalAllowSince = "1.0.64"
+
+func (s *Service) checkFirewallAgentVersion(hostID uint) error {
+	// 面板自身是开发版/更旧版本时不做闸门，避免本地开发被自己拦住。
+	if versionNewer(firewallInternalAllowSince, buildinfo.Version) {
+		return nil
+	}
+	var h model.SshHost
+	if err := s.db.Select("agent_version").First(&h, hostID).Error; err != nil {
+		return nil
+	}
+	ver := strings.TrimSpace(h.AgentVersion)
+	if ver == "" || ver == "内置" {
+		return nil
+	}
+	if versionNewer(firewallInternalAllowSince, ver) {
+		return fmt.Errorf("Agent 版本 %s 过旧：内网天然放行与云防火墙预设需要 v%s 及以上。请先在主机概览升级 Agent，再应用规则", ver, firewallInternalAllowSince)
+	}
+	return nil
+}
+
 // ApplyCloudPreset 一键切换为云防火墙语义：托管 + 公网默认拒绝 + 内网来源放行，
 // 并补齐 80/443 放行；22 与面板端口由 Agent 不可变规则始终放行。
 func (s *Service) ApplyCloudPreset(hostID uint) (*FirewallConfig, error) {
@@ -124,8 +150,7 @@ func (s *Service) ApplyCloudPreset(hostID uint) (*FirewallConfig, error) {
 		return nil, err
 	}
 	if err := s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
-		"mode": firewall.ModeManaged, "default_input": firewall.ActionDrop,
-		"allow_private": true, "dirty": true,
+		"mode": firewall.ModeManaged, "default_input": firewall.ActionDrop, "dirty": true,
 	}).Error; err != nil {
 		return nil, err
 	}
@@ -233,13 +258,16 @@ func (s *Service) ApplyFirewall(hostID uint, allowConflict bool) (map[string]any
 	if !s.Online(hostID) {
 		return nil, fmt.Errorf("Agent 离线，无法应用防火墙规则")
 	}
+	if err := s.checkFirewallAgentVersion(hostID); err != nil {
+		return nil, err
+	}
 	cfg, err := s.GetFirewallConfig(hostID)
 	if err != nil {
 		return nil, err
 	}
 	pol := firewall.NormalizePolicy(firewall.Policy{
 		Mode: cfg.Policy.Mode, DefaultInput: cfg.Policy.DefaultInput,
-		DeadmanSeconds: cfg.Policy.DeadmanSeconds, AllowPrivate: cfg.Policy.AllowPrivate,
+		DeadmanSeconds: cfg.Policy.DeadmanSeconds,
 	})
 	if err := firewall.ValidatePolicy(pol); err != nil {
 		return nil, err
@@ -390,24 +418,43 @@ func (s *Service) FirewallState(hostID uint) (*FirewallState, error) {
 		return nil, err
 	}
 	out := &FirewallState{Online: s.Online(hostID), Policy: cfg.Policy, Rules: cfg.Rules, Agent: map[string]any{}}
+	// 版本用于前端提示：旧 Agent 不认识「内网天然放行」，应用会被后端闸门拦住。
+	var host model.SshHost
+	agentVer := ""
+	if err := s.db.Select("agent_version").First(&host, hostID).Error; err == nil {
+		agentVer = host.AgentVersion
+	}
 	if !out.Online {
 		out.Agent["managed"] = map[string]any{"status": "unknown"}
 		out.Agent["backend"] = "none"
 		out.Agent["active"] = false
+		withAgentMeta(out.Agent, agentVer)
 		return out, nil
 	}
 	res, err := s.Exec(hostID, "firewall_status", nil, 30*time.Second)
 	if err != nil {
 		out.Agent["statusError"] = err.Error()
+		withAgentMeta(out.Agent, agentVer)
 		return out, nil
 	}
 	if !res.OK {
 		out.Agent["statusError"] = res.Output
+		withAgentMeta(out.Agent, agentVer)
 		return out, nil
 	}
 	out.Agent = parseAgentStatus(res.Output)
+	withAgentMeta(out.Agent, agentVer)
 	s.syncFirewallRevision(hostID, out.Agent)
 	return out, nil
+}
+
+// withAgentMeta 把 Agent 版本与面板版本一并返回，前端据此提示升级（旧 Agent
+// 不认识「内网天然放行」，应用会被后端闸门拦住）。
+func withAgentMeta(m map[string]any, ver string) {
+	m["version"] = ver
+	m["panelVersion"] = buildinfo.Version
+	m["minVersion"] = firewallInternalAllowSince
+	m["outdated"] = ver != "" && ver != "内置" && versionNewer(firewallInternalAllowSince, ver)
 }
 
 // syncFirewallRevision 把 Agent 侧的 pending/confirmed/rolled_back 同步回面板历史，

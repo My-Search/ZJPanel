@@ -130,7 +130,7 @@ func TestNormalizeSourceCIDR(t *testing.T) {
 }
 
 func TestPrivateSourcesAllowedBeforeStaticDeny(t *testing.T) {
-	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop, AllowPrivate: true}
+	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop}
 	rules := []Rule{{ID: 9, Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 3306, Enabled: true}}
 	script, _, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
 	if err != nil {
@@ -148,12 +148,15 @@ func TestPrivateSourcesAllowedBeforeStaticDeny(t *testing.T) {
 	}
 }
 
-func TestPrivateSourcesCanBeDisabled(t *testing.T) {
-	script, _, err := Generate(Policy{Mode: ModeManaged, DefaultInput: ActionDrop, AllowPrivate: false}, nil, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(script, "172.16.0.0/12") {
-		t.Fatalf("关闭后不应注入私网放行:\n%s", script)
+func TestPrivateSourcesAlwaysAllowed(t *testing.T) {
+	// 内网放行是结构性行为：托管默认拒绝也不能把它封掉，且不依赖任何策略字段。
+	for _, mode := range []string{ModeManaged, ModeOverlay} {
+		script, _, err := Generate(Policy{Mode: mode, DefaultInput: ActionDrop}, nil, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(script, "172.16.0.0/12") {
+			t.Fatalf("%s 模式也应注入私网放行:\n%s", mode, script)
+		}
 	}
 }

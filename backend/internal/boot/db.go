@@ -34,9 +34,6 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// `converting driver.Value type string ("") to a uint: invalid syntax`，
 	// 导致 /api/sites 等读取接口 500。
 	repairLegacyComposeIDs(db)
-	// allow_private 是后加的列：升级后历史策略行需要重新应用一次才会把
-	// 「内网放行」写进 nftables，这里提前标记 dirty，避免用户以为已生效。
-	fwAllowPrivateMissing := !db.Migrator().HasColumn(&model.HostFirewallPolicy{}, "allow_private")
 	if err := db.AutoMigrate(
 		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{},
 		&model.Site{}, &model.ComposeProject{},
@@ -49,8 +46,18 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	); err != nil {
 		return nil, err
 	}
-	if fwAllowPrivateMissing {
-		// 历史策略默认 allow_private=1，但已下发的 nftables 还没有这条放行；
+	// 内网放行已从「策略开关」改为结构性语义：一次性把所有历史策略标脏，
+	// 让升级后重新应用一次，把无条件的私网 accept 真正写进 nftables。
+	// 用 Setting 记录迁移标记，避免每次启动都提示有未应用更改。
+	var fwInternalAllowMigrated bool
+	var fwMarkCount int64
+	db.Model(&model.Setting{}).Where("key = ?", "firewall.internal_allow.v1").Count(&fwMarkCount)
+	if fwMarkCount == 0 {
+		fwInternalAllowMigrated = true
+		db.Create(&model.Setting{Key: "firewall.internal_allow.v1", Value: "1"})
+	}
+	if fwInternalAllowMigrated {
+		// 内网放行已是固定语义，但历史已下发的 nftables 里可能没有这条 accept；
 		// 标记待应用，让用户升级后看到「有未应用更改」并重新下发一次。
 		db.Model(&model.HostFirewallPolicy{}).Where("1 = 1").Update("dirty", true)
 	}

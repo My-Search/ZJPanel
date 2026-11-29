@@ -38,9 +38,6 @@ type Policy struct {
 	Mode           string `json:"mode"`
 	DefaultInput   string `json:"defaultInput"` // accept | drop（仅 managed 有效）
 	DeadmanSeconds int    `json:"deadmanSeconds"`
-	// AllowPrivate 内网来源默认放行：在静态封禁之前插入 RFC1918/CGNAT/链路本地/
-	// Docker 网桥与 IPv6 ULA/链路本地的 accept。动态封禁仍排在最前。
-	AllowPrivate bool `json:"allowPrivate"`
 }
 
 // 内网来源集合。Docker 自定义网络通常落在 172.16.0.0/12；Tailscale/ZeroTier
@@ -261,12 +258,12 @@ func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
 	b.WriteString("\t\tiifname \"lo\" accept\n")
 	b.WriteString("\t\tct state invalid drop\n")
 	b.WriteString("\t\tip saddr @banned drop\n")
-	if p.AllowPrivate {
-		// 内网来源默认放行：放在静态封禁之前，封 3306 等端口不会打死 Docker/LAN 访问；
-		// 动态封禁（上一行）仍然优先。
-		fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
-		fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
-	}
+	// 内网天然放行：这是结构性行为而非策略开关。防火墙只作为公网前置门禁，
+	// 私网来源（RFC1918/CGNAT/链路本地/Docker 网桥/IPv6 ULA/链路本地）在
+	// 静态规则之前直接 accept；封 3306 等端口不会打死内网与 Docker 访问。
+	// 动态封禁（上一行）仍然最优先，被判定攻击的内网地址照样会被拦。
+	fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
+	fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
 	// 不可变放行：动态封禁优先于这里（攻击者仍可被封），但静态规则不能误删管理面。
 	b.WriteString("\t\tip protocol icmp accept\n")
 	b.WriteString("\t\tmeta l4proto ipv6-icmp accept\n")
@@ -297,11 +294,9 @@ func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
 	// v1 转发链默认放行，只叠加封禁；容器发布端口需用 ct original 匹配 DNAT 前端口。
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n")
 	b.WriteString("\t\tip saddr @banned drop\n")
-	if p.AllowPrivate {
-		// 容器 hairpin/跨网络转发同样豁免静态封禁；公开来源仍按规则处理。
-		fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
-		fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
-	}
+	// 容器 hairpin/跨网络转发同样天然放行；公开来源仍按规则处理。
+	fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
+	fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
 	for _, r := range enabled {
 		if r.Action != ActionDrop {
 			continue

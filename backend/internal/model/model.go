@@ -96,14 +96,12 @@ type QuickCmd struct {
 // HostFirewallPolicy 每台主机的防火墙策略（一台一行）。面板是规则事实源，
 // Agent 只负责把完整规则集声明式落到独立表 inet zjpanel。
 type HostFirewallPolicy struct {
-	HostID         uint   `gorm:"primaryKey" json:"hostId"`
-	Mode           string `gorm:"size:16" json:"mode"`        // overlay | managed
-	DefaultInput   string `gorm:"size:8" json:"defaultInput"` // accept | drop（仅 managed）
-	DeadmanSeconds int    `json:"deadmanSeconds"`
-	// AllowPrivate 内网来源默认放行；旧库新增列默认 1（保持升级前可用性）。
-	AllowPrivate bool      `gorm:"default:1" json:"allowPrivate"`
-	Dirty        bool      `json:"dirty"` // 有未应用改动
-	UpdatedAt    time.Time `json:"updatedAt"`
+	HostID         uint      `gorm:"primaryKey" json:"hostId"`
+	Mode           string    `gorm:"size:16" json:"mode"`        // overlay | managed
+	DefaultInput   string    `gorm:"size:8" json:"defaultInput"` // accept | drop（仅 managed）
+	DeadmanSeconds int       `json:"deadmanSeconds"`
+	Dirty          bool      `json:"dirty"` // 有未应用改动
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // HostFirewallRule 面板侧规则；应用时整包下发给 Agent 生成 nftables。

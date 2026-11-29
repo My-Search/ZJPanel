@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -17,7 +19,9 @@ func newFirewallTestService(t *testing.T) (*Service, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{}); err != nil {
+	if err := db.AutoMigrate(
+		&model.SshHost{}, &model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
+	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return &Service{db: db, cfg: &pkg.Config{Port: 9000}}, db
@@ -32,18 +36,15 @@ func TestFirewallConfigDefaultsAndSeed(t *testing.T) {
 	if cfg.Policy.Mode != firewall.ModeOverlay || cfg.Policy.DefaultInput != firewall.ActionAccept {
 		t.Fatalf("默认应为叠加/放行: %+v", cfg.Policy)
 	}
-	if !cfg.Policy.AllowPrivate {
-		t.Fatal("新策略默认应放行内网来源")
-	}
 
 	// 切到托管模式应自动补 80/443 放行，避免一应用就关掉站点。
 	cfg, err = s.SaveFirewallPolicy(7, firewall.Policy{
-		Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 120, AllowPrivate: true,
+		Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 120,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DeadmanSeconds != 120 || !cfg.Policy.AllowPrivate {
+	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DeadmanSeconds != 120 {
 		t.Fatalf("策略未保存: %+v", cfg.Policy)
 	}
 	if len(cfg.Rules) != 3 {
@@ -108,7 +109,7 @@ func TestCloudPreset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DefaultInput != firewall.ActionDrop || !cfg.Policy.AllowPrivate {
+	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DefaultInput != firewall.ActionDrop {
 		t.Fatalf("云预设策略不正确: %+v", cfg.Policy)
 	}
 	if len(cfg.Rules) != 4 {
@@ -139,5 +140,32 @@ func TestCloudPreset(t *testing.T) {
 	}
 	if len(cfg2.Rules) != 4 {
 		t.Fatalf("重复应用云预设不应新增规则，实际 %d 条", len(cfg2.Rules))
+	}
+}
+
+func TestFirewallAgentVersionGate(t *testing.T) {
+	old := buildinfo.Version
+	buildinfo.Version = "1.0.64"
+	t.Cleanup(func() { buildinfo.Version = old })
+
+	s, db := newFirewallTestService(t)
+	host := model.SshHost{Name: "old", Host: "203.0.113.9", Port: 22, Username: "root", AgentVersion: "1.0.62"}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkFirewallAgentVersion(host.ID); err == nil || !strings.Contains(err.Error(), "过旧") {
+		t.Fatalf("旧 Agent 应被拦住，err=%v", err)
+	}
+	db.Model(&host).Update("agent_version", "1.0.64")
+	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
+		t.Fatalf("同版本不应拦住: %v", err)
+	}
+	db.Model(&host).Update("agent_version", "v1.0.65")
+	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
+		t.Fatalf("新版本不应拦住: %v", err)
+	}
+	db.Model(&host).Update("agent_version", "内置")
+	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
+		t.Fatalf("内置主机应跳过: %v", err)
 	}
 }

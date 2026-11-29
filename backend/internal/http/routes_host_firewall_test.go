@@ -122,7 +122,7 @@ func TestHostFirewallCloudPreset(t *testing.T) {
 		t.Fatal(err)
 	}
 	pol, _ := cfg["policy"].(map[string]any)
-	if pol["mode"] != "managed" || pol["defaultInput"] != "drop" || pol["allowPrivate"] != true {
+	if pol["mode"] != "managed" || pol["defaultInput"] != "drop" {
 		t.Fatalf("云预设策略不正确: %v", pol)
 	}
 	rules, _ := cfg["rules"].([]any)

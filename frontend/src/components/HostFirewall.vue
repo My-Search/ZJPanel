@@ -70,6 +70,11 @@
       />
 
       <a-alert
+        v-if="agent.outdated" type="warning" show-icon style="margin-bottom: 12px"
+        :message="`Agent 版本 ${agent.version} 低于内网天然放行所需的 v${agent.minVersion}，应用会被拦住。请先在主机概览升级 Agent。`"
+      />
+
+      <a-alert
         v-if="modeMismatch" type="warning" show-icon style="margin-bottom: 12px"
         :message="`面板保存的是「${modeLabel}」，但 Agent 当前仍运行「${managed.mode === 'managed' ? '完全托管' : '叠加封禁'}」。请应用规则让两者一致。`"
       />
@@ -98,13 +103,10 @@
                 :disabled="policy.mode !== 'managed'" style="width: 140px"
               />
             </div>
-            <div class="pol-row">
-              <span class="pol-label">内网放行</span>
-              <a-switch v-model:checked="policy.allowPrivate" checked-children="开" un-checked-children="关" />
-              <span class="hint">默认开</span>
-            </div>
             <div class="hint pol-note">
-              RFC1918、CGNAT、Docker 网段与 IPv6 ULA/链路本地来源在静态封禁前放行；动态封禁仍优先。
+              <b>内网流量不过防火墙</b>：RFC1918、CGNAT、Docker 网段与 IPv6 ULA/链路本地来源
+              始终放行，规则只拦公网来向；这是固定语义，不能关闭。动态封禁仍最优先。
+              若内网互访使用公网地址段（例如 IPv6 全局地址），需按来源显式放行；
               主机直接暴露公网时，请确认上游已过滤伪造的私网源地址。
             </div>
             <div class="pol-row">
@@ -214,7 +216,7 @@
             </a-table>
             <div class="hint" style="margin-top: 8px">
               <template v-if="cloudMode">
-                云防火墙语义：公网默认拒绝，仅下表放行端口可达；内网/Docker 来源始终放行（可在运行模式关闭）。
+                云防火墙语义：公网默认拒绝，仅下表放行端口可达；内网/Docker 来源天然放行，不受规则影响。
                 SSH 22（及检测到的 SSH 端口）、面板端口、ICMP、DHCP 由不可变规则始终放行。
               </template>
               端口封禁会自动镜像到转发链（容器发布端口走 DNAT，INPUT 链看不到）。动态封禁（防御页）优先级最高，可覆盖 SSH/面板不可变放行。
@@ -334,7 +336,7 @@ const editingId = ref(0)
 const allowConflict = ref(false)
 const narrow = ref(false)
 
-const policy = reactive<any>({ mode: 'overlay', defaultInput: 'accept', deadmanSeconds: 300, allowPrivate: true, dirty: false })
+const policy = reactive<any>({ mode: 'overlay', defaultInput: 'accept', deadmanSeconds: 300, dirty: false })
 const rules = ref<Rule[]>([])
 const agent = ref<any>({})
 const revisions = ref<any[]>([])
@@ -350,7 +352,7 @@ const mode = computed(() => policy.mode || 'overlay')
 const modeLabel = computed(() => mode.value === 'managed' ? '完全托管' : '叠加封禁')
 const modeColor = computed(() => mode.value === 'managed' ? 'blue' : 'default')
 const cloudMode = computed(() =>
-  mode.value === 'managed' && policy.defaultInput === 'drop' && policy.allowPrivate !== false,
+  mode.value === 'managed' && policy.defaultInput === 'drop',
 )
 const managed = computed<any>(() => agent.value?.managed || {})
 const pending = computed(() => managed.value.status === 'pending')
@@ -503,7 +505,7 @@ const savePolicy = async () => {
   try {
     const cfg = await put<any>(`/api/hosts/${props.hostId}/firewall/policy`, {
       mode: policy.mode, defaultInput: policy.defaultInput,
-      deadmanSeconds: policy.deadmanSeconds, allowPrivate: policy.allowPrivate,
+      deadmanSeconds: policy.deadmanSeconds,
     })
     applyState({ policy: cfg.policy, rules: cfg.rules, agent: agent.value })
     message.success('策略已保存，点「应用规则」下发')

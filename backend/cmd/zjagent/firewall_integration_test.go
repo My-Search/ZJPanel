@@ -31,7 +31,7 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 			"revision": rev,
 			"policy": fwmodel.Policy{
 				Mode: fwmodel.ModeManaged, DefaultInput: fwmodel.ActionDrop,
-				DeadmanSeconds: 300, AllowPrivate: true,
+				DeadmanSeconds: 300,
 			},
 			"rules": rules, "panelPort": 9000, "allowConflict": true,
 		})
