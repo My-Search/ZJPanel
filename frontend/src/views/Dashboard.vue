@@ -88,7 +88,11 @@
     <a-row :gutter="24" class="bottom-row">
       <a-col :span="14">
         <a-card title="站点状态" size="small">
-          <template #extra><a-tag :color="nginxRunning ? 'green' : nginxKnown ? 'red' : 'orange'">Nginx {{ nginxRunning ? '运行中' : nginxKnown ? '未运行' : '检测中' }}</a-tag></template>
+          <template #extra>
+            <!-- 骨架期 extra 同步占位：本体是骨架时 header 不闪「检测中」橙标；几何对齐真实 tag（88×22 圆角4） -->
+            <div v-if="sitesLoading" class="sk" style="width: 88px; height: 22px;"></div>
+            <a-tag v-else :color="nginxRunning ? 'green' : nginxKnown ? 'red' : 'orange'">Nginx {{ nginxRunning ? '运行中' : nginxKnown ? '未运行' : '检测中' }}</a-tag>
+          </template>
           <!-- 骨架按真实表格排版占位：表头行 + 数据行，列宽对齐实际列 -->
           <div v-if="sitesLoading" class="tbl-sk">
             <div class="tbl-sk-row head">
