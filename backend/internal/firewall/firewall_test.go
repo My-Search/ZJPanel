@@ -128,3 +128,32 @@ func TestNormalizeSourceCIDR(t *testing.T) {
 		t.Fatalf("单个 IP 应补 /32，实际 %q", r.Source)
 	}
 }
+
+func TestPrivateSourcesAllowedBeforeStaticDeny(t *testing.T) {
+	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop, AllowPrivate: true}
+	rules := []Rule{{ID: 9, Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 3306, Enabled: true}}
+	script, _, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv := "ip saddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } accept"
+	if strings.Count(script, priv) != 2 {
+		t.Fatalf("INPUT/FORWARD 都应注入私网放行:\n%s", script)
+	}
+	if strings.Index(script, priv) > strings.Index(script, "tcp dport 3306 drop") {
+		t.Fatalf("私网放行必须排在静态封禁之前:\n%s", script)
+	}
+	if !strings.Contains(script, "ip6 saddr { fc00::/7, fe80::/10 } accept") {
+		t.Fatalf("应同时放行 IPv6 内网来源:\n%s", script)
+	}
+}
+
+func TestPrivateSourcesCanBeDisabled(t *testing.T) {
+	script, _, err := Generate(Policy{Mode: ModeManaged, DefaultInput: ActionDrop, AllowPrivate: false}, nil, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(script, "172.16.0.0/12") {
+		t.Fatalf("关闭后不应注入私网放行:\n%s", script)
+	}
+}

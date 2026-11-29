@@ -15,6 +15,7 @@
           <div class="fw-title">
             主机防火墙
             <a-tag :color="modeColor">{{ modeLabel }}</a-tag>
+            <a-tag v-if="cloudMode" color="geekblue">云防火墙</a-tag>
             <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
             <a-tag v-if="drift" color="red">规则漂移</a-tag>
             <a-tag v-if="policy.dirty" color="orange">有未应用更改</a-tag>
@@ -83,6 +84,7 @@
             <div class="hint mode-desc">
               <template v-if="policy.mode === 'managed'">
                 面板接管 INPUT 默认策略，可做端口放行/封禁；应用后进入倒计时确认。SSH、面板端口、回环、ICMP 与 DHCP 为不可变放行，动态封禁优先于它们。
+                「云防火墙模式」可一键切换为公网默认拒绝、仅开放 22/80/443，内网来源自由访问。
               </template>
               <template v-else>
                 保留系统防火墙现状，只叠加封禁。适合已有 ufw/firewalld/云安全组的主机。
@@ -97,13 +99,28 @@
               />
             </div>
             <div class="pol-row">
+              <span class="pol-label">内网放行</span>
+              <a-switch v-model:checked="policy.allowPrivate" checked-children="开" un-checked-children="关" />
+              <span class="hint">默认开</span>
+            </div>
+            <div class="hint pol-note">
+              RFC1918、CGNAT、Docker 网段与 IPv6 ULA/链路本地来源在静态封禁前放行；动态封禁仍优先。
+              主机直接暴露公网时，请确认上游已过滤伪造的私网源地址。
+            </div>
+            <div class="pol-row">
               <span class="pol-label">确认时限</span>
               <a-select v-model:value="policy.deadmanSeconds" :options="deadmanOptions" style="width: 140px" />
             </div>
             <div class="pol-row">
               <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存策略</a-button>
-              <span class="hint">保存后点右侧「应用规则」才会下发。</span>
+              <a-popconfirm
+                title="切换为云防火墙模式？公网默认拒绝，仅放行 22/80/443；内网/Docker 来源始终放行。保存后需点「应用规则」。"
+                ok-text="切换" cancel-text="取消" @confirm="presetCloud"
+              >
+                <a-button :loading="presetLoading">云防火墙模式</a-button>
+              </a-popconfirm>
             </div>
+            <div class="hint" style="margin-top: 4px">保存后点右侧「应用规则」才会下发。</div>
           </a-card>
 
           <a-card size="small" title="系统防火墙（只读）" style="margin-top: 12px">
@@ -147,12 +164,14 @@
         <a-col :xs="24" :lg="16">
           <a-card size="small">
             <template #title>
-              规则
+              {{ cloudMode ? '开放端口' : '规则' }}
               <a-tag v-if="policy.dirty" color="orange" class="mini-tag">待应用</a-tag>
             </template>
             <template #extra>
               <a-space wrap>
-                <a-button size="small" :disabled="!canEdit" @click="openAdd">添加规则</a-button>
+                <a-button size="small" :disabled="!canEdit" @click="openAdd">
+                  {{ cloudMode ? '开放端口' : '添加规则' }}
+                </a-button>
                 <a-popconfirm
                   :title="`应用后 ${policy.deadmanSeconds} 秒内需确认，否则自动回滚。确认应用？`"
                   ok-text="应用" cancel-text="取消" :disabled="!online" @confirm="apply"
@@ -164,7 +183,7 @@
             <a-table
               :data-source="rules" :columns="ruleCols" row-key="id" size="small"
               :pagination="false" :scroll="narrow ? { x: 560 } : undefined"
-              :locale="{ emptyText: policy.mode === 'managed' ? '还没有规则；托管模式默认拒绝，请至少放行需要的端口' : '还没有规则；叠加模式只允许添加封禁规则' }"
+              :locale="{ emptyText: cloudMode ? '还没有开放端口；公网默认拒绝，仅 22/面板/内网可达' : (policy.mode === 'managed' ? '还没有规则；托管模式默认拒绝，请至少放行需要的端口' : '还没有规则；叠加模式只允许添加封禁规则') }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'action'">
@@ -194,6 +213,10 @@
               </template>
             </a-table>
             <div class="hint" style="margin-top: 8px">
+              <template v-if="cloudMode">
+                云防火墙语义：公网默认拒绝，仅下表放行端口可达；内网/Docker 来源始终放行（可在运行模式关闭）。
+                SSH 22（及检测到的 SSH 端口）、面板端口、ICMP、DHCP 由不可变规则始终放行。
+              </template>
               端口封禁会自动镜像到转发链（容器发布端口走 DNAT，INPUT 链看不到）。动态封禁（防御页）优先级最高，可覆盖 SSH/面板不可变放行。
               封禁优先于放行（安全默认）；需要「仅允许某来源访问」时，请用托管默认拒绝 + 该来源放行，而不是先全局封禁再放行。
             </div>
@@ -299,6 +322,7 @@ type Rule = {
 
 const loading = ref(false)
 const savingPolicy = ref(false)
+const presetLoading = ref(false)
 const applying = ref(false)
 const confirming = ref(false)
 const rolling = ref(false)
@@ -310,7 +334,7 @@ const editingId = ref(0)
 const allowConflict = ref(false)
 const narrow = ref(false)
 
-const policy = reactive<any>({ mode: 'overlay', defaultInput: 'accept', deadmanSeconds: 300, dirty: false })
+const policy = reactive<any>({ mode: 'overlay', defaultInput: 'accept', deadmanSeconds: 300, allowPrivate: true, dirty: false })
 const rules = ref<Rule[]>([])
 const agent = ref<any>({})
 const revisions = ref<any[]>([])
@@ -325,6 +349,9 @@ const ruleForm = reactive<any>({
 const mode = computed(() => policy.mode || 'overlay')
 const modeLabel = computed(() => mode.value === 'managed' ? '完全托管' : '叠加封禁')
 const modeColor = computed(() => mode.value === 'managed' ? 'blue' : 'default')
+const cloudMode = computed(() =>
+  mode.value === 'managed' && policy.defaultInput === 'drop' && policy.allowPrivate !== false,
+)
 const managed = computed<any>(() => agent.value?.managed || {})
 const pending = computed(() => managed.value.status === 'pending')
 const drift = computed(() => !!agent.value?.drift)
@@ -475,13 +502,25 @@ const savePolicy = async () => {
   savingPolicy.value = true
   try {
     const cfg = await put<any>(`/api/hosts/${props.hostId}/firewall/policy`, {
-      mode: policy.mode, defaultInput: policy.defaultInput, deadmanSeconds: policy.deadmanSeconds,
+      mode: policy.mode, defaultInput: policy.defaultInput,
+      deadmanSeconds: policy.deadmanSeconds, allowPrivate: policy.allowPrivate,
     })
     applyState({ policy: cfg.policy, rules: cfg.rules, agent: agent.value })
     message.success('策略已保存，点「应用规则」下发')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
   } finally { savingPolicy.value = false }
+}
+
+const presetCloud = async () => {
+  presetLoading.value = true
+  try {
+    const cfg = await post<any>(`/api/hosts/${props.hostId}/firewall/preset/cloud`)
+    applyState({ policy: cfg.policy, rules: cfg.rules, agent: agent.value })
+    message.success('已切换为云防火墙模式，点「应用规则」下发')
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '切换失败')
+  } finally { presetLoading.value = false }
 }
 
 const openAdd = () => {
@@ -652,6 +691,7 @@ watch(() => props.online, () => {
 .mode-group { margin-bottom: 4px; }
 .mode-desc { margin-bottom: 12px; }
 .pol-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.pol-note { margin: 2px 0 0 74px; }
 .pol-label { font-size: 12px; color: var(--color-slate); width: 64px; flex: none; }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sys-rules { margin-top: 8px; }

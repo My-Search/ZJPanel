@@ -296,7 +296,8 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 | 能力 | 实现 | 代码位置 |
 |---|---|---|
 | 共享规则模型 | `Policy{Mode,DefaultInput,DeadmanSeconds}` + `Rule{Direction,Action,Proto,PortLo/Hi,Source,Note,Enabled,Order}`；校验端口/协议/IPv4 CIDR，overlay 拒绝 accept，forward 只允许 drop | `backend/internal/firewall/firewall.go` |
-| nft 生成 | 先 `nft -c` 校验再单事务替换；不可变放行（lo、established、ICMP、DHCP、SSH 实际端口 + 面板端口）；动态封禁 set 重建时保留 TTL；端口封禁自动镜像 FORWARD（`ct status dnat ct original proto-dst`）覆盖容器发布端口 | 同上 |
+| nft 生成 | 先 `nft -c` 校验再单事务替换；不可变放行（lo、established、ICMP、DHCP、**22 + 检测到的 SSH 端口** + 面板端口）；**内网来源默认放行**（RFC1918/CGNAT/链路本地/Docker + IPv6 ULA/LL，位于动态封禁之后、静态封禁之前）；动态封禁 set 重建时保留 TTL；端口封禁自动镜像 FORWARD（`ct status dnat ct original proto-dst`）覆盖容器发布端口 | 同上 |
+| 云防火墙预设 | 一键切托管 + 公网默认拒绝 + 内网来源放行，并幂等补 80/tcp、443/tcp、443/udp；22/面板端口保持不可变放行；已有封禁规则保留 | `internal/agent/firewall.go`、`routes_host_firewall.go` |
 | 两种模式 | overlay（默认）：`policy accept` + 只叠加封禁；managed：面板接管 INPUT 默认策略，可放行/封禁 | 同上 |
 | deadman | 应用后进入 pending，面板确认才落为 confirmed；超时/Agent 重启发现 pending → 自动回滚 apply 前现场；本地 CLI `zjagent firewall panic` 应急清空 | `backend/cmd/zjagent/firewall.go` |
 | 开机自恢复 | Agent 启动先于连接面板恢复已确认规则；未确认变更先回滚，避免重启后裸奔或带半套规则 | 同上 |
@@ -307,7 +308,7 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 
 验证：`go test ./...`；`nft -c -f` 在 nftables v1.1.6 容器中通过；`TestFirewallManagedLifecycle` 在 `--cap-add NET_ADMIN` 容器内跑通 apply → confirm → rollback → 封禁保留 → 重启恢复 → pending 回滚 → panic 全链路（默认跳过，`ZJ_TEST_NFT=1` 开启）。
 
-已知边界：IPv4 来源匹配（端口规则对 inet 双栈生效）；FORWARD 默认放行，只叠加封禁；云安全组/上游 NAT 不在控制范围；MCP 写工具暂未开放（避免 AI 自主改默认策略）。规则优先级固定为：动态封禁 > 不可变管理放行（SSH/面板/ICMP/DHCP）> 静态封禁 > 已建立连接 > 静态放行 > 默认策略，因此封禁始终优先于放行；需要「仅允许某来源」时用托管默认拒绝 + 该来源放行。
+已知边界：IPv4 来源匹配（端口规则对 inet 双栈生效）；FORWARD 默认放行，只叠加封禁；云安全组/上游 NAT 不在控制范围；MCP 写工具暂未开放（避免 AI 自主改默认策略）。规则优先级固定为：动态封禁 > 内网来源放行（`allowPrivate`，默认开）> 不可变管理放行（SSH/面板/ICMP/DHCP）> 静态封禁 > 已建立连接 > 静态放行 > 默认策略，因此封禁始终优先于放行；需要「仅允许某来源」时用托管默认拒绝 + 该来源放行。`allowPrivate` 关闭后内网来源与公网一样受静态封禁约束；开启时按源地址信任 RFC1918，主机直接暴露公网需确认上游已过滤伪造私网源地址。「云防火墙模式」预设 = managed + 默认拒绝 + allowPrivate + 幂等放行 80/443，等价于云安全组入站白名单；SSH 22、面板端口始终不可变放行。
 
 
 ### 更早遗留（P1+）

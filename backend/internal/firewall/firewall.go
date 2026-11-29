@@ -38,7 +38,17 @@ type Policy struct {
 	Mode           string `json:"mode"`
 	DefaultInput   string `json:"defaultInput"` // accept | drop（仅 managed 有效）
 	DeadmanSeconds int    `json:"deadmanSeconds"`
+	// AllowPrivate 内网来源默认放行：在静态封禁之前插入 RFC1918/CGNAT/链路本地/
+	// Docker 网桥与 IPv6 ULA/链路本地的 accept。动态封禁仍排在最前。
+	AllowPrivate bool `json:"allowPrivate"`
 }
+
+// 内网来源集合。Docker 自定义网络通常落在 172.16.0.0/12；Tailscale/ZeroTier
+// 使用 100.64.0.0/10；169.254.0.0/16 覆盖链路本地服务。
+var (
+	privateCIDRsV4 = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
+	privateCIDRsV6 = []string{"fc00::/7", "fe80::/10"}
+)
 
 // Rule 一条面板侧防火墙规则。PortLo/PortHi 为 0 表示不限定端口。
 type Rule struct {
@@ -251,6 +261,12 @@ func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
 	b.WriteString("\t\tiifname \"lo\" accept\n")
 	b.WriteString("\t\tct state invalid drop\n")
 	b.WriteString("\t\tip saddr @banned drop\n")
+	if p.AllowPrivate {
+		// 内网来源默认放行：放在静态封禁之前，封 3306 等端口不会打死 Docker/LAN 访问；
+		// 动态封禁（上一行）仍然优先。
+		fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
+		fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
+	}
 	// 不可变放行：动态封禁优先于这里（攻击者仍可被封），但静态规则不能误删管理面。
 	b.WriteString("\t\tip protocol icmp accept\n")
 	b.WriteString("\t\tmeta l4proto ipv6-icmp accept\n")
@@ -281,6 +297,11 @@ func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
 	// v1 转发链默认放行，只叠加封禁；容器发布端口需用 ct original 匹配 DNAT 前端口。
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n")
 	b.WriteString("\t\tip saddr @banned drop\n")
+	if p.AllowPrivate {
+		// 容器 hairpin/跨网络转发同样豁免静态封禁；公开来源仍按规则处理。
+		fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
+		fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
+	}
 	for _, r := range enabled {
 		if r.Action != ActionDrop {
 			continue

@@ -30,7 +30,8 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 		return firewallApplyCmd(map[string]any{
 			"revision": rev,
 			"policy": fwmodel.Policy{
-				Mode: fwmodel.ModeManaged, DefaultInput: fwmodel.ActionDrop, DeadmanSeconds: 300,
+				Mode: fwmodel.ModeManaged, DefaultInput: fwmodel.ActionDrop,
+				DeadmanSeconds: 300, AllowPrivate: true,
 			},
 			"rules": rules, "panelPort": 9000, "allowConflict": true,
 		})
@@ -46,7 +47,7 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取表失败: %v", err)
 	}
-	for _, want := range []string{"policy drop;", "tcp dport 80 accept", "tcp dport { 22, 9000 } accept"} {
+	for _, want := range []string{"policy drop;", "tcp dport 80 accept", "tcp dport { 22, 9000 } accept", "172.16.0.0/12"} {
 		if !strings.Contains(dump, want) {
 			t.Fatalf("表内容缺少 %q:\n%s", want, dump)
 		}

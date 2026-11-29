@@ -32,13 +32,18 @@ func TestFirewallConfigDefaultsAndSeed(t *testing.T) {
 	if cfg.Policy.Mode != firewall.ModeOverlay || cfg.Policy.DefaultInput != firewall.ActionAccept {
 		t.Fatalf("默认应为叠加/放行: %+v", cfg.Policy)
 	}
+	if !cfg.Policy.AllowPrivate {
+		t.Fatal("新策略默认应放行内网来源")
+	}
 
 	// 切到托管模式应自动补 80/443 放行，避免一应用就关掉站点。
-	cfg, err = s.SaveFirewallPolicy(7, firewall.Policy{Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 120})
+	cfg, err = s.SaveFirewallPolicy(7, firewall.Policy{
+		Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 120, AllowPrivate: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DeadmanSeconds != 120 {
+	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DeadmanSeconds != 120 || !cfg.Policy.AllowPrivate {
 		t.Fatalf("策略未保存: %+v", cfg.Policy)
 	}
 	if len(cfg.Rules) != 3 {
@@ -88,5 +93,51 @@ func TestFirewallApplyRequiresOnlineAgent(t *testing.T) {
 	s, _ := newFirewallTestService(t)
 	if _, err := s.ApplyFirewall(9, false); err == nil {
 		t.Fatal("Agent 离线时应用应失败")
+	}
+}
+
+func TestCloudPreset(t *testing.T) {
+	s, _ := newFirewallTestService(t)
+	// 已有封禁规则应保留，预设只补放行。
+	if _, err := s.CreateFirewallRule(3, firewall.Rule{
+		Direction: "input", Action: "drop", Proto: "tcp", PortLo: 3306, Enabled: true, Note: "关闭数据库公网",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.ApplyCloudPreset(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DefaultInput != firewall.ActionDrop || !cfg.Policy.AllowPrivate {
+		t.Fatalf("云预设策略不正确: %+v", cfg.Policy)
+	}
+	if len(cfg.Rules) != 4 {
+		t.Fatalf("应保留 3306 封禁并补 3 条放行，实际 %d 条", len(cfg.Rules))
+	}
+	allowed := map[int]bool{}
+	keptDeny := false
+	for _, r := range cfg.Rules {
+		if r.Action == firewall.ActionDrop && r.PortLo == 3306 {
+			keptDeny = true
+		}
+		if r.Action == firewall.ActionAccept {
+			allowed[r.PortLo] = true
+		}
+	}
+	if !keptDeny {
+		t.Fatal("预设不应删除已有封禁规则")
+	}
+	for _, p := range []int{80, 443} {
+		if !allowed[p] {
+			t.Fatalf("云预设应放行 %d/tcp", p)
+		}
+	}
+	// 幂等：重复执行不应重复插入。
+	cfg2, err := s.ApplyCloudPreset(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg2.Rules) != 4 {
+		t.Fatalf("重复应用云预设不应新增规则，实际 %d 条", len(cfg2.Rules))
 	}
 }

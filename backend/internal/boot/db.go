@@ -34,6 +34,9 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// `converting driver.Value type string ("") to a uint: invalid syntax`，
 	// 导致 /api/sites 等读取接口 500。
 	repairLegacyComposeIDs(db)
+	// allow_private 是后加的列：升级后历史策略行需要重新应用一次才会把
+	// 「内网放行」写进 nftables，这里提前标记 dirty，避免用户以为已生效。
+	fwAllowPrivateMissing := !db.Migrator().HasColumn(&model.HostFirewallPolicy{}, "allow_private")
 	if err := db.AutoMigrate(
 		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{},
 		&model.Site{}, &model.ComposeProject{},
@@ -45,6 +48,11 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 		&model.WafHit{},
 	); err != nil {
 		return nil, err
+	}
+	if fwAllowPrivateMissing {
+		// 历史策略默认 allow_private=1，但已下发的 nftables 还没有这条放行；
+		// 标记待应用，让用户升级后看到「有未应用更改」并重新下发一次。
+		db.Model(&model.HostFirewallPolicy{}).Where("1 = 1").Update("dirty", true)
 	}
 	// AutoMigrate 可能把历史 TEXT 列重建为 integer（数据原样搬运），再兜底清洗一次；
 	// 同时覆盖旧库该列 NOT NULL 时前置清洗失败、迁移放宽约束后的情况。

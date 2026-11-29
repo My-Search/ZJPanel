@@ -77,6 +77,22 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		c.JSON(http.StatusOK, cfg)
 	})
 
+	// 云防火墙预设：托管 + 公网默认拒绝 + 内网放行 + 自动开放 80/443；
+	// 22 与面板端口由 Agent 不可变规则始终放行。
+	g.POST("/:id/firewall/preset/cloud", func(c *gin.Context) {
+		id, ok := hostID(c)
+		if !ok {
+			return
+		}
+		cfg, err := s.Agent.ApplyCloudPreset(id)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "host.firewall.preset.cloud", "host="+strconv.Itoa(int(id)))
+		c.JSON(http.StatusOK, cfg)
+	})
+
 	g.POST("/:id/firewall/rules", func(c *gin.Context) {
 		id, ok := hostID(c)
 		if !ok {

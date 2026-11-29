@@ -549,9 +549,9 @@ func detectSSHPorts() []int {
 			}
 		}
 	}
-	if len(seen) == 0 {
-		seen[22] = true
-	}
+	// 22 永远保留放行：即使 sshd 改到非标端口、或配置解析不完整，也避免把 SSH 关在门外；
+	// 若 22 没有监听，开放它也不会产生实际暴露。
+	seen[22] = true
 	out := make([]int, 0, len(seen))
 	for p := range seen {
 		out = append(out, p)

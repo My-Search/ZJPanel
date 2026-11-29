@@ -36,7 +36,7 @@ func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		p = model.HostFirewallPolicy{
 			HostID: hostID, Mode: firewall.ModeOverlay, DefaultInput: firewall.ActionAccept,
-			DeadmanSeconds: firewall.DefaultDeadman,
+			DeadmanSeconds: firewall.DefaultDeadman, AllowPrivate: true,
 		}
 		if err := s.db.Create(&p).Error; err != nil {
 			return nil, err
@@ -79,7 +79,7 @@ func (s *Service) SaveFirewallPolicy(hostID uint, req firewall.Policy) (*Firewal
 	prevMode := cur.Mode
 	err = s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
 		"mode": pol.Mode, "default_input": pol.DefaultInput,
-		"deadman_seconds": pol.DeadmanSeconds, "dirty": true,
+		"deadman_seconds": pol.DeadmanSeconds, "allow_private": pol.AllowPrivate, "dirty": true,
 	}).Error
 	if err != nil {
 		return nil, err
@@ -115,6 +115,51 @@ func (s *Service) ruleMode(hostID uint) (string, error) {
 		return "", err
 	}
 	return pol.Mode, nil
+}
+
+// ApplyCloudPreset 一键切换为云防火墙语义：托管 + 公网默认拒绝 + 内网来源放行，
+// 并补齐 80/443 放行；22 与面板端口由 Agent 不可变规则始终放行。
+func (s *Service) ApplyCloudPreset(hostID uint) (*FirewallConfig, error) {
+	if _, err := s.ensureFirewallPolicy(hostID); err != nil {
+		return nil, err
+	}
+	if err := s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+		"mode": firewall.ModeManaged, "default_input": firewall.ActionDrop,
+		"allow_private": true, "dirty": true,
+	}).Error; err != nil {
+		return nil, err
+	}
+	seeds := []struct {
+		proto string
+		port  int
+		note  string
+	}{
+		{"tcp", 80, "云防火墙默认放行 HTTP"},
+		{"tcp", 443, "云防火墙默认放行 HTTPS"},
+		{"udp", 443, "云防火墙默认放行 HTTP/3"},
+	}
+	var maxOrder int
+	s.db.Model(&model.HostFirewallRule{}).Where("host_id = ?", hostID).
+		Select("COALESCE(MAX(sort_order), 0)").Scan(&maxOrder)
+	for _, seed := range seeds {
+		var count int64
+		s.db.Model(&model.HostFirewallRule{}).Where(
+			"host_id = ? AND action = ? AND proto = ? AND port_lo = ? AND port_hi = ? AND enabled = ?",
+			hostID, firewall.ActionAccept, seed.proto, seed.port, seed.port, true,
+		).Count(&count)
+		if count > 0 {
+			continue
+		}
+		maxOrder += 10
+		if err := s.db.Create(&model.HostFirewallRule{
+			HostID: hostID, Direction: firewall.DirInput, Action: firewall.ActionAccept,
+			Proto: seed.proto, PortLo: seed.port, PortHi: seed.port, Note: seed.note,
+			Enabled: true, SortOrder: maxOrder,
+		}).Error; err != nil {
+			return nil, err
+		}
+	}
+	return s.GetFirewallConfig(hostID)
 }
 
 // CreateFirewallRule 新增规则；overlay 模式只允许 drop。
@@ -193,7 +238,8 @@ func (s *Service) ApplyFirewall(hostID uint, allowConflict bool) (map[string]any
 		return nil, err
 	}
 	pol := firewall.NormalizePolicy(firewall.Policy{
-		Mode: cfg.Policy.Mode, DefaultInput: cfg.Policy.DefaultInput, DeadmanSeconds: cfg.Policy.DeadmanSeconds,
+		Mode: cfg.Policy.Mode, DefaultInput: cfg.Policy.DefaultInput,
+		DeadmanSeconds: cfg.Policy.DeadmanSeconds, AllowPrivate: cfg.Policy.AllowPrivate,
 	})
 	if err := firewall.ValidatePolicy(pol); err != nil {
 		return nil, err

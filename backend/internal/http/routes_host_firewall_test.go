@@ -110,6 +110,27 @@ func TestHostFirewallRoutesRejectLocalHost(t *testing.T) {
 	}
 }
 
+func TestHostFirewallCloudPreset(t *testing.T) {
+	s, hostID := newFirewallRouteServer(t)
+	base := "/api/hosts/" + itoa(hostID) + "/firewall"
+	w := doJSON(t, s, http.MethodPost, base+"/preset/cloud", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("云预设 code=%d body=%s", w.Code, w.Body.String())
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	pol, _ := cfg["policy"].(map[string]any)
+	if pol["mode"] != "managed" || pol["defaultInput"] != "drop" || pol["allowPrivate"] != true {
+		t.Fatalf("云预设策略不正确: %v", pol)
+	}
+	rules, _ := cfg["rules"].([]any)
+	if len(rules) != 3 {
+		t.Fatalf("云预设应自动开放 80/443（3 条），实际 %d", len(rules))
+	}
+}
+
 func itoa(v uint) string {
 	return strconv.FormatUint(uint64(v), 10)
 }
