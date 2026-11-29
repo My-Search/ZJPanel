@@ -140,7 +140,7 @@ export const api: OpsAgentAPI = reactive({
       void api.fetchRunning() // 角标走独立接口：分页后 items 只是切片，不能当 running 依据
     } catch { /* ignore */ }
   },
-  /** 关键词搜索会话（标题或消息内容），重置到第一页。 */
+  /** 关键词搜索会话（标题或用户发送内容，后端过滤），重置到第一页。 */
   async searchSessions(q: string) {
     api.sessionQuery = q.trim()
     await api.fetchSessions()

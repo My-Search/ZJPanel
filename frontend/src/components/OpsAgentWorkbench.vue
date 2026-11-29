@@ -35,25 +35,33 @@
       <transition name="om-side">
         <aside v-if="sideOpen" class="om-side">
           <div class="om-actions">
-            <a-button type="primary" class="om-new" @click="startNew">
-              <PlusOutlined /> 新会话
-            </a-button>
-            <a-tooltip title="搜索会话（标题/消息内容）">
-              <a-button class="om-search-toggle" :class="{ on: searchOpen }" @click="toggleSearch">
-                <SearchOutlined />
+            <template v-if="!searchOpen">
+              <a-button type="primary" class="om-new" @click="startNew">
+                <PlusOutlined /> 新会话
               </a-button>
-            </a-tooltip>
-          </div>
-          <div v-if="searchOpen" class="om-search-row">
-            <a-input-search
-              ref="searchRef"
-              v-model:value="searchInput"
-              class="om-search"
-              size="small"
-              placeholder="标题或消息内容"
-              allow-clear
-              @search="onSearchInput"
-            />
+              <a-tooltip title="搜索会话">
+                <a-button class="om-search-toggle" @click="toggleSearch">
+                  <SearchOutlined />
+                </a-button>
+              </a-tooltip>
+            </template>
+            <template v-else>
+              <a-input
+                ref="searchRef"
+                v-model:value="searchInput"
+                class="om-search"
+                placeholder="搜索标题 / 发送内容"
+                allow-clear
+                @press-enter="onSearchInput"
+              >
+                <template #prefix><SearchOutlined class="om-search-prefix" /></template>
+              </a-input>
+              <a-tooltip title="关闭搜索">
+                <a-button class="om-search-toggle" @click="toggleSearch">
+                  <CloseOutlined />
+                </a-button>
+              </a-tooltip>
+            </template>
           </div>
           <div class="om-sessions" @scroll.passive="onListScroll">
             <div
@@ -164,7 +172,7 @@
             ref="taRef"
             v-model="input"
             class="om-input"
-            rows="1"
+            rows="3"
             placeholder="描述任务，Ctrl+Enter 发送…"
             @keydown.ctrl.enter.prevent="send"
             @keydown.meta.enter.prevent="send"
@@ -204,11 +212,11 @@
               ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
             </span>
             <span class="om-kbd om-hint">Ctrl + Enter 发送</span>
-            <a-button
-              v-if="curSession && curSession.status === 'running'"
-              size="small" danger
-              @click="ops.stop(curSession.id)"
-            ><PoweroffOutlined /> 停止</a-button>
+            <a-tooltip v-if="curSession && curSession.status === 'running'" title="停止会话">
+              <a-button size="small" danger class="om-stop" @click="ops.stop(curSession.id)">
+                <template #icon><PoweroffOutlined /></template>
+              </a-button>
+            </a-tooltip>
             <a-button v-else size="small" type="primary" class="om-send" :loading="sending" :disabled="!input.trim()" @click="send">
               <template #icon><SendOutlined /></template>
               发送
@@ -224,7 +232,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   RobotOutlined, PlusOutlined, DeleteOutlined, SendOutlined, PoweroffOutlined,
-  LoadingOutlined, ExclamationCircleOutlined, SearchOutlined,
+  LoadingOutlined, ExclamationCircleOutlined, SearchOutlined, CloseOutlined,
   CloseCircleOutlined, DashboardOutlined,
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined,
@@ -459,11 +467,11 @@ onUnmounted(() => { stopWs(); window.removeEventListener('resize', onResize) })
   padding: 14px 12px; border-right: 1px solid var(--border-card, rgba(128,128,128,.18));
   background: rgba(128,128,128,.04);
 }
-.om-actions { display: flex; gap: 8px; }
+.om-actions { display: flex; gap: 8px; align-items: stretch; }
 .om-new { flex: 1; border-radius: 8px; font-weight: 600; }
-.om-search-toggle { flex-shrink: 0; width: 34px; border-radius: 8px; }
-.om-search-toggle.on { color: #1677ff; border-color: rgba(22,119,255,.45); }
-.om-search-row { display: flex; }
+.om-search { flex: 1; }
+.om-search-prefix { color: var(--color-slate); }
+.om-search-toggle { flex-shrink: 0; width: 36px; border-radius: 8px; }
 .om-sessions { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .om-sess {
   padding: 9px 11px; border-radius: 10px; cursor: pointer; position: relative;
@@ -586,9 +594,11 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 }
 .om-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-/* ---- 输入区 composer ---- */
+/* ---- 输入区 composer ----
+   与消息列同宽（860px）居中收窄，不再撑满整栏；textarea 固定 3 行起高 */
 .om-composer {
-  margin: 10px 16px 14px; border: 1px solid var(--border-card, rgba(128,128,128,.25));
+  max-width: 860px; width: calc(100% - 32px); margin: 10px auto 14px;
+  border: 1px solid var(--border-card, rgba(128,128,128,.25));
   border-radius: 14px; background: var(--surface-card, rgba(128,128,128,.04));
   transition: border-color .15s, box-shadow .15s;
 }
@@ -597,6 +607,7 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   display: block; width: 100%; border: none; outline: none; resize: none;
   background: transparent; color: var(--color-ink);
   padding: 11px 14px 4px; font-size: 13px; line-height: 1.6; font-family: inherit;
+  min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
 .om-composer-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px 4px; flex-wrap: wrap; }
@@ -615,6 +626,8 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   .om-msgs { padding: 12px 10px 6px; }
   .om-hint { display: none; }
   .om-host { min-width: 140px; }
+  .om-input { min-height: 56px; }
+  .om-composer { width: calc(100% - 20px); }
   /* 移动端左栏改为浮层：展开时不挤压聊天列，遮罩点击收起；铺不透明底防止聊天文字透出 */
   .om-body > .om-side {
     position: absolute; left: 0; top: 0; bottom: 0; z-index: 11;

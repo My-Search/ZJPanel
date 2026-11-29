@@ -266,7 +266,8 @@ func (s *Service) SaveAgentConfig(cfg AgentConfig) error {
 //  0 = 进行中（running/waiting_confirm，需要用户关注）
 //  1 = 已结束未查看（终态且 viewed_at 为空或早于 updated_at，即"跑完还没看过"）
 //  2 = 已结束已查看
-// query 非空时按标题或消息内容模糊匹配（只搜标题经常搜不到目标会话）。
+// query 非空时按标题或「用户发送内容」模糊匹配——只匹配标题常搜不到；放开到全部消息
+// 又会被助手长篇分析文本（动辄提到"排查/检查"）打穿成全量，这里限定 role=user。
 func (s *Service) ListSessions(limit, offset int, query string) ([]model.OpsAgentSession, int64) {
 	if limit <= 0 {
 		limit = 20
@@ -281,7 +282,7 @@ func (s *Service) ListSessions(limit, offset int, query string) ([]model.OpsAgen
 	filter := func(tx *gorm.DB) *gorm.DB {
 		if q != "" {
 			like := "%" + q + "%"
-			return tx.Where("title LIKE ? OR EXISTS (SELECT 1 FROM ops_agent_messages m WHERE m.session_id = ops_agent_sessions.id AND m.content LIKE ?)", like, like)
+			return tx.Where("title LIKE ? OR EXISTS (SELECT 1 FROM ops_agent_messages m WHERE m.session_id = ops_agent_sessions.id AND m.role = 'user' AND m.content LIKE ?)", like, like)
 		}
 		return tx
 	}

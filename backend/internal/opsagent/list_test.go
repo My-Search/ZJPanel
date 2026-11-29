@@ -110,14 +110,17 @@ func TestMarkSessionViewed(t *testing.T) {
 	}
 }
 
-// 关键词搜索：命中标题或消息内容；total 为命中总数；分页切片正确。
+// 关键词搜索：命中标题或「用户发送内容」；助手消息不参与匹配（分析文本会打穿成全量）；分页切片正确。
 func TestListSessionsSearchAndPaging(t *testing.T) {
 	s := &Service{db: testDB(t)}
 	a := mustCreateSession(t, s, "Webshell 扫描", "idle", nil)
 	b := mustCreateSession(t, s, "日常巡检", "idle", nil)
 	c := mustCreateSession(t, s, "事件分析", "idle", nil)
-	// b 的标题不含关键词，但消息内容命中 → 也应被搜出
+	// b 的标题不含关键词，但用户消息命中 → 应被搜出；c 只有助手消息提到关键词 → 不应被搜出
 	if err := s.db.Create(&model.OpsAgentMessage{SessionID: b.ID, Role: "user", Content: "分析一下最近的 webshell 告警"}).Error; err != nil {
+		t.Fatalf("创建消息失败: %v", err)
+	}
+	if err := s.db.Create(&model.OpsAgentMessage{SessionID: c.ID, Role: "assistant", Content: "本次巡检未发现 webshell 痕迹"}).Error; err != nil {
 		t.Fatalf("创建消息失败: %v", err)
 	}
 
@@ -130,7 +133,10 @@ func TestListSessionsSearchAndPaging(t *testing.T) {
 		hit[it.ID] = true
 	}
 	if !hit[a.ID] || !hit[b.ID] {
-		t.Fatalf("应命中标题会话 %d 与消息内容会话 %d, 实际 %v", a.ID, b.ID, hit)
+		t.Fatalf("应命中标题会话 %d 与用户消息会话 %d, 实际 %v", a.ID, b.ID, hit)
+	}
+	if hit[c.ID] {
+		t.Fatalf("助手消息不应参与匹配，会话 %d 不应命中", c.ID)
 	}
 
 	if _, total = s.ListSessions(20, 0, "不存在关键词"); total != 0 {
