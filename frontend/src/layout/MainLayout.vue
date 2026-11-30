@@ -9,7 +9,7 @@
       :width="220"
     >
       <div class="logo"><img src="/favicon.svg" alt="" class="logo-mark" /> {{ collapsed ? '' : 'ZJPanel' }}</div>
-      <SideMenu :selected="selected" :plugin-menus="pluginMenus" @navigate="onMenu" />
+      <SideMenu :selected="selected" :plugin-menus="pluginMenus" @navigate="onMenu" @prefetch="prefetchRoute" />
     </a-layout-sider>
     <a-drawer
       v-else
@@ -21,7 +21,7 @@
       class="nav-drawer"
     >
       <div class="logo"><img src="/favicon.svg" alt="" class="logo-mark" /> ZJPanel</div>
-      <SideMenu :selected="selected" :plugin-menus="pluginMenus" @navigate="onMenu" />
+      <SideMenu :selected="selected" :plugin-menus="pluginMenus" @navigate="onMenu" @prefetch="prefetchRoute" />
     </a-drawer>
 
     <a-layout class="main-col">
@@ -58,18 +58,25 @@
         </a-space>
       </a-layout-header>
       <a-layout-content class="content">
-        <!-- 页面保活：切换菜单立即显示上次状态，返回时后台刷新数据。
-             过渡：out-in（旧页淡出→新页淡入），140ms 单程，避免整页硬切的生硬感；
-             transition 必须包在 keep-alive 外层（Vue 官方约定）；
-             :key=route.path 强制 vnode 身份随路径变化 —— Transition+KeepAlive 组合下
-             组件经缓存激活时 vnode type 相同，Transition 识别不到「子级更换」会静默跳过动画。 -->
+        <!-- 菜单点击立即给出反馈：选中态在 10~20ms 内上屏；页面挂载慢于 120ms 才铺骨架，
+             避免本地/已缓存页在 80~100ms 完成时闪一下白。 -->
+        <div class="nav-progress" :class="{ on: navVisible }" aria-hidden="true"><span></span></div>
         <router-view v-slot="{ Component, route }">
-          <transition name="page-fade" mode="out-in">
-            <keep-alive :include="cachedViews">
-              <component :is="Component" :key="route.path" />
-            </keep-alive>
-          </transition>
+          <keep-alive :include="cachedViews">
+            <component :is="Component" :key="route.path" />
+          </keep-alive>
         </router-view>
+        <!-- chunk 下载超过 120ms 时才铺骨架：避免已预热页面切一下闪白；
+             慢网下用户立刻看到「页面已切换、内容正在加载」，而不是旧页卡住不动。 -->
+        <div
+          v-if="navVisible"
+          class="nav-skeleton" aria-busy="true"
+          :style="{ left: isMobile ? '0' : (collapsed ? '80px' : '220px'), top: isMobile ? '56px' : '64px' }"
+        >
+          <div class="sk-block sk-title"></div>
+          <div class="sk-block sk-card"></div>
+          <div class="sk-block sk-card tall"></div>
+        </div>
       </a-layout-content>
     </a-layout>
   </a-layout>
@@ -77,8 +84,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { get, fmtVer } from '../api'
+import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
 import { useAuth } from '../store/auth'
 import { useTheme, type ThemeMode } from '../store/theme'
 import { usePluginMenu } from '../store/pluginMenu'
@@ -101,6 +109,33 @@ provide('panelVersion', version)
 const pluginMenus = computed(() => menus.items)
 const isMobile = ref(false)
 
+// 菜单点击的即时反馈：pendingPath 让选中态先于路由解析切换；慢导航才显示顶部进度条。
+const pendingPath = ref('')
+const navBusy = ref(false)
+const navVisible = ref(false)
+let navBarTimer: any = null
+let idleTimer: any = null
+let idlePrefetchStopped = false
+
+const stopIdlePrefetch = () => { idlePrefetchStopped = true; clearTimeout(idleTimer) }
+
+// 首屏稳定后按空闲逐页预热主菜单 chunk：点击时模块已在内存里，路由不再等网络。
+// 2G/3G/省流量模式只预热轻量页，重页面留给菜单 hover；快速网络后台预热全量。
+const IDLE_ROUTES = ['/dashboard', '/apps', '/hosts', '/certs', '/map', '/monitor', '/waf', '/mcp', '/plugins']
+const scheduleIdlePrefetch = () => {
+  const conn: any = (navigator as any).connection
+  if (conn?.saveData) return
+  const slow = /2g|3g/i.test(String(conn?.effectiveType || ''))
+  const queue = slow ? IDLE_ROUTES : [...IDLE_ROUTES, ...HEAVY_ROUTE_PATHS]
+  let i = 0
+  const step = () => {
+    if (idlePrefetchStopped || i >= queue.length) return
+    prefetchRoute(queue[i++])
+    idleTimer = setTimeout(step, slow ? 1000 : 220)
+  }
+  idleTimer = setTimeout(step, 1200)
+}
+
 // keep-alive 白名单：组件名需与页面文件名一致（SFC 默认继承文件名，但 vite 插件已显式注入 name）
 const cachedViews = [
   'AppsPage', 'Dashboard', 'NginxConf', 'TerminalPage', 'HostsPage', 'CertsPage',
@@ -113,18 +148,39 @@ const syncViewport = () => { isMobile.value = mq.matches; if (!mq.matches) drawe
 const themeLabel = computed(() => ({ light: '浅色', dark: '深色', system: '跟随系统' })[ui.mode])
 
 const selected = computed(() => {
-  const p = route.path
+  const p = pendingPath.value || route.path
   // WAF 只有一个菜单项：/waf 与旧地址 /waf/rules、/security 都归到它
   const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/terminal', '/certs', '/map', '/monitor', '/waf', '/security', '/mcp', '/plugins', '/settings']
     .find(k => p.startsWith(k))
   if (hit) return [hit]
-  if (p.startsWith('/plugin/')) return ['/plugin/' + route.params.id]
+  const pm = p.match(/^\/plugin\/([^/]+)/)
+  if (pm) return ['/plugin/' + pm[1]]
   return []
 })
 
 const onMenu = ({ key }: { key: string }) => {
-  router.push(key as string)
   drawerOpen.value = false
+  if (key === route.path) return
+  const target = key
+  // 先高亮菜单、再发起导航：chunk 还没下载完时用户也能立刻看到「已选中」反馈。
+  // router.push 放到下一帧，避免页面挂载/首屏渲染把这次高亮一起拖到 100ms 后才上屏。
+  pendingPath.value = target
+  stopIdlePrefetch()
+  prefetchRoute(target)
+  requestAnimationFrame(() => {
+    // 再隔一个宏任务，确保选中态先完成一次绘制，再开始可能阻塞主线程的页面挂载
+    setTimeout(() => {
+      if (pendingPath.value !== target) return // 等待期间又点了别的菜单：交给最后一次点击
+      router.push(target).catch(() => {
+        // 快速连点菜单时旧导航会被新导航取消，别把新目标的选中态/骨架一起清掉
+        if (pendingPath.value !== target) return
+        pendingPath.value = ''
+        navBusy.value = false
+        navVisible.value = false
+        clearTimeout(navBarTimer)
+      })
+    }, 0)
+  })
 }
 const onThemeChange = ({ key }: { key: string }) => ui.setMode(key as ThemeMode)
 
@@ -137,14 +193,42 @@ const loadVersion = async () => {
   try { version.value = (await get<any>('/api/update/current')).version } catch { /* ignore */ }
 }
 
+// 路由开始/结束统一驱动进度条：菜单点击、浏览器前进后退、代码内跳转都覆盖。
+// 120ms 内完成的导航（命中预热/本地缓存）不画骨架，避免每次切换闪一下。
+let removeNavBefore: (() => void) | undefined
+let removeNavAfter: (() => void) | undefined
+
 onMounted(() => {
   syncViewport()
   mq.addEventListener('change', syncViewport)
   loadVersion()
   menus.load()
   useNotify().fetchUnread()
+  scheduleIdlePrefetch()
+  removeNavBefore = router.beforeEach((to, from) => {
+    if (to.path !== from.path) {
+      navBusy.value = true
+      clearTimeout(navBarTimer)
+      navBarTimer = setTimeout(() => { if (navBusy.value) navVisible.value = true }, 120)
+    }
+    return true
+  })
+  removeNavAfter = router.afterEach((_to, _from, failure) => {
+    // 被后续导航取消的旧导航不要收尾，否则连点时会闪回旧菜单高亮
+    if (isNavigationFailure(failure, NavigationFailureType.cancelled)) return
+    navBusy.value = false
+    navVisible.value = false
+    pendingPath.value = ''
+    clearTimeout(navBarTimer)
+  })
 })
-onUnmounted(() => mq.removeEventListener('change', syncViewport))
+onUnmounted(() => {
+  mq.removeEventListener('change', syncViewport)
+  removeNavBefore?.()
+  removeNavAfter?.()
+  stopIdlePrefetch()
+  clearTimeout(navBarTimer)
+})
 </script>
 
 <style scoped>
@@ -165,6 +249,59 @@ onUnmounted(() => mq.removeEventListener('change', syncViewport))
    的空档）；内容超高时在本区域内部滚动，不再带动整页（overscroll-behavior 阻断滚动链）。 */
 .content { margin: 24px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .content > :deep(*) { flex: 1 0 auto; }
+/* 路由切换顶部细进度条：只在页面挂载慢于 120ms 时出现，给「点击已生效」的即时反馈 */
+.nav-progress {
+  position: fixed; top: 64px; left: 0; right: 0; height: 2px; z-index: 1100;
+  opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+.nav-progress.on { opacity: 1; }
+.nav-progress span {
+  display: block; height: 100%; width: 34%; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--color-action-blue, #3b82f6), transparent);
+  animation: nav-progress-move 1.1s ease-in-out infinite;
+}
+@keyframes nav-progress-move {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(400%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-progress span { animation-duration: 2.4s; }
+}
+@media (max-width: 767px) {
+  .nav-progress { top: 56px; }
+}
+/* 慢导航骨架页：铺满内容区（保留顶栏与侧栏），让点击后立刻看到「已切页」 */
+.nav-skeleton {
+  position: fixed; right: 0; bottom: 0; z-index: 1050;
+  display: flex; flex-direction: column; gap: 16px; padding: 24px;
+  background: var(--color-slate-mist, #f8fafc);
+}
+html[data-theme='dark'] .nav-skeleton { background: var(--color-slate-mist, #141414); }
+.sk-block {
+  position: relative; overflow: hidden; border-radius: 12px;
+  background: rgba(148, 163, 184, .18);
+}
+.sk-block::after {
+  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .38), transparent);
+  animation: sk-shimmer 1.2s ease-in-out infinite;
+}
+html[data-theme='dark'] .sk-block::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .08), transparent);
+}
+.sk-title { width: 160px; height: 20px; flex: 0 0 auto; }
+.sk-card { height: 112px; flex: 0 0 auto; }
+.sk-card.tall { height: 180px; }
+@keyframes sk-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-block::after { animation: none; }
+}
+@media (max-width: 767px) {
+  .nav-skeleton { padding: 12px; gap: 12px; }
+}
 /* 顶栏：浅色白底 + 1px 底描边（无阴影）；深色统一为面板深灰底 + 暗描边 */
 html[data-theme='light'] .header { background: #fff !important; border-bottom: 1px solid #e5e7eb; box-shadow: none; color: #0f172a; }
 html[data-theme='dark'] .header { background: #141414 !important; border-bottom: 1px solid #2b2b2b; box-shadow: none; color: #e6e6e6; }
@@ -189,30 +326,5 @@ html[data-theme='light'] .app-shell :deep(.ant-layout-sider-trigger:hover) { col
 @media (max-width: 767px) {
   .content { margin: 12px; }
   .header { padding: 0 8px; height: 56px; line-height: 56px; }
-}
-</style>
-
-<style>
-/* 路由切换过渡（必须是全局样式：动画对象是路由组件的根节点，携带的是子页面的
-   scope 属性而非本组件的，scoped 规则永远匹配不上 → 动画时长为 0 直接完成）。
-   out-in：旧页淡出 → 新页淡入上移，140ms 单程；系统开启「减少动态效果」时禁用。 */
-.page-fade-enter-active,
-.page-fade-leave-active {
-  transition: opacity 0.14s ease, transform 0.14s ease;
-  will-change: opacity, transform;
-}
-.page-fade-enter-from {
-  opacity: 0;
-  transform: translateY(10px);
-}
-.page-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-6px);
-}
-@media (prefers-reduced-motion: reduce) {
-  .page-fade-enter-active,
-  .page-fade-leave-active {
-    transition: none;
-  }
 }
 </style>

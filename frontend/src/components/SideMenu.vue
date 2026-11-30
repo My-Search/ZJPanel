@@ -1,17 +1,16 @@
 <template>
   <a-menu :theme="ui.isDark ? 'dark' : 'light'" mode="inline" :selected-keys="selected" @click="$emit('navigate', $event)">
-    <a-menu-item key="/dashboard"><template #icon><AppstoreOutlined /></template>仪表盘</a-menu-item>
-    <a-menu-item key="/apps"><template #icon><ClusterOutlined /></template>应用</a-menu-item>
-    <a-menu-item key="/nginx"><template #icon><CodeOutlined /></template>Nginx</a-menu-item>
-    <a-menu-item key="/hosts"><template #icon><CloudServerOutlined /></template>主机</a-menu-item>
-    <a-menu-item key="/certs"><template #icon><SafetyCertificateOutlined /></template>证书</a-menu-item>
-    <a-menu-item key="/monitor"><template #icon><DashboardOutlined /></template>监控</a-menu-item>
-    <a-menu-item key="/waf"><template #icon><SafetyOutlined /></template>WAF</a-menu-item>
-    <a-menu-item key="/mcp"><template #icon><ApiOutlined /></template>MCP</a-menu-item>
-    <a-menu-item key="/plugins"><template #icon><AppstoreAddOutlined /></template>插件</a-menu-item>
-    <a-menu-item key="/settings"><template #icon><SettingOutlined /></template>设置</a-menu-item>
+    <a-menu-item
+      v-for="m in MAIN_MENUS" :key="m.key"
+      @mouseenter="intent(m.key)" @focus="intent(m.key)" @pointerdown="intent(m.key)"
+    >
+      <template #icon><component :is="m.icon" /></template>{{ m.title }}
+    </a-menu-item>
     <a-menu-divider v-if="pluginMenus.length" />
-    <a-menu-item v-for="pm in pluginMenus" :key="'/plugin/' + pm.pluginId" :title="pm.title">
+    <a-menu-item
+      v-for="pm in pluginMenus" :key="'/plugin/' + pm.pluginId" :title="pm.title"
+      @mouseenter="intent(pm.path || '/plugin/' + pm.pluginId)" @focus="intent(pm.path || '/plugin/' + pm.pluginId)" @pointerdown="intent(pm.path || '/plugin/' + pm.pluginId)"
+    >
       <template #icon><component :is="pluginIcon(pm.icon)" /></template>{{ pm.title }}
     </a-menu-item>
   </a-menu>
@@ -34,8 +33,26 @@ import {
 import type { FunctionalComponent } from 'vue'
 
 defineProps<{ selected: string[]; pluginMenus: { pluginId: string; title: string; icon: string; path: string }[] }>()
-defineEmits<{ (e: 'navigate', payload: { key: string }): void }>()
+const emit = defineEmits<{
+  (e: 'navigate', payload: { key: string }): void
+  (e: 'prefetch', key: string): void
+}>()
 const ui = useTheme()
+
+// 主菜单数据化：模板只负责渲染，hover/键盘聚焦时发出 prefetch 意图，提前加载目标页 chunk
+const MAIN_MENUS: { key: string; title: string; icon: FunctionalComponent }[] = [
+  { key: '/dashboard', title: '仪表盘', icon: AppstoreOutlined },
+  { key: '/apps', title: '应用', icon: ClusterOutlined },
+  { key: '/nginx', title: 'Nginx', icon: CodeOutlined },
+  { key: '/hosts', title: '主机', icon: CloudServerOutlined },
+  { key: '/certs', title: '证书', icon: SafetyCertificateOutlined },
+  { key: '/monitor', title: '监控', icon: DashboardOutlined },
+  { key: '/waf', title: 'WAF', icon: SafetyOutlined },
+  { key: '/mcp', title: 'MCP', icon: ApiOutlined },
+  { key: '/plugins', title: '插件', icon: AppstoreAddOutlined },
+  { key: '/settings', title: '设置', icon: SettingOutlined },
+]
+const intent = (key: string) => emit('prefetch', key)
 
 // icon 名 → 组件映射；未收录的名字回落闪电（内置插件实际使用：clock-circle / database / thunderbolt）
 const PLUGIN_ICONS: Record<string, FunctionalComponent> = {
