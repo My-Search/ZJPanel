@@ -94,8 +94,6 @@
       </template>
     </a-table>
 
-    <a-empty v-if="!loading && !items.length" description="还没有端口映射" class="empty" />
-
     <a-modal
       v-model:open="modalOpen" :title="editingId ? '编辑端口映射' : '新增端口映射'"
       :width="narrow ? '94vw' : 640" :confirm-loading="saving" @ok="save" ok-text="保存并下发"
@@ -187,7 +185,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { getQuiet, post, put, del, fmtBytes } from '../api'
 
@@ -426,23 +424,10 @@ async function remove(row: Item) {
   }
 }
 
-let timer: number | undefined
-function startPolling() {
-  stopPolling()
-  timer = window.setInterval(() => {
-    if (props.active && !modalOpen.value) load()
-  }, 5000)
-}
-function stopPolling() {
-  if (timer) { window.clearInterval(timer); timer = undefined }
-}
-
 onMounted(() => {
   narrow.value = window.innerWidth < 900
   load()
-  startPolling()
 })
-onUnmounted(stopPolling)
 watch(() => props.hostId, () => load())
 watch(() => props.active, (v) => { if (v) load() })
 watch(() => form.protocol, (v) => {
@@ -466,7 +451,6 @@ watch(() => form.protocol, (v) => {
 .source-tag { font-size: 10px; margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .status-cell { display: flex; flex-wrap: wrap; gap: 3px; }
 .listener-tag { font-size: 10px; margin: 0; }
-.empty { padding: 34px 0; }
 .pf-form :deep(.ant-form-item) { margin-bottom: 12px; }
 @media (max-width: 900px) {
   .pf-head { flex-direction: column; }
