@@ -162,6 +162,72 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 	}
 }
 
+// TestMultiSourceDrift 验证多来源（IPv4 + IPv6、相邻 CIDR）在 nft 合并区间后
+// 不会被误判为漂移：漂移基线取应用后的真实内核 dump，而不是生成脚本。
+func TestMultiSourceDrift(t *testing.T) {
+	if os.Getenv("ZJ_TEST_NFT") != "1" {
+		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
+	}
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.Remove(fwStatePath)
+	_, _ = nftRun("delete", "table", "inet", zjTable)
+	t.Cleanup(func() {
+		_, _ = nftRun("delete", "table", "inet", zjTable)
+		_ = os.Remove(fwStatePath)
+	})
+
+	src := `allow 173.245.48.0/20;
+allow 103.21.244.0/22;
+allow 103.22.200.0/22;
+allow 103.31.4.0/22;
+allow 141.101.64.0/18;
+allow 108.162.192.0/18;
+allow 190.93.240.0/20;
+allow 188.114.96.0/20;
+allow 197.234.240.0/22;
+allow 198.41.128.0/17;
+allow 162.158.0.0/15;
+allow 104.16.0.0/13;
+allow 104.24.0.0/14;
+allow 172.64.0.0/13;
+allow 131.0.72.0/22;
+# IPv6
+allow 2400:cb00::/32;
+allow 2606:4700::/32;
+allow 2803:f800::/32;
+allow 2405:b500::/32;
+allow 2405:8100::/32;
+allow 2a06:98c0::/29;
+allow 2c0f:f248::/32;`
+	if ok, out := firewallApplyCmd(map[string]any{
+		"revision": 1, "enabled": true, "confirmTimeoutSec": 300,
+		"rules":     []fwmodel.Rule{{ID: 1, Proto: "both", PortSpec: "2096", SourceCIDR: src, Enabled: true, Comment: "CF only"}},
+		"panelPort": 9000, "localMode": true, "force": true, "allowConflict": true,
+	}); !ok {
+		t.Fatalf("多来源 apply 失败: %s", out)
+	}
+	var st map[string]any
+	if err := json.Unmarshal([]byte(firewallStatusJSON()), &st); err != nil {
+		t.Fatalf("解析状态失败: %v", err)
+	}
+	if st["drift"] == true {
+		t.Fatalf("多来源规则应用后不应误报漂移: %+v", st)
+	}
+	if ok, out := firewallConfirmCmd(map[string]any{"revision": 1}); !ok {
+		t.Fatalf("confirm 失败: %s", out)
+	}
+	if err := json.Unmarshal([]byte(firewallStatusJSON()), &st); err != nil {
+		t.Fatalf("解析状态失败: %v", err)
+	}
+	if st["drift"] == true {
+		t.Fatalf("确认后不应误报漂移: %+v", st)
+	}
+	dump, _ := nftRun("list", "table", "inet", zjTable)
+	if !strings.Contains(dump, "ip6 saddr") || !strings.Contains(dump, "2096") {
+		t.Fatalf("多来源规则未正确落表:\n%s", dump)
+	}
+}
+
 // TestLegacyBanTableUpgrade 覆盖 v1.0.64 -> v1.0.65 的升级窗口：
 // 旧表只有 banned 集合且新执行器无状态文件时，封禁不能触发重建把旧规则放开；
 // 面板首次 apply 重建新表时，旧 banned 中的 IP 必须无损迁移到 ban_v4。

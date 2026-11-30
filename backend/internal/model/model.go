@@ -113,7 +113,7 @@ type HostFirewallRule struct {
 	HostID     uint      `gorm:"index" json:"hostId"`
 	Protocol   string    `gorm:"size:8" json:"protocol"` // tcp | udp | both
 	PortSpec   string    `gorm:"size:32;column:port_spec" json:"portSpec"`
-	SourceCIDR string    `gorm:"size:64;column:source_cidr" json:"sourceCidr"`
+	SourceCIDR string    `gorm:"size:512;column:source_cidr" json:"sourceCidr"` // 多个 IP/CIDR 逗号分隔，IPv4/IPv6
 	Comment    string    `gorm:"size:255" json:"comment"`
 	Enabled    bool      `json:"enabled"`
 	SortOrder  int       `gorm:"column:sort_order" json:"order"`

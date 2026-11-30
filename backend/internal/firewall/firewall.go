@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -65,7 +66,7 @@ type Rule struct {
 	ID         uint   `json:"id,omitempty"`
 	Proto      string `json:"protocol"`        // tcp | udp | both
 	PortSpec   string `json:"portSpec"`        // 单端口 "80" 或端口段 "8000-8010"；空 = 所有端口（需限定来源）
-	SourceCIDR string `json:"sourceCidr"`      // 空 = 所有公网来源；否则单 IP / CIDR（仅 IPv4）
+	SourceCIDR string `json:"sourceCidr"`      // 空 = 所有公网来源；否则一个或多个 IP/CIDR（逗号/空白分隔，IPv4/IPv6）
 	Comment    string `json:"comment"`         // 备注
 	Enabled    bool   `json:"enabled"`         //
 	Order      int    `json:"order,omitempty"` // 小者优先
@@ -157,13 +158,8 @@ func NormalizeRule(r Rule) Rule {
 		r.PortSpec = FormatPortSpec(lo, hi)
 	}
 	r.SourceCIDR = strings.TrimSpace(r.SourceCIDR)
-	if r.SourceCIDR != "" {
-		if ip := net.ParseIP(r.SourceCIDR); ip != nil && ip.To4() != nil {
-			r.SourceCIDR = ip.To4().String() + "/32"
-		} else if _, ipnet, err := net.ParseCIDR(r.SourceCIDR); err == nil && ipnet.IP.To4() != nil {
-			// 归一为网络地址，避免 192.168.1.5/24 这类带主机位的写法被 nft 拒绝。
-			r.SourceCIDR = ipnet.String()
-		}
+	if list, err := SplitSources(r.SourceCIDR); err == nil {
+		r.SourceCIDR = strings.Join(list, ", ")
 	}
 	r.Comment = strings.TrimSpace(r.Comment)
 	if len([]rune(r.Comment)) > 120 {
@@ -186,18 +182,63 @@ func ValidateRule(r Rule) error {
 	if r.PortSpec == "" && r.SourceCIDR == "" {
 		return fmt.Errorf("开放所有端口时必须限定来源 IP/CIDR")
 	}
-	if r.SourceCIDR != "" {
-		if ip := net.ParseIP(r.SourceCIDR); ip != nil {
-			if ip.To4() == nil {
-				return fmt.Errorf("来源暂只支持 IPv4")
-			}
-		} else if _, _, err := net.ParseCIDR(r.SourceCIDR); err != nil {
-			return fmt.Errorf("来源地址不合法: %s", r.SourceCIDR)
-		} else if strings.Contains(r.SourceCIDR, ":") {
-			return fmt.Errorf("来源暂只支持 IPv4")
-		}
+	if _, err := SplitSources(r.SourceCIDR); err != nil {
+		return err
 	}
 	return nil
+}
+
+// SplitSources 拆分并规范化来源地址：支持逗号、分号、空白分隔，兼容从
+// Nginx `allow 1.2.3.0/24;` 列表直接粘贴；IPv4 单地址不带 /32，CIDR 归一为网络地址。
+func SplitSources(spec string) ([]string, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	out := make([]string, 0, 32)
+	seen := map[string]bool{}
+	for _, line := range strings.Split(spec, "\n") {
+		// 支持整段粘贴时携带 `# IPv6` 之类的注释行。
+		if i := strings.Index(line, "#"); i >= 0 {
+			line = line[:i]
+		}
+		for _, p := range strings.FieldsFunc(line, func(r rune) bool {
+			return r == ',' || r == ';' || unicode.IsSpace(r)
+		}) {
+			p = strings.TrimSpace(p)
+			if p == "" || strings.EqualFold(p, "allow") || strings.EqualFold(p, "deny") {
+				continue
+			}
+			normalized, err := normalizeSource(p)
+			if err != nil {
+				return nil, err
+			}
+			if seen[normalized] {
+				continue
+			}
+			seen[normalized] = true
+			out = append(out, normalized)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func normalizeSource(raw string) (string, error) {
+	if ip := net.ParseIP(raw); ip != nil {
+		if ip.To4() != nil {
+			return ip.To4().String(), nil
+		}
+		return ip.String(), nil
+	}
+	if _, ipnet, err := net.ParseCIDR(raw); err == nil {
+		if ones, bits := ipnet.Mask.Size(); ones == bits {
+			return ipnet.IP.String(), nil
+		}
+		// 归一为网络地址，避免 192.168.1.5/24 这类带主机位的写法被 nft 拒绝。
+		return ipnet.String(), nil
+	}
+	return "", fmt.Errorf("来源地址不合法: %s", raw)
 }
 
 // ParsePortSpec 解析 "80" / "8000-8010"；空字符串返回 0,0,nil（表示所有端口）。
@@ -452,41 +493,70 @@ func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward, 
 }
 
 // sourceRuleLines 生成限定来源规则的一条或多条 nft 匹配表达式。
+// 来源可包含多个 IPv4/IPv6 CIDR：按地址族分别生成 `ip saddr` / `ip6 saddr`，
+// 同族多地址合并为 nft 集合 `{ a, b }`。
 // FORWARD 链在 DNAT 后端口已变成容器内端口，因此非降级模式必须用
 // conntrack 原始目标端口匹配，并限定在 DNAT 连接上。
 func sourceRuleLines(r Rule, forward, degraded bool) []string {
-	src := "ip saddr " + r.SourceCIDR
+	sources, _ := SplitSources(r.SourceCIDR)
+	var v4, v6 []string
+	for _, s := range sources {
+		if strings.Contains(s, ":") {
+			v6 = append(v6, s)
+		} else {
+			v4 = append(v4, s)
+		}
+	}
 	lo, hi, _ := ParsePortSpec(r.PortSpec)
 	port := FormatPortSpec(lo, hi)
+	var out []string
 
-	line := func(l4 string) string {
-		base := src + " " + l4
-		if port != "" {
-			base += " dport " + port
+	emit := func(family string, addrs []string) {
+		if len(addrs) == 0 {
+			return
 		}
-		return base
+		src := family + " saddr " + sourceExpr(addrs)
+		line := func(l4 string) string {
+			base := src + " " + l4
+			if port != "" {
+				base += " dport " + port
+			}
+			return base
+		}
+		dnatLine := func(l4 string) string {
+			return src + " meta l4proto " + l4 + " ct status dnat ct original proto-dst " + port
+		}
+		switch r.Proto {
+		case ProtoTCP:
+			if forward && !degraded && port != "" {
+				out = append(out, dnatLine("tcp"))
+			} else {
+				out = append(out, line("tcp"))
+			}
+		case ProtoUDP:
+			if forward && !degraded && port != "" {
+				out = append(out, dnatLine("udp"))
+			} else {
+				out = append(out, line("udp"))
+			}
+		default:
+			if forward && !degraded && port != "" {
+				out = append(out, dnatLine("tcp"), dnatLine("udp"))
+			} else {
+				out = append(out, line("tcp"), line("udp"))
+			}
+		}
 	}
-	dnatLine := func(l4 string) string {
-		return src + " meta l4proto " + l4 + " ct status dnat ct original proto-dst " + port
-	}
+	emit("ip", v4)
+	emit("ip6", v6)
+	return out
+}
 
-	switch r.Proto {
-	case ProtoTCP:
-		if forward && !degraded && port != "" {
-			return []string{dnatLine("tcp")}
-		}
-		return []string{line("tcp")}
-	case ProtoUDP:
-		if forward && !degraded && port != "" {
-			return []string{dnatLine("udp")}
-		}
-		return []string{line("udp")}
-	default:
-		if forward && !degraded && port != "" {
-			return []string{dnatLine("tcp"), dnatLine("udp")}
-		}
-		return []string{line("tcp"), line("udp")}
+func sourceExpr(addrs []string) string {
+	if len(addrs) == 1 {
+		return addrs[0]
 	}
+	return "{ " + strings.Join(addrs, ", ") + " }"
 }
 
 func ruleComment(r Rule) string {

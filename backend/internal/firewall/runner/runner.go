@@ -34,6 +34,10 @@ type Snapshot struct {
 	DegradedDnat bool            `json:"degradedDnat,omitempty"`
 	Script       string          `json:"script"`
 	Hash         string          `json:"hash"`
+	// KernelHash 是脚本落下后实际 `nft list table` 归一化哈希。
+	// 漂移检测以它为基线：nft 会重排集合、把相邻 CIDR 合并成区间、省略 /32，
+	// 直接拿生成脚本比对会产生误报。
+	KernelHash string `json:"kernelHash,omitempty"`
 }
 
 // State Agent / 本机执行器的持久化状态。
@@ -162,7 +166,7 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 	snap := &Snapshot{
 		Enabled: pol.Enabled, Rules: rules, PanelPort: req.PanelPort, LocalMode: req.LocalMode,
 		WanInterface: wan, WanVPC: route.VPC, DegradedDnat: res.DegradedDnat,
-		Script: res.Script, Hash: res.Hash,
+		Script: res.Script, Hash: res.Hash, KernelHash: structuralHash(tableDump()),
 	}
 	if st == nil {
 		st = &State{Status: firewall.StatusDisabled}
@@ -309,6 +313,7 @@ func (r *Runner) RestoreOnBoot() {
 			r.logf("开机恢复防火墙规则失败: %v", err)
 			return
 		}
+		st.Active.KernelHash = structuralHash(tableDump())
 		if st.Active.Enabled {
 			st.Status = firewall.StatusActive
 		} else {
@@ -326,7 +331,13 @@ func (r *Runner) RestoreOnBoot() {
 
 func (r *Runner) restoreActiveLocked(st *State) error {
 	if st.Active != nil && strings.TrimSpace(st.Active.Script) != "" {
-		return applyPreservingBans(st.Active.Script, r.logf)
+		if err := applyPreservingBans(st.Active.Script, r.logf); err != nil {
+			return err
+		}
+		// 恢复后重新抓取实际内核 dump，作为后续漂移判断基线；
+		// 这也覆盖旧状态没有 KernelHash 的升级场景。
+		st.Active.KernelHash = structuralHash(tableDump())
+		return nil
 	}
 	// 从未确认过任何版本：回到「仅动态封禁」的最小表，而不是删表——
 	// 否则 WAF/SSH 防御的封禁集合会一起丢失，回滚期间攻击者立即被放行。
@@ -537,7 +548,13 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 			managed.ConfirmDeadline = st.ConfirmDeadline.Format(time.RFC3339)
 		}
 		if expected != nil && expected.Script != "" {
-			if dump == "" || structuralHash(dump) != structuralHash(expected.Script) {
+			current := structuralHash(dump)
+			baseline := expected.KernelHash
+			if baseline == "" {
+				// 旧状态没有内核 dump 基线：退化为脚本比对（只影响升级后的首次状态查询）。
+				baseline = structuralHash(expected.Script)
+			}
+			if dump == "" || current != baseline {
 				drift = true
 			}
 		}

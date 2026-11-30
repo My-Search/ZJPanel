@@ -118,7 +118,7 @@ func (s *Service) hostLocal(hostID uint) (bool, error) {
 }
 
 // firewallMinAgentVersion 新版规则集与 WS RPC 的最低 Agent 版本。
-const firewallMinAgentVersion = "1.0.65"
+const firewallMinAgentVersion = "1.0.66"
 
 func (s *Service) checkFirewallAgentVersion(hostID uint) error {
 	// 开发版（buildinfo 未注入 x.y.z）不做闸门，避免本地开发被自己拦住。

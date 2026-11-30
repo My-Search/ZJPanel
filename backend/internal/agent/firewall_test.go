@@ -79,7 +79,7 @@ func TestFirewallApplyRemoteOffline(t *testing.T) {
 
 func TestFirewallAgentVersionGate(t *testing.T) {
 	old := buildinfo.Version
-	buildinfo.Version = "1.0.65"
+	buildinfo.Version = "1.0.66"
 	t.Cleanup(func() { buildinfo.Version = old })
 
 	s, db := newFirewallTestService(t)
@@ -90,11 +90,11 @@ func TestFirewallAgentVersionGate(t *testing.T) {
 	if err := s.checkFirewallAgentVersion(host.ID); err == nil || !strings.Contains(err.Error(), "过旧") {
 		t.Fatalf("旧 Agent 应被拦住，err=%v", err)
 	}
-	db.Model(&host).Update("agent_version", "1.0.65")
+	db.Model(&host).Update("agent_version", "1.0.66")
 	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
 		t.Fatalf("同版本不应拦住: %v", err)
 	}
-	db.Model(&host).Update("agent_version", "v1.0.66")
+	db.Model(&host).Update("agent_version", "v1.0.67")
 	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
 		t.Fatalf("新版本不应拦住: %v", err)
 	}

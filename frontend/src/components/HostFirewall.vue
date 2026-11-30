@@ -176,7 +176,7 @@
                   <span class="mono">{{ record.portSpec || '全部端口' }}</span>
                 </template>
                 <template v-else-if="column.key === 'source'">
-                  <span class="mono">{{ record.sourceCidr || '所有公网' }}</span>
+                  <span class="mono source-cell" :title="record.sourceCidr || '所有公网'">{{ record.sourceCidr || '所有公网' }}</span>
                 </template>
                 <template v-else-if="column.key === 'enabled'">
                   <a-switch size="small" :checked="record.enabled" :disabled="!canEdit" @change="(v: any) => toggleRule(record, v)" />
@@ -238,8 +238,11 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item label="来源（IPv4 / CIDR，留空 = 所有公网）">
-          <a-input v-model:value="ruleForm.sourceCidr" placeholder="如 203.0.113.10 或 203.0.113.0/24" allow-clear />
+        <a-form-item label="来源（IPv4 / IPv6 的 IP 或 CIDR，多个用逗号/换行分隔，留空 = 所有公网）">
+          <a-textarea
+            v-model:value="ruleForm.sourceCidr" :rows="2" allow-clear
+            placeholder="如 104.16.0.0/13, 172.64.0.0/13, 2400:cb00::/32"
+          />
         </a-form-item>
         <a-form-item label="备注">
           <a-input v-model:value="ruleForm.comment" placeholder="如：站点 HTTPS / 仅办公网访问数据库" allow-clear />
@@ -250,6 +253,7 @@
           :message="proxyHint"
         />
         <div class="hint" style="margin-top: 8px">
+          多个来源用逗号或换行分隔，支持 IPv4/IPv6；可直接粘贴 Nginx allow 列表（allow/分号会被忽略）。
           留空端口表示该来源可访问所有端口（必须填写来源）。放开全部端口到所有公网会被拒绝。
         </div>
       </a-form>
@@ -660,6 +664,7 @@ watch(() => props.online, () => {
 .fw-title { font-size: 15px; font-weight: 600; color: var(--color-ink); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; line-height: 1.5; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.source-cell { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .status-pill { cursor: help; }
 .base-desc :deep(.ant-descriptions-item-label) { width: 78px; color: var(--color-slate); font-size: 12px; }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

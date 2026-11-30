@@ -87,11 +87,64 @@ func TestSourceRuleUsesOriginalDstInForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Script, "ip saddr 203.0.113.9/32 tcp dport 443 accept") {
+	if !strings.Contains(res.Script, "ip saddr 203.0.113.9 tcp dport 443 accept") {
 		t.Fatalf("INPUT 来源规则应直接匹配:\n%s", res.Script)
 	}
-	if !strings.Contains(res.Script, "ip saddr 203.0.113.9/32 meta l4proto tcp ct status dnat ct original proto-dst 443 accept") {
+	if !strings.Contains(res.Script, "ip saddr 203.0.113.9 meta l4proto tcp ct status dnat ct original proto-dst 443 accept") {
 		t.Fatalf("FORWARD 来源规则应按 DNAT 前原始端口匹配:\n%s", res.Script)
+	}
+}
+
+func TestMultiSourceIPv4IPv6(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{{
+		ID: 9, Proto: "both", PortSpec: "2096", Enabled: true,
+		SourceCIDR: "allow 173.245.48.0/20; 104.16.0.0/13; 2400:cb00::/32;",
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ip saddr { 104.16.0.0/13, 173.245.48.0/20 } tcp dport 2096 accept",
+		"ip saddr { 104.16.0.0/13, 173.245.48.0/20 } udp dport 2096 accept",
+		"ip6 saddr 2400:cb00::/32 tcp dport 2096 accept",
+		"ip6 saddr 2400:cb00::/32 meta l4proto udp ct status dnat ct original proto-dst 2096 accept",
+	} {
+		if !strings.Contains(res.Script, want) {
+			t.Fatalf("多来源规则缺少 %q:\n%s", want, res.Script)
+		}
+	}
+}
+
+func TestSplitSourcesCloudflareList(t *testing.T) {
+	const list = `allow 173.245.48.0/20;
+allow 103.21.244.0/22;
+allow 103.22.200.0/22;
+allow 103.31.4.0/22;
+allow 141.101.64.0/18;
+allow 108.162.192.0/18;
+allow 190.93.240.0/20;
+allow 188.114.96.0/20;
+allow 197.234.240.0/22;
+allow 198.41.128.0/17;
+allow 162.158.0.0/15;
+allow 104.16.0.0/13;
+allow 104.24.0.0/14;
+allow 172.64.0.0/13;
+allow 131.0.72.0/22;
+# IPv6
+allow 2400:cb00::/32;
+allow 2606:4700::/32;
+allow 2803:f800::/32;
+allow 2405:b500::/32;
+allow 2405:8100::/32;
+allow 2a06:98c0::/29;
+allow 2c0f:f248::/32;`
+	src, err := SplitSources(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src) != 22 {
+		t.Fatalf("应解析出 22 个 Cloudflare 网段，实际 %d: %v", len(src), src)
 	}
 }
 
@@ -117,7 +170,8 @@ func TestValidateRejectsBadInput(t *testing.T) {
 		{Proto: "tcp", PortSpec: "70000", Enabled: true},
 		{Proto: "tcp", PortSpec: "900-800", Enabled: true},
 		{Proto: "icmp", PortSpec: "80", Enabled: true},
-		{Proto: "tcp", PortSpec: "80", SourceCIDR: "2001:db8::1", Enabled: true},
+		{Proto: "tcp", PortSpec: "80", SourceCIDR: "not-a-cidr", Enabled: true},
+		{Proto: "tcp", PortSpec: "80", SourceCIDR: "2001:db8::1/129", Enabled: true},
 		{Proto: "tcp", PortSpec: "", SourceCIDR: "", Enabled: true},
 		{Proto: "tcp", PortSpec: "80,443", Enabled: true},
 	}
@@ -146,8 +200,12 @@ func TestNormalizeSourceCIDR(t *testing.T) {
 		t.Fatalf("带主机位的 CIDR 应归一为网络地址，实际 %q", r.SourceCIDR)
 	}
 	r = NormalizeRule(Rule{SourceCIDR: "203.0.113.9"})
-	if r.SourceCIDR != "203.0.113.9/32" {
-		t.Fatalf("单个 IP 应补 /32，实际 %q", r.SourceCIDR)
+	if r.SourceCIDR != "203.0.113.9" {
+		t.Fatalf("单个 IP 不应补 /32，实际 %q", r.SourceCIDR)
+	}
+	r = NormalizeRule(Rule{SourceCIDR: "104.16.0.0/13, 172.64.0.0/13\n2400:cb00::/32"})
+	if r.SourceCIDR != "104.16.0.0/13, 172.64.0.0/13, 2400:cb00::/32" {
+		t.Fatalf("多来源应规范化并按字典序排列，实际 %q", r.SourceCIDR)
 	}
 	r = NormalizeRule(Rule{Proto: "tcp/udp", PortSpec: " 080 "})
 	if r.Proto != ProtoBoth {
