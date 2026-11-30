@@ -1,9 +1,11 @@
 <template>
   <div class="hosts-page">
     <!-- 左：主机列表 -->
-    <a-card size="small" class="list-card" :body-style="{ padding: '8px' }">
+    <a-card size="small" class="list-card" :body-style="{ padding: '14px 12px' }">
       <div class="list-head">
-        <a-input v-model:value="kw" size="small" placeholder="搜索主机 / 地址 / 分组" allow-clear />
+        <a-input v-model:value="kw" class="host-search" placeholder="搜索主机 / 地址 / 分组" allow-clear>
+          <template #prefix><SearchOutlined class="search-icon" /></template>
+        </a-input>
         <a-dropdown>
           <a-button type="primary" block class="add-host-btn">
             <PlusOutlined /> 添加主机
@@ -47,24 +49,25 @@
           <div class="dh-left">
             <div class="dh-title">
               {{ current.name }}
-              <a-tag :color="statusColor(current)">{{ statusText(current) }}</a-tag>
-              <a-tag v-if="current.outdated" color="orange">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</a-tag>
+              <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
+              <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
             </div>
-            <div class="dh-sub mono">
-              {{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username}@${current.host}:${current.port}` : '等待 Agent 回连后上报地址') }}
-              <span v-if="current.remoteIp"> · 回连 IP {{ current.remoteIp }}</span>
-              <span v-if="current.lastSeen"> · 最后在线 {{ fmtTime(current.lastSeen) }}</span>
+            <div class="dh-sub">
+              <span class="mono">{{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username}@${current.host}:${current.port}` : '等待 Agent 回连后上报地址') }}</span>
+              <template v-if="current.remoteIp"><span class="sep">|</span><span>回连 IP <span class="mono">{{ current.remoteIp }}</span></span></template>
+              <template v-if="current.lastSeen"><span class="sep">|</span><span>最后在线 {{ fmtTime(current.lastSeen) }}</span></template>
             </div>
           </div>
           <a-space wrap class="dh-actions">
-            <a-button size="small" v-if="!current.local" @click="testHost" :loading="testing"><ApiOutlined /> 测试连接</a-button>
-            <a-button v-if="canInstall" size="small" type="primary" :loading="installing" @click="installAgent">安装 Agent</a-button>
-            <a-button v-if="current.online && !current.local && current.outdated && tab !== 'settings'" size="small" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
+            <a-button class="pill-btn" v-if="!current.local" @click="testHost" :loading="testing"><LinkOutlined /> 测试连接</a-button>
+            <a-button v-if="canInstall" class="pill-btn" type="primary" :loading="installing" @click="installAgent">安装 Agent</a-button>
+            <a-button v-if="current.online && !current.local && current.outdated && tab !== 'settings'" class="pill-btn" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
           </a-space>
         </div>
 
         <a-tabs v-model:activeKey="tab" size="small" class="detail-tabs">
-          <a-tab-pane key="overview" tab="概览">
+          <a-tab-pane key="overview">
+            <template #tab><DashboardOutlined /><span class="tab-text">概览</span></template>
             <div class="pane">
               <a-alert
                 v-if="current.local" type="info" show-icon
@@ -106,7 +109,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="defense" tab="防御">
+          <a-tab-pane key="defense">
+            <template #tab><SafetyCertificateOutlined /><span class="tab-text">防御</span></template>
             <div class="pane defense-pane">
               <a-alert
                 v-if="!current.online || current.local" type="warning" show-icon
@@ -126,47 +130,54 @@
                 </template>
               </a-alert>
 
-              <div class="defense-head">
-                <div>
-                  <div class="defense-title">主机对外防御</div>
-                  <div class="hint">只读基线审计 + nftables 主机层封禁；Agent 在线时每 6 小时自动检查，结果保存在面板，刷新页面不会丢。</div>
-                </div>
-                <a-space wrap>
-                  <a-button :disabled="!canCheck" :loading="runningAll" @click="runAllChecks">全部检查</a-button>
-                  <a-button type="primary" :disabled="!canCheck" :loading="fwLoading" @click="refreshFirewall">刷新防火墙</a-button>
-                </a-space>
-              </div>
-
-              <a-row :gutter="[12, 12]" class="def-grid">
-                <a-col v-for="d in checkDefs" :key="d.kind" :xs="24" :sm="12" :lg="8">
-                  <div class="def-card" :class="'risk-' + (riskOf(d.kind) || 'none')">
-                    <div class="def-card-top">
-                      <span class="def-name">{{ d.title }}</span>
-                      <a-tag v-if="checks[d.kind].error" color="red">检查失败</a-tag>
-                      <a-tag v-else-if="checks[d.kind].at" :color="riskColor(riskOf(d.kind))">
-                        {{ riskText(riskOf(d.kind)) }}
-                      </a-tag>
-                      <a-tag v-else>未检查</a-tag>
-                    </div>
-                    <div class="def-desc">{{ d.desc }}</div>
-                    <div class="def-foot">
-                      <span class="hint" :title="checks[d.kind].error">
-                        {{ checks[d.kind].error || (checks[d.kind].at ? fmtTime(checks[d.kind].at) : '尚未运行') }}
-                      </span>
-                      <a-button
-                        size="small" type="link" :disabled="!canCheck" :loading="checks[d.kind].loading"
-                        @click="runCheck(d.kind)"
-                      >检查</a-button>
-                    </div>
+              <div class="def-panel">
+                <div class="defense-head">
+                  <div>
+                    <div class="defense-title"><SafetyCertificateOutlined class="defense-title-icon" /> 主机内外防御</div>
+                    <div class="hint">只读基线审计 + nftables 主机层封禁；Agent 在线时每 6 小时自动检查，结果保存在面板，刷新页面不会丢。</div>
                   </div>
-                </a-col>
-              </a-row>
+                  <a-space wrap>
+                    <a-button class="pill-btn" :disabled="!canCheck" :loading="runningAll" @click="runAllChecks">全部检查</a-button>
+                    <a-button class="pill-btn" type="primary" :disabled="!canCheck" :loading="fwLoading" @click="refreshFirewall"><ReloadOutlined /> 刷新防火墙</a-button>
+                  </a-space>
+                </div>
+
+                <a-row :gutter="[12, 12]" class="def-grid">
+                  <a-col v-for="d in checkDefs" :key="d.kind" :xs="24" :sm="12" :lg="8">
+                    <div class="def-card" :class="['tone-' + d.tone, 'risk-' + (riskOf(d.kind) || 'none')]">
+                      <div class="def-row">
+                        <div class="def-icon"><component :is="d.icon" /></div>
+                        <div class="def-body">
+                          <div class="def-card-top">
+                            <span class="def-name">{{ d.title }}</span>
+                            <span
+                              class="risk-pill"
+                              :class="checks[d.kind].error ? 'rp-critical' : (checks[d.kind].at ? 'rp-' + (riskOf(d.kind) || 'none') : 'rp-none')"
+                            >{{ checks[d.kind].error ? '检查失败' : (checks[d.kind].at ? riskText(riskOf(d.kind)) : '未检查') }}</span>
+                          </div>
+                          <div class="def-desc">{{ d.desc }}</div>
+                        </div>
+                      </div>
+                      <div class="def-foot">
+                        <span class="hint def-time" :title="checks[d.kind].error">
+                          <ClockCircleOutlined />
+                          {{ checks[d.kind].error || (checks[d.kind].at ? fmtTime(checks[d.kind].at) : '尚未运行') }}
+                        </span>
+                        <a-button
+                          class="def-link" size="small" type="link" :disabled="!canCheck" :loading="checks[d.kind].loading"
+                          @click="runCheck(d.kind)"
+                        >检查 <ArrowRightOutlined /></a-button>
+                      </div>
+                    </div>
+                  </a-col>
+                </a-row>
+              </div>
 
               <a-card size="small" class="def-fw" title="主动防御（SSH 爆破）">
                 <template #extra>
                   <a-space>
-                    <a-tag :color="pol.enabled ? 'green' : 'default'">{{ pol.enabled ? '已启用' : '已停用' }}</a-tag>
-                    <a-button size="small" type="primary" :loading="polSaving" @click="savePolicy">保存并下发</a-button>
+                    <span class="status-pill" :class="pol.enabled ? 'sp-ok' : 'sp-off'">{{ pol.enabled ? '已启用' : '已停用' }}</span>
+                    <a-button class="pill-btn" type="primary" :loading="polSaving" @click="savePolicy"><SendOutlined /> 保存并下发</a-button>
                   </a-space>
                 </template>
                 <div class="pol-grid">
@@ -273,7 +284,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="firewall" tab="防火墙">
+          <a-tab-pane key="firewall">
+            <template #tab><SafetyOutlined /><span class="tab-text">防火墙</span></template>
             <div class="pane fw-pane">
               <HostFirewall
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
@@ -282,7 +294,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="portforward" tab="端口转发">
+          <a-tab-pane key="portforward">
+            <template #tab><SwapOutlined /><span class="tab-text">端口转发</span></template>
             <div class="pane">
               <HostPortForward
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
@@ -291,7 +304,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="events" tab="事件">
+          <a-tab-pane key="events">
+            <template #tab><AlertOutlined /><span class="tab-text">事件</span></template>
             <div class="pane">
               <a-table
                 :data-source="events" :columns="eventCols" row-key="id" size="small"
@@ -309,7 +323,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="terminal" tab="终端">
+          <a-tab-pane key="terminal">
+            <template #tab><CodeOutlined /><span class="tab-text">终端</span></template>
             <div class="pane term-pane">
               <HostTerminal
                 :host-id="current.local ? null : current.id"
@@ -320,7 +335,8 @@
             </div>
           </a-tab-pane>
 
-          <a-tab-pane key="settings" tab="设置">
+          <a-tab-pane key="settings">
+            <template #tab><SettingOutlined /><span class="tab-text">设置</span></template>
             <div class="pane">
               <a-form layout="vertical" style="max-width: 720px">
                 <a-row :gutter="12">
@@ -422,9 +438,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, markRaw, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Empty, message } from 'ant-design-vue'
-import { PlusOutlined, ApiOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
+import {
+  PlusOutlined, LinkOutlined, ReloadOutlined, SyncOutlined, SearchOutlined,
+  DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
+  CodeOutlined, SettingOutlined, ClockCircleOutlined, ArrowRightOutlined, SendOutlined,
+  LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined,
+} from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
@@ -453,11 +474,11 @@ const outOpen = ref(false)
 
 // 防御：五类只读基线 + 主机层封禁
 const checkDefs = [
-  { kind: 'ssh', title: 'SSH 基线', short: 'SSH', desc: 'root 登录、密码登录、重试次数、空密码' },
-  { kind: 'accounts', title: '账号基线', short: '账号', desc: 'UID 0、空密码、sudo 免密、密钥权限' },
-  { kind: 'persistence', title: '持久化点', short: '持久化', desc: 'cron、systemd、rc.local、ld.so.preload' },
-  { kind: 'exposure', title: '暴露面', short: '暴露面', desc: '公网监听端口、高危端口、防火墙状态' },
-  { kind: 'webshell', title: 'Webshell 扫描', short: '后门', desc: '常见一句话后门与命令执行特征' },
+  { kind: 'ssh', title: 'SSH 基线', short: 'SSH', desc: 'root 登录、密钥登录、禁止 root、空密码', icon: markRaw(LoginOutlined), tone: 'blue' },
+  { kind: 'accounts', title: '账号基线', short: '账号', desc: 'UID 0、空密码、sudo 免密、密钥权限', icon: markRaw(TeamOutlined), tone: 'red' },
+  { kind: 'persistence', title: '持久化点', short: '持久化', desc: 'cron、systemd、rc.local、ld.so.preload', icon: markRaw(HddOutlined), tone: 'violet' },
+  { kind: 'exposure', title: '暴露面', short: '暴露面', desc: '公网监听端口、高危端口、防火墙状态', icon: markRaw(GlobalOutlined), tone: 'green' },
+  { kind: 'webshell', title: 'Webshell 扫描', short: '后门', desc: '常见一句话后门与命令执行特征', icon: markRaw(BugOutlined), tone: 'teal' },
 ]
 const checks = reactive<any>(Object.fromEntries(checkDefs.map(d => [d.kind, { loading: false, findings: [] as any[], at: '', error: '' }])))
 const findFilter = ref('')
@@ -569,7 +590,7 @@ const savePolicy = async () => {
 
 const statusClass = (h: any) => h.local ? 'dot-local' : h.online ? 'dot-on' : h.agentStatus === 'pending' ? 'dot-pending' : h.agentStatus === 'uninstalled' ? 'dot-off' : 'dot-off'
 const statusText = (h: any) => h.local ? '内置' : h.agentStatus === 'local' ? '内置' : h.online ? '在线' : h.agentStatus === 'pending' ? '待回连' : h.agentStatus === 'uninstalled' ? '已卸载' : h.agentStatus === 'none' || !h.agentStatus ? '未安装' : '离线'
-const statusColor = (h: any) => h.local ? 'blue' : h.online ? 'green' : h.agentStatus === 'pending' ? 'orange' : 'default'
+const statusTone = (h: any) => h.local ? 'info' : h.online ? 'ok' : h.agentStatus === 'pending' ? 'warn' : 'off'
 
 const portCols = [
   { title: '协议', dataIndex: 'proto', key: 'proto', width: 70 },
@@ -965,33 +986,56 @@ watch(tab, (v) => {
 </script>
 
 <style scoped>
-.hosts-page { display: flex; gap: 12px; height: 100%; min-height: 0; }
-.list-card { width: 300px; flex: none; display: flex; flex-direction: column; }
+.hosts-page { display: flex; gap: 14px; height: 100%; min-height: 0; }
+.list-card { width: 302px; flex: none; display: flex; flex-direction: column; border-radius: 14px; }
 .list-card :deep(.ant-card-body) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .list-head { flex: none; }
-.add-host-btn { margin-top: 10px; height: 40px; font-size: 14px; font-weight: 500; border-radius: 8px; }
-.list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; }
-.host-item { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; cursor: pointer; transition: background .15s; }
-.host-item:hover { background: rgba(22,119,255,.06); }
-.host-item.active { background: rgba(22,119,255,.12); }
-.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #94a3b8; }
-.dot-on { background: #10b981; }
-.dot-pending { background: #f59e0b; }
-.dot-local { background: #3b82f6; }
+.host-search :deep(.ant-input-affix-wrapper) { height: 40px; padding: 0 12px; border-radius: 10px; border-color: #e2e8f0; background: var(--surface-card); }
+.host-search :deep(.ant-input-affix-wrapper-focused) { box-shadow: 0 0 0 3px rgba(59, 130, 246, .12); }
+.host-search :deep(input) { font-size: 13px; }
+.search-icon { color: #94a3b8; }
+.add-host-btn { margin-top: 12px; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
+.list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.host-item {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-rest);
+  transition: background .15s, border-color .15s, box-shadow .15s;
+}
+.host-item:hover { border-color: #c7d2fe; box-shadow: var(--shadow-hover); }
+.host-item.active { background: var(--bg-selected); border-color: rgba(30, 64, 175, .38); }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #94a3b8; box-shadow: 0 0 0 3px rgba(148, 163, 184, .16); }
+.dot-on { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, .16); }
+.dot-pending { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .16); }
+.dot-local { background: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .16); }
 .dot-off { background: #cbd5e1; }
 .host-meta { min-width: 0; flex: 1; }
-.host-name { font-size: 13px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-addr { font-size: 11px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-right { flex: none; }
-.mini-tag { font-size: 10px; line-height: 16px; padding: 0 4px; margin-left: 4px; }
-.ver { font-size: 11px; color: var(--color-slate); }
-.detail-card { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.host-name { display: flex; align-items: center; font-size: 13.5px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-addr { font-size: 11.5px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+.host-right { flex: none; align-self: flex-start; }
+.mini-tag { font-size: 10px; line-height: 16px; padding: 0 5px; margin-left: 4px; border-radius: 6px; border: none; }
+.ver { font-size: 11px; color: var(--color-slate); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.detail-card { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 14px; }
 .detail-card :deep(.ant-card-body) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 16px 12px; flex-wrap: wrap; }
-.dh-title { font-size: 16px; font-weight: 600; color: var(--color-ink); }
-.dh-sub { font-size: 12px; color: var(--color-slate); margin-top: 2px; }
-.detail-tabs { flex: 1; min-height: 0; padding: 0 16px; display: flex; flex-direction: column; }
-.detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 12px; }
+.detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; flex-wrap: wrap; }
+.dh-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 20px; font-weight: 700; letter-spacing: -.2px; color: var(--color-ink); }
+.dh-sub { display: flex; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--color-slate); margin-top: 6px; }
+.sep { margin: 0 9px; color: #cbd5e1; }
+.status-pill { display: inline-flex; align-items: center; height: 21px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.sp-ok { color: #047857; background: rgba(16, 185, 129, .13); }
+.sp-info { color: #1e40af; background: rgba(59, 130, 246, .13); }
+.sp-warn { color: #b45309; background: rgba(245, 158, 11, .14); font-weight: 500; }
+.sp-off { color: #64748b; background: rgba(100, 116, 139, .13); }
+.pill-btn { border-radius: 999px; height: 32px; padding: 0 15px; font-size: 13px; }
+.detail-tabs { flex: 1; min-height: 0; padding: 0 20px; display: flex; flex-direction: column; }
+.detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 14px; }
+.detail-tabs :deep(.ant-tabs-tab) { padding: 8px 2px; font-size: 13px; }
+.detail-tabs :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-left: 26px; }
+.detail-tabs :deep(.ant-tabs-tab .anticon) { font-size: 14px; color: #94a3b8; transition: color .15s; }
+.detail-tabs :deep(.ant-tabs-tab-active .anticon) { color: inherit; }
+.tab-text { margin-left: 6px; }
 /* 让 tabs 内容区成为可伸缩容器，终端 tab 才能填满卡片剩余高度（而不是固定 62vh 后留白）。
    overflow-x 显式 hidden：只设 overflow-y 时另一轴按规范计算为 auto，gutter 负边距等
    几像素横向溢出就会顶出一条无意义的水平滚动条。 */
@@ -1015,26 +1059,47 @@ watch(tab, (v) => {
 .overview-meta { margin-top: 8px; font-size: 12px; color: var(--color-slate); }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.defense-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 2px 0 12px; }
-.defense-title { font-size: 15px; font-weight: 600; color: var(--color-ink); }
+.def-panel {
+  padding: 16px 16px 14px; margin-top: 2px;
+  border: 1px solid var(--border-card); border-radius: 14px;
+  background: var(--surface-card); box-shadow: var(--shadow-rest);
+}
+.defense-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
+.defense-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--color-ink); }
+.defense-title-icon { color: var(--color-corporate-blue); font-size: 17px; }
 .def-grid { margin-bottom: 4px; }
 .def-card {
-  height: 100%; position: relative; overflow: hidden;
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 10px 12px 8px; border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, .22);
-  background: rgba(148, 163, 184, .05);
-  min-height: 108px;
+  height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 14px; border-radius: 12px;
+  border: 1px solid #e8edf3;
+  background: var(--surface-card);
+  transition: box-shadow .18s ease-out, border-color .18s ease-out;
 }
-.def-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--color-slate); }
-.def-card.risk-critical::before { background: #ef4444; }
-.def-card.risk-warn::before { background: #f59e0b; }
-.def-card.risk-ok::before { background: #10b981; }
+.def-card:hover { border-color: #dbe3ef; box-shadow: 0 6px 18px rgba(15, 23, 42, .06); }
+.def-row { display: flex; align-items: flex-start; gap: 12px; }
+.def-icon {
+  width: 46px; height: 46px; border-radius: 12px; flex: none;
+  display: flex; align-items: center; justify-content: center; font-size: 20px;
+}
+.tone-blue .def-icon { color: #2563eb; background: linear-gradient(135deg, #eef4ff, #dbeafe); }
+.tone-red .def-icon { color: #ef4444; background: linear-gradient(135deg, #fff1f0, #fee2e2); }
+.tone-violet .def-icon { color: #7c3aed; background: linear-gradient(135deg, #f3efff, #ede9fe); }
+.tone-green .def-icon { color: #10b981; background: linear-gradient(135deg, #ecfdf5, #d1fae5); }
+.tone-teal .def-icon { color: #0d9488; background: linear-gradient(135deg, #effcf9, #ccfbf1); }
+.def-body { flex: 1; min-width: 0; }
 .def-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.def-name { font-size: 13px; font-weight: 600; color: var(--color-ink); }
-.def-desc { font-size: 12px; line-height: 1.5; color: var(--color-slate); min-height: 36px; }
-.def-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.def-name { font-size: 13.5px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.def-desc { font-size: 12px; line-height: 1.55; color: var(--color-slate); min-height: 36px; margin-top: 4px; }
+.risk-pill { display: inline-flex; align-items: center; height: 21px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 600; flex: none; white-space: nowrap; }
+.rp-critical { color: #b91c1c; background: #fee2e2; }
+.rp-warn { color: #b45309; background: #fef3c7; }
+.rp-ok { color: #047857; background: #d1fae5; }
+.rp-none { color: #64748b; background: #f1f5f9; }
+.def-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 10px; border-top: 1px dashed #eef2f7; }
+.def-time { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; }
 .def-foot .hint { margin-top: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.def-link { padding: 0 2px; height: 22px; font-size: 12px; }
 .def-result { margin-top: 12px; }
 .def-fw { margin-top: 12px; }
 .pol-grid { display: flex; gap: 16px 24px; flex-wrap: wrap; }
@@ -1050,24 +1115,40 @@ watch(tab, (v) => {
 .ban-table { max-width: 560px; }
 .cmd-box { margin-top: 12px; padding: 10px; border-radius: 8px; background: rgba(15,23,42,.06); font-size: 12px; word-break: break-all; }
 .out-box { max-height: 60vh; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(15,23,42,.06); font-size: 12px; white-space: pre-wrap; }
+/* 深色模式：图标色块转半透明底色，状态胶囊文字提亮，保持与浅色同一套语义色 */
+html[data-theme='dark'] .def-card { border-color: #303030; }
+html[data-theme='dark'] .def-card:hover { border-color: #3f3f3f; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
+html[data-theme='dark'] .def-foot { border-top-color: #303030; }
+html[data-theme='dark'] .tone-blue .def-icon { color: #93c5fd; background: rgba(59, 130, 246, .16); }
+html[data-theme='dark'] .tone-red .def-icon { color: #fca5a5; background: rgba(239, 68, 68, .16); }
+html[data-theme='dark'] .tone-violet .def-icon { color: #c4b5fd; background: rgba(139, 92, 246, .16); }
+html[data-theme='dark'] .tone-green .def-icon { color: #6ee7b7; background: rgba(16, 185, 129, .16); }
+html[data-theme='dark'] .tone-teal .def-icon { color: #5eead4; background: rgba(13, 148, 136, .18); }
+html[data-theme='dark'] .sp-ok, html[data-theme='dark'] .rp-ok { color: #6ee7b7; background: rgba(16, 185, 129, .16); }
+html[data-theme='dark'] .sp-info { color: #93c5fd; background: rgba(59, 130, 246, .16); }
+html[data-theme='dark'] .sp-warn, html[data-theme='dark'] .rp-warn { color: #fcd34d; background: rgba(245, 158, 11, .16); }
+html[data-theme='dark'] .rp-critical { color: #fca5a5; background: rgba(239, 68, 68, .16); }
+html[data-theme='dark'] .sp-off, html[data-theme='dark'] .rp-none { color: #94a3b8; background: rgba(148, 163, 184, .14); }
+html[data-theme='dark'] .sep { color: #475569; }
 @media (max-width: 900px) {
   .hosts-page { flex-direction: column; height: auto; gap: 8px; }
   .list-card { width: 100%; max-height: none; flex: none; }
   /* 列表降级为横向滑动的「主机胶囊」：不占纵向空间，也不会把详情挤到屏幕外 */
-  .list-body { display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; margin-top: 8px; }
+  .list-body { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; margin-top: 8px; }
   .list-body :deep(.ant-empty) { margin: 4px auto; }
-  .host-item { flex: 0 0 auto; max-width: 70vw; padding: 6px 10px; border: 1px solid rgba(148,163,184,.18); background: rgba(148,163,184,.06); }
-  .host-item.active { border-color: rgba(22,119,255,.35); }
+  .host-item { flex: 0 0 auto; max-width: 70vw; padding: 6px 10px; }
+  .host-right { align-self: center; }
   .host-addr { display: none; }
   .detail-card { width: 100%; min-width: 0; min-height: 0; overflow: hidden; }
-  .detail-head { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 12px 18px; }
-  .dh-title { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
-  .dh-sub { font-size: 11px; overflow-wrap: anywhere; }
+  .detail-head { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 14px 16px; }
+  .dh-title { font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
+  .dh-sub { font-size: 11.5px; overflow-wrap: anywhere; }
   .dh-actions { width: 100%; flex-wrap: wrap; }
   .detail-tabs { padding: 0 12px; }
   /* 窄屏详情卡不再有固定高度：终端回落到视口高度，避免被 flex 高度链拉成长条 */
   .term-pane { height: clamp(360px, 62vh, 640px); min-height: 0; }
   .defense-head { flex-direction: column; align-items: stretch; }
+  .def-panel { padding: 12px; }
   .def-desc { min-height: 0; }
   .def-filter { margin-top: 4px; }
   .pane { padding-bottom: 12px; }
