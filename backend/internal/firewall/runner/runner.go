@@ -487,10 +487,13 @@ func (r *Runner) RemoveBan(ip string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	_, err := nftRun("delete", "element", "inet", tableName, set, normalized)
+	out, err := nftRun("delete", "element", "inet", tableName, set, "{", normalized, "}")
 	if err != nil {
+		if !nftElementMissing(out) {
+			return "", fmt.Errorf("解封失败: %s", out)
+		}
 		// 旧版 banned 集合兜底
-		if _, err2 := nftRun("delete", "element", "inet", tableName, "banned", normalized); err2 == nil {
+		if _, err2 := nftRun("delete", "element", "inet", tableName, "banned", "{", normalized, "}"); err2 == nil {
 			return "已解封 " + normalized, nil
 		}
 		return "已解封 " + normalized + "（不在封禁列表中）", nil

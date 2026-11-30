@@ -228,6 +228,53 @@ allow 2c0f:f248::/32;`
 	}
 }
 
+// TestBanAndUnban 验证动态封禁从 nft 集合添加、读取剩余时间并在解封后真正移除。
+func TestBanAndUnban(t *testing.T) {
+	if os.Getenv("ZJ_TEST_NFT") != "1" {
+		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
+	}
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.Remove(fwStatePath)
+	_, _ = nftRun("delete", "table", "inet", zjTable)
+	t.Cleanup(func() {
+		_, _ = nftRun("delete", "table", "inet", zjTable)
+		_ = os.Remove(fwStatePath)
+	})
+
+	bans := func() []any {
+		var st map[string]any
+		if err := json.Unmarshal([]byte(firewallStatusJSON()), &st); err != nil {
+			t.Fatalf("解析状态失败: %v", err)
+		}
+		b, _ := st["bans"].([]any)
+		return b
+	}
+	if msg, err := firewallRunner().AddBan("2.2.2.2", 3600); err != nil {
+		t.Fatalf("封禁失败: %v: %s", err, msg)
+	}
+	items := bans()
+	if len(items) != 1 {
+		t.Fatalf("封禁后列表不符: %+v", items)
+	}
+	item, _ := items[0].(map[string]any)
+	if item["ip"] != "2.2.2.2" {
+		t.Fatalf("封禁后 IP 不符: %+v", item)
+	}
+	if _, ok := item["expires"]; !ok {
+		t.Fatalf("应解析出剩余时间: %+v", item)
+	}
+	if msg, err := firewallRunner().RemoveBan("2.2.2.2"); err != nil {
+		t.Fatalf("解封失败: %v: %s", err, msg)
+	}
+	if items := bans(); len(items) != 0 {
+		t.Fatalf("解封后仍留在集合中: %+v", items)
+	}
+	// 已经不在集合中时解封应幂等成功。
+	if _, err := firewallRunner().RemoveBan("2.2.2.2"); err != nil {
+		t.Fatalf("重复解封应幂等: %v", err)
+	}
+}
+
 // TestLegacyBanTableUpgrade 覆盖 v1.0.64 -> v1.0.65 的升级窗口：
 // 旧表只有 banned 集合且新执行器无状态文件时，封禁不能触发重建把旧规则放开；
 // 面板首次 apply 重建新表时，旧 banned 中的 IP 必须无损迁移到 ban_v4。

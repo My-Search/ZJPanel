@@ -42,6 +42,16 @@ func TestParseSetElements(t *testing.T) {
 	if got[1].IP != "198.51.100.7" || got[1].Seconds != 7200 {
 		t.Fatalf("第二项解析错误: %+v", got[1])
 	}
+	// nft dump 对带 timeout 的元素会同时打印 timeout 配置值和 expires 剩余值。
+	withTimeout := `set ban_v4 {
+		type ipv4_addr
+		flags interval, timeout
+		elements = { 2.2.2.2 timeout 1h expires 59m58s }
+	}`
+	got = parseSetElements(withTimeout)
+	if len(got) != 1 || got[0].Seconds != 3598 {
+		t.Fatalf("timeout/expires 元素应取 expires 剩余时间: %+v", got)
+	}
 	v6 := `set ban_v6 {
 		type ipv6_addr
 		flags interval, timeout

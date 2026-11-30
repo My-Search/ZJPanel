@@ -41,6 +41,17 @@ func tableExists() bool {
 	return err == nil
 }
 
+// nftElementMissing 判断删除集合元素的报错是否只是“元素/集合不存在”，
+// 这种情况下解封可以视为已完成；真正的语法或权限错误必须返回给调用方。
+func nftElementMissing(out string) bool {
+	for _, s := range []string{"interval not found", "No such file or directory", "element not found", "does not exist"} {
+		if strings.Contains(out, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func deleteTable() error {
 	out, err := nftRun("delete", "table", "inet", tableName)
 	if err != nil && !strings.Contains(out, "No such file") && !strings.Contains(out, "does not exist") {
@@ -178,8 +189,17 @@ func parseSetElements(text string) []banElem {
 			continue
 		}
 		secs := 0
-		if len(fields) >= 3 && strings.EqualFold(fields[1], "expires") {
-			secs = parseTTL(fields[2])
+		for i := 1; i+1 < len(fields); i++ {
+			switch strings.ToLower(fields[i]) {
+			case "expires":
+				secs = parseTTL(fields[i+1])
+			case "timeout":
+				// nft dump 会同时打印 timeout 配置值和 expires 剩余值；
+				// 以 expires 为准，没有 expires 时才退回 timeout。
+				if secs == 0 {
+					secs = parseTTL(fields[i+1])
+				}
+			}
 		}
 		out = append(out, banElem{IP: ip, Seconds: secs})
 	}
