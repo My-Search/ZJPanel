@@ -1,0 +1,183 @@
+package runner
+
+import (
+	"strings"
+	"testing"
+
+	fwmodel "zjpanel/backend/internal/firewall"
+)
+
+func TestParseTTL(t *testing.T) {
+	cases := map[string]int{
+		"3599s":       3599,
+		"59m58s994ms": 3598,
+		"1h2m3s":      3723,
+		"2d":          172800,
+		"500ms":       1,
+		"":            1,
+		"1us":         1,
+	}
+	for in, want := range cases {
+		if got := parseTTL(in); got != want {
+			t.Errorf("parseTTL(%q)=%d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestParseSetElements(t *testing.T) {
+	text := `table inet zjpanel {
+	set ban_v4 {
+		type ipv4_addr
+		flags interval, timeout
+		elements = { 203.0.113.9 expires 59m58s994ms, 198.51.100.7 expires 2h }
+	}
+}`
+	got := parseSetElements(text)
+	if len(got) != 2 {
+		t.Fatalf("应解析出 2 个元素，实际 %d: %+v", len(got), got)
+	}
+	if got[0].IP != "203.0.113.9" || got[0].Seconds < 3598 || got[0].Seconds > 3599 {
+		t.Fatalf("第一项解析错误: %+v", got[0])
+	}
+	if got[1].IP != "198.51.100.7" || got[1].Seconds != 7200 {
+		t.Fatalf("第二项解析错误: %+v", got[1])
+	}
+	v6 := `set ban_v6 {
+		type ipv6_addr
+		flags interval, timeout
+		elements = { 2001:db8::1 expires 30m }
+	}`
+	got = parseSetElements(v6)
+	if len(got) != 1 || got[0].IP != "2001:db8::1" || got[0].Seconds != 1800 {
+		t.Fatalf("IPv6 项解析错误: %+v", got)
+	}
+	if parseSetElements("set ban_v4 {\n\ttype ipv4_addr\n}") != nil {
+		t.Fatal("没有 elements 时应返回 nil")
+	}
+}
+
+func TestNormalizeIgnoresBanElementsOnly(t *testing.T) {
+	res, err := fwmodel.Generate(fwmodel.Policy{Enabled: true},
+		[]fwmodel.Rule{{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true}},
+		fwmodel.Options{PanelPort: 9000, IncludePanelPort: true, SSHPorts: []int{22}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := res.Script
+	withBans := strings.Replace(base,
+		"\tset ban_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval, timeout\n\t}",
+		"\tset ban_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval, timeout\n\t\telements = { 5.6.7.8 expires 59m58s994ms }\n\t}", 1)
+	if withBans == base {
+		t.Fatal("测试脚本未能注入封禁元素")
+	}
+	if structuralHash(base) != structuralHash(withBans) {
+		t.Fatal("动态封禁元素不应影响结构哈希")
+	}
+	if structuralHash(base) == structuralHash(strings.Replace(base, "22, 80", "22, 81", 1)) {
+		t.Fatal("端口白名单变化必须改变结构哈希")
+	}
+	if structuralHash(base) == structuralHash(strings.Replace(base, "policy drop", "policy accept", 1)) {
+		t.Fatal("默认策略变化必须改变结构哈希")
+	}
+}
+
+func TestNftInputDropConflict(t *testing.T) {
+	// 自己的表、forward 默认拒绝都不算冲突（Docker 常把 FORWARD 设成 DROP）。
+	if ok, _ := nftInputDropConflict(`table inet zjpanel {
+	chain input {
+		type filter hook input priority filter; policy drop;
+	}
+}`); ok {
+		t.Fatal("面板自有表不应视为冲突")
+	}
+	if ok, _ := nftInputDropConflict(`table ip filter {
+	chain FORWARD {
+		type filter hook forward priority 0; policy drop;
+	}
+}`); ok {
+		t.Fatal("forward 默认拒绝不应视为冲突")
+	}
+	if ok, detail := nftInputDropConflict(`table ip filter {
+	chain INPUT {
+		type filter hook input priority 0; policy drop;
+	}
+}`); !ok || !strings.Contains(detail, "INPUT") {
+		t.Fatalf("input 默认拒绝应视为冲突: %v %q", ok, detail)
+	}
+}
+
+func TestNormalizeNftDumpEquivalence(t *testing.T) {
+	// nft 1.0.2 的真实 dump 与生成脚本存在等价的文本差异：
+	// flags 逗号后空格、priority filter - 5、ipv6-icmp、ICMP type 集合重排、封禁集合运行时元素。
+	expected := `table inet zjpanel {
+	set ban_v4 {
+		type ipv4_addr
+		flags interval, timeout
+	}
+	set allow_tcp {
+		type inet_service
+		flags interval
+		elements = { 22, 80, 9000 }
+	}
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } accept
+		ip6 nexthdr icmpv6 icmpv6 type { destination-unreachable, echo-request, packet-too-big, nd-router-advert } accept
+	}
+	chain forward {
+		type filter hook forward priority -5; policy drop;
+	}
+}`
+	dump := `table inet zjpanel {
+	set ban_v4 {
+		type ipv4_addr
+		flags interval,timeout
+		elements = { 203.0.113.9 expires 59m58s994ms }
+	}
+	set allow_tcp {
+		type inet_service
+		flags interval
+		elements = { 22, 80, 9000 }
+	}
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ip protocol icmp icmp type { destination-unreachable, echo-request, time-exceeded } accept
+		ip6 nexthdr ipv6-icmp icmpv6 type { destination-unreachable, echo-request, nd-router-advert, packet-too-big } accept
+	}
+	chain forward {
+		type filter hook forward priority filter - 5; policy drop;
+	}
+}`
+	if structuralHash(expected) != structuralHash(dump) {
+		t.Fatalf("等价 dump 归一后哈希应一致\n--- expected ---\n%s\n--- dump ---\n%s",
+			normalizeForCompare(expected), normalizeForCompare(dump))
+	}
+}
+
+func TestAddBanRejectsInvalidIP(t *testing.T) {
+	// 参数校验先于任何 nft 调用，因此无需真实 netfilter。
+	r := New(t.TempDir() + "/fw.json")
+	if _, err := r.AddBan("not-an-ip", 120); err == nil || !strings.Contains(err.Error(), "合法 IP") {
+		t.Fatalf("非法 IP 应被拒绝，实际 %v", err)
+	}
+	if _, err := r.RemoveBan("999.1.1.1"); err == nil || !strings.Contains(err.Error(), "合法 IP") {
+		t.Fatalf("非法解封参数应被拒绝，实际 %v", err)
+	}
+}
+
+func TestCountRules(t *testing.T) {
+	dump := `table inet zjpanel {
+	set allow_tcp {
+		type inet_service
+		elements = { 22, 80 }
+	}
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ip saddr @ban_v4 drop
+	}
+}`
+	if n := countRules(dump); n < 2 {
+		t.Fatalf("规则计数应包含 accept/drop 行，实际 %d", n)
+	}
+}

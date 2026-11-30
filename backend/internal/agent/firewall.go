@@ -1,13 +1,21 @@
 // Package agent 主机防火墙控制面：策略/规则持久化、应用编排、确认与回滚。
 //
-// 面板是规则事实源，Agent 只执行；每次应用生成一个 revision，Agent 侧进入
-// pending，超时未确认自动回滚。面板只记录状态，不直接操作 nftables。
+// 面板是规则事实源；执行器分工：
+//   - 远程主机：zjagent 通过 WS RPC（fw.apply/fw.confirm/...）把完整规则集落到内核；
+//   - 本机（单容器部署）：面板进程直接调用 runner 操作宿主内核 inet zjpanel（需 NET_ADMIN）。
+//
+// 一次 apply 即「保存 + 下发」，不再有独立的保存策略步骤；应用后由前端探活并自动确认，
+// 超时未确认由执行器自动回滚。
 package agent
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,21 +23,34 @@ import (
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/firewall"
+	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
 )
 
 // FirewallConfig 面板侧的期望配置。
 type FirewallConfig struct {
-	Policy model.HostFirewallPolicy `json:"policy"`
-	Rules  []model.HostFirewallRule `json:"rules"`
+	Policy       model.HostFirewallPolicy `json:"policy"`
+	Rules        []model.HostFirewallRule `json:"rules"`
+	ProxiedPorts []int                    `json:"proxiedPorts,omitempty"`
 }
 
-// FirewallState 面板合并后的状态：DB 期望 + Agent 实际。
+// FirewallState 面板合并后的状态：DB 期望 + 执行器实际。
 type FirewallState struct {
-	Online bool                     `json:"online"`
-	Policy model.HostFirewallPolicy `json:"policy"`
-	Rules  []model.HostFirewallRule `json:"rules"`
-	Agent  map[string]any           `json:"agent"`
+	Online       bool                     `json:"online"`
+	Local        bool                     `json:"local"`
+	Policy       model.HostFirewallPolicy `json:"policy"`
+	Rules        []model.HostFirewallRule `json:"rules"`
+	ProxiedPorts []int                    `json:"proxiedPorts"`
+	Agent        map[string]any           `json:"agent"`
+}
+
+// FirewallApplyRequest 一键应用请求（保存 + 下发合并）。
+type FirewallApplyRequest struct {
+	Enabled           bool            `json:"enabled"`
+	ConfirmTimeoutSec int             `json:"confirmTimeoutSec"`
+	Force             bool            `json:"force"`
+	AllowConflict     bool            `json:"allowConflict"`
+	Rules             []firewall.Rule `json:"rules"`
 }
 
 func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, error) {
@@ -37,8 +58,8 @@ func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, 
 	err := s.db.First(&p, "host_id = ?", hostID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		p = model.HostFirewallPolicy{
-			HostID: hostID, Mode: firewall.ModeOverlay, DefaultInput: firewall.ActionAccept,
-			DeadmanSeconds: firewall.DefaultDeadman,
+			HostID: hostID, Enabled: false, ConfirmTimeoutSec: firewall.DefaultConfirmTimeout,
+			Status: firewall.StatusDisabled,
 		}
 		if err := s.db.Create(&p).Error; err != nil {
 			return nil, err
@@ -47,6 +68,12 @@ func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p.ConfirmTimeoutSec <= 0 {
+		p.ConfirmTimeoutSec = firewall.DefaultConfirmTimeout
+	}
+	if p.Status == "" {
+		p.Status = firewall.StatusDisabled
 	}
 	return &p, nil
 }
@@ -64,70 +91,42 @@ func (s *Service) GetFirewallConfig(hostID uint) (*FirewallConfig, error) {
 	if rules == nil {
 		rules = []model.HostFirewallRule{}
 	}
-	return &FirewallConfig{Policy: *pol, Rules: rules}, nil
+	return &FirewallConfig{Policy: *pol, Rules: rules, ProxiedPorts: s.proxiedPorts()}, nil
 }
 
-// SaveFirewallPolicy 保存策略（不立即应用）。切换到托管模式且没有任何规则时，
-// 自动补 80/443 放行，避免用户一应用就把站点关掉。
-func (s *Service) SaveFirewallPolicy(hostID uint, req firewall.Policy) (*FirewallConfig, error) {
-	pol := firewall.NormalizePolicy(req)
-	if err := firewall.ValidatePolicy(pol); err != nil {
-		return nil, err
-	}
-	cur, err := s.ensureFirewallPolicy(hostID)
-	if err != nil {
-		return nil, err
-	}
-	prevMode := cur.Mode
-	err = s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
-		"mode": pol.Mode, "default_input": pol.DefaultInput,
-		"deadman_seconds": pol.DeadmanSeconds, "dirty": true,
-	}).Error
-	if err != nil {
-		return nil, err
-	}
-	if pol.Mode == firewall.ModeManaged && prevMode != firewall.ModeManaged {
-		var count int64
-		s.db.Model(&model.HostFirewallRule{}).Where("host_id = ?", hostID).Count(&count)
-		if count == 0 {
-			seeds := []model.HostFirewallRule{
-				{PortLo: 80, PortHi: 80, Note: "默认放行 HTTP"},
-				{PortLo: 443, PortHi: 443, Note: "默认放行 HTTPS"},
-				{PortLo: 443, PortHi: 443, Proto: "udp", Note: "默认放行 HTTP/3"},
-			}
-			for i := range seeds {
-				seeds[i].HostID = hostID
-				seeds[i].Direction = firewall.DirInput
-				seeds[i].Action = firewall.ActionAccept
-				if seeds[i].Proto == "" {
-					seeds[i].Proto = "tcp"
-				}
-				seeds[i].Enabled = true
-				seeds[i].SortOrder = (i + 1) * 10
-				_ = s.db.Create(&seeds[i]).Error
-			}
-		}
-	}
-	return s.GetFirewallConfig(hostID)
+// localRunner 本机容器内执行器（惰性初始化，状态文件落在数据目录，容器重建不丢）。
+func (s *Service) localRunner() *runner.Runner {
+	s.fwLocalOnce.Do(func() {
+		r := runner.New(filepath.Join(s.cfg.DataDir, "host-firewall.json"))
+		r.LegacyLog = func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }
+		s.fwLocal = r
+	})
+	return s.fwLocal
 }
 
-func (s *Service) ruleMode(hostID uint) (string, error) {
-	pol, err := s.ensureFirewallPolicy(hostID)
-	if err != nil {
-		return "", err
-	}
-	return pol.Mode, nil
+// RestoreLocalFirewall 面板启动时恢复本机已确认规则；未确认变更先回滚。
+func (s *Service) RestoreLocalFirewall() {
+	s.localRunner().RestoreOnBoot()
 }
 
-// firewallInternalAllowSince 是「内网天然放行」开始生效的 Agent 版本。
-// 更老的 Agent 没有这段无条件 accept，且会静默忽略新策略，必须拦住应用，
-// 否则会出现「面板说内网放行、实际仍被封」的假象。
-const firewallInternalAllowSince = "1.0.64"
+func (s *Service) hostLocal(hostID uint) (bool, error) {
+	var h model.SshHost
+	if err := s.db.Select("id", "local").First(&h, hostID).Error; err != nil {
+		return false, fmt.Errorf("主机不存在")
+	}
+	return h.Local, nil
+}
+
+// firewallMinAgentVersion 新版规则集与 WS RPC 的最低 Agent 版本。
+const firewallMinAgentVersion = "1.0.65"
 
 func (s *Service) checkFirewallAgentVersion(hostID uint) error {
-	// 面板自身是开发版/更旧版本时不做闸门，避免本地开发被自己拦住。
-	if versionNewer(firewallInternalAllowSince, buildinfo.Version) {
+	// 开发版（buildinfo 未注入 x.y.z）不做闸门，避免本地开发被自己拦住。
+	if !strings.Contains(buildinfo.Version, ".") {
 		return nil
+	}
+	if versionNewer(firewallMinAgentVersion, buildinfo.Version) {
+		return fmt.Errorf("面板版本 %s 低于前置云防火墙所需的 v%s，请先升级面板", buildinfo.Version, firewallMinAgentVersion)
 	}
 	var h model.SshHost
 	if err := s.db.Select("agent_version").First(&h, hostID).Error; err != nil {
@@ -137,237 +136,242 @@ func (s *Service) checkFirewallAgentVersion(hostID uint) error {
 	if ver == "" || ver == "内置" {
 		return nil
 	}
-	if versionNewer(firewallInternalAllowSince, ver) {
-		return fmt.Errorf("Agent 版本 %s 过旧：内网天然放行与云防火墙预设需要 v%s 及以上。请先在主机概览升级 Agent，再应用规则", ver, firewallInternalAllowSince)
+	if versionNewer(firewallMinAgentVersion, ver) {
+		return fmt.Errorf("Agent 版本 %s 过旧：前置云防火墙需要 v%s 及以上。请先在主机概览升级 Agent，再应用规则", ver, firewallMinAgentVersion)
 	}
 	return nil
 }
 
-// ApplyCloudPreset 一键切换为云防火墙语义：托管 + 公网默认拒绝 + 内网来源放行，
-// 并补齐 80/443 放行；22 与面板端口由 Agent 不可变规则始终放行。
-func (s *Service) ApplyCloudPreset(hostID uint) (*FirewallConfig, error) {
-	if _, err := s.ensureFirewallPolicy(hostID); err != nil {
+// ApplyFirewall 保存规则并下发；一次操作完成 apply，返回新 revision 与执行器状态。
+func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[string]any, error) {
+	local, err := s.hostLocal(hostID)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
-		"mode": firewall.ModeManaged, "default_input": firewall.ActionDrop, "dirty": true,
-	}).Error; err != nil {
-		return nil, err
+	if !local && !s.Online(hostID) {
+		return nil, fmt.Errorf("Agent 离线，无法应用防火墙规则")
 	}
-	seeds := []struct {
-		proto string
-		port  int
-		note  string
-	}{
-		{"tcp", 80, "云防火墙默认放行 HTTP"},
-		{"tcp", 443, "云防火墙默认放行 HTTPS"},
-		{"udp", 443, "云防火墙默认放行 HTTP/3"},
-	}
-	var maxOrder int
-	s.db.Model(&model.HostFirewallRule{}).Where("host_id = ?", hostID).
-		Select("COALESCE(MAX(sort_order), 0)").Scan(&maxOrder)
-	for _, seed := range seeds {
-		var count int64
-		s.db.Model(&model.HostFirewallRule{}).Where(
-			"host_id = ? AND action = ? AND proto = ? AND port_lo = ? AND port_hi = ? AND enabled = ?",
-			hostID, firewall.ActionAccept, seed.proto, seed.port, seed.port, true,
-		).Count(&count)
-		if count > 0 {
-			continue
-		}
-		maxOrder += 10
-		if err := s.db.Create(&model.HostFirewallRule{
-			HostID: hostID, Direction: firewall.DirInput, Action: firewall.ActionAccept,
-			Proto: seed.proto, PortLo: seed.port, PortHi: seed.port, Note: seed.note,
-			Enabled: true, SortOrder: maxOrder,
-		}).Error; err != nil {
+	if !local {
+		if err := s.checkFirewallAgentVersion(hostID); err != nil {
 			return nil, err
 		}
 	}
-	return s.GetFirewallConfig(hostID)
-}
+	if local {
+		if err := runner.Available(); err != nil {
+			return nil, fmt.Errorf("本机防火墙不可用：%w", err)
+		}
+	}
 
-// CreateFirewallRule 新增规则；overlay 模式只允许 drop。
-func (s *Service) CreateFirewallRule(hostID uint, in firewall.Rule) (*model.HostFirewallRule, error) {
-	mode, err := s.ruleMode(hostID)
-	if err != nil {
-		return nil, err
-	}
-	in = firewall.NormalizeRule(in)
-	if err := firewall.ValidateRule(in, mode); err != nil {
-		return nil, err
-	}
-	var maxOrder int
-	s.db.Model(&model.HostFirewallRule{}).Where("host_id = ?", hostID).Select("COALESCE(MAX(sort_order), 0)").Scan(&maxOrder)
-	row := model.HostFirewallRule{
-		HostID: hostID, Direction: in.Direction, Action: in.Action, Proto: in.Proto,
-		PortLo: in.PortLo, PortHi: in.PortHi, Source: in.Source, Note: in.Note,
-		Enabled: in.Enabled, SortOrder: maxOrder + 10,
-	}
-	if err := s.db.Create(&row).Error; err != nil {
-		return nil, err
-	}
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
-	return &row, nil
-}
-
-// UpdateFirewallRule 全量更新一条规则。
-func (s *Service) UpdateFirewallRule(hostID, ruleID uint, in firewall.Rule) (*model.HostFirewallRule, error) {
-	mode, err := s.ruleMode(hostID)
-	if err != nil {
-		return nil, err
-	}
-	in = firewall.NormalizeRule(in)
-	if err := firewall.ValidateRule(in, mode); err != nil {
-		return nil, err
-	}
-	var row model.HostFirewallRule
-	if err := s.db.First(&row, "id = ? AND host_id = ?", ruleID, hostID).Error; err != nil {
-		return nil, fmt.Errorf("规则不存在")
-	}
-	err = s.db.Model(&row).Updates(map[string]any{
-		"direction": in.Direction, "action": in.Action, "proto": in.Proto,
-		"port_lo": in.PortLo, "port_hi": in.PortHi, "source": in.Source,
-		"note": in.Note, "enabled": in.Enabled,
-	}).Error
-	if err != nil {
-		return nil, err
-	}
-	row.Direction, row.Action, row.Proto = in.Direction, in.Action, in.Proto
-	row.PortLo, row.PortHi, row.Source = in.PortLo, in.PortHi, in.Source
-	row.Note, row.Enabled = in.Note, in.Enabled
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
-	return &row, nil
-}
-
-// DeleteFirewallRule 删除一条规则。
-func (s *Service) DeleteFirewallRule(hostID, ruleID uint) error {
-	res := s.db.Where("id = ? AND host_id = ?", ruleID, hostID).Delete(&model.HostFirewallRule{})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("规则不存在")
-	}
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
-	return nil
-}
-
-// ApplyFirewall 把当前配置整包下发给 Agent；成功后 revision 进入 pending。
-func (s *Service) ApplyFirewall(hostID uint, allowConflict bool) (map[string]any, error) {
-	if !s.Online(hostID) {
-		return nil, fmt.Errorf("Agent 离线，无法应用防火墙规则")
-	}
-	if err := s.checkFirewallAgentVersion(hostID); err != nil {
-		return nil, err
-	}
-	cfg, err := s.GetFirewallConfig(hostID)
-	if err != nil {
-		return nil, err
-	}
-	pol := firewall.NormalizePolicy(firewall.Policy{
-		Mode: cfg.Policy.Mode, DefaultInput: cfg.Policy.DefaultInput,
-		DeadmanSeconds: cfg.Policy.DeadmanSeconds,
-	})
+	pol := firewall.NormalizePolicy(firewall.Policy{Enabled: req.Enabled, ConfirmTimeoutSec: req.ConfirmTimeoutSec})
 	if err := firewall.ValidatePolicy(pol); err != nil {
 		return nil, err
 	}
-	rules := make([]firewall.Rule, 0, len(cfg.Rules))
-	for _, r := range cfg.Rules {
-		fr := firewall.NormalizeRule(firewall.Rule{
-			ID: r.ID, Direction: r.Direction, Action: r.Action, Proto: r.Proto,
-			PortLo: r.PortLo, PortHi: r.PortHi, Source: r.Source, Note: r.Note,
-			Enabled: r.Enabled, Order: r.SortOrder,
-		})
-		if err := firewall.ValidateRule(fr, pol.Mode); err != nil {
-			return nil, fmt.Errorf("规则「%s」不合法: %w", ruleLabel(r), err)
+	rules := make([]firewall.Rule, 0, len(req.Rules))
+	for i, in := range req.Rules {
+		r := firewall.NormalizeRule(in)
+		// 停用的历史规则允许保留不完整字段（不会下发）；启用时再严格校验。
+		if r.Enabled {
+			if err := firewall.ValidateRule(r); err != nil {
+				return nil, fmt.Errorf("规则「%s」不合法: %w", ruleLabel(in), err)
+			}
 		}
-		rules = append(rules, fr)
+		if r.ID == 0 {
+			r.ID = uint(i + 1)
+		}
+		r.Order = (i + 1) * 10
+		rules = append(rules, r)
 	}
 
-	revision := time.Now().UnixMilli()
+	cur, err := s.ensureFirewallPolicy(hostID)
+	if err != nil {
+		return nil, err
+	}
+	newRev := cur.Revision + 1
+	if newRev < 1 {
+		newRev = 1
+	}
 	polJSON, _ := json.Marshal(pol)
 	rulesJSON, _ := json.Marshal(rules)
-	rev := model.HostFirewallRevision{
-		HostID: hostID, Revision: revision, PolicyJSON: string(polJSON), RulesJSON: string(rulesJSON),
-		Status: "applying", CreatedAt: time.Now(),
-	}
-	if err := s.db.Create(&rev).Error; err != nil {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("host_id = ?", hostID).Delete(&model.HostFirewallRule{}).Error; err != nil {
+			return err
+		}
+		for _, r := range rules {
+			row := model.HostFirewallRule{
+				HostID: hostID, Protocol: r.Proto, PortSpec: r.PortSpec,
+				SourceCIDR: r.SourceCIDR, Comment: r.Comment, Enabled: r.Enabled, SortOrder: r.Order,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"enabled": pol.Enabled, "confirm_timeout_sec": pol.ConfirmTimeoutSec,
+			"revision": newRev, "status": firewall.StatusPending, "last_error": "", "dirty": true,
+		}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.HostFirewallRevision{
+			HostID: hostID, Revision: newRev, PolicyJSON: string(polJSON), RulesJSON: string(rulesJSON),
+			Status: "applying", CreatedAt: time.Now(),
+		}).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	res, err := s.Exec(hostID, "firewall_apply", map[string]any{
-		"revision": revision, "policy": pol, "rules": rules,
-		"panelPort": s.cfg.Port, "allowConflict": allowConflict,
-	}, 60*time.Second)
+	params := map[string]any{
+		"revision": newRev, "enabled": pol.Enabled, "rules": rules,
+		"confirmTimeoutSec": pol.ConfirmTimeoutSec, "panelPort": s.cfg.Port,
+		"localMode": local, "force": req.Force, "allowConflict": req.AllowConflict,
+	}
+	var status map[string]any
+	if local {
+		status, err = s.localRunner().Apply(runner.Request{
+			Revision: newRev, Enabled: pol.Enabled, Rules: rules,
+			ConfirmTimeoutSec: pol.ConfirmTimeoutSec, PanelPort: s.cfg.Port,
+			LocalMode: true, Force: req.Force, AllowConflict: req.AllowConflict,
+		})
+	} else {
+		var res *result
+		res, err = s.Exec(hostID, "fw.apply", params, 60*time.Second)
+		if err == nil {
+			if res.OK {
+				status = parseAgentStatus(res.Output)
+			} else {
+				err = fmt.Errorf("%s", res.Output)
+			}
+		}
+	}
 	if err != nil {
-		s.db.Model(&rev).Updates(map[string]any{"status": "failed", "error": err.Error()})
+		s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"status": firewall.StatusFailed, "last_error": err.Error(), "dirty": true,
+		})
+		s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND revision = ?", hostID, newRev).
+			Updates(map[string]any{"status": "failed", "error": err.Error()})
+		return nil, err
+	}
+
+	now := time.Now()
+	hash := managedString(status, "hash")
+	appliedRev := newRev
+	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+		"status": firewall.StatusPending, "last_error": "", "dirty": false,
+	})
+	s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND revision = ?", hostID, newRev).
+		Updates(map[string]any{"status": "pending", "hash": hash, "applied_at": &now, "error": ""})
+
+	// 关闭防火墙不会把人锁在门外，无需 deadman 倒计时：直接确认。
+	if !pol.Enabled {
+		if confirmed, cErr := s.confirmRaw(hostID, local, newRev); cErr == nil {
+			status = confirmed
+			appliedRev = newRev
+			s.markConfirmed(hostID, newRev, appliedRev, status)
+		} else {
+			slog.Warn("关闭防火墙后自动确认失败，等待 deadman", "host", hostID, "err", cErr)
+		}
+	}
+
+	cfg, _ := s.GetFirewallConfig(hostID)
+	return map[string]any{"revision": newRev, "agent": status, "policy": cfg.Policy, "rules": cfg.Rules}, nil
+}
+
+func (s *Service) confirmRaw(hostID uint, local bool, revision int64) (map[string]any, error) {
+	if local {
+		return s.localRunner().Confirm(revision)
+	}
+	res, err := s.Exec(hostID, "fw.confirm", map[string]any{"revision": revision}, 30*time.Second)
+	if err != nil {
 		return nil, err
 	}
 	if !res.OK {
-		s.db.Model(&rev).Updates(map[string]any{"status": "failed", "error": res.Output})
 		return nil, fmt.Errorf("%s", res.Output)
 	}
+	return parseAgentStatus(res.Output), nil
+}
+
+func (s *Service) markConfirmed(hostID uint, revision, appliedRevision int64, status map[string]any) {
 	now := time.Now()
-	status := parseAgentStatus(res.Output)
-	hash := managedString(status, "hash")
-	s.db.Model(&rev).Updates(map[string]any{
-		"status": "pending", "hash": hash, "applied_at": &now, "error": "",
+	fwStatus := managedString(status, "status")
+	if fwStatus == "" {
+		fwStatus = firewall.StatusActive
+	}
+	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+		"status": fwStatus, "applied_revision": appliedRevision, "last_error": "", "dirty": false,
 	})
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", false)
-	return map[string]any{"revision": revision, "agent": status}, nil
+	s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND revision = ?", hostID, revision).
+		Updates(map[string]any{"status": "confirmed", "confirmed_at": &now, "error": ""})
 }
 
 // ConfirmFirewall 确认当前 pending 版本，取消 deadman 回滚。
 func (s *Service) ConfirmFirewall(hostID uint, revision int64) (map[string]any, error) {
-	if !s.Online(hostID) {
-		return nil, fmt.Errorf("Agent 离线，无法确认")
-	}
-	res, err := s.Exec(hostID, "firewall_confirm", map[string]any{"revision": revision}, 30*time.Second)
+	local, err := s.hostLocal(hostID)
 	if err != nil {
 		return nil, err
 	}
-	if !res.OK {
-		return nil, fmt.Errorf("%s", res.Output)
+	if !local && !s.Online(hostID) {
+		return nil, fmt.Errorf("Agent 离线，无法确认")
 	}
-	now := time.Now()
-	q := s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ?", hostID)
-	if revision > 0 {
-		q = q.Where("revision = ?", revision)
-	} else {
-		q = q.Where("status = ?", "pending")
+	status, err := s.confirmRaw(hostID, local, revision)
+	if err != nil {
+		return nil, err
 	}
-	q.Updates(map[string]any{"status": "confirmed", "confirmed_at": &now, "error": ""})
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", false)
-	return parseAgentStatus(res.Output), nil
+	rev := revision
+	if rev == 0 {
+		rev = int64(numOf(managedValue(status, "revision")))
+	}
+	s.markConfirmed(hostID, rev, rev, status)
+	return status, nil
 }
 
 // RollbackFirewall 立即回滚到应用前现场。
 func (s *Service) RollbackFirewall(hostID uint) (map[string]any, error) {
-	if !s.Online(hostID) {
-		return nil, fmt.Errorf("Agent 离线，无法回滚")
-	}
-	res, err := s.Exec(hostID, "firewall_rollback", nil, 30*time.Second)
+	local, err := s.hostLocal(hostID)
 	if err != nil {
 		return nil, err
 	}
-	if !res.OK {
-		return nil, fmt.Errorf("%s", res.Output)
+	var status map[string]any
+	if local {
+		status, err = s.localRunner().Rollback()
+	} else {
+		if !s.Online(hostID) {
+			return nil, fmt.Errorf("Agent 离线，无法回滚")
+		}
+		var res *result
+		res, err = s.Exec(hostID, "fw.rollback", nil, 30*time.Second)
+		if err == nil {
+			if res.OK {
+				status = parseAgentStatus(res.Output)
+			} else {
+				err = fmt.Errorf("%s", res.Output)
+			}
+		}
 	}
-	status := parseAgentStatus(res.Output)
+	if err != nil {
+		return nil, err
+	}
 	s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND status IN ?", hostID, []string{"pending", "applying"}).
 		Updates(map[string]any{"status": "rolled_back", "error": "手动回滚"})
-	// DB 仍是未生效的期望配置，重新标记为待应用。
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
+	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+		"status": firewall.StatusRolledBack, "dirty": true, "last_error": "已手动回滚，需重新应用",
+	})
 	return status, nil
 }
 
-// TakeoverFirewall 停用 ufw/firewalld，为托管模式清场。
+// TakeoverFirewall 停用 ufw/firewalld，为前置防火墙清场。
 func (s *Service) TakeoverFirewall(hostID uint, force bool) (string, *FirewallState, error) {
+	local, err := s.hostLocal(hostID)
+	if err != nil {
+		return "", nil, err
+	}
+	if local {
+		status, _ := s.FirewallState(hostID)
+		return "本机容器模式无法接管宿主机 ufw/firewalld：请在宿主机执行 ufw disable 或 systemctl stop firewalld 后重试。", status, nil
+	}
 	if !s.Online(hostID) {
 		return "", nil, fmt.Errorf("Agent 离线，无法接管")
 	}
-	res, err := s.Exec(hostID, "firewall_takeover", map[string]any{"force": force}, 60*time.Second)
+	res, err := s.Exec(hostID, "fw.takeover", map[string]any{"force": force}, 60*time.Second)
 	if err != nil {
 		return "", nil, err
 	}
@@ -380,21 +384,80 @@ func (s *Service) TakeoverFirewall(hostID uint, force bool) (string, *FirewallSt
 	}()
 }
 
-// PanicFirewall 应急清空独立表并停用托管（面板再次应用可恢复）。
+// PanicFirewall 应急清空独立表并停用（面板再次应用可恢复）。
 func (s *Service) PanicFirewall(hostID uint) (string, error) {
-	if !s.Online(hostID) {
-		return "", fmt.Errorf("Agent 离线，无法执行")
+	local, err := s.hostLocal(hostID)
+	if err != nil {
+		return "", err
 	}
-	res, err := s.Exec(hostID, "firewall_panic", nil, 30*time.Second)
+	var output string
+	if local {
+		output, err = s.localRunner().Panic()
+	} else {
+		if !s.Online(hostID) {
+			return "", fmt.Errorf("Agent 离线，无法执行")
+		}
+		var res *result
+		res, err = s.Exec(hostID, "fw.panic", nil, 30*time.Second)
+		if err == nil {
+			output = res.Output
+			if !res.OK {
+				err = fmt.Errorf("%s", res.Output)
+			}
+		}
+	}
+	if err != nil {
+		return output, err
+	}
+	s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND status = ?", hostID, "pending").
+		Updates(map[string]any{"status": "rolled_back", "error": "panic 停用"})
+	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+		"enabled": false, "status": firewall.StatusDisabled, "dirty": true, "last_error": "",
+	})
+	return output, nil
+}
+
+// BanIP 下发动态封禁：本机直接写 runner，远程走 zjagent RPC。
+func (s *Service) BanIP(hostID uint, ip string, seconds int) (string, error) {
+	local, err := s.hostLocal(hostID)
+	if err != nil {
+		return "", err
+	}
+	if local {
+		return s.localRunner().AddBan(ip, seconds)
+	}
+	if !s.Online(hostID) {
+		return "", fmt.Errorf("Agent 离线，无法下发封禁")
+	}
+	res, err := s.Exec(hostID, "ban_ip", map[string]any{"ip": ip, "seconds": seconds}, 30*time.Second)
 	if err != nil {
 		return "", err
 	}
 	if !res.OK {
-		return res.Output, fmt.Errorf("%s", res.Output)
+		return "", fmt.Errorf("%s", res.Output)
 	}
-	s.db.Model(&model.HostFirewallRevision{}).Where("host_id = ? AND status = ?", hostID, "pending").
-		Updates(map[string]any{"status": "rolled_back", "error": "panic 停用"})
-	s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
+	return res.Output, nil
+}
+
+// UnbanIP 解除动态封禁。
+func (s *Service) UnbanIP(hostID uint, ip string) (string, error) {
+	local, err := s.hostLocal(hostID)
+	if err != nil {
+		return "", err
+	}
+	if local {
+		return s.localRunner().RemoveBan(ip)
+	}
+	if !s.Online(hostID) {
+		return "", fmt.Errorf("Agent 离线，无法解封")
+	}
+	res, err := s.Exec(hostID, "unban_ip", map[string]any{"ip": ip}, 30*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if !res.OK {
+		return "", fmt.Errorf("%s", res.Output)
+	}
 	return res.Output, nil
 }
 
@@ -411,53 +474,66 @@ func (s *Service) FirewallRevisions(hostID uint, limit int) ([]model.HostFirewal
 	return out, err
 }
 
-// FirewallState 合并 DB 期望与 Agent 实际状态；离线时仍返回配置供页面编辑。
+// FirewallState 合并 DB 期望与执行器实际状态；离线时仍返回配置供页面编辑。
 func (s *Service) FirewallState(hostID uint) (*FirewallState, error) {
 	cfg, err := s.GetFirewallConfig(hostID)
 	if err != nil {
 		return nil, err
 	}
-	out := &FirewallState{Online: s.Online(hostID), Policy: cfg.Policy, Rules: cfg.Rules, Agent: map[string]any{}}
-	// 版本用于前端提示：旧 Agent 不认识「内网天然放行」，应用会被后端闸门拦住。
-	var host model.SshHost
-	agentVer := ""
-	if err := s.db.Select("agent_version").First(&host, hostID).Error; err == nil {
-		agentVer = host.AgentVersion
+	local, _ := s.hostLocal(hostID)
+	online := local || s.Online(hostID)
+	out := &FirewallState{
+		Online: online, Local: local, Policy: cfg.Policy, Rules: cfg.Rules,
+		ProxiedPorts: cfg.ProxiedPorts, Agent: map[string]any{},
 	}
-	if !out.Online {
+	if !online {
 		out.Agent["managed"] = map[string]any{"status": "unknown"}
 		out.Agent["backend"] = "none"
 		out.Agent["active"] = false
-		withAgentMeta(out.Agent, agentVer)
+		withAgentMeta(out.Agent, "", false)
 		return out, nil
 	}
-	res, err := s.Exec(hostID, "firewall_status", nil, 30*time.Second)
-	if err != nil {
-		out.Agent["statusError"] = err.Error()
-		withAgentMeta(out.Agent, agentVer)
-		return out, nil
+	var status map[string]any
+	if local {
+		status = s.localRunner().Status(runner.StatusOpts{PanelPort: s.cfg.Port, LocalMode: true})
+	} else {
+		res, execErr := s.Exec(hostID, "fw.status", nil, 30*time.Second)
+		if execErr != nil {
+			out.Agent["statusError"] = execErr.Error()
+			withAgentMeta(out.Agent, s.agentVersion(hostID), false)
+			return out, nil
+		}
+		if !res.OK {
+			out.Agent["statusError"] = res.Output
+			withAgentMeta(out.Agent, s.agentVersion(hostID), false)
+			return out, nil
+		}
+		status = parseAgentStatus(res.Output)
 	}
-	if !res.OK {
-		out.Agent["statusError"] = res.Output
-		withAgentMeta(out.Agent, agentVer)
-		return out, nil
-	}
-	out.Agent = parseAgentStatus(res.Output)
-	withAgentMeta(out.Agent, agentVer)
+	out.Agent = status
+	withAgentMeta(out.Agent, s.agentVersion(hostID), local)
 	s.syncFirewallRevision(hostID, out.Agent)
 	return out, nil
 }
 
-// withAgentMeta 把 Agent 版本与面板版本一并返回，前端据此提示升级（旧 Agent
-// 不认识「内网天然放行」，应用会被后端闸门拦住）。
-func withAgentMeta(m map[string]any, ver string) {
-	m["version"] = ver
-	m["panelVersion"] = buildinfo.Version
-	m["minVersion"] = firewallInternalAllowSince
-	m["outdated"] = ver != "" && ver != "内置" && versionNewer(firewallInternalAllowSince, ver)
+func (s *Service) agentVersion(hostID uint) string {
+	var host model.SshHost
+	if err := s.db.Select("agent_version").First(&host, hostID).Error; err == nil {
+		return host.AgentVersion
+	}
+	return ""
 }
 
-// syncFirewallRevision 把 Agent 侧的 pending/confirmed/rolled_back 同步回面板历史，
+// withAgentMeta 返回版本信息，前端据此提示升级。
+func withAgentMeta(m map[string]any, ver string, local bool) {
+	m["version"] = ver
+	m["panelVersion"] = buildinfo.Version
+	m["minVersion"] = firewallMinAgentVersion
+	m["local"] = local
+	m["outdated"] = !local && ver != "" && ver != "内置" && versionNewer(firewallMinAgentVersion, ver)
+}
+
+// syncFirewallRevision 把执行器的 pending/active/rolled_back 同步回面板历史与策略状态，
 // 包括 deadman 自动回滚这种没有 HTTP 请求触发的状态变化。
 func (s *Service) syncFirewallRevision(hostID uint, status map[string]any) {
 	managed, _ := status["managed"].(map[string]any)
@@ -465,7 +541,7 @@ func (s *Service) syncFirewallRevision(hostID uint, status map[string]any) {
 		return
 	}
 	rev := int64(numOf(managed["revision"]))
-	st := str(managed["status"])
+	st := managedString(status, "status")
 	if rev == 0 || st == "" || st == "none" || st == "unknown" {
 		return
 	}
@@ -475,20 +551,86 @@ func (s *Service) syncFirewallRevision(hostID uint, status map[string]any) {
 	}
 	now := time.Now()
 	switch st {
-	case "pending":
+	case firewall.StatusPending:
 		if row.Status != "pending" {
 			s.db.Model(&row).Update("status", "pending")
 		}
-	case "confirmed":
+		s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"status": firewall.StatusPending, "dirty": false,
+		})
+	case firewall.StatusActive:
 		if row.Status != "confirmed" {
 			s.db.Model(&row).Updates(map[string]any{"status": "confirmed", "confirmed_at": &now, "error": ""})
 		}
-	case "rolled_back", "failed", "disabled":
+		s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"status": firewall.StatusActive, "applied_revision": rev, "dirty": false, "last_error": "",
+		})
+	case firewall.StatusDisabled:
+		if row.Status != "confirmed" {
+			s.db.Model(&row).Updates(map[string]any{"status": "confirmed", "confirmed_at": &now, "error": ""})
+		}
+		s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"status": firewall.StatusDisabled, "applied_revision": rev, "dirty": false,
+		})
+	case firewall.StatusRolledBack, firewall.StatusFailed:
 		if row.Status != st {
-			s.db.Model(&row).Updates(map[string]any{"status": st, "error": str(managed["lastError"])})
-			s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Update("dirty", true)
+			s.db.Model(&row).Updates(map[string]any{"status": st, "error": managedString(status, "lastError")})
+		}
+		s.db.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
+			"status": st, "dirty": true, "last_error": managedString(status, "lastError"),
+		})
+	}
+}
+
+// ProxyPorts 返回 Nginx 已反向代理的本地端口（前端添加端口时提示无需再对外暴露）。
+func (s *Service) ProxyPorts(hostID uint) ([]int, error) {
+	if _, err := s.hostLocal(hostID); err != nil {
+		return nil, err
+	}
+	return s.proxiedPorts(), nil
+}
+
+func (s *Service) proxiedPorts() []int {
+	var sites []model.Site
+	if err := s.db.Select("type", "upstream").Where("type = ? AND upstream <> ''", "proxy").Find(&sites).Error; err != nil {
+		return []int{}
+	}
+	seen := map[int]bool{}
+	out := []int{}
+	for _, site := range sites {
+		if port := upstreamPort(site.Upstream); port > 0 && !seen[port] {
+			seen[port] = true
+			out = append(out, port)
 		}
 	}
+	sort.Ints(out)
+	return out
+}
+
+func upstreamPort(upstream string) int {
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return 0
+	}
+	if strings.Contains(upstream, "://") {
+		upstream = upstream[strings.Index(upstream, "://")+3:]
+	}
+	// 去掉路径/查询/片段：https://127.0.0.1:8443/ 这类写法端口后可能跟 "/"。
+	if i := strings.IndexAny(upstream, "/?#"); i >= 0 {
+		upstream = upstream[:i]
+	}
+	if upstream == "" || strings.HasPrefix(upstream, "unix:") {
+		return 0
+	}
+	idx := strings.LastIndex(upstream, ":")
+	if idx < 0 {
+		return 0
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(upstream[idx+1:]))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
 }
 
 func parseAgentStatus(out string) map[string]any {
@@ -506,6 +648,13 @@ func managedString(status map[string]any, key string) string {
 	return ""
 }
 
+func managedValue(status map[string]any, key string) any {
+	if m, ok := status["managed"].(map[string]any); ok {
+		return m[key]
+	}
+	return nil
+}
+
 func numOf(v any) int {
 	switch n := v.(type) {
 	case float64:
@@ -521,17 +670,17 @@ func numOf(v any) int {
 	return 0
 }
 
-func ruleLabel(r model.HostFirewallRule) string {
-	label := r.Note
+func ruleLabel(r firewall.Rule) string {
+	label := r.Comment
 	if label == "" {
-		if r.PortLo > 0 {
-			label = fmt.Sprintf("%s/%d", r.Proto, r.PortLo)
+		if r.PortSpec != "" {
+			label = fmt.Sprintf("%s/%s", r.Proto, r.PortSpec)
 		} else {
-			label = r.Source
+			label = r.SourceCIDR
 		}
 	}
 	if label == "" {
-		label = fmt.Sprintf("rule-%d", r.ID)
+		label = "规则"
 	}
 	return label
 }

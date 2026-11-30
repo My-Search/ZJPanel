@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -10,35 +12,40 @@ import (
 
 // TestFirewallManagedLifecycle 是唯一需要真实 netfilter 的集成测试：
 // 仅在 Linux + root/NET_ADMIN + ZJ_TEST_NFT=1 时运行，验证 apply/confirm/rollback/
-// 动态封禁保留/panic 的完整链路。CI 默认跳过。
+// 动态封禁保留/reboot 恢复/panic 的完整链路。CI 默认跳过。
 func TestFirewallManagedLifecycle(t *testing.T) {
 	if os.Getenv("ZJ_TEST_NFT") != "1" {
 		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
 	_ = os.Remove(fwStatePath)
-	_ = os.Remove(fwPrevPath)
-	_ = deleteFirewallTable()
+	_, _ = nftRun("delete", "table", "inet", zjTable)
 	t.Cleanup(func() {
-		stopFWTimer()
-		_ = deleteFirewallTable()
+		_, _ = nftRun("delete", "table", "inet", zjTable)
 		_ = os.Remove(fwStatePath)
-		_ = os.Remove(fwPrevPath)
 	})
 
+	status := func() map[string]any {
+		var st map[string]any
+		if err := json.Unmarshal([]byte(firewallStatusJSON()), &st); err != nil {
+			t.Fatalf("解析状态失败: %v", err)
+		}
+		return st
+	}
+	managed := func() map[string]any {
+		m, _ := status()["managed"].(map[string]any)
+		return m
+	}
 	apply := func(rev int64, rules []fwmodel.Rule) (bool, string) {
 		return firewallApplyCmd(map[string]any{
-			"revision": rev,
-			"policy": fwmodel.Policy{
-				Mode: fwmodel.ModeManaged, DefaultInput: fwmodel.ActionDrop,
-				DeadmanSeconds: 300,
-			},
-			"rules": rules, "panelPort": 9000, "allowConflict": true,
+			"revision": rev, "enabled": true, "confirmTimeoutSec": 300,
+			"rules": rules, "panelPort": 9000, "localMode": true,
+			"force": true, "allowConflict": true,
 		})
 	}
 
 	ok, out := apply(1, []fwmodel.Rule{
-		{ID: 1, Direction: fwmodel.DirInput, Action: fwmodel.ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
+		{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true},
 	})
 	if !ok {
 		t.Fatalf("apply 失败: %s", out)
@@ -47,26 +54,44 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取表失败: %v", err)
 	}
-	for _, want := range []string{"policy drop;", "tcp dport 80 accept", "tcp dport { 22, 9000 } accept", "172.16.0.0/12"} {
+	for _, want := range []string{"policy drop;", "tcp dport @allow_tcp accept", "set allow_tcp", "172.16.0.0/12"} {
 		if !strings.Contains(dump, want) {
 			t.Fatalf("表内容缺少 %q:\n%s", want, dump)
 		}
 	}
-	if st := loadFWState(); st == nil || st.Status != "pending" {
-		t.Fatalf("应用后应为 pending: %+v", st)
+	if st := managed(); st["status"] != fwmodel.StatusPending {
+		t.Fatalf("应用后应为 pending_confirm: %+v", st)
 	}
 
 	if ok, out := firewallConfirmCmd(map[string]any{"revision": 1}); !ok {
 		t.Fatalf("confirm 失败: %s", out)
 	}
-	if st := loadFWState(); st == nil || st.Status != "confirmed" {
-		t.Fatalf("确认后应为 confirmed: %+v", st)
+	if st := managed(); st["status"] != fwmodel.StatusActive {
+		t.Fatalf("确认后应为 active: %+v", st)
+	}
+	if status()["drift"] == true {
+		raw, _ := os.ReadFile(fwStatePath)
+		var state struct {
+			Pending struct {
+				Script string `json:"script"`
+			} `json:"pending"`
+			Active struct {
+				Script string `json:"script"`
+			} `json:"active"`
+		}
+		_ = json.Unmarshal(raw, &state)
+		script := state.Active.Script
+		if state.Pending.Script != "" {
+			script = state.Pending.Script
+		}
+		dump, _ := nftRun("list", "table", "inet", zjTable)
+		t.Fatalf("刚应用并确认的表不应判定为漂移\n--- expected ---\n%s\n--- dump ---\n%s", script, dump)
 	}
 
-	// 第二次应用新增 3306 封禁；回滚后应恢复第一版（不含 3306）。
+	// 第二次应用新增 8081；回滚后应恢复第一版（不含 8081）。
 	ok, out = apply(2, []fwmodel.Rule{
-		{ID: 1, Direction: fwmodel.DirInput, Action: fwmodel.ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
-		{ID: 2, Direction: fwmodel.DirInput, Action: fwmodel.ActionDrop, Proto: "tcp", PortLo: 3306, Enabled: true},
+		{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true},
+		{ID: 2, Proto: "tcp", PortSpec: "8081", Enabled: true},
 	})
 	if !ok {
 		t.Fatalf("第二次 apply 失败: %s", out)
@@ -75,8 +100,11 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 		t.Fatalf("rollback 失败: %s", out)
 	}
 	dump, _ = nftRun("list", "table", "inet", zjTable)
-	if strings.Contains(dump, "3306") {
-		t.Fatalf("回滚后不应保留 3306:\n%s", dump)
+	if strings.Contains(dump, "8081") {
+		t.Fatalf("回滚后不应保留 8081:\n%s", dump)
+	}
+	if st := managed(); st["status"] != fwmodel.StatusRolledBack {
+		t.Fatalf("回滚后应为 rolled_back: %+v", st)
 	}
 
 	// 动态封禁在规则集重建时必须保留。
@@ -84,12 +112,12 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 		t.Fatalf("ban 失败: %s", out)
 	}
 	ok, out = apply(3, []fwmodel.Rule{
-		{ID: 1, Direction: fwmodel.DirInput, Action: fwmodel.ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
+		{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true},
 	})
 	if !ok {
 		t.Fatalf("第三次 apply 失败: %s", out)
 	}
-	set, _ := nftRun("list", "set", "inet", zjTable, "banned")
+	set, _ := nftRun("list", "set", "inet", zjTable, "ban_v4")
 	if !strings.Contains(set, "198.51.100.7") {
 		t.Fatalf("规则集重建后动态封禁丢失:\n%s", set)
 	}
@@ -97,30 +125,97 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 		t.Fatalf("确认第三版失败: %s", out)
 	}
 
-	// 模拟重启：nft 规则清空后，Agent 启动应先恢复已确认规则。
-	_ = deleteFirewallTable()
+	// 模拟重启：nft 规则清空后，Agent 启动应恢复已确认规则。
+	_, _ = nftRun("delete", "table", "inet", zjTable)
 	restoreFirewallOnBoot()
 	dump, _ = nftRun("list", "table", "inet", zjTable)
-	if !strings.Contains(dump, "tcp dport 80 accept") {
+	if !strings.Contains(dump, "tcp dport @allow_tcp accept") {
 		t.Fatalf("开机恢复失败:\n%s", dump)
 	}
 
-	// 模拟重启时存在未确认变更：必须回滚而不是带着 pending 规则启动。
+	// 模拟重启时存在未确认变更：必须回到上一份已确认规则，而不是带着 pending 规则启动。
 	if ok, out := apply(4, []fwmodel.Rule{
-		{ID: 1, Direction: fwmodel.DirInput, Action: fwmodel.ActionAccept, Proto: "tcp", PortLo: 8081, Enabled: true},
+		{ID: 1, Proto: "tcp", PortSpec: "8082", Enabled: true},
 	}); !ok {
 		t.Fatalf("第四版 apply 失败: %s", out)
 	}
-	_ = deleteFirewallTable()
+	_, _ = nftRun("delete", "table", "inet", zjTable)
 	restoreFirewallOnBoot()
-	if st := loadFWState(); st == nil || st.Status != "rolled_back" {
-		t.Fatalf("重启后未确认变更应回滚: %+v", st)
+	dump, _ = nftRun("list", "table", "inet", zjTable)
+	if strings.Contains(dump, "8082") {
+		t.Fatalf("重启后未确认的 8082 不应残留:\n%s", dump)
+	}
+	if st := managed(); st["status"] != fwmodel.StatusActive {
+		t.Fatalf("重启回滚后应回到上一已确认版本 active: %+v", st)
 	}
 
+	// panic 应急停用：表保留但只剩动态封禁，公网恢复放行。
 	if ok, out := firewallPanicCmd(nil); !ok {
 		t.Fatalf("panic 失败: %s", out)
 	}
-	if _, err := nftRun("list", "table", "inet", zjTable); err == nil {
-		t.Fatal("panic 后 inet zjpanel 应已删除")
+	dump, err = nftRun("list", "table", "inet", zjTable)
+	if err != nil {
+		t.Fatalf("panic 后应保留仅含封禁集合的表: %v", err)
+	}
+	if !strings.Contains(dump, "policy accept;") || strings.Contains(dump, "allow_tcp") {
+		t.Fatalf("panic 后应为 accept 且无端口白名单:\n%s", dump)
+	}
+}
+
+// TestLegacyBanTableUpgrade 覆盖 v1.0.64 -> v1.0.65 的升级窗口：
+// 旧表只有 banned 集合且新执行器无状态文件时，封禁不能触发重建把旧规则放开；
+// 面板首次 apply 重建新表时，旧 banned 中的 IP 必须无损迁移到 ban_v4。
+func TestLegacyBanTableUpgrade(t *testing.T) {
+	if os.Getenv("ZJ_TEST_NFT") != "1" {
+		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
+	}
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.Remove(fwStatePath)
+	_, _ = nftRun("delete", "table", "inet", zjTable)
+	t.Cleanup(func() {
+		_, _ = nftRun("delete", "table", "inet", zjTable)
+		_ = os.Remove(fwStatePath)
+	})
+
+	// 构造旧版 managed 表：banned 集合 + 放行 8080 + 公网默认拒绝。
+	legacy := `table inet zjpanel {
+  set banned { type ipv4_addr; flags timeout; }
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ip saddr @banned drop
+    tcp dport 8080 accept
+  }
+}
+`
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(legacy)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("构造旧表失败: %s", out)
+	}
+
+	// 升级后首个封禁请求：应写入旧 banned，且不得重建表（8080 规则必须还在）。
+	if ok, out := banIP(map[string]any{"ip": "203.0.113.9", "seconds": 120}); !ok {
+		t.Fatalf("旧表封禁失败: %s", out)
+	}
+	dump, _ := nftRun("list", "table", "inet", zjTable)
+	if !strings.Contains(dump, "tcp dport 8080 accept") {
+		t.Fatalf("封禁不应在升级窗口重建表、放开旧规则:\n%s", dump)
+	}
+
+	// 面板首次 apply：重建新表，旧 banned 中的 IP 迁入 ban_v4。
+	if ok, out := firewallApplyCmd(map[string]any{
+		"revision": 1, "enabled": true, "confirmTimeoutSec": 300,
+		"rules":     []fwmodel.Rule{{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true}},
+		"panelPort": 9000, "localMode": true, "force": true, "allowConflict": true,
+	}); !ok {
+		t.Fatalf("升级后首次 apply 失败: %s", out)
+	}
+	set, err := nftRun("list", "set", "inet", zjTable, "ban_v4")
+	if err != nil || !strings.Contains(set, "203.0.113.9") {
+		t.Fatalf("旧 banned 未迁移到 ban_v4: err=%v\n%s", err, set)
+	}
+	dump, _ = nftRun("list", "table", "inet", zjTable)
+	if strings.Contains(dump, "8080") {
+		t.Fatalf("新表不应残留旧版 8080 规则:\n%s", dump)
 	}
 }

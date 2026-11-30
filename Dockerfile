@@ -33,9 +33,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -ldflags "-s -
 
 # ========= 阶段 3：运行层（nginx + 面板 + docker cli，单容器） =========
 FROM alpine:3.20
-# git 供 Webhooks 插件在容器内执行 git pull 部署
-RUN apk add --no-cache nginx docker-cli docker-cli-compose bash curl git ca-certificates tzdata s6-overlay 2>/dev/null || \
-    apk add --no-cache nginx docker-cli docker-cli-compose bash curl git ca-certificates tzdata
+# git 供 Webhooks 插件在容器内执行 git pull 部署；nftables 供前置云防火墙（host 网络下操作宿主 netns）
+RUN apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata s6-overlay 2>/dev/null || \
+    apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata
 # CDN 后站点依赖真实 IP 还原：构建期确认 nginx 带 http_realip_module（Alpine 官方包已内置）。
 # 缺了它安全策略会跳过 set_real_ip_from（日志/geo 只能看到 CDN 节点地址），这里直接让镜像构建失败。
 RUN nginx -V 2>&1 | grep -q 'with-http_realip_module' || \

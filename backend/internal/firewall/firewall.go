@@ -1,10 +1,12 @@
 // Package firewall 面板与 Agent 共用的主机防火墙模型、校验与 nftables 脚本生成。
 //
-// 设计边界：
-//   - 面板是规则事实源，Agent 只负责把完整规则集声明式地落到独立表 inet zjpanel；
-//   - 叠加模式（overlay）只允许 drop，永远不试图覆盖系统防火墙的拒绝策略；
-//   - 托管模式（managed）由面板接管 INPUT 默认策略，必须配合 deadman 与不可变放行；
-//   - 规则只支持 IPv4 来源匹配（IPv6 等单独建模后再开放），端口规则对 inet 表双栈生效。
+// v1.0.65 起的单一模型：
+//   - 只有一个总开关 Enabled：true = 公网入站默认拒绝（仅放行白名单端口与动态黑名单拦截）；
+//     false = 不设置端口门禁，仅保留 ban_v4/ban_v6 动态封禁（WAF/SSH 防御持续有效）。
+//   - 内部链路结构性天然放行（回环 / Docker 网桥 / 私网 RFC1918 / CGNAT / IPv6 ULA），
+//     不存在「内网放行」开关，从根上消除模式切换造成的状态撕裂。
+//   - FORWARD 链使用 priority -5 抢在 Docker 之前，公网访问容器映射端口按 DNAT
+//     前的原始目标端口（ct original proto-dst）匹配白名单；旧内核自动降级为 tcp dport。
 package firewall
 
 import (
@@ -18,98 +20,116 @@ import (
 )
 
 const (
-	ModeOverlay = "overlay"
-	ModeManaged = "managed"
+	// StatusDisabled 未开启前置防火墙（或应急停用后），仅动态封禁生效。
+	StatusDisabled = "disabled"
+	// StatusPending 新规则已下发，等待连通性确认（超时自动回滚）。
+	StatusPending = "pending_confirm"
+	// StatusActive 已确认生效。
+	StatusActive = "active"
+	// StatusRolledBack 超时/手动回滚后的状态。
+	StatusRolledBack = "rolled_back"
+	// StatusFailed 应用失败。
+	StatusFailed = "failed"
+	// StatusNone Agent 尚无任何本地面板规则状态（可能刚安装/升级）。
+	StatusNone = "none"
 
-	ActionAccept = "accept"
-	ActionDrop   = "drop"
+	// DefaultConfirmTimeout 未确认自动回滚的默认秒数。
+	DefaultConfirmTimeout = 180
+	MinConfirmTimeout     = 60
+	MaxConfirmTimeout     = 1800
 
-	DirInput   = "input"
-	DirForward = "forward"
-
-	// DefaultDeadman 应用新规则后等待人工确认的默认秒数。
-	DefaultDeadman = 300
-	MinDeadman     = 60
-	MaxDeadman     = 1800
+	// ProtoTCP / ProtoUDP / ProtoBoth 白名单规则协议。
+	ProtoTCP  = "tcp"
+	ProtoUDP  = "udp"
+	ProtoBoth = "both"
 )
 
-// Policy 主机防火墙策略。overlay 时 DefaultInput 固定 accept，由 Normalize 归一。
-type Policy struct {
-	Mode           string `json:"mode"`
-	DefaultInput   string `json:"defaultInput"` // accept | drop（仅 managed 有效）
-	DeadmanSeconds int    `json:"deadmanSeconds"`
-}
-
-// 内网来源集合。Docker 自定义网络通常落在 172.16.0.0/12；Tailscale/ZeroTier
-// 使用 100.64.0.0/10；169.254.0.0/16 覆盖链路本地服务。
+// 私有地址段：内部通信天然放行。Docker 自定义网络通常落在 172.16.0.0/12；
+// Tailscale/ZeroTier 使用 100.64.0.0/10；169.254.0.0/16 覆盖链路本地。
 var (
-	privateCIDRsV4 = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
-	privateCIDRsV6 = []string{"fc00::/7", "fe80::/10"}
+	PrivateCIDRsV4 = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
+	PrivateCIDRsV6 = []string{"fc00::/7", "fe80::/10"}
 )
 
-// Rule 一条面板侧防火墙规则。PortLo/PortHi 为 0 表示不限定端口。
-type Rule struct {
-	ID        uint   `json:"id,omitempty"`
-	Direction string `json:"direction"` // input | forward
-	Action    string `json:"action"`    // accept | drop
-	Proto     string `json:"proto"`     // any | tcp | udp | tcp/udp
-	PortLo    int    `json:"portLo,omitempty"`
-	PortHi    int    `json:"portHi,omitempty"`
-	Source    string `json:"source,omitempty"` // IPv4 或 CIDR
-	Note      string `json:"note,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	Order     int    `json:"order,omitempty"`
+// 结构性天然放行的接口（支持 nft 通配符写法）。
+var DirectInterfaces = []string{"docker0", "br-*", "veth*", "wg*", "tailscale*", "zt*"}
+
+// Policy 前置云防火墙策略（单一布尔开关，无模式切换）。
+type Policy struct {
+	Enabled           bool `json:"enabled"`
+	ConfirmTimeoutSec int  `json:"confirmTimeoutSec"`
 }
 
-// Ban 当前 nftables 封禁集合中的一项（重新生成规则集时需要原样带回去）。
+// Rule 公网入站白名单规则。
+type Rule struct {
+	ID         uint   `json:"id,omitempty"`
+	Proto      string `json:"protocol"`        // tcp | udp | both
+	PortSpec   string `json:"portSpec"`        // 单端口 "80" 或端口段 "8000-8010"；空 = 所有端口（需限定来源）
+	SourceCIDR string `json:"sourceCidr"`      // 空 = 所有公网来源；否则单 IP / CIDR（仅 IPv4）
+	Comment    string `json:"comment"`         // 备注
+	Enabled    bool   `json:"enabled"`         //
+	Order      int    `json:"order,omitempty"` // 小者优先
+}
+
+// Ban 当前 nftables 封禁集合中的一项。
 type Ban struct {
-	IP               string `json:"ip"`
-	RemainingSeconds int    `json:"remainingSeconds,omitempty"`
+	IP      string `json:"ip"`
+	Expires string `json:"expires,omitempty"`
 }
 
 // Options 生成脚本时的宿主上下文。
 type Options struct {
-	PanelPort int
-	SSHPorts  []int
-	Bans      []Ban
+	PanelPort        int    // 面板监听端口
+	IncludePanelPort bool   // 仅本机模式把面板端口加入自动保护
+	SSHPorts         []int  // 探测到的 SSH 端口（22 始终保留）
+	WanInterface     string // 默认公网网卡；非空时启用防私网源 IP 欺骗
+	DegradedDnat     bool   // 旧内核兼容：FORWARD 用 tcp dport 代替 ct original proto-dst
+}
+
+// Result 生成结果。
+type Result struct {
+	Script            string `json:"-"`
+	Hash              string `json:"hash"`
+	AllowTCP          []int  `json:"allowTcp"`
+	AllowUDP          []int  `json:"allowUdp"`
+	ProtectedTCPPorts []int  `json:"protectedTcpPorts"`
+	DegradedDnat      bool   `json:"degradedDnat"`
 }
 
 // ManagedState Agent 侧托管状态，随 firewall_status 返回给面板。
 type ManagedState struct {
 	Revision         int64  `json:"revision"`
-	Status           string `json:"status"` // none|pending|confirmed|rolled_back|failed|disabled
+	AppliedRevision  int64  `json:"appliedRevision"`
+	Status           string `json:"status"`
+	Enabled          bool   `json:"enabled"`
 	Hash             string `json:"hash,omitempty"`
-	Mode             string `json:"mode,omitempty"`
 	AppliedAt        string `json:"appliedAt,omitempty"`
 	ConfirmedAt      string `json:"confirmedAt,omitempty"`
 	ConfirmDeadline  string `json:"confirmDeadline,omitempty"`
 	RemainingSeconds int    `json:"remainingSeconds,omitempty"`
 	LastError        string `json:"lastError,omitempty"`
 	Panic            bool   `json:"panic,omitempty"`
+	DegradedDnat     bool   `json:"degradedDnat,omitempty"`
+	ProtectedTCP     []int  `json:"protectedTcpPorts,omitempty"`
 }
 
-// NormalizePolicy 补默认值并做范围钳位；不拒绝非法模式，交给 ValidatePolicy。
+// AntiSpoofInfo 公网网卡防私网源 IP 欺骗的探测结果（只读展示）。
+type AntiSpoofInfo struct {
+	Enabled   bool   `json:"enabled"`
+	Interface string `json:"interface,omitempty"`
+	Mode      string `json:"mode"` // filter | vpc
+}
+
+// NormalizePolicy 补默认值并钳位确认超时。
 func NormalizePolicy(p Policy) Policy {
-	switch strings.ToLower(strings.TrimSpace(p.Mode)) {
-	case ModeManaged:
-		p.Mode = ModeManaged
-	default:
-		p.Mode = ModeOverlay
+	if p.ConfirmTimeoutSec == 0 {
+		p.ConfirmTimeoutSec = DefaultConfirmTimeout
 	}
-	p.DefaultInput = strings.ToLower(strings.TrimSpace(p.DefaultInput))
-	if p.Mode == ModeOverlay {
-		p.DefaultInput = ActionAccept
-	} else if p.DefaultInput != ActionAccept {
-		p.DefaultInput = ActionDrop
+	if p.ConfirmTimeoutSec < MinConfirmTimeout {
+		p.ConfirmTimeoutSec = MinConfirmTimeout
 	}
-	if p.DeadmanSeconds == 0 {
-		p.DeadmanSeconds = DefaultDeadman
-	}
-	if p.DeadmanSeconds < MinDeadman {
-		p.DeadmanSeconds = MinDeadman
-	}
-	if p.DeadmanSeconds > MaxDeadman {
-		p.DeadmanSeconds = MaxDeadman
+	if p.ConfirmTimeoutSec > MaxConfirmTimeout {
+		p.ConfirmTimeoutSec = MaxConfirmTimeout
 	}
 	return p
 }
@@ -117,110 +137,122 @@ func NormalizePolicy(p Policy) Policy {
 // ValidatePolicy 校验归一后的策略。
 func ValidatePolicy(p Policy) error {
 	p = NormalizePolicy(p)
-	if p.Mode != ModeOverlay && p.Mode != ModeManaged {
-		return fmt.Errorf("未知防火墙模式: %s", p.Mode)
-	}
-	if p.DefaultInput != ActionAccept && p.DefaultInput != ActionDrop {
-		return fmt.Errorf("默认入站策略只能是 accept 或 drop")
-	}
-	if p.DeadmanSeconds < MinDeadman || p.DeadmanSeconds > MaxDeadman {
-		return fmt.Errorf("确认超时需在 %d~%d 秒之间", MinDeadman, MaxDeadman)
+	if p.ConfirmTimeoutSec < MinConfirmTimeout || p.ConfirmTimeoutSec > MaxConfirmTimeout {
+		return fmt.Errorf("确认超时需在 %d~%d 秒之间", MinConfirmTimeout, MaxConfirmTimeout)
 	}
 	return nil
 }
 
-// NormalizeRule 补默认值、规范化动作/协议/来源。
+// NormalizeRule 规范化协议、端口段、来源与备注。
 func NormalizeRule(r Rule) Rule {
-	r.Direction = strings.ToLower(strings.TrimSpace(r.Direction))
-	if r.Direction == "" {
-		r.Direction = DirInput
-	}
-	r.Action = strings.ToLower(strings.TrimSpace(r.Action))
 	r.Proto = strings.ToLower(strings.TrimSpace(r.Proto))
 	switch r.Proto {
-	case "", "all", "*":
-		r.Proto = "any"
-	case "tcp,udp", "tcp+udp":
-		r.Proto = "tcp/udp"
+	case "tcp/udp", "tcp+udp", "all", "*":
+		r.Proto = ProtoBoth
+	case "":
+		r.Proto = ProtoTCP
 	}
-	r.Source = strings.TrimSpace(r.Source)
-	if r.Source != "" {
-		if ip := net.ParseIP(r.Source); ip != nil && ip.To4() != nil {
-			r.Source = ip.To4().String() + "/32"
-		} else if _, ipnet, err := net.ParseCIDR(r.Source); err == nil && ipnet.IP.To4() != nil {
+	r.PortSpec = strings.TrimSpace(r.PortSpec)
+	if lo, hi, err := ParsePortSpec(r.PortSpec); err == nil {
+		r.PortSpec = FormatPortSpec(lo, hi)
+	}
+	r.SourceCIDR = strings.TrimSpace(r.SourceCIDR)
+	if r.SourceCIDR != "" {
+		if ip := net.ParseIP(r.SourceCIDR); ip != nil && ip.To4() != nil {
+			r.SourceCIDR = ip.To4().String() + "/32"
+		} else if _, ipnet, err := net.ParseCIDR(r.SourceCIDR); err == nil && ipnet.IP.To4() != nil {
 			// 归一为网络地址，避免 192.168.1.5/24 这类带主机位的写法被 nft 拒绝。
-			r.Source = ipnet.String()
+			r.SourceCIDR = ipnet.String()
 		}
 	}
-	if r.PortLo == 0 && r.PortHi > 0 {
-		r.PortLo = r.PortHi
-	}
-	if r.PortHi == 0 && r.PortLo > 0 {
-		r.PortHi = r.PortLo
-	}
-	r.Note = strings.TrimSpace(r.Note)
-	if len([]rune(r.Note)) > 120 {
-		r.Note = string([]rune(r.Note)[:120])
+	r.Comment = strings.TrimSpace(r.Comment)
+	if len([]rune(r.Comment)) > 120 {
+		r.Comment = string([]rune(r.Comment)[:120])
 	}
 	return r
 }
 
-// ValidateRule 校验归一后的规则；mode 决定是否允许 accept / forward。
-func ValidateRule(r Rule, mode string) error {
+// ValidateRule 校验归一后的白名单规则。
+func ValidateRule(r Rule) error {
 	r = NormalizeRule(r)
-	switch r.Direction {
-	case DirInput, DirForward:
-	default:
-		return fmt.Errorf("未知规则方向: %s", r.Direction)
-	}
-	if r.Action != ActionAccept && r.Action != ActionDrop {
-		return fmt.Errorf("规则动作只能是 accept 或 drop")
-	}
 	switch r.Proto {
-	case "any", "tcp", "udp", "tcp/udp":
+	case ProtoTCP, ProtoUDP, ProtoBoth:
 	default:
 		return fmt.Errorf("未知协议: %s", r.Proto)
 	}
-	if r.PortLo < 0 || r.PortHi < 0 || r.PortLo > 65535 || r.PortHi > 65535 {
-		return fmt.Errorf("端口需在 1~65535 之间")
+	if _, _, err := ParsePortSpec(r.PortSpec); err != nil {
+		return err
 	}
-	if r.PortLo > 0 && r.PortHi < r.PortLo {
-		return fmt.Errorf("端口范围起点不能大于终点")
+	if r.PortSpec == "" && r.SourceCIDR == "" {
+		return fmt.Errorf("开放所有端口时必须限定来源 IP/CIDR")
 	}
-	if r.Source != "" {
-		if ip := net.ParseIP(r.Source); ip != nil {
+	if r.SourceCIDR != "" {
+		if ip := net.ParseIP(r.SourceCIDR); ip != nil {
 			if ip.To4() == nil {
-				return fmt.Errorf("暂只支持 IPv4 来源")
+				return fmt.Errorf("来源暂只支持 IPv4")
 			}
-		} else if _, _, err := net.ParseCIDR(r.Source); err != nil {
-			return fmt.Errorf("来源地址不合法: %s", r.Source)
-		} else if strings.Contains(r.Source, ":") {
-			return fmt.Errorf("暂只支持 IPv4 来源")
+		} else if _, _, err := net.ParseCIDR(r.SourceCIDR); err != nil {
+			return fmt.Errorf("来源地址不合法: %s", r.SourceCIDR)
+		} else if strings.Contains(r.SourceCIDR, ":") {
+			return fmt.Errorf("来源暂只支持 IPv4")
 		}
-	}
-	if r.Direction == DirForward && r.Action == ActionAccept {
-		return fmt.Errorf("v1 转发链只支持封禁规则（转发默认放行）")
-	}
-	if strings.EqualFold(strings.TrimSpace(mode), ModeOverlay) && r.Action != ActionDrop {
-		return fmt.Errorf("叠加模式只能添加封禁规则；放行请在系统防火墙配置，或切换为托管模式")
 	}
 	return nil
 }
 
-// Generate 生成完整的 inet zjpanel 表脚本与哈希。rules 按传入顺序生效。
-func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
+// ParsePortSpec 解析 "80" / "8000-8010"；空字符串返回 0,0,nil（表示所有端口）。
+func ParsePortSpec(spec string) (int, int, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return 0, 0, nil
+	}
+	if strings.Contains(spec, ",") {
+		return 0, 0, fmt.Errorf("端口段只支持单个端口或起止范围（如 8000-8010）")
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	lo, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || lo < 1 || lo > 65535 {
+		return 0, 0, fmt.Errorf("端口需在 1~65535 之间: %s", spec)
+	}
+	hi := lo
+	if len(parts) == 2 {
+		hi, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err != nil || hi < 1 || hi > 65535 {
+			return 0, 0, fmt.Errorf("端口需在 1~65535 之间: %s", spec)
+		}
+		if hi < lo {
+			return 0, 0, fmt.Errorf("端口范围起点不能大于终点: %s", spec)
+		}
+	}
+	return lo, hi, nil
+}
+
+// FormatPortSpec 把起止端口格式化为 nft 可用的端口段。
+func FormatPortSpec(lo, hi int) string {
+	if lo <= 0 {
+		return ""
+	}
+	if hi > lo {
+		return fmt.Sprintf("%d-%d", lo, hi)
+	}
+	return strconv.Itoa(lo)
+}
+
+// Generate 生成完整的 inet zjpanel 表脚本与哈希。
+func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	p = NormalizePolicy(p)
 	if err := ValidatePolicy(p); err != nil {
-		return "", "", err
+		return Result{}, err
 	}
+
 	enabled := make([]Rule, 0, len(rules))
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
 		}
 		r = NormalizeRule(r)
-		if err := ValidateRule(r, p.Mode); err != nil {
-			return "", "", fmt.Errorf("规则 %d 不合法: %w", r.ID, err)
+		if err := ValidateRule(r); err != nil {
+			return Result{}, fmt.Errorf("规则 %d 不合法: %w", r.ID, err)
 		}
 		enabled = append(enabled, r)
 	}
@@ -231,185 +263,283 @@ func Generate(p Policy, rules []Rule, opt Options) (string, string, error) {
 		return enabled[i].ID < enabled[j].ID
 	})
 
+	protected := ProtectedTCPPorts(opt.PanelPort, opt.IncludePanelPort, opt.SSHPorts)
+	if !p.Enabled {
+		script := disabledScript()
+		return Result{Script: script, Hash: hashScript(script), ProtectedTCPPorts: protected, DegradedDnat: opt.DegradedDnat}, nil
+	}
+
+	// 全局白名单集合：仅「所有来源」的规则进集合；限定来源的规则逐条生成。
+	tcpPorts := append([]int(nil), protected...)
+	udpPorts := []int{}
+	var tcpSpecs, udpSpecs []string // 端口段等非单端口写法
+	for _, r := range enabled {
+		if r.SourceCIDR != "" {
+			continue
+		}
+		proto := r.Proto
+		if proto == ProtoBoth {
+			proto = "both"
+		}
+		lo, hi, _ := ParsePortSpec(r.PortSpec)
+		if proto == ProtoTCP || proto == "both" {
+			if lo > 0 && hi == lo {
+				tcpPorts = append(tcpPorts, lo)
+			} else if lo > 0 {
+				spec := FormatPortSpec(lo, hi)
+				if !containsString(tcpSpecs, spec) {
+					tcpSpecs = append(tcpSpecs, spec)
+				}
+			}
+		}
+		if proto == ProtoUDP || proto == "both" {
+			if lo > 0 && hi == lo {
+				udpPorts = append(udpPorts, lo)
+			} else if lo > 0 {
+				spec := FormatPortSpec(lo, hi)
+				if !containsString(udpSpecs, spec) {
+					udpSpecs = append(udpSpecs, spec)
+				}
+			}
+		}
+	}
+	tcpPorts = uniqueInts(tcpPorts)
+	udpPorts = uniqueInts(udpPorts)
+
 	var b strings.Builder
 	b.WriteString("table inet zjpanel {\n")
 
-	// 封禁集合：保留 timeout，重新生成规则集时不会把动态封禁清掉。
-	b.WriteString("\tset banned {\n\t\ttype ipv4_addr\n\t\tflags timeout\n")
-	bans := validBans(opt.Bans)
-	if len(bans) > 0 {
-		b.WriteString("\t\telements = { ")
-		for i, ban := range bans {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			ttl := ban.RemainingSeconds
-			if ttl < 1 {
-				ttl = 60
-			}
-			fmt.Fprintf(&b, "%s timeout %ds", ban.IP, ttl)
-		}
-		b.WriteString(" }\n")
-	}
+	writeBanSets(&b)
+	writePortSet(&b, "allow_tcp", append(portElements(tcpPorts), tcpSpecs...))
+	writePortSet(&b, "allow_udp", append(portElements(udpPorts), udpSpecs...))
+
+	// ---- INPUT：保护宿主机自身端口与服务 ----
+	b.WriteString("\tchain input {\n")
+	b.WriteString("\t\ttype filter hook input priority filter; policy drop;\n\n")
+	b.WriteString("\t\t# [Layer 1] 本地回环无条件放行\n")
+	b.WriteString("\t\tiifname \"lo\" accept\n\n")
+	b.WriteString("\t\t# [Layer 2] 动态威胁封禁最优先（WAF 阶梯封禁 / SSH 爆破）\n")
+	b.WriteString("\t\tip saddr @ban_v4 drop\n")
+	b.WriteString("\t\tip6 saddr @ban_v6 drop\n\n")
+	b.WriteString("\t\t# [Layer 3] 有状态回包与非法状态\n")
+	b.WriteString("\t\tct state established,related accept\n")
+	b.WriteString("\t\tct state invalid drop\n\n")
+	b.WriteString("\t\t# [Layer 4] 基础 ICMP / PMTUD（防止 HTTPS 大包卡死）\n")
+	b.WriteString("\t\tip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } accept\n")
+	b.WriteString("\t\tip6 nexthdr icmpv6 icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept\n")
+	b.WriteString("\t\tudp sport 67 udp dport 68 accept\n\n")
+	writeAntiSpoof(&b, opt.WanInterface, "\t\t")
+	b.WriteString("\t\t# [Layer 6] 天然内网直通（结构性放行，无开关）\n")
+	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
+	writePrivateAccepts(&b, "\t\t")
+	b.WriteString("\n\t\t# [Layer 7] 公网白名单端口\n")
+	b.WriteString("\t\ttcp dport @allow_tcp accept\n")
+	b.WriteString("\t\tudp dport @allow_udp accept\n")
+	writeSourceRules(&b, "\t\t", enabled, false, opt.DegradedDnat)
 	b.WriteString("\t}\n\n")
 
-	// ---- input ----
-	fmt.Fprintf(&b, "\tchain input {\n\t\ttype filter hook input priority 0; policy %s;\n", p.DefaultInput)
-	b.WriteString("\t\tiifname \"lo\" accept\n")
-	b.WriteString("\t\tct state invalid drop\n")
-	b.WriteString("\t\tip saddr @banned drop\n")
-	// 内网天然放行：这是结构性行为而非策略开关。防火墙只作为公网前置门禁，
-	// 私网来源（RFC1918/CGNAT/链路本地/Docker 网桥/IPv6 ULA/链路本地）在
-	// 静态规则之前直接 accept；封 3306 等端口不会打死内网与 Docker 访问。
-	// 动态封禁（上一行）仍然最优先，被判定攻击的内网地址照样会被拦。
-	fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
-	fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
-	// 不可变放行：动态封禁优先于这里（攻击者仍可被封），但静态规则不能误删管理面。
-	b.WriteString("\t\tip protocol icmp accept\n")
-	b.WriteString("\t\tmeta l4proto ipv6-icmp accept\n")
-	b.WriteString("\t\tudp sport 67 udp dport 68 accept\n")
-	if ports := immutablePorts(opt); len(ports) > 0 {
-		fmt.Fprintf(&b, "\t\ttcp dport { %s } accept\n", joinInts(ports))
-	}
-	for _, r := range enabled {
-		if r.Direction != DirInput || r.Action != ActionDrop {
-			continue
-		}
-		for _, line := range inputLines(r) {
-			fmt.Fprintf(&b, "\t\t%s drop%s\n", line, comment(r.ID))
-		}
-	}
+	// ---- FORWARD：前置管控 Docker 映射端口 + 放行容器出网与内部转发 ----
+	b.WriteString("\tchain forward {\n")
+	b.WriteString("\t\t# priority -5 早于 Docker 默认 filter(0)，实现前置防火墙拦截语义\n")
+	b.WriteString("\t\ttype filter hook forward priority -5; policy drop;\n\n")
+	b.WriteString("\t\t# [Layer 1] 回环转发（宿主机 127.0.0.1:<port> DNAT 至容器）\n")
+	b.WriteString("\t\tiifname \"lo\" accept\n\n")
+	b.WriteString("\t\t# [Layer 2] 动态威胁封禁\n")
+	b.WriteString("\t\tip saddr @ban_v4 drop\n")
+	b.WriteString("\t\tip6 saddr @ban_v6 drop\n\n")
+	b.WriteString("\t\t# [Layer 3] 容器主动出网的公网回包（DNS/HTTPS 等）\n")
 	b.WriteString("\t\tct state established,related accept\n")
-	for _, r := range enabled {
-		if r.Direction != DirInput || r.Action != ActionAccept {
-			continue
-		}
-		for _, line := range inputLines(r) {
-			fmt.Fprintf(&b, "\t\t%s accept%s\n", line, comment(r.ID))
-		}
+	b.WriteString("\t\tct state invalid drop\n\n")
+	writeAntiSpoof(&b, opt.WanInterface, "\t\t")
+	b.WriteString("\t\t# [Layer 5] 容器间/容器访问宿主机/组网隧道天然放行\n")
+	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
+	writePrivateAccepts(&b, "\t\t")
+	b.WriteString("\n\t\t# [Layer 6] 公网直接访问 Docker 映射端口（按 DNAT 前原始目标端口匹配）\n")
+	if opt.DegradedDnat {
+		b.WriteString("\t\ttcp dport @allow_tcp accept\n")
+		b.WriteString("\t\tudp dport @allow_udp accept\n")
+	} else {
+		b.WriteString("\t\tct status dnat ct original proto-dst @allow_tcp accept\n")
+		b.WriteString("\t\tct status dnat ct original proto-dst @allow_udp accept\n")
 	}
-	b.WriteString("\t}\n\n")
-
-	// ---- forward ----
-	// v1 转发链默认放行，只叠加封禁；容器发布端口需用 ct original 匹配 DNAT 前端口。
-	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n")
-	b.WriteString("\t\tip saddr @banned drop\n")
-	// 容器 hairpin/跨网络转发同样天然放行；公开来源仍按规则处理。
-	fmt.Fprintf(&b, "\t\tip saddr { %s } accept\n", strings.Join(privateCIDRsV4, ", "))
-	fmt.Fprintf(&b, "\t\tip6 saddr { %s } accept\n", strings.Join(privateCIDRsV6, ", "))
-	for _, r := range enabled {
-		if r.Action != ActionDrop {
-			continue
-		}
-		// 端口封禁自动镜像到转发链：容器发布端口在 INPUT 链看不到，
-		// 只写 INPUT 会得到「面板显示已封禁、实际仍可访问」的假象。
-		if r.Direction != DirForward && r.PortLo == 0 {
-			continue
-		}
-		for _, line := range forwardLines(r) {
-			fmt.Fprintf(&b, "\t\t%s drop%s\n", line, comment(r.ID))
-		}
-	}
-	b.WriteString("\t\tct state established,related accept\n")
-	b.WriteString("\t}\n}\n")
+	writeSourceRules(&b, "\t\t", enabled, true, opt.DegradedDnat)
+	b.WriteString("\t}\n")
+	b.WriteString("}\n")
 
 	script := b.String()
-	sum := sha256.Sum256([]byte(script))
-	return script, hex.EncodeToString(sum[:]), nil
+	res := Result{
+		Script: script, Hash: hashScript(script),
+		AllowTCP: tcpPorts, AllowUDP: udpPorts,
+		ProtectedTCPPorts: protected, DegradedDnat: opt.DegradedDnat,
+	}
+	return res, nil
 }
 
-func validBans(in []Ban) []Ban {
-	seen := map[string]bool{}
-	out := make([]Ban, 0, len(in))
-	for _, ban := range in {
-		ip := net.ParseIP(strings.TrimSpace(ban.IP))
-		if ip == nil || ip.To4() == nil || seen[ip.To4().String()] {
+func disabledScript() string {
+	return `table inet zjpanel {
+	set ban_v4 {
+		type ipv4_addr
+		flags interval, timeout
+	}
+
+	set ban_v6 {
+		type ipv6_addr
+		flags interval, timeout
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname "lo" accept
+		ip saddr @ban_v4 drop
+		ip6 saddr @ban_v6 drop
+	}
+
+	chain forward {
+		type filter hook forward priority -5; policy accept;
+		ip saddr @ban_v4 drop
+		ip6 saddr @ban_v6 drop
+	}
+}
+`
+}
+
+func writeBanSets(b *strings.Builder) {
+	b.WriteString("\t# ------------------------------------------------------------------\n")
+	b.WriteString("\t# 集合定义（Sets）：动态封禁带内核级 TTL\n")
+	b.WriteString("\t# ------------------------------------------------------------------\n")
+	b.WriteString("\tset ban_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval, timeout\n\t}\n\n")
+	b.WriteString("\tset ban_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval, timeout\n\t}\n\n")
+}
+
+func writePortSet(b *strings.Builder, name string, elems []string) {
+	fmt.Fprintf(b, "\tset %s {\n\t\ttype inet_service\n\t\tflags interval\n", name)
+	if len(elems) > 0 {
+		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elems, ", "))
+	}
+	b.WriteString("\t}\n\n")
+}
+
+func writeAntiSpoof(b *strings.Builder, iface, indent string) {
+	if strings.TrimSpace(iface) == "" {
+		b.WriteString(indent + "# 未探测到独占默认路由的公网网卡（VPC 共存），跳过防私网源 IP 欺骗\n")
+		return
+	}
+	fmt.Fprintf(b, "%s# [Layer 5] 纯公网网卡防私网源 IP 欺骗（iifname %q）\n", indent, iface)
+	fmt.Fprintf(b, "%siifname %q ip saddr { %s } drop\n\n", indent, iface, strings.Join(PrivateCIDRsV4, ", "))
+}
+
+func writeInterfaceAccepts(b *strings.Builder, indent string, names []string) {
+	for _, name := range names {
+		fmt.Fprintf(b, "%siifname %q accept\n", indent, name)
+	}
+}
+
+func writePrivateAccepts(b *strings.Builder, indent string) {
+	fmt.Fprintf(b, "%sip saddr { %s } accept\n", indent, strings.Join(PrivateCIDRsV4, ", "))
+	fmt.Fprintf(b, "%sip6 saddr { %s } accept\n", indent, strings.Join(PrivateCIDRsV6, ", "))
+}
+
+// writeSourceRules 输出限定来源的白名单规则（INPUT 与 FORWARD 各一套）。
+func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward, degraded bool) {
+	for _, r := range rules {
+		if r.SourceCIDR == "" {
 			continue
 		}
-		ip4 := ip.To4().String()
-		seen[ip4] = true
-		out = append(out, Ban{IP: ip4, RemainingSeconds: ban.RemainingSeconds})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
-	return out
-}
-
-func immutablePorts(opt Options) []int {
-	seen := map[int]bool{}
-	out := []int{}
-	add := func(port int) {
-		if port > 0 && port <= 65535 && !seen[port] {
-			seen[port] = true
-			out = append(out, port)
+		for _, line := range sourceRuleLines(r, forward, degraded) {
+			fmt.Fprintf(b, "%s%s accept%s\n", indent, line, ruleComment(r))
 		}
 	}
-	for _, port := range opt.SSHPorts {
-		add(port)
+}
+
+// sourceRuleLines 生成限定来源规则的一条或多条 nft 匹配表达式。
+// FORWARD 链在 DNAT 后端口已变成容器内端口，因此非降级模式必须用
+// conntrack 原始目标端口匹配，并限定在 DNAT 连接上。
+func sourceRuleLines(r Rule, forward, degraded bool) []string {
+	src := "ip saddr " + r.SourceCIDR
+	lo, hi, _ := ParsePortSpec(r.PortSpec)
+	port := FormatPortSpec(lo, hi)
+
+	line := func(l4 string) string {
+		base := src + " " + l4
+		if port != "" {
+			base += " dport " + port
+		}
+		return base
 	}
-	add(opt.PanelPort)
+	dnatLine := func(l4 string) string {
+		return src + " meta l4proto " + l4 + " ct status dnat ct original proto-dst " + port
+	}
+
+	switch r.Proto {
+	case ProtoTCP:
+		if forward && !degraded && port != "" {
+			return []string{dnatLine("tcp")}
+		}
+		return []string{line("tcp")}
+	case ProtoUDP:
+		if forward && !degraded && port != "" {
+			return []string{dnatLine("udp")}
+		}
+		return []string{line("udp")}
+	default:
+		if forward && !degraded && port != "" {
+			return []string{dnatLine("tcp"), dnatLine("udp")}
+		}
+		return []string{line("tcp"), line("udp")}
+	}
+}
+
+func ruleComment(r Rule) string {
+	if r.Comment == "" {
+		return ""
+	}
+	return fmt.Sprintf(" comment %q", r.Comment)
+}
+
+func hashScript(script string) string {
+	sum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(sum[:])
+}
+
+func uniqueInts(in []int) []int {
+	seen := map[int]bool{}
+	out := make([]int, 0, len(in))
+	for _, n := range in {
+		if n <= 0 || n > 65535 || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
 	sort.Ints(out)
 	return out
 }
 
-func joinInts(list []int) string {
-	parts := make([]string, 0, len(list))
-	for _, n := range list {
-		parts = append(parts, strconv.Itoa(n))
+func portElements(ports []int) []string {
+	out := make([]string, 0, len(ports))
+	for _, p := range ports {
+		out = append(out, strconv.Itoa(p))
 	}
-	return strings.Join(parts, ", ")
+	return out
 }
 
-func comment(id uint) string {
-	if id == 0 {
-		return ""
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
 	}
-	return fmt.Sprintf(" comment \"zjpanel:%d\"", id)
+	return false
 }
 
-// inputLines 生成 INPUT 链上的一条或多条匹配表达式（tcp/udp 双协议端口规则拆两行）。
-func inputLines(r Rule) []string {
-	src := ""
-	if r.Source != "" {
-		src = "ip saddr " + r.Source + " "
+// ProtectedTCPPorts 合并 SSH 与（本机模式下的）面板端口为自动保护端口。
+func ProtectedTCPPorts(panelPort int, includePanel bool, sshPorts []int) []int {
+	out := append([]int(nil), sshPorts...)
+	// 22 永远保留：即使 sshd 改到非标端口或配置解析不完整，也不把 SSH 关在门外；
+	// 若 22 没有监听，开放它不会产生实际暴露。
+	out = append(out, 22)
+	if includePanel {
+		out = append(out, panelPort)
 	}
-	if r.PortLo == 0 {
-		return []string{strings.TrimSpace(src)}
-	}
-	port := strconv.Itoa(r.PortLo)
-	if r.PortHi > r.PortLo {
-		port = fmt.Sprintf("%d-%d", r.PortLo, r.PortHi)
-	}
-	switch r.Proto {
-	case "tcp":
-		return []string{src + "tcp dport " + port}
-	case "udp":
-		return []string{src + "udp dport " + port}
-	default: // any / tcp/udp
-		return []string{src + "tcp dport " + port, src + "udp dport " + port}
-	}
-}
-
-// forwardLines 生成 FORWARD 链的封禁表达式。容器发布端口在 DNAT 后 dport 已变成
-// 容器内端口，因此必须用 conntrack 原始目的端口匹配，并限定在 DNAT 连接上。
-func forwardLines(r Rule) []string {
-	src := ""
-	if r.Source != "" {
-		src = "ip saddr " + r.Source + " "
-	}
-	if r.PortLo == 0 {
-		return []string{strings.TrimSpace(src)}
-	}
-	port := strconv.Itoa(r.PortLo)
-	if r.PortHi > r.PortLo {
-		port = fmt.Sprintf("%d-%d", r.PortLo, r.PortHi)
-	}
-	dnat := "ct status dnat ct original proto-dst " + port
-	switch r.Proto {
-	case "tcp":
-		return []string{src + "meta l4proto tcp " + dnat}
-	case "udp":
-		return []string{src + "meta l4proto udp " + dnat}
-	default:
-		return []string{src + dnat}
-	}
+	return uniqueInts(out)
 }

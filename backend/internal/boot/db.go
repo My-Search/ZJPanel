@@ -3,11 +3,13 @@ package boot
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
@@ -46,21 +48,9 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	); err != nil {
 		return nil, err
 	}
-	// 内网放行已从「策略开关」改为结构性语义：一次性把所有历史策略标脏，
-	// 让升级后重新应用一次，把无条件的私网 accept 真正写进 nftables。
-	// 用 Setting 记录迁移标记，避免每次启动都提示有未应用更改。
-	var fwInternalAllowMigrated bool
-	var fwMarkCount int64
-	db.Model(&model.Setting{}).Where("key = ?", "firewall.internal_allow.v1").Count(&fwMarkCount)
-	if fwMarkCount == 0 {
-		fwInternalAllowMigrated = true
-		db.Create(&model.Setting{Key: "firewall.internal_allow.v1", Value: "1"})
-	}
-	if fwInternalAllowMigrated {
-		// 内网放行已是固定语义，但历史已下发的 nftables 里可能没有这条 accept；
-		// 标记待应用，让用户升级后看到「有未应用更改」并重新下发一次。
-		db.Model(&model.HostFirewallPolicy{}).Where("1 = 1").Update("dirty", true)
-	}
+	// v1.0.65 单模型迁移：废弃 overlay/managed 双模式与 allow_private 开关，
+	// 统一为 Enabled 总开关 + 公网入站白名单。
+	migrateHostFirewallV2(db)
 	// AutoMigrate 可能把历史 TEXT 列重建为 integer（数据原样搬运），再兜底清洗一次；
 	// 同时覆盖旧库该列 NOT NULL 时前置清洗失败、迁移放宽约束后的情况。
 	repairLegacyComposeIDs(db)
@@ -147,6 +137,96 @@ func migrateSSHHostLocal(db *gorm.DB) {
 	if res.RowsAffected > 0 {
 		slog.Info("历史主机 local 字段已修复", "rows", res.RowsAffected)
 	}
+}
+
+// migrateHostFirewallV2 v1.0.65 单模型迁移：
+// 废弃 mode（overlay/managed）与 allow_private，统一为 enabled 总开关；
+// 旧规则（direction/action/port_lo/port_hi/source/note）迁移为公网入站白名单
+// （protocol/port_spec/source_cidr/comment）。旧封禁规则停用——默认拒绝已覆盖静态封禁。
+func migrateHostFirewallV2(db *gorm.DB) {
+	var mark int64
+	db.Model(&model.Setting{}).Where("key = ?", "firewall.v2.migrated").Count(&mark)
+	if mark > 0 {
+		return
+	}
+
+	if db.Migrator().HasTable("host_firewall_policies") && db.Migrator().HasColumn("host_firewall_policies", "mode") {
+		type legacyPolicy struct {
+			HostID         uint
+			Mode           string
+			DeadmanSeconds int
+			Dirty          bool
+		}
+		var rows []legacyPolicy
+		if err := db.Table("host_firewall_policies").
+			Select("host_id, mode, deadman_seconds, dirty").Scan(&rows).Error; err != nil {
+			slog.Warn("防火墙策略历史迁移读取失败", "err", err)
+		} else {
+			for _, row := range rows {
+				enabled := strings.EqualFold(row.Mode, "managed")
+				timeout := row.DeadmanSeconds
+				if timeout <= 0 {
+					timeout = firewall.DefaultConfirmTimeout
+				}
+				status := firewall.StatusDisabled
+				if enabled {
+					status = firewall.StatusActive
+				}
+				// 内网天然放行语义变更后旧规则必须重下发一次，统一标脏。
+				db.Table("host_firewall_policies").Where("host_id = ?", row.HostID).Updates(map[string]any{
+					"enabled": enabled, "confirm_timeout_sec": timeout, "status": status,
+					"revision": 0, "applied_revision": 0, "dirty": true,
+				})
+			}
+			if len(rows) > 0 {
+				slog.Info("防火墙策略已迁移为单开关模型", "hosts", len(rows))
+			}
+		}
+	}
+
+	if db.Migrator().HasTable("host_firewall_rules") && db.Migrator().HasColumn("host_firewall_rules", "action") {
+		type legacyRule struct {
+			ID      uint
+			HostID  uint
+			Action  string
+			Proto   string
+			PortLo  int
+			PortHi  int
+			Source  string
+			Note    string
+			Enabled bool
+		}
+		var rows []legacyRule
+		if err := db.Table("host_firewall_rules").
+			Select("id, host_id, action, proto, port_lo, port_hi, source, note, enabled").Scan(&rows).Error; err != nil {
+			slog.Warn("防火墙规则历史迁移读取失败", "err", err)
+		} else {
+			for _, r := range rows {
+				if strings.EqualFold(r.Action, "accept") && r.Enabled && (r.PortLo > 0 || strings.TrimSpace(r.Source) != "") {
+					norm := firewall.NormalizeRule(firewall.Rule{Proto: r.Proto, PortSpec: firewall.FormatPortSpec(r.PortLo, r.PortHi), SourceCIDR: r.Source, Comment: r.Note})
+					db.Table("host_firewall_rules").Where("id = ?", r.ID).Updates(map[string]any{
+						"protocol": norm.Proto, "port_spec": norm.PortSpec,
+						"source_cidr": norm.SourceCIDR, "comment": norm.Comment, "enabled": true,
+					})
+					continue
+				}
+				comment := strings.TrimSpace(r.Note)
+				if strings.EqualFold(r.Action, "drop") {
+					comment = "迁移：旧封禁规则已停用（公网默认拒绝已覆盖）"
+				} else if strings.EqualFold(r.Action, "accept") {
+					comment = "迁移：旧「放行全部来源/全部端口」规则已停用"
+				}
+				db.Table("host_firewall_rules").Where("id = ?", r.ID).Updates(map[string]any{
+					"enabled": false, "comment": comment,
+				})
+			}
+			if len(rows) > 0 {
+				slog.Info("防火墙规则已迁移为公网白名单", "rules", len(rows))
+			}
+		}
+	}
+
+	db.Create(&model.Setting{Key: "firewall.v2.migrated", Value: "1"})
 }
 
 // seedQuickCmds 首次启动预置一组常用命令（终端页一键执行）。

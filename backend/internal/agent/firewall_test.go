@@ -9,6 +9,7 @@ import (
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/firewall"
+	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
@@ -20,132 +21,65 @@ func newFirewallTestService(t *testing.T) (*Service, *gorm.DB) {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(
-		&model.SshHost{}, &model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
+		&model.SshHost{}, &model.Site{}, &model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return &Service{db: db, cfg: &pkg.Config{Port: 9000}}, db
+	return &Service{db: db, cfg: &pkg.Config{Port: 9000, DataDir: t.TempDir()}}, db
 }
 
-func TestFirewallConfigDefaultsAndSeed(t *testing.T) {
+func TestFirewallConfigDefaults(t *testing.T) {
 	s, _ := newFirewallTestService(t)
 	cfg, err := s.GetFirewallConfig(7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Policy.Mode != firewall.ModeOverlay || cfg.Policy.DefaultInput != firewall.ActionAccept {
-		t.Fatalf("默认应为叠加/放行: %+v", cfg.Policy)
+	if cfg.Policy.Enabled {
+		t.Fatalf("默认应关闭总开关: %+v", cfg.Policy)
 	}
-
-	// 切到托管模式应自动补 80/443 放行，避免一应用就关掉站点。
-	cfg, err = s.SaveFirewallPolicy(7, firewall.Policy{
-		Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 120,
-	})
-	if err != nil {
-		t.Fatal(err)
+	if cfg.Policy.ConfirmTimeoutSec != firewall.DefaultConfirmTimeout {
+		t.Fatalf("默认确认超时应为 %d，实际 %d", firewall.DefaultConfirmTimeout, cfg.Policy.ConfirmTimeoutSec)
 	}
-	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DeadmanSeconds != 120 {
-		t.Fatalf("策略未保存: %+v", cfg.Policy)
+	if cfg.Policy.Status != firewall.StatusDisabled {
+		t.Fatalf("默认状态应为 disabled，实际 %q", cfg.Policy.Status)
 	}
-	if len(cfg.Rules) != 3 {
-		t.Fatalf("托管模式应补 3 条默认放行，实际 %d", len(cfg.Rules))
-	}
-	for _, r := range cfg.Rules {
-		if r.Action != firewall.ActionAccept || !r.Enabled {
-			t.Fatalf("默认规则应为启用的放行: %+v", r)
-		}
+	if len(cfg.Rules) != 0 {
+		t.Fatalf("默认不应有规则，实际 %d", len(cfg.Rules))
 	}
 }
 
-func TestFirewallRuleValidationByMode(t *testing.T) {
-	s, _ := newFirewallTestService(t)
-	if _, err := s.CreateFirewallRule(1, firewall.Rule{
-		Direction: "input", Action: "accept", Proto: "tcp", PortLo: 8080, Enabled: true,
-	}); err == nil {
-		t.Fatal("叠加模式不应允许放行规则")
+func TestFirewallApplyLocalRequiresNft(t *testing.T) {
+	if runner.Available() == nil {
+		t.Skip("当前测试环境有 nft，跳过缺失预检用例")
 	}
-	if _, err := s.SaveFirewallPolicy(1, firewall.Policy{Mode: firewall.ModeManaged, DefaultInput: firewall.ActionDrop, DeadmanSeconds: 300}); err != nil {
+	s, db := newFirewallTestService(t)
+	host := model.SshHost{Name: "本机", Host: "127.0.0.1", Local: true}
+	if err := db.Create(&host).Error; err != nil {
 		t.Fatal(err)
 	}
-	row, err := s.CreateFirewallRule(1, firewall.Rule{
-		Direction: "input", Action: "accept", Proto: "tcp", PortLo: 8080, Enabled: true, Note: "应用端口",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row.SortOrder == 0 {
-		t.Fatal("排序值应自动分配")
-	}
-	if _, err := s.UpdateFirewallRule(1, row.ID, firewall.Rule{
-		Direction: "forward", Action: "accept", Proto: "tcp", PortLo: 8080, Enabled: true,
-	}); err == nil {
-		t.Fatal("转发链不应允许放行规则")
-	}
-	if err := s.DeleteFirewallRule(1, row.ID); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := s.GetFirewallConfig(1)
-	if cfg.Policy.Dirty != true {
-		t.Fatal("增删规则后应标记待应用")
+	_, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true})
+	if err == nil || !strings.Contains(err.Error(), "本机防火墙不可用") {
+		t.Fatalf("本机缺少 nft 时应给出明确预检错误，实际 %v", err)
 	}
 }
 
-func TestFirewallApplyRequiresOnlineAgent(t *testing.T) {
-	s, _ := newFirewallTestService(t)
-	if _, err := s.ApplyFirewall(9, false); err == nil {
-		t.Fatal("Agent 离线时应用应失败")
-	}
-}
-
-func TestCloudPreset(t *testing.T) {
-	s, _ := newFirewallTestService(t)
-	// 已有封禁规则应保留，预设只补放行。
-	if _, err := s.CreateFirewallRule(3, firewall.Rule{
-		Direction: "input", Action: "drop", Proto: "tcp", PortLo: 3306, Enabled: true, Note: "关闭数据库公网",
-	}); err != nil {
+func TestFirewallApplyRemoteOffline(t *testing.T) {
+	s, db := newFirewallTestService(t)
+	host := model.SshHost{Name: "远程", Host: "203.0.113.9", Local: false}
+	if err := db.Create(&host).Error; err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := s.ApplyCloudPreset(3)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true}); err == nil || !strings.Contains(err.Error(), "离线") {
+		t.Fatalf("Agent 离线时应用应失败，实际 %v", err)
 	}
-	if cfg.Policy.Mode != firewall.ModeManaged || cfg.Policy.DefaultInput != firewall.ActionDrop {
-		t.Fatalf("云预设策略不正确: %+v", cfg.Policy)
-	}
-	if len(cfg.Rules) != 4 {
-		t.Fatalf("应保留 3306 封禁并补 3 条放行，实际 %d 条", len(cfg.Rules))
-	}
-	allowed := map[int]bool{}
-	keptDeny := false
-	for _, r := range cfg.Rules {
-		if r.Action == firewall.ActionDrop && r.PortLo == 3306 {
-			keptDeny = true
-		}
-		if r.Action == firewall.ActionAccept {
-			allowed[r.PortLo] = true
-		}
-	}
-	if !keptDeny {
-		t.Fatal("预设不应删除已有封禁规则")
-	}
-	for _, p := range []int{80, 443} {
-		if !allowed[p] {
-			t.Fatalf("云预设应放行 %d/tcp", p)
-		}
-	}
-	// 幂等：重复执行不应重复插入。
-	cfg2, err := s.ApplyCloudPreset(3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg2.Rules) != 4 {
-		t.Fatalf("重复应用云预设不应新增规则，实际 %d 条", len(cfg2.Rules))
+	if _, err := s.ConfirmFirewall(host.ID, 1); err == nil || !strings.Contains(err.Error(), "离线") {
+		t.Fatalf("Agent 离线时确认应失败，实际 %v", err)
 	}
 }
 
 func TestFirewallAgentVersionGate(t *testing.T) {
 	old := buildinfo.Version
-	buildinfo.Version = "1.0.64"
+	buildinfo.Version = "1.0.65"
 	t.Cleanup(func() { buildinfo.Version = old })
 
 	s, db := newFirewallTestService(t)
@@ -156,16 +90,97 @@ func TestFirewallAgentVersionGate(t *testing.T) {
 	if err := s.checkFirewallAgentVersion(host.ID); err == nil || !strings.Contains(err.Error(), "过旧") {
 		t.Fatalf("旧 Agent 应被拦住，err=%v", err)
 	}
-	db.Model(&host).Update("agent_version", "1.0.64")
+	db.Model(&host).Update("agent_version", "1.0.65")
 	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
 		t.Fatalf("同版本不应拦住: %v", err)
 	}
-	db.Model(&host).Update("agent_version", "v1.0.65")
+	db.Model(&host).Update("agent_version", "v1.0.66")
 	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
 		t.Fatalf("新版本不应拦住: %v", err)
 	}
 	db.Model(&host).Update("agent_version", "内置")
 	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
 		t.Fatalf("内置主机应跳过: %v", err)
+	}
+
+	buildinfo.Version = "1.0.64"
+	if err := s.checkFirewallAgentVersion(host.ID); err == nil || !strings.Contains(err.Error(), "面板版本") {
+		t.Fatalf("面板低于最低版本应拒绝应用，err=%v", err)
+	}
+	buildinfo.Version = "dev"
+	if err := s.checkFirewallAgentVersion(host.ID); err != nil {
+		t.Fatalf("开发版应跳过闸门: %v", err)
+	}
+}
+
+func TestProxiedPortsFromSites(t *testing.T) {
+	s, db := newFirewallTestService(t)
+	sites := []model.Site{
+		{Domain: "a.example.com", Type: "proxy", Upstream: "http://127.0.0.1:3000"},
+		{Domain: "b.example.com", Type: "proxy", Upstream: "127.0.0.1:3000"},
+		{Domain: "c.example.com", Type: "proxy", Upstream: "http://127.0.0.1:8080/"},
+		{Domain: "d.example.com", Type: "static", Upstream: "127.0.0.1:9999"},
+		{Domain: "e.example.com", Type: "proxy", Upstream: "unix:/run/app.sock"},
+	}
+	for i := range sites {
+		if err := db.Create(&sites[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ports := s.proxiedPorts()
+	if len(ports) != 2 || ports[0] != 3000 || ports[1] != 8080 {
+		t.Fatalf("应去重并排序得到 [3000 8080]，实际 %v", ports)
+	}
+}
+
+func TestUpstreamPort(t *testing.T) {
+	cases := map[string]int{
+		"http://127.0.0.1:3000":  3000,
+		"https://10.0.0.2:8443/": 8443,
+		"127.0.0.1:8080":         8080,
+		"unix:/run/app.sock":     0,
+		"http://example.com":     0,
+		"":                       0,
+	}
+	for in, want := range cases {
+		if got := upstreamPort(in); got != want {
+			t.Fatalf("upstreamPort(%q)=%d，期望 %d", in, got, want)
+		}
+	}
+}
+
+func TestSyncFirewallRevision(t *testing.T) {
+	s, db := newFirewallTestService(t)
+	if _, err := s.ensureFirewallPolicy(3); err != nil {
+		t.Fatal(err)
+	}
+	row := model.HostFirewallRevision{HostID: 3, Revision: 4, Status: "pending"}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.syncFirewallRevision(3, map[string]any{
+		"managed": map[string]any{"revision": float64(4), "status": firewall.StatusActive},
+	})
+	var pol model.HostFirewallPolicy
+	if err := db.First(&pol, "host_id = ?", 3).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pol.Status != firewall.StatusActive || pol.AppliedRevision != 4 || pol.Dirty {
+		t.Fatalf("active 应回写已确认版本并清除 dirty: %+v", pol)
+	}
+	var got model.HostFirewallRevision
+	if err := db.First(&got, "host_id = ? AND revision = ?", 3, 4).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "confirmed" {
+		t.Fatalf("历史行应标记 confirmed，实际 %q", got.Status)
+	}
+
+	s.syncFirewallRevision(3, map[string]any{
+		"managed": map[string]any{"revision": float64(4), "status": firewall.StatusRolledBack, "lastError": "超时"},
+	})
+	db.First(&pol, "host_id = ?", 3)
+	if pol.Status != firewall.StatusRolledBack || !pol.Dirty {
+		t.Fatalf("rolled_back 应标记 dirty 待重新应用: %+v", pol)
 	}
 }

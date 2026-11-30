@@ -93,31 +93,31 @@ type QuickCmd struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// HostFirewallPolicy 每台主机的防火墙策略（一台一行）。面板是规则事实源，
-// Agent 只负责把完整规则集声明式落到独立表 inet zjpanel。
+// HostFirewallPolicy 每台主机的前置云防火墙策略（一台一行）。面板是规则事实源，
+// 执行器（本机 runner 或远程 zjagent）只负责把完整规则集声明式落到独立表 inet zjpanel。
 type HostFirewallPolicy struct {
-	HostID         uint      `gorm:"primaryKey" json:"hostId"`
-	Mode           string    `gorm:"size:16" json:"mode"`        // overlay | managed
-	DefaultInput   string    `gorm:"size:8" json:"defaultInput"` // accept | drop（仅 managed）
-	DeadmanSeconds int       `json:"deadmanSeconds"`
-	Dirty          bool      `json:"dirty"` // 有未应用改动
-	UpdatedAt      time.Time `json:"updatedAt"`
+	HostID            uint      `gorm:"primaryKey" json:"hostId"`
+	Enabled           bool      `json:"enabled"` // 前置云防火墙总开关：true=公网默认拒绝
+	ConfirmTimeoutSec int       `gorm:"column:confirm_timeout_sec" json:"confirmTimeoutSec"`
+	Revision          int64     `json:"revision"`        // 单调递增策略版本号
+	AppliedRevision   int64     `json:"appliedRevision"` // 执行器已确认生效的版本号
+	Status            string    `gorm:"size:24" json:"status"`
+	LastError         string    `gorm:"type:text" json:"lastError"`
+	Dirty             bool      `json:"dirty"` // 有未应用改动（离线/失败后）
+	UpdatedAt         time.Time `json:"updatedAt"`
 }
 
-// HostFirewallRule 面板侧规则；应用时整包下发给 Agent 生成 nftables。
+// HostFirewallRule 公网入站白名单；应用时整包下发给执行器生成 nftables。
 type HostFirewallRule struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	HostID    uint      `gorm:"index" json:"hostId"`
-	Direction string    `gorm:"size:16" json:"direction"` // input | forward
-	Action    string    `gorm:"size:8" json:"action"`     // accept | drop
-	Proto     string    `gorm:"size:16" json:"proto"`     // any | tcp | udp | tcp/udp
-	PortLo    int       `json:"portLo"`
-	PortHi    int       `json:"portHi"`
-	Source    string    `gorm:"size:64" json:"source"`
-	Note      string    `gorm:"size:255" json:"note"`
-	Enabled   bool      `json:"enabled"`
-	SortOrder int       `gorm:"column:sort_order" json:"order"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	HostID     uint      `gorm:"index" json:"hostId"`
+	Protocol   string    `gorm:"size:8" json:"protocol"` // tcp | udp | both
+	PortSpec   string    `gorm:"size:32;column:port_spec" json:"portSpec"`
+	SourceCIDR string    `gorm:"size:64;column:source_cidr" json:"sourceCidr"`
+	Comment    string    `gorm:"size:255" json:"comment"`
+	Enabled    bool      `json:"enabled"`
+	SortOrder  int       `gorm:"column:sort_order" json:"order"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // HostFirewallRevision 一次应用快照，用于历史、审计与回滚定位。

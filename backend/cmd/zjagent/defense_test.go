@@ -6,41 +6,8 @@ import (
 	"testing"
 )
 
-func TestParseBans(t *testing.T) {
-	out := `table inet zjpanel {
-	set banned {
-		type ipv4_addr
-		flags timeout
-		elements = { 203.0.113.9 expires 3599s, 198.51.100.7 expires 86390s }
-	}
-}`
-	items := parseBans(out)
-	if len(items) != 2 {
-		t.Fatalf("期望 2 条封禁，实际 %d: %+v", len(items), items)
-	}
-	if items[0].IP != "198.51.100.7" || items[0].Expires != "86390s" {
-		t.Fatalf("排序或解析异常: %+v", items[0])
-	}
-	if items[1].IP != "203.0.113.9" || items[1].Expires != "3599s" {
-		t.Fatalf("解析异常: %+v", items[1])
-	}
-}
-
-func TestParseBansIgnoresHeader(t *testing.T) {
-	out := `table inet zjpanel {
-	set banned {
-		type ipv4_addr
-		elements = { 10.0.0.1 expires 60s }
-	}
-}`
-	items := parseBans(out)
-	if len(items) != 1 || items[0].IP != "10.0.0.1" {
-		t.Fatalf("应只保留 elements 行内的地址: %+v", items)
-	}
-}
-
 func TestBanRejectsInvalidIP(t *testing.T) {
-	for _, ip := range []string{"", "not-an-ip", "127.0.0.1; rm -rf /", "::1"} {
+	for _, ip := range []string{"", "not-an-ip", "127.0.0.1; rm -rf /", "999.1.1.1"} {
 		if ok, _ := banIP(map[string]any{"ip": ip}); ok {
 			t.Fatalf("非法地址 %q 不应通过", ip)
 		}

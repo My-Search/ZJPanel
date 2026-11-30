@@ -14,6 +14,10 @@ services:
     container_name: zjpanel
     restart: unless-stopped
     network_mode: host # Linux：nginx 直接监听宿主机 80/443，面板 9000；反代 compose 服务用 127.0.0.1:端口
+    # 前置云防火墙：host 网络下直接操作宿主 netns，需 NET_ADMIN 才能管理 inet zjpanel 表。
+    # 没有该权限时面板会提示「本机防火墙不可用」，其余功能不受影响。
+    cap_add:
+      - NET_ADMIN
     environment:
       - ZJPANEL_DATA=/data
       - ZJPANEL_PORT=9000

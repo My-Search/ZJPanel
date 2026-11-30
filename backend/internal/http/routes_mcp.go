@@ -674,16 +674,13 @@ func (s *Server) registerMCPTools() {
 			"required":   []string{"hostId"},
 		},
 		func(args map[string]any) (string, error) {
-			res, err := s.Agent.Exec(uint(numOf(args["hostId"])), "firewall_status", nil, 30*time.Second)
+			st, err := s.Agent.FirewallState(uint(numOf(args["hostId"])))
 			if err != nil {
 				return "", err
 			}
-			if !res.OK {
-				return "", fmt.Errorf("%s", res.Output)
-			}
-			return res.Output, nil
+			return jstr(st.Agent), nil
 		})
-	regMut("host_ban_ip", "在某台主机的防火墙上封禁一个 IPv4（带 TTL，到期自动解封）",
+	regMut("host_ban_ip", "在某台主机的防火墙上封禁一个 IPv4/IPv6 地址（带 TTL，到期自动解封）",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -700,17 +697,14 @@ func (s *Server) registerMCPTools() {
 			if seconds <= 0 {
 				seconds = 3600
 			}
-			res, err := s.Agent.Exec(id, "ban_ip", map[string]any{"ip": ip, "seconds": seconds}, 30*time.Second)
+			msg, err := s.Agent.BanIP(id, ip, seconds)
 			if err != nil {
 				return "", err
 			}
-			if !res.OK {
-				return "", fmt.Errorf("%s", res.Output)
-			}
 			s.auditMCP("host.ban."+ip, fmt.Sprintf("host=%d seconds=%d", id, seconds))
-			return "已封禁 " + ip + "（" + fmt.Sprintf("%d", seconds) + " 秒后自动解封）", nil
+			return msg, nil
 		})
-	regMut("host_unban_ip", "解除某台主机防火墙上的 IPv4 封禁",
+	regMut("host_unban_ip", "解除某台主机防火墙上的 IPv4/IPv6 封禁",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -722,15 +716,12 @@ func (s *Server) registerMCPTools() {
 		func(args map[string]any) (string, error) {
 			id := uint(numOf(args["hostId"]))
 			ip, _ := args["ip"].(string)
-			res, err := s.Agent.Exec(id, "unban_ip", map[string]any{"ip": ip}, 30*time.Second)
+			msg, err := s.Agent.UnbanIP(id, ip)
 			if err != nil {
 				return "", err
 			}
-			if !res.OK {
-				return "", fmt.Errorf("%s", res.Output)
-			}
 			s.auditMCP("host.unban."+ip, fmt.Sprintf("host=%d", id))
-			return "已解封 " + ip, nil
+			return msg, nil
 		})
 
 	// ---- 安全中心（与 HTTP API 共用同一套 service 与数据；处置类操作留审计） ----
@@ -845,8 +836,8 @@ func (s *Server) registerMCPTools() {
 			"type": "object",
 			"properties": map[string]any{
 				"items": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string"},
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
 					"description": "要备份的项（合法取值见 backup_items）；缺省=完整备份",
 				},
 			},

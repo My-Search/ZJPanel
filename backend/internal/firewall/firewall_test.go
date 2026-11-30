@@ -5,158 +5,234 @@ import (
 	"testing"
 )
 
-func TestGenerateOverlayDropsPort(t *testing.T) {
-	p := Policy{Mode: ModeOverlay}
-	rules := []Rule{{ID: 7, Direction: DirInput, Action: ActionDrop, Proto: "tcp/udp", PortLo: 8080, Enabled: true}}
-	script, hash, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{2222}})
+func TestGenerateEnabledDefaultDrop(t *testing.T) {
+	p := Policy{Enabled: true}
+	rules := []Rule{
+		{ID: 1, Proto: "tcp", PortSpec: "80", Enabled: true},
+		{ID: 2, Proto: "udp", PortSpec: "53", Enabled: true},
+	}
+	res, err := Generate(p, rules, Options{PanelPort: 9000, IncludePanelPort: true, SSHPorts: []int{2222}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hash == "" {
+	if res.Hash == "" {
 		t.Fatal("hash 为空")
 	}
 	for _, want := range []string{
-		"policy accept;",
-		"tcp dport { 2222, 9000 } accept",
-		"tcp dport 8080 drop comment \"zjpanel:7\"",
-		"udp dport 8080 drop comment \"zjpanel:7\"",
-		"chain forward",
-		"ct status dnat ct original proto-dst 8080 drop",
+		"policy drop;",
+		"set allow_tcp",
+		"set allow_udp",
+		"tcp dport @allow_tcp accept",
+		"udp dport @allow_udp accept",
+		"ct status dnat ct original proto-dst @allow_tcp accept",
+		"iifname \"lo\" accept",
+		"iifname \"docker0\" accept",
+		"iifname \"br-*\" accept",
+		"ip saddr @ban_v4 drop",
+		"ip6 saddr @ban_v6 drop",
+		"ct state established,related accept",
 	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("脚本缺少 %q:\n%s", want, script)
+		if !strings.Contains(res.Script, want) {
+			t.Fatalf("脚本缺少 %q:\n%s", want, res.Script)
+		}
+	}
+	for _, p := range []int{22, 80, 2222, 9000} {
+		found := false
+		for _, x := range res.AllowTCP {
+			if x == p {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("allow_tcp 应包含自动保护端口 %d，实际 %v", p, res.AllowTCP)
 		}
 	}
 }
 
-func TestGenerateManagedAllowAndDefaultDrop(t *testing.T) {
-	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop}
-	rules := []Rule{
-		{ID: 1, Direction: DirInput, Action: ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
-		{ID: 2, Direction: DirInput, Action: ActionAccept, Proto: "tcp", PortLo: 443, Enabled: true, Source: "203.0.113.0/24"},
-	}
-	script, _, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
+func TestGenerateDisabledOnlyBans(t *testing.T) {
+	res, err := Generate(Policy{Enabled: false}, nil, Options{PanelPort: 9000})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(script, "policy drop;") {
-		t.Fatalf("托管模式应默认拒绝:\n%s", script)
+	if !strings.Contains(res.Script, "policy accept;") {
+		t.Fatalf("停用时应默认放行:\n%s", res.Script)
 	}
-	if !strings.Contains(script, "ip saddr 203.0.113.0/24 tcp dport 443 accept") {
-		t.Fatalf("缺少来源限制的放行规则:\n%s", script)
+	for _, want := range []string{"set ban_v4", "set ban_v6", "ip saddr @ban_v4 drop", "ip6 saddr @ban_v6 drop"} {
+		if !strings.Contains(res.Script, want) {
+			t.Fatalf("停用脚本仍需保留动态封禁 %q:\n%s", want, res.Script)
+		}
+	}
+	if strings.Contains(res.Script, "allow_tcp") {
+		t.Fatalf("停用脚本不应生成端口白名单:\n%s", res.Script)
 	}
 }
 
-func TestOverlayRejectsAccept(t *testing.T) {
-	_, _, err := Generate(Policy{Mode: ModeOverlay}, []Rule{
-		{ID: 1, Direction: DirInput, Action: ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
+func TestDegradedDnatUsesDirectPort(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{{Proto: "tcp", PortSpec: "80", Enabled: true}}, Options{DegradedDnat: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Script, "ct original proto-dst") {
+		t.Fatalf("降级模式不应使用 ct original:\n%s", res.Script)
+	}
+	if strings.Count(res.Script, "tcp dport @allow_tcp accept") < 2 {
+		t.Fatalf("INPUT/FORWARD 都应放行白名单端口:\n%s", res.Script)
+	}
+}
+
+func TestSourceRuleUsesOriginalDstInForward(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{
+		{ID: 5, Proto: "tcp", PortSpec: "443", SourceCIDR: "203.0.113.9", Enabled: true},
 	}, Options{})
-	if err == nil || !strings.Contains(err.Error(), "叠加模式") {
-		t.Fatalf("应拒绝叠加模式放行，实际: %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Script, "ip saddr 203.0.113.9/32 tcp dport 443 accept") {
+		t.Fatalf("INPUT 来源规则应直接匹配:\n%s", res.Script)
+	}
+	if !strings.Contains(res.Script, "ip saddr 203.0.113.9/32 meta l4proto tcp ct status dnat ct original proto-dst 443 accept") {
+		t.Fatalf("FORWARD 来源规则应按 DNAT 前原始端口匹配:\n%s", res.Script)
+	}
+}
+
+func TestAntiSpoofOnlyWithPublicInterface(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, nil, Options{WanInterface: "eth0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Script, `iifname "eth0" ip saddr {`) {
+		t.Fatalf("探测到独占公网网卡时应启用防欺骗:\n%s", res.Script)
+	}
+	res, err = Generate(Policy{Enabled: true}, nil, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Script, `iifname "eth0" ip saddr {`) {
+		t.Fatalf("VPC 共存模式不应按接口封私网源:\n%s", res.Script)
 	}
 }
 
 func TestValidateRejectsBadInput(t *testing.T) {
 	cases := []Rule{
-		{Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 70000, Enabled: true},
-		{Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 900, PortHi: 800, Enabled: true},
-		{Direction: DirInput, Action: ActionDrop, Proto: "icmp", Enabled: true},
-		{Direction: DirInput, Action: ActionDrop, Proto: "tcp", Source: "2001:db8::1", Enabled: true},
-		{Direction: DirForward, Action: ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true},
+		{Proto: "tcp", PortSpec: "70000", Enabled: true},
+		{Proto: "tcp", PortSpec: "900-800", Enabled: true},
+		{Proto: "icmp", PortSpec: "80", Enabled: true},
+		{Proto: "tcp", PortSpec: "80", SourceCIDR: "2001:db8::1", Enabled: true},
+		{Proto: "tcp", PortSpec: "", SourceCIDR: "", Enabled: true},
+		{Proto: "tcp", PortSpec: "80,443", Enabled: true},
 	}
 	for _, r := range cases {
-		if _, _, err := Generate(Policy{Mode: ModeManaged, DefaultInput: ActionDrop}, []Rule{r}, Options{}); err == nil {
+		if _, err := Generate(Policy{Enabled: true}, []Rule{r}, Options{}); err == nil {
 			t.Fatalf("规则应被拒绝: %+v", r)
 		}
 	}
 }
 
-func TestGenerateKeepsBans(t *testing.T) {
-	script, _, err := Generate(Policy{Mode: ModeOverlay}, nil, Options{
-		PanelPort: 9000,
-		Bans: []Ban{
-			{IP: "203.0.113.9", RemainingSeconds: 120},
-			{IP: "not-an-ip", RemainingSeconds: 60},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(script, "203.0.113.9 timeout 120s") {
-		t.Fatalf("应保留动态封禁:\n%s", script)
-	}
-	if strings.Contains(script, "not-an-ip") {
-		t.Fatalf("非法封禁项不应写入脚本:\n%s", script)
-	}
-}
-
-func TestGenerateStableHash(t *testing.T) {
-	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop}
-	rules := []Rule{{ID: 2, Direction: DirInput, Action: ActionAccept, Proto: "tcp", PortLo: 80, Enabled: true}}
-	_, h1, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, h2, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h1 != h2 {
-		t.Fatalf("哈希不稳定: %s != %s", h1, h2)
-	}
-}
-
 func TestDisabledRuleSkipped(t *testing.T) {
-	script, _, err := Generate(Policy{Mode: ModeManaged, DefaultInput: ActionDrop}, []Rule{
-		{ID: 1, Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 3306, Enabled: false},
+	res, err := Generate(Policy{Enabled: true}, []Rule{
+		{ID: 1, Proto: "tcp", PortSpec: "3306", Enabled: false},
 	}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(script, "3306") {
-		t.Fatalf("停用规则不应生成:\n%s", script)
+	if strings.Contains(res.Script, "3306") {
+		t.Fatalf("停用规则不应生成:\n%s", res.Script)
 	}
 }
 
 func TestNormalizeSourceCIDR(t *testing.T) {
-	r := NormalizeRule(Rule{Source: "192.168.1.5/24"})
-	if r.Source != "192.168.1.0/24" {
-		t.Fatalf("带主机位的 CIDR 应归一为网络地址，实际 %q", r.Source)
+	r := NormalizeRule(Rule{SourceCIDR: "192.168.1.5/24"})
+	if r.SourceCIDR != "192.168.1.0/24" {
+		t.Fatalf("带主机位的 CIDR 应归一为网络地址，实际 %q", r.SourceCIDR)
 	}
-	r = NormalizeRule(Rule{Source: "203.0.113.9"})
-	if r.Source != "203.0.113.9/32" {
-		t.Fatalf("单个 IP 应补 /32，实际 %q", r.Source)
+	r = NormalizeRule(Rule{SourceCIDR: "203.0.113.9"})
+	if r.SourceCIDR != "203.0.113.9/32" {
+		t.Fatalf("单个 IP 应补 /32，实际 %q", r.SourceCIDR)
+	}
+	r = NormalizeRule(Rule{Proto: "tcp/udp", PortSpec: " 080 "})
+	if r.Proto != ProtoBoth {
+		t.Fatalf("tcp/udp 应归一为 both，实际 %q", r.Proto)
+	}
+	if r.PortSpec != "80" {
+		t.Fatalf("端口应归一为 80，实际 %q", r.PortSpec)
 	}
 }
 
-func TestPrivateSourcesAllowedBeforeStaticDeny(t *testing.T) {
-	p := Policy{Mode: ModeManaged, DefaultInput: ActionDrop}
-	rules := []Rule{{ID: 9, Direction: DirInput, Action: ActionDrop, Proto: "tcp", PortLo: 3306, Enabled: true}}
-	script, _, err := Generate(p, rules, Options{PanelPort: 9000, SSHPorts: []int{22}})
+func TestParsePortSpec(t *testing.T) {
+	cases := []struct {
+		spec   string
+		lo, hi int
+		err    bool
+	}{
+		{"80", 80, 80, false},
+		{"8000-8010", 8000, 8010, false},
+		{" 443 ", 443, 443, false},
+		{"", 0, 0, false},
+		{"0", 0, 0, true},
+		{"65536", 0, 0, true},
+		{"10-9", 0, 0, true},
+		{"1-2-3", 0, 0, true},
+		{"80,443", 0, 0, true},
+	}
+	for _, c := range cases {
+		lo, hi, err := ParsePortSpec(c.spec)
+		if (err != nil) != c.err {
+			t.Fatalf("%q 错误期望 %v，实际 %v", c.spec, c.err, err)
+		}
+		if err == nil && (lo != c.lo || hi != c.hi) {
+			t.Fatalf("%q 解析为 %d-%d，期望 %d-%d", c.spec, lo, hi, c.lo, c.hi)
+		}
+	}
+}
+
+func TestPortRangeBecomesSetElement(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{
+		{Proto: "tcp", PortSpec: "8000-8010", Enabled: true},
+	}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	priv := "ip saddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } accept"
-	if strings.Count(script, priv) != 2 {
-		t.Fatalf("INPUT/FORWARD 都应注入私网放行:\n%s", script)
+	if !strings.Contains(res.Script, "8000-8010") {
+		t.Fatalf("端口段应写入 allow_tcp 集合:\n%s", res.Script)
 	}
-	if strings.Index(script, priv) > strings.Index(script, "tcp dport 3306 drop") {
-		t.Fatalf("私网放行必须排在静态封禁之前:\n%s", script)
-	}
-	if !strings.Contains(script, "ip6 saddr { fc00::/7, fe80::/10 } accept") {
-		t.Fatalf("应同时放行 IPv6 内网来源:\n%s", script)
+	if len(res.AllowTCP) == 0 || res.AllowTCP[0] != 22 {
+		t.Fatalf("单端口列表不应混入端口段，实际 %v", res.AllowTCP)
 	}
 }
 
-func TestPrivateSourcesAlwaysAllowed(t *testing.T) {
-	// 内网放行是结构性行为：托管默认拒绝也不能把它封掉，且不依赖任何策略字段。
-	for _, mode := range []string{ModeManaged, ModeOverlay} {
-		script, _, err := Generate(Policy{Mode: mode, DefaultInput: ActionDrop}, nil, Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(script, "172.16.0.0/12") {
-			t.Fatalf("%s 模式也应注入私网放行:\n%s", mode, script)
-		}
+func TestProtectedPortsAlwaysIncludeSSH22(t *testing.T) {
+	ports := ProtectedTCPPorts(9000, false, nil)
+	if len(ports) != 1 || ports[0] != 22 {
+		t.Fatalf("远程模式应只保底 22，实际 %v", ports)
+	}
+	ports = ProtectedTCPPorts(9000, true, []int{2222, 22})
+	if len(ports) != 3 || ports[0] != 22 || ports[1] != 2222 || ports[2] != 9000 {
+		t.Fatalf("本机模式应含 22/自定义 SSH/面板端口，实际 %v", ports)
+	}
+}
+
+func TestGenerateStableHash(t *testing.T) {
+	p := Policy{Enabled: true}
+	rules := []Rule{{ID: 2, Proto: "tcp", PortSpec: "80", Enabled: true}}
+	opt := Options{PanelPort: 9000, SSHPorts: []int{22}}
+	r1, err := Generate(p, rules, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := Generate(p, rules, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Hash != r2.Hash {
+		t.Fatalf("哈希不稳定: %s != %s", r1.Hash, r2.Hash)
+	}
+	r3, err := Generate(p, []Rule{{ID: 2, Proto: "tcp", PortSpec: "80", Enabled: true, Comment: "站点"}}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 「所有来源」的规则备注不进入自动生成的端口集合脚本，改备注不应造成漂移；
+	// 限定来源的规则才逐条生成并携带 comment。
+	if r3.Hash != r1.Hash {
+		t.Fatal("仅备注变化不应改变结构哈希")
 	}
 }

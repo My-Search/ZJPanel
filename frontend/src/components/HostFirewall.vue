@@ -1,29 +1,32 @@
 <template>
   <div class="fw-pane">
     <a-alert
-      v-if="local" type="info" show-icon
-      message="内置主机不运行 Agent，无法使用面板防火墙托管。"
+      v-if="local && agent.nftAvailable === false" type="error" show-icon
+      message="本机防火墙不可用：容器缺少 nftables 或 NET_ADMIN 权限。请使用带 nftables 的镜像并配置 cap_add: [NET_ADMIN]。"
     />
     <a-alert
       v-else-if="!online" type="warning" show-icon
       :message="`Agent 离线，当前展示面板保存的配置；应用/确认/接管需要 Agent 在线。`"
     />
 
-    <template v-if="!local">
+    <template v-if="!local || agent.nftAvailable !== false">
       <div class="fw-head">
         <div>
           <div class="fw-title">
-            主机防火墙
-            <a-tag :color="modeColor">{{ modeLabel }}</a-tag>
-            <a-tag v-if="cloudMode" color="geekblue">云防火墙</a-tag>
-            <a-tag :color="statusColor">{{ statusLabel }}</a-tag>
+            <span>前置云防火墙</span>
+            <a-switch
+              :checked="policy.enabled" :loading="applying" :disabled="!canEdit"
+              checked-children="开" un-checked-children="关" @change="onToggleEnabled"
+            />
+            <a-tooltip :title="statusTip">
+              <a-tag :color="statusColor" class="status-pill">{{ statusLabel }}</a-tag>
+            </a-tooltip>
             <a-tag v-if="drift" color="red">规则漂移</a-tag>
             <a-tag v-if="policy.dirty" color="orange">有未应用更改</a-tag>
           </div>
           <div class="hint">
-            独立表 <span class="mono">inet zjpanel</span>；{{ mode === 'managed'
-              ? '面板接管入站默认策略，应用后需在确认时限内确认，否则自动回滚。'
-              : '叠加模式只做封禁，不修改系统防火墙；放行请在系统防火墙配置，或切换为托管模式。' }}
+            开启后公网入站默认拒绝，仅白名单端口可达；内网 / Docker / 回环 / 出网回包结构性天然放行。
+            独立表 <span class="mono">inet zjpanel</span>，改规则即自动下发并探活确认。
           </div>
         </div>
         <a-space wrap>
@@ -31,11 +34,10 @@
         </a-space>
       </div>
 
-      <!-- 待确认倒计时 -->
+      <!-- 待确认倒计时（刷新页面/接管后遗留的 pending） -->
       <a-alert
-        v-if="pending" type="warning" show-icon
-        :message="`新规则已应用，请在 ${pendingLeft} 秒内确认，否则自动回滚到上一份规则。`"
-        style="margin-bottom: 12px"
+        v-if="pending" type="warning" show-icon style="margin-bottom: 12px"
+        :message="`新规则已下发，正在等待连通性确认（剩余 ${pendingLeft} 秒），超时自动回滚到上一版。`"
       >
         <template #action>
           <a-space>
@@ -47,16 +49,16 @@
 
       <a-alert
         v-if="agent.conflict" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`系统防火墙仍会拦截面板放行：${agent.conflictDetail || '检测到系统级默认拒绝'}。托管前请先接管（停用 ufw/firewalld），或改用叠加模式。`"
+        :message="`系统防火墙仍会拦截面板放行：${agent.conflictDetail || '检测到系统级默认拒绝'}。请先接管（停用 ufw/firewalld），或勾选强制继续。`"
       >
         <template #action>
-          <a-checkbox v-model:checked="allowConflict" class="conflict-check">强制继续</a-checkbox>
+          <a-checkbox v-model:checked="allowConflict" class="conflict-check">知晓风险继续</a-checkbox>
         </template>
       </a-alert>
 
       <a-alert
         v-if="drift" type="error" show-icon style="margin-bottom: 12px"
-        message="当前 nftables 表与面板最近一次应用的规则不一致（可能有人手工改了规则或被其他工具重置）。重新应用面板规则可恢复。"
+        message="当前 nftables 表与最近一次应用的规则不一致（可能有人手工修改或被其他工具重置）。重新应用一次即可恢复。"
       />
 
       <a-alert
@@ -65,75 +67,36 @@
       />
 
       <a-alert
-        v-if="needsApply" type="warning" show-icon style="margin-bottom: 12px"
-        message="Agent 本地还没有面板下发的规则状态（可能刚重装或升级），当前防火墙未接管。请点右侧「应用规则」下发。"
-      />
-
-      <a-alert
         v-if="agent.outdated" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`Agent 版本 ${agent.version} 低于内网天然放行所需的 v${agent.minVersion}，应用会被拦住。请先在主机概览升级 Agent。`"
+        :message="`Agent 版本 ${agent.version} 低于前置云防火墙所需的 v${agent.minVersion}，应用会被拦住。请先在主机概览升级 Agent。`"
       />
 
       <a-alert
-        v-if="modeMismatch" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`面板保存的是「${modeLabel}」，但 Agent 当前仍运行「${managed.mode === 'managed' ? '完全托管' : '叠加封禁'}」。请应用规则让两者一致。`"
+        v-if="needsApply" type="warning" show-icon style="margin-bottom: 12px"
+        message="执行器本地还没有面板下发的规则状态（可能刚重装、升级，或旧版状态已废弃）。当前内核可能仍保留旧规则，请点右上角开关或修改规则触发一次下发。"
       />
 
       <a-row :gutter="[12, 12]">
-        <a-col :xs="24" :lg="8">
-          <a-card size="small" title="运行模式">
-            <a-radio-group v-model:value="policy.mode" button-style="solid" class="mode-group" @change="onModeChange">
-              <a-radio-button value="overlay">叠加封禁</a-radio-button>
-              <a-radio-button value="managed">完全托管</a-radio-button>
-            </a-radio-group>
-            <div class="hint mode-desc">
-              <template v-if="policy.mode === 'managed'">
-                面板接管 INPUT 默认策略，可做端口放行/封禁；应用后进入倒计时确认。SSH、面板端口、回环、ICMP 与 DHCP 为不可变放行，动态封禁优先于它们。
-                「云防火墙模式」可一键切换为公网默认拒绝、仅开放 22/80/443，内网来源自由访问。
-              </template>
-              <template v-else>
-                保留系统防火墙现状，只叠加封禁。适合已有 ufw/firewalld/云安全组的主机。
-              </template>
-            </div>
-
-            <div class="pol-row">
-              <span class="pol-label">默认入站</span>
-              <a-select
-                v-model:value="policy.defaultInput" :options="inputOptions"
-                :disabled="policy.mode !== 'managed'" style="width: 140px"
-              />
-            </div>
-            <div class="hint pol-note">
-              <b>内网流量不过防火墙</b>：RFC1918、CGNAT、Docker 网段与 IPv6 ULA/链路本地来源
-              始终放行，规则只拦公网来向；这是固定语义，不能关闭。动态封禁仍最优先。
-              若内网互访使用公网地址段（例如 IPv6 全局地址），需按来源显式放行；
-              主机直接暴露公网时，请确认上游已过滤伪造的私网源地址。
-            </div>
-            <div class="pol-row">
-              <span class="pol-label">确认时限</span>
-              <a-select v-model:value="policy.deadmanSeconds" :options="deadmanOptions" style="width: 140px" />
-            </div>
-            <div class="pol-row">
-              <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存策略</a-button>
-              <a-popconfirm
-                title="切换为云防火墙模式？公网默认拒绝，仅放行 22/80/443；内网/Docker 来源始终放行。保存后需点「应用规则」。"
-                ok-text="切换" cancel-text="取消" @confirm="presetCloud"
-              >
-                <a-button :loading="presetLoading">云防火墙模式</a-button>
-              </a-popconfirm>
-            </div>
-            <div class="hint" style="margin-top: 4px">保存后点右侧「应用规则」才会下发。</div>
-          </a-card>
-
-          <a-card size="small" title="系统防火墙（只读）" style="margin-top: 12px">
-            <a-descriptions :column="1" size="small">
-              <a-descriptions-item label="后端">{{ backendLabel }}</a-descriptions-item>
-              <a-descriptions-item label="状态">
-                <a-tag :color="agent.active ? 'green' : 'default'">{{ agent.active ? '生效中' : '未检测到规则' }}</a-tag>
+        <a-col :xs="24" :lg="9">
+          <a-card size="small" title="天然放行基线（只读）">
+            <a-descriptions :column="1" size="small" class="base-desc">
+              <a-descriptions-item label="自动保护端口">
+                <a-space wrap size="[4, 4]">
+                  <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
+                  <span class="hint">（SSH 始终保底 22；本机面板端口自动识别，不可删除）</span>
+                </a-space>
               </a-descriptions-item>
-              <a-descriptions-item label="规则数">{{ agent.rules ?? '-' }}</a-descriptions-item>
-              <a-descriptions-item label="面板状态">
-                {{ statusLabel }}<span v-if="managed.revision"> · 版本 {{ managed.revision }}</span>
+              <a-descriptions-item label="内部网络直通">
+                <span class="hint">127.0.0.1/8 回环、Docker 容器网段（docker0 / br-* / veth*）、私网（RFC1918 / CGNAT / IPv6 ULA）</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="连接追踪">
+                <span class="hint">已建立连接与容器主动出网回包（Established / Related）</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="公网防欺骗">
+                <a-tag :color="antiColor">{{ antiLabel }}</a-tag>
+              </a-descriptions-item>
+              <a-descriptions-item label="确认超时">
+                <span class="hint">{{ policy.confirmTimeoutSec || 180 }} 秒未确认自动回滚</span>
               </a-descriptions-item>
               <a-descriptions-item label="规则哈希">
                 <span class="mono hash">{{ managed.hash ? managed.hash.slice(0, 16) : '-' }}</span>
@@ -141,13 +104,14 @@
             </a-descriptions>
 
             <a-collapse v-if="systemRules.length" ghost size="small" class="sys-rules">
-              <a-collapse-panel key="1" :header="`查看系统规则（${systemRules.length} 行）`">
+              <a-collapse-panel key="1" :header="`系统防火墙检测（${agent.backend || '未检测到'}，${systemRules.length} 行）`">
                 <pre class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
               </a-collapse-panel>
             </a-collapse>
 
             <div class="sys-actions">
               <a-popconfirm
+                v-if="!local"
                 title="将停用并禁用 ufw/firewalld（原状态备份到 Agent 本地），确认接管？"
                 ok-text="接管" cancel-text="取消" @confirm="doTakeover"
               >
@@ -161,45 +125,58 @@
               </a-popconfirm>
             </div>
           </a-card>
+
+          <a-card size="small" title="运行状态" style="margin-top: 12px">
+            <a-descriptions :column="1" size="small">
+              <a-descriptions-item label="系统后端">{{ backendLabel }}</a-descriptions-item>
+              <a-descriptions-item label="规则条数">{{ agent.rules ?? '-' }}</a-descriptions-item>
+              <a-descriptions-item label="面板策略">
+                {{ statusLabel }}<span v-if="managed.revision"> · 版本 #{{ managed.revision }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="已确认版本">
+                {{ managed.appliedRevision ? '#' + managed.appliedRevision : '-' }}
+              </a-descriptions-item>
+              <a-descriptions-item label="DNAT 匹配">
+                <a-tag :color="managed.degradedDnat ? 'orange' : 'green'">
+                  {{ managed.degradedDnat ? '已降级 tcp dport（旧内核）' : 'ct original proto-dst' }}
+                </a-tag>
+              </a-descriptions-item>
+              <a-descriptions-item label="动态封禁">
+                <span class="hint">{{ bans.length }} 个 IP 正在封禁中</span>
+              </a-descriptions-item>
+            </a-descriptions>
+          </a-card>
         </a-col>
 
-        <a-col :xs="24" :lg="16">
+        <a-col :xs="24" :lg="15">
           <a-card size="small">
             <template #title>
-              {{ cloudMode ? '开放端口' : '规则' }}
-              <a-tag v-if="policy.dirty" color="orange" class="mini-tag">待应用</a-tag>
+              公网入站白名单
+              <a-tag v-if="policy.enabled" color="green" class="mini-tag">默认拒绝</a-tag>
+              <a-tag v-else color="default" class="mini-tag">未启用</a-tag>
             </template>
             <template #extra>
               <a-space wrap>
-                <a-button size="small" :disabled="!canEdit" @click="openAdd">
-                  {{ cloudMode ? '开放端口' : '添加规则' }}
+                <a-button size="small" type="primary" :disabled="!canEdit" :loading="applying" @click="openAdd">
+                  添加端口
                 </a-button>
-                <a-popconfirm
-                  :title="`应用后 ${policy.deadmanSeconds} 秒内需确认，否则自动回滚。确认应用？`"
-                  ok-text="应用" cancel-text="取消" :disabled="!online" @confirm="apply"
-                >
-                  <a-button size="small" type="primary" :loading="applying" :disabled="!online">应用规则</a-button>
-                </a-popconfirm>
+                <a-button size="small" :loading="applying" :disabled="!canEdit" @click="applyAll()">立即应用</a-button>
               </a-space>
             </template>
             <a-table
               :data-source="rules" :columns="ruleCols" row-key="id" size="small"
               :pagination="false" :scroll="narrow ? { x: 560 } : undefined"
-              :locale="{ emptyText: cloudMode ? '还没有开放端口；公网默认拒绝，仅 22/面板/内网可达' : (policy.mode === 'managed' ? '还没有规则；托管模式默认拒绝，请至少放行需要的端口' : '还没有规则；叠加模式只允许添加封禁规则') }"
+              :locale="{ emptyText: '还没有开放端口；公网默认拒绝，仅 SSH / 面板 / 内网可达' }"
             >
               <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'action'">
-                  <a-tag :color="record.action === 'accept' ? 'green' : 'red'">
-                    {{ record.action === 'accept' ? '放行' : '封禁' }}
-                  </a-tag>
-                  <a-tag v-if="record.direction === 'forward'" color="blue">转发</a-tag>
+                <template v-if="column.key === 'protocol'">
+                  <a-tag>{{ protoLabel(record.protocol) }}</a-tag>
                 </template>
-                <template v-else-if="column.key === 'proto'">{{ protoLabel(record.proto) }}</template>
                 <template v-else-if="column.key === 'port'">
-                  <span class="mono">{{ portLabel(record) }}</span>
+                  <span class="mono">{{ record.portSpec || '全部端口' }}</span>
                 </template>
                 <template v-else-if="column.key === 'source'">
-                  <span class="mono">{{ record.source || '所有' }}</span>
+                  <span class="mono">{{ record.sourceCidr || '所有公网' }}</span>
                 </template>
                 <template v-else-if="column.key === 'enabled'">
                   <a-switch size="small" :checked="record.enabled" :disabled="!canEdit" @change="(v: any) => toggleRule(record, v)" />
@@ -207,20 +184,20 @@
                 <template v-else-if="column.key === 'ops'">
                   <a-space>
                     <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(record)">编辑</a-button>
-                    <a-popconfirm title="删除这条规则？" ok-text="删除" cancel-text="取消" @confirm="removeRule(record)">
+                    <a-popconfirm title="删除这条规则并立即生效？" ok-text="删除" cancel-text="取消" @confirm="removeRule(record)">
                       <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
                     </a-popconfirm>
                   </a-space>
                 </template>
+                <template v-else-if="column.key === 'comment'">
+                  <span :title="record.comment">{{ record.comment || '-' }}</span>
+                </template>
               </template>
             </a-table>
             <div class="hint" style="margin-top: 8px">
-              <template v-if="cloudMode">
-                云防火墙语义：公网默认拒绝，仅下表放行端口可达；内网/Docker 来源天然放行，不受规则影响。
-                SSH 22（及检测到的 SSH 端口）、面板端口、ICMP、DHCP 由不可变规则始终放行。
-              </template>
-              端口封禁会自动镜像到转发链（容器发布端口走 DNAT，INPUT 链看不到）。动态封禁（防御页）优先级最高，可覆盖 SSH/面板不可变放行。
-              封禁优先于放行（安全默认）；需要「仅允许某来源访问」时，请用托管默认拒绝 + 该来源放行，而不是先全局封禁再放行。
+              保存即应用：增删改或切换规则后自动下发，并在 1.5 秒后自动探活确认；
+              断网或规则误封面板时，{{ policy.confirmTimeoutSec || 180 }} 秒后自动回滚。
+              容器发布端口走 DNAT，白名单按映射前的公网端口匹配；内网 / Docker 访问不受影响。
             </div>
           </a-card>
 
@@ -245,51 +222,35 @@
     </template>
 
     <a-modal
-      v-model:open="ruleOpen" :title="editingId ? '编辑规则' : '添加规则'"
-      :confirm-loading="ruleSaving" :width="narrow ? '94vw' : 560" @ok="saveRule" ok-text="保存"
+      v-model:open="ruleOpen" :title="editingId ? '编辑端口规则' : '开放端口'"
+      :confirm-loading="applying" :width="narrow ? '94vw' : 560" @ok="saveRule" ok-text="保存并生效"
     >
       <a-form layout="vertical">
         <a-row :gutter="12">
           <a-col :xs="24" :sm="12">
-            <a-form-item label="动作">
-              <a-radio-group v-model:value="ruleForm.action" button-style="solid">
-                <a-radio-button value="drop">封禁</a-radio-button>
-                <a-radio-button value="accept" :disabled="policy.mode !== 'managed'">放行</a-radio-button>
-              </a-radio-group>
+            <a-form-item label="协议">
+              <a-select v-model:value="ruleForm.protocol" :options="protoOptions" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="12">
-            <a-form-item label="方向">
-              <a-select v-model:value="ruleForm.direction" :options="directionOptions" />
+            <a-form-item label="端口（单个或范围）">
+              <a-input v-model:value="ruleForm.portSpec" placeholder="如 80、443、8000-8010" allow-clear />
             </a-form-item>
           </a-col>
         </a-row>
-        <a-row :gutter="12">
-          <a-col :xs="24" :sm="8">
-            <a-form-item label="协议">
-              <a-select v-model:value="ruleForm.proto" :options="protoOptions" />
-            </a-form-item>
-          </a-col>
-          <a-col :xs="12" :sm="8">
-            <a-form-item label="端口（0=所有）">
-              <a-input-number v-model:value="ruleForm.portLo" :min="0" :max="65535" style="width: 100%" />
-            </a-form-item>
-          </a-col>
-          <a-col :xs="12" :sm="8">
-            <a-form-item label="结束端口（可选）">
-              <a-input-number v-model:value="ruleForm.portHi" :min="0" :max="65535" style="width: 100%" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-form-item label="来源（IPv4 / CIDR，留空=所有）">
-          <a-input v-model:value="ruleForm.source" placeholder="如 203.0.113.10 或 10.0.0.0/8" allow-clear />
+        <a-form-item label="来源（IPv4 / CIDR，留空 = 所有公网）">
+          <a-input v-model:value="ruleForm.sourceCidr" placeholder="如 203.0.113.10 或 203.0.113.0/24" allow-clear />
         </a-form-item>
         <a-form-item label="备注">
-          <a-input v-model:value="ruleForm.note" placeholder="如：放行网站 / 关闭数据库公网访问" allow-clear />
+          <a-input v-model:value="ruleForm.comment" placeholder="如：站点 HTTPS / 仅办公网访问数据库" allow-clear />
         </a-form-item>
         <a-checkbox v-model:checked="ruleForm.enabled">启用这条规则</a-checkbox>
-        <div v-if="ruleForm.action === 'accept' && policy.mode !== 'managed'" class="hint">
-          叠加模式不能放行端口；请切换为托管模式，或在系统防火墙中放行。
+        <a-alert
+          v-if="proxyHint" type="info" show-icon class="proxy-hint"
+          :message="proxyHint"
+        />
+        <div class="hint" style="margin-top: 8px">
+          留空端口表示该来源可访问所有端口（必须填写来源）。放开全部端口到所有公网会被拒绝。
         </div>
       </a-form>
     </a-modal>
@@ -298,8 +259,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
-import { get, getQuiet, post, put, del, fmtTime } from '../api'
+import { message, Modal } from 'ant-design-vue'
+import { get, getQuiet, post, fmtTime } from '../api'
 
 const props = defineProps<{
   hostId: number | null
@@ -310,33 +271,28 @@ const props = defineProps<{
 
 type Rule = {
   id: number
-  hostId: number
-  direction: string
-  action: string
-  proto: string
-  portLo: number
-  portHi: number
-  source: string
-  note: string
+  hostId?: number
+  protocol: string
+  portSpec: string
+  sourceCidr: string
+  comment: string
   enabled: boolean
   order: number
 }
 
 const loading = ref(false)
-const savingPolicy = ref(false)
-const presetLoading = ref(false)
 const applying = ref(false)
 const confirming = ref(false)
 const rolling = ref(false)
 const takingOver = ref(false)
 const panicking = ref(false)
 const ruleOpen = ref(false)
-const ruleSaving = ref(false)
 const editingId = ref(0)
 const allowConflict = ref(false)
 const narrow = ref(false)
+const proxiedPorts = ref<number[]>([])
 
-const policy = reactive<any>({ mode: 'overlay', defaultInput: 'accept', deadmanSeconds: 300, dirty: false })
+const policy = reactive<any>({ enabled: false, confirmTimeoutSec: 180, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
 const rules = ref<Rule[]>([])
 const agent = ref<any>({})
 const revisions = ref<any[]>([])
@@ -344,48 +300,64 @@ const loadedAt = ref(Date.now())
 const nowTs = ref(Date.now())
 
 const ruleForm = reactive<any>({
-  action: 'drop', direction: 'input', proto: 'tcp',
-  portLo: 0, portHi: 0, source: '', note: '', enabled: true,
+  protocol: 'tcp', portSpec: '', sourceCidr: '', comment: '', enabled: true,
 })
 
-const mode = computed(() => policy.mode || 'overlay')
-const modeLabel = computed(() => mode.value === 'managed' ? '完全托管' : '叠加封禁')
-const modeColor = computed(() => mode.value === 'managed' ? 'blue' : 'default')
-const cloudMode = computed(() =>
-  mode.value === 'managed' && policy.defaultInput === 'drop',
-)
 const managed = computed<any>(() => agent.value?.managed || {})
-const pending = computed(() => managed.value.status === 'pending')
+const pending = computed(() => managed.value.status === 'pending_confirm')
 const drift = computed(() => !!agent.value?.drift)
 const needsApply = computed(() =>
-  props.online && !props.local && managed.value.status === 'none' && rules.value.length > 0,
+  props.online && (managed.value.status === 'none' || managed.value.status === '') && rules.value.length > 0,
 )
-const modeMismatch = computed(() =>
-  props.online && !!managed.value.mode && managed.value.mode !== mode.value,
-)
+const canEdit = computed(() => props.online && !(props.local && agent.value?.nftAvailable === false))
 const systemRules = computed<string[]>(() => Array.isArray(agent.value?.systemRules) ? agent.value.systemRules : [])
-const canEdit = computed(() => props.online && !props.local)
+const bans = computed<any[]>(() => Array.isArray(agent.value?.bans) ? agent.value.bans : [])
+const protectedPorts = computed<number[]>(() => {
+  const list = managed.value?.protectedTcpPorts
+  return Array.isArray(list) && list.length ? list : [22]
+})
+const antiLabel = computed(() => {
+  const a = agent.value?.antiSpoof
+  if (!a) return '探测中'
+  if (a.mode === 'vpc') return 'VPC 共存模式'
+  if (a.mode === 'filter' && a.enabled) return `已启用（${a.interface}）`
+  return '未探测到独占公网网卡'
+})
+const antiColor = computed(() => {
+  const a = agent.value?.antiSpoof
+  if (!a) return 'default'
+  if (a.mode === 'vpc') return 'geekblue'
+  return a.enabled ? 'green' : 'default'
+})
 
 const statusLabel = computed(() => {
+  if (!props.online) return 'Agent 离线'
   switch (managed.value.status) {
-    case 'pending': return '待确认'
-    case 'confirmed': return '已生效'
-    case 'rolled_back': return '已回滚'
+    case 'pending_confirm': return pending.value ? `正在验证连通性… ${pendingLeft.value}s` : '正在验证连通性…'
+    case 'active': return `已生效 · 版本 #${managed.value.appliedRevision || managed.value.revision || 1}`
+    case 'disabled': return '已停用（仅动态封禁生效）'
+    case 'rolled_back': return '已回滚（待重新应用）'
     case 'failed': return '应用失败'
-    case 'disabled': return '已停用'
     case 'unknown': return 'Agent 离线'
     default: return '未应用'
   }
 })
 const statusColor = computed(() => {
   switch (managed.value.status) {
-    case 'pending': return 'orange'
-    case 'confirmed': return 'green'
-    case 'rolled_back': return 'default'
+    case 'pending_confirm': return 'orange'
+    case 'active': return 'green'
+    case 'rolled_back': return 'gold'
     case 'failed': return 'red'
-    case 'disabled': return 'red'
     default: return 'default'
   }
+})
+const statusTip = computed(() => {
+  if (managed.value.status === 'active') {
+    return `规则哈希 ${managed.value.hash || '-'}；已确认版本 #${managed.value.appliedRevision || managed.value.revision}`
+  }
+  if (managed.value.status === 'disabled') return '总开关关闭：不设置端口门禁，仅保留 ban_v4/ban_v6 动态封禁'
+  if (managed.value.status === 'pending_confirm') return '正在等待连通性确认，超时自动回滚'
+  return ''
 })
 const backendLabel = computed(() => {
   const b = String(agent.value?.backend || '')
@@ -401,49 +373,41 @@ const pendingLeft = computed(() => {
   const elapsed = Math.max(0, Math.floor((nowTs.value - loadedAt.value) / 1000))
   return Math.max(0, base - elapsed)
 })
+const proxyHint = computed(() => {
+  const p = portFromSpec(ruleForm.portSpec)
+  if (p > 0 && proxiedPorts.value.includes(p)) {
+    return `检测到端口 ${p} 已通过网站管理反向代理至 80/443，外部用户通过域名即可正常访问，无需在此开放该端口（保持关闭更安全）。`
+  }
+  return ''
+})
 
-const inputOptions = [
-  { label: '放行（accept）', value: 'accept' },
-  { label: '拒绝（drop）', value: 'drop' },
-]
-const deadmanOptions = [
-  { label: '1 分钟', value: 60 },
-  { label: '3 分钟', value: 180 },
-  { label: '5 分钟', value: 300 },
-  { label: '10 分钟', value: 600 },
-  { label: '30 分钟', value: 1800 },
-]
 const protoOptions = [
-  { label: 'tcp', value: 'tcp' },
-  { label: 'udp', value: 'udp' },
-  { label: 'tcp/udp', value: 'tcp/udp' },
-  { label: '全部协议', value: 'any' },
+  { label: 'TCP', value: 'tcp' },
+  { label: 'UDP', value: 'udp' },
+  { label: 'TCP + UDP', value: 'both' },
 ]
-const directionOptions = [
-  { label: '入站（INPUT）', value: 'input' },
-  { label: '转发（FORWARD）', value: 'forward' },
-]
-
 const ruleCols = [
-  { title: '动作', key: 'action', width: 84 },
-  { title: '协议', key: 'proto', width: 60 },
-  { title: '端口', key: 'port', width: 84 },
-  { title: '来源', key: 'source', width: 104 },
-  { title: '备注', dataIndex: 'note', key: 'note', ellipsis: true },
-  { title: '启用', key: 'enabled', width: 50 },
-  { title: '操作', key: 'ops', width: 104 },
+  { title: '协议', key: 'protocol', width: 78 },
+  { title: '端口', key: 'port', width: 110 },
+  { title: '来源', key: 'source', width: 140 },
+  { title: '备注', key: 'comment', ellipsis: true },
+  { title: '启用', key: 'enabled', width: 56 },
+  { title: '操作', key: 'ops', width: 110 },
 ]
 const revCols = [
   { title: '时间', key: 'time', width: 170 },
-  { title: '版本', dataIndex: 'revision', key: 'revision', width: 140 },
+  { title: '版本', dataIndex: 'revision', key: 'revision', width: 100 },
   { title: '状态', key: 'status', width: 90 },
   { title: '错误', key: 'error', ellipsis: true },
 ]
 
-const protoLabel = (p: string) => p === 'any' ? '全部' : p
-const portLabel = (r: Rule) => {
-  if (!r.portLo) return '所有'
-  return r.portHi && r.portHi !== r.portLo ? `${r.portLo}-${r.portHi}` : String(r.portLo)
+const protoLabel = (p: string) => p === 'both' ? 'TCP+UDP' : String(p || 'tcp').toUpperCase()
+const portFromSpec = (spec: string) => {
+  const s = String(spec || '').trim()
+  if (!s) return 0
+  const first = s.split('-')[0].trim()
+  const n = Number(first)
+  return Number.isInteger(n) && n > 0 ? n : 0
 }
 const revLabel = (s: string) => ({
   applying: '下发中', pending: '待确认', confirmed: '已确认', rolled_back: '已回滚', failed: '失败',
@@ -456,12 +420,13 @@ const applyState = (st: any) => {
   if (!st) return
   if (st.policy) Object.assign(policy, st.policy)
   if ('rules' in st) rules.value = Array.isArray(st.rules) ? st.rules : []
+  if ('proxiedPorts' in st && Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
   agent.value = st.agent || {}
   loadedAt.value = Date.now()
 }
 
 const load = async () => {
-  if (!props.hostId || props.local) return
+  if (!props.hostId) return
   loading.value = true
   try {
     const st = await get<any>(`/api/hosts/${props.hostId}/firewall/state`)
@@ -475,12 +440,13 @@ const load = async () => {
 }
 
 const loadQuiet = async () => {
-  if (!props.hostId || props.local) return
+  if (!props.hostId) return
   try {
     const st = await getQuiet<any>(`/api/hosts/${props.hostId}/firewall/state`)
-    // 轮询只刷新 Agent 实际状态，不覆盖用户正在编辑的策略/规则草稿
+    // 轮询只刷新执行器实际状态，不覆盖用户正在编辑的规则草稿
     if (st?.agent) {
       agent.value = st.agent
+      if (Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
       loadedAt.value = Date.now()
     }
   } catch { /* 轮询失败静默 */ }
@@ -494,117 +460,120 @@ const loadRevisions = async () => {
   } catch { /* ignore */ }
 }
 
-const onModeChange = (e: any) => {
-  const m = e?.target?.value
-  if (m === 'overlay') policy.defaultInput = 'accept'
-  else if (policy.defaultInput !== 'drop') policy.defaultInput = 'drop'
-}
+const serializeRules = () => rules.value.map((r) => ({
+  id: r.id > 0 ? r.id : undefined,
+  protocol: r.protocol,
+  portSpec: r.portSpec,
+  sourceCidr: r.sourceCidr,
+  comment: r.comment,
+  enabled: r.enabled,
+  order: r.order,
+}))
 
-const savePolicy = async () => {
-  savingPolicy.value = true
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// applyAll 一键应用：保存 + 下发 → 1.5s 探活 → 自动确认；断网则等 deadman 回滚。
+const applyAll = async () => {
+  if (!props.hostId || applying.value) return
+  applying.value = true
   try {
-    const cfg = await put<any>(`/api/hosts/${props.hostId}/firewall/policy`, {
-      mode: policy.mode, defaultInput: policy.defaultInput,
-      deadmanSeconds: policy.deadmanSeconds,
+    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/apply`, {
+      enabled: policy.enabled,
+      confirmTimeoutSec: policy.confirmTimeoutSec || 180,
+      force: true,
+      allowConflict: allowConflict.value,
+      rules: serializeRules(),
     })
-    applyState({ policy: cfg.policy, rules: cfg.rules, agent: agent.value })
-    message.success('策略已保存，点「应用规则」下发')
+    if (r?.agent) agent.value = r.agent
+    if (r?.policy) Object.assign(policy, r.policy)
+    if (Array.isArray(r?.rules)) rules.value = r.rules
+    if (r?.revision) policy.revision = r.revision
+
+    await sleep(1500)
+    // 真正从浏览器侧探活面板：这一步失败说明新规则可能把当前管理通道切断了，
+    // 不确认，交给执行器在 confirmTimeoutSec 后自动回滚。
+    await getQuiet<any>(`/api/hosts/${props.hostId}/firewall/state`)
+    await post(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: r.revision })
+    message.success(policy.enabled ? '规则已生效并通过连通性验证' : '已关闭前置防火墙（仅动态封禁生效）')
+    await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
-  } finally { savingPolicy.value = false }
+    const err = e?.response?.data?.error
+    if (err) message.error(err)
+    else message.error('连通性验证失败：已保留回滚定时器，超时后将自动回到上一版规则')
+    await load()
+  } finally {
+    applying.value = false
+  }
 }
 
-const presetCloud = async () => {
-  presetLoading.value = true
-  try {
-    const cfg = await post<any>(`/api/hosts/${props.hostId}/firewall/preset/cloud`)
-    applyState({ policy: cfg.policy, rules: cfg.rules, agent: agent.value })
-    message.success('已切换为云防火墙模式，点「应用规则」下发')
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || '切换失败')
-  } finally { presetLoading.value = false }
+const onToggleEnabled = (checked: boolean) => {
+  policy.enabled = checked
+  const doIt = () => applyAll()
+  if (checked && rules.value.length === 0) {
+    Modal.confirm({
+      title: '白名单为空，确认开启？',
+      content: '开启后公网入站默认拒绝，只有 SSH（22）与面板端口自动保护、内网可达。站点 80/443 未在列表中时会立即不可访问。建议先添加 80/443 再开启。',
+      okText: '仍然开启', cancelText: '取消',
+      onOk: doIt,
+      onCancel: () => { policy.enabled = false },
+    })
+    return
+  }
+  doIt()
 }
 
 const openAdd = () => {
   editingId.value = 0
-  Object.assign(ruleForm, {
-    action: mode.value === 'managed' ? 'accept' : 'drop',
-    direction: 'input', proto: 'tcp', portLo: 0, portHi: 0, source: '', note: '', enabled: true,
-  })
+  Object.assign(ruleForm, { protocol: 'tcp', portSpec: '', sourceCidr: '', comment: '', enabled: true })
   ruleOpen.value = true
 }
 const openEdit = (r: Rule) => {
   editingId.value = r.id
   Object.assign(ruleForm, {
-    action: r.action, direction: r.direction, proto: r.proto,
-    portLo: r.portLo, portHi: r.portHi, source: r.source, note: r.note, enabled: r.enabled,
+    protocol: r.protocol || 'tcp', portSpec: r.portSpec || '', sourceCidr: r.sourceCidr || '',
+    comment: r.comment || '', enabled: r.enabled,
   })
   ruleOpen.value = true
 }
 const saveRule = async () => {
-  if (ruleForm.action === 'accept' && ruleForm.direction === 'forward') {
-    message.warning('转发链当前只支持封禁规则，请把方向改为入站或把动作改为封禁')
+  if (!ruleForm.portSpec && !String(ruleForm.sourceCidr || '').trim()) {
+    message.warning('开放全部端口时必须填写来源 IP/CIDR')
     return
   }
-  if (ruleForm.action === 'drop' && !ruleForm.portLo && !String(ruleForm.source || '').trim()) {
-    message.warning('封禁所有入站请直接切换「默认入站=拒绝」，不要用空端口+空来源的规则')
-    return
+  const row: Rule = {
+    id: editingId.value > 0 ? editingId.value : -Date.now(),
+    protocol: ruleForm.protocol,
+    portSpec: String(ruleForm.portSpec || '').trim(),
+    sourceCidr: String(ruleForm.sourceCidr || '').trim(),
+    comment: String(ruleForm.comment || '').trim(),
+    enabled: ruleForm.enabled,
+    order: (rules.value.length + 1) * 10,
   }
-  if (ruleForm.portHi && ruleForm.portLo && ruleForm.portHi < ruleForm.portLo) {
-    message.warning('结束端口不能小于起始端口')
-    return
+  if (editingId.value > 0) {
+    const idx = rules.value.findIndex((x) => x.id === editingId.value)
+    if (idx >= 0) rules.value.splice(idx, 1, { ...rules.value[idx], ...row })
+  } else {
+    rules.value.push(row)
   }
-  ruleSaving.value = true
-  try {
-    const payload = { ...ruleForm, portLo: ruleForm.portLo || 0, portHi: ruleForm.portHi || 0 }
-    if (editingId.value) {
-      await put(`/api/hosts/${props.hostId}/firewall/rules/${editingId.value}`, payload)
-    } else {
-      await post(`/api/hosts/${props.hostId}/firewall/rules`, payload)
-    }
-    ruleOpen.value = false
-    message.success('规则已保存，点「应用规则」下发')
-    await load()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
-  } finally { ruleSaving.value = false }
+  ruleOpen.value = false
+  await applyAll()
 }
 const toggleRule = async (r: Rule, enabled: boolean) => {
-  try {
-    await put(`/api/hosts/${props.hostId}/firewall/rules/${r.id}`, { ...r, enabled })
-    await load()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || '更新失败')
-  }
+  r.enabled = enabled
+  await applyAll()
 }
 const removeRule = async (r: Rule) => {
-  try {
-    await del(`/api/hosts/${props.hostId}/firewall/rules/${r.id}`)
-    message.success('已删除，点「应用规则」下发')
-    await load()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
-  }
+  rules.value = rules.value.filter((x) => x.id !== r.id)
+  await applyAll()
 }
 
-const apply = async () => {
-  applying.value = true
-  try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/apply`, { allowConflict: allowConflict.value })
-    message.success('已下发，请在倒计时内确认，否则自动回滚')
-    applyState({ agent: r.agent, policy, rules: rules.value })
-    await load()
-    await loadRevisions()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || '应用失败')
-  } finally { applying.value = false }
-}
 const confirmApply = async () => {
   confirming.value = true
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0 })
-    applyState({ agent: r, policy, rules: rules.value })
+    if (r) agent.value = r
     message.success('已确认生效')
+    await load()
     await loadRevisions()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '确认失败')
@@ -614,8 +583,9 @@ const rollback = async () => {
   rolling.value = true
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/rollback`)
-    applyState({ agent: r, policy, rules: rules.value })
+    if (r) agent.value = r
     message.success('已回滚')
+    await load()
     await loadRevisions()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '回滚失败')
@@ -687,18 +657,16 @@ watch(() => props.online, () => {
 <style scoped>
 .fw-pane { display: flex; flex-direction: column; gap: 0; padding-bottom: 8px; }
 .fw-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 2px 0 12px; }
-.fw-title { font-size: 15px; font-weight: 600; color: var(--color-ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fw-title { font-size: 15px; font-weight: 600; color: var(--color-ink); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; line-height: 1.5; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.mode-group { margin-bottom: 4px; }
-.mode-desc { margin-bottom: 12px; }
-.pol-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
-.pol-note { margin: 2px 0 0 74px; }
-.pol-label { font-size: 12px; color: var(--color-slate); width: 64px; flex: none; }
+.status-pill { cursor: help; }
+.base-desc :deep(.ant-descriptions-item-label) { width: 78px; color: var(--color-slate); font-size: 12px; }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sys-rules { margin-top: 8px; }
 .rule-pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px; border-radius: 6px; background: rgba(15, 23, 42, .06); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
 .hash { font-size: 11px; }
 .mini-tag { font-size: 10px; margin-left: 6px; }
 .conflict-check { font-size: 12px; }
+.proxy-hint { margin-top: 12px; }
 </style>

@@ -145,6 +145,8 @@ func Run() {
 	// 主机 Agent 控制面：反向 WS 注册表 + token + 指令队列。
 	agentSvc := agent.New(cfg, db, box, hub, eventBus)
 	agentSvc.EnsureLocalHost()
+	// 本机（单容器）前置云防火墙：进程重启后先回滚未确认变更，再恢复已确认规则。
+	agentSvc.RestoreLocalFirewall()
 	// 防御检查定时跑并落库：即使没人打开页面，刷新后也有最近一次的审计结果。
 	agentSvc.StartAuditScheduler(6 * time.Hour)
 

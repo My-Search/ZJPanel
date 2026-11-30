@@ -354,17 +354,17 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return exposureAudit()
 	case "webshell_audit":
 		return webshellAudit()
-	case "firewall_status":
+	case "firewall_status", "fw.status":
 		return firewallStatus()
-	case "firewall_apply":
+	case "firewall_apply", "fw.apply":
 		return firewallApplyCmd(p)
-	case "firewall_confirm":
+	case "firewall_confirm", "fw.confirm":
 		return firewallConfirmCmd(p)
-	case "firewall_rollback":
+	case "firewall_rollback", "fw.rollback":
 		return firewallRollbackCmd(p)
-	case "firewall_takeover":
+	case "firewall_takeover", "fw.takeover":
 		return firewallTakeoverCmd(p)
-	case "firewall_panic":
+	case "firewall_panic", "fw.panic":
 		return firewallPanicCmd(p)
 	case "ban_ip":
 		return banIP(p)

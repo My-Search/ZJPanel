@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
@@ -126,6 +127,10 @@ type Service struct {
 	upgrading map[uint]bool
 	// 自动升级连续失败次数（内存态，重启清零）：用于指数退避拉长冷却窗口
 	upgradeFails map[uint]int
+
+	// 本机（容器内）防火墙执行器：单容器部署时直接操作宿主内核的 inet zjpanel。
+	fwLocalOnce sync.Once
+	fwLocal     *runner.Runner
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {

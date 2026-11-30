@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -296,22 +295,17 @@ func (s *Server) registerHostRoutes() {
 	})
 
 	// 主机防火墙状态与封禁列表（nftables 独立表 inet zjpanel）。
+	// 本机与远程统一走控制面：本机由面板 runner 直查，远程由 zjagent 上报。
 	g.GET("/:id/firewall", func(c *gin.Context) {
-		res, err := s.Agent.Exec(idParam(c), "firewall_status", nil, 30*time.Second)
+		st, err := s.Agent.FirewallState(idParam(c))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
-			return
-		}
-		var payload any
-		_ = json.Unmarshal([]byte(res.Output), &payload)
-		c.JSON(http.StatusOK, payload)
+		c.JSON(http.StatusOK, st.Agent)
 	})
 
-	// 下发封禁：仅 IPv4，带 TTL，到期自动解封。
+	// 下发封禁：带 TTL，到期自动解封；IPv4/IPv6 自动落到 ban_v4 / ban_v6 集合。
 	g.POST("/:id/bans", func(c *gin.Context) {
 		var req struct {
 			IP      string `json:"ip"`
@@ -321,35 +315,23 @@ func (s *Server) registerHostRoutes() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 			return
 		}
-		res, err := s.Agent.Exec(idParam(c), "ban_ip", map[string]any{
-			"ip": req.IP, "seconds": req.Seconds,
-		}, 30*time.Second)
+		msg, err := s.Agent.BanIP(idParam(c), req.IP, req.Seconds)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
-			return
-		}
-		s.audit(c, "host.ban."+req.IP, c.Param("id"))
-		c.JSON(http.StatusOK, gin.H{"ok": true, "output": res.Output})
+		s.audit(c, "host.ban", "host="+c.Param("id")+" ip="+req.IP)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "output": msg})
 	})
 
 	g.DELETE("/:id/bans/:ip", func(c *gin.Context) {
-		res, err := s.Agent.Exec(idParam(c), "unban_ip", map[string]any{
-			"ip": c.Param("ip"),
-		}, 30*time.Second)
+		msg, err := s.Agent.UnbanIP(idParam(c), c.Param("ip"))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
-			return
-		}
-		s.audit(c, "host.unban."+c.Param("ip"), c.Param("id"))
-		c.JSON(http.StatusOK, gin.H{"ok": true, "output": res.Output})
+		s.audit(c, "host.unban", "host="+c.Param("id")+" ip="+c.Param("ip"))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "output": msg})
 	})
 
 	// ---- 主机主动防御策略：全局一份，Agent 上线即下发（检测在 Agent，策略在面板） ----

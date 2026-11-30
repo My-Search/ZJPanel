@@ -465,58 +465,7 @@ func nftRun(args ...string) (string, error) {
 }
 
 func ensureZJTable() error {
-	if _, err := exec.LookPath("nft"); err != nil {
-		return fmt.Errorf("未安装 nftables：请先安装（Debian/Ubuntu: apt install -y nftables）")
-	}
-	if _, err := nftRun("list", "table", "inet", zjTable); err == nil {
-		return nil
-	}
-	script := `table inet zjpanel {
-  set banned { type ipv4_addr; flags timeout; }
-  chain input { type filter hook input priority 0; policy accept; ip saddr @banned drop; }
-}
-`
-	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if _, e2 := nftRun("list", "table", "inet", zjTable); e2 == nil {
-			return nil
-		}
-		return fmt.Errorf("初始化 nftables 失败: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func listBans() []banItem {
-	out, err := nftRun("list", "set", "inet", zjTable, "banned")
-	if err != nil {
-		return []banItem{}
-	}
-	return parseBans(out)
-}
-
-// parseBans 解析 `nft list set` 输出中的 elements 行。
-func parseBans(out string) []banItem {
-	re := regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?: expires ([0-9a-z]+))?`)
-	items := []banItem{}
-	seen := map[string]bool{}
-	// 只解析 elements = { ... } 行，避免把表头其它地址误当封禁项
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, "elements") {
-			continue
-		}
-		for _, m := range re.FindAllStringSubmatch(line, -1) {
-			ip := m[1]
-			if seen[ip] {
-				continue
-			}
-			seen[ip] = true
-			items = append(items, banItem{IP: ip, Expires: m[2]})
-		}
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].IP < items[j].IP })
-	return items
+	return firewallRunner().EnsureBanTable()
 }
 
 func firewallStatus() (bool, string) {
@@ -543,23 +492,11 @@ func banIP(p map[string]any) (bool, string) {
 	if ipProtected(ip, currentPolicy()) {
 		return false, ip + " 在保护名单内（回环/面板/私网/白名单），未封禁"
 	}
-	if secs < 60 {
-		secs = 60
-	}
-	if secs > 7*24*3600 {
-		secs = 7 * 24 * 3600
-	}
-	if err := ensureZJTable(); err != nil {
+	msg, err := firewallRunner().AddBan(ip, secs)
+	if err != nil {
 		return false, err.Error()
 	}
-	out, err := nftRun("add", "element", "inet", zjTable, "banned", "{", ip, "timeout", fmt.Sprintf("%ds", secs), "}")
-	if err != nil {
-		if strings.Contains(out, "already exists") || strings.Contains(out, "File exists") {
-			return true, fmt.Sprintf("%s 已在封禁列表中", ip)
-		}
-		return false, "封禁失败: " + out
-	}
-	return true, fmt.Sprintf("已封禁 %s，%d 秒后自动解封", ip, secs)
+	return true, msg
 }
 
 func unbanIP(p map[string]any) (bool, string) {
@@ -567,18 +504,14 @@ func unbanIP(p map[string]any) (bool, string) {
 	defer fwMu.Unlock()
 	ip := str(p["ip"])
 	parsed := net.ParseIP(ip)
-	if parsed == nil || parsed.To4() == nil {
-		return false, "仅支持合法 IPv4 地址"
+	if parsed == nil {
+		return false, "仅支持合法 IP 地址"
 	}
-	ip = parsed.To4().String()
-	out, err := nftRun("delete", "element", "inet", zjTable, "banned", ip)
+	msg, err := firewallRunner().RemoveBan(parsed.String())
 	if err != nil {
-		if strings.Contains(out, "No such file") || strings.Contains(out, "does not exist") {
-			return true, ip + " 不在封禁列表中"
-		}
-		return false, "解封失败: " + out
+		return false, err.Error()
 	}
-	return true, "已解封 " + ip
+	return true, msg
 }
 
 // str / intOf 是 agent 消息里常用的小工具（防御模块复用）。
