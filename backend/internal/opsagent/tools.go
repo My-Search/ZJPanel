@@ -1,6 +1,7 @@
 package opsagent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -108,45 +109,92 @@ func toLLMTools(tools []agentTool) []llm.Tool {
 	return out
 }
 
+// toolOutcome 一次工具执行的文本结果 + 需要落库/回传模型的图片附件。
+type toolOutcome struct {
+	Text        string
+	Attachments []model.OpsAgentAttachmentRef
+}
+
 // dispatch 执行一次工具调用，返回作为 tool 消息回传给模型的结果文本。
 // observe 模式对处置工具在此二次拦截（过滤之外的双保险）。
 func (s *Service) dispatch(sess *model.OpsAgentSession, call llm.ToolCall) string {
+	return s.dispatchRich(sess, call).Text
+}
+
+// dispatchRich 与 dispatch 相同的权限门控，但保留 MCP image 内容块：
+// 图片先压缩落盘为附件（前端可展示），再把附件引用随 tool 消息回传模型。
+func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) toolOutcome {
 	args := map[string]any{}
 	if call.Arguments != "" {
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 	}
 	switch call.Name {
 	case "memory_save":
-		return s.toolMemorySave(sess, args)
+		return toolOutcome{Text: s.toolMemorySave(sess, args)}
 	case "memory_search":
-		return s.toolMemorySearch(args)
+		return toolOutcome{Text: s.toolMemorySearch(args)}
 	case "memory_forget":
-		return s.toolMemoryForget(args)
+		return toolOutcome{Text: s.toolMemoryForget(args)}
 	case "kb_search":
-		return s.toolKBSearch(args)
+		return toolOutcome{Text: s.toolKBSearch(args)}
 	case "kb_read":
-		return s.toolKBRead(args)
+		return toolOutcome{Text: s.toolKBRead(args)}
 	case "todo_write":
-		return s.toolTodoWrite(sess, args)
+		return toolOutcome{Text: s.toolTodoWrite(sess, args)}
 	case "host_exec":
 		// 与处置类 MCP 工具同样的双保险：observe 模式下即使被唤起也不执行
 		if sess.DefenseMode == ModeObserve {
-			return observeBlocked
+			return toolOutcome{Text: observeBlocked}
 		}
-		return s.toolHostExec(args)
+		return toolOutcome{Text: s.toolHostExec(args)}
 	}
 	tool := s.reg.Get(call.Name)
 	if tool == nil {
-		return "工具不存在: " + call.Name
+		return toolOutcome{Text: "工具不存在: " + call.Name}
 	}
 	if tool.Mutating && sess.DefenseMode == ModeObserve {
-		return observeBlocked
+		return toolOutcome{Text: observeBlocked}
 	}
-	out, err := tool.Handler(args)
+	// 会话已绑定主机时，文件工具默认操作这台机器（显式传 hostId:0 可强制读面板本机）。
+	if (call.Name == "read_file" || call.Name == "write_file") && sess.HostID != nil {
+		if _, ok := args["hostId"]; !ok {
+			args["hostId"] = float64(*sess.HostID)
+		}
+	}
+	res, err := tool.Call(args)
 	if err != nil {
-		out = strings.TrimSpace(out + "\n错误: " + err.Error())
+		return toolOutcome{Text: "错误: " + err.Error()}
 	}
-	return trunc(strings.TrimSpace(out), 4000)
+	var texts []string
+	var refs []model.OpsAgentAttachmentRef
+	for _, c := range res.Content {
+		if c.Type != "image" || c.Data == "" {
+			if strings.TrimSpace(c.Text) != "" {
+				texts = append(texts, c.Text)
+			}
+			continue
+		}
+		data, derr := base64.StdEncoding.DecodeString(c.Data)
+		if derr != nil {
+			texts = append(texts, "（工具返回图片解码失败）")
+			continue
+		}
+		att, aerr := s.SaveImageAttachment(sess.ID, "tool", call.Name+" 图片", c.MimeType, data)
+		if aerr != nil {
+			texts = append(texts, "（图片保存失败："+aerr.Error()+"）")
+			continue
+		}
+		refs = append(refs, AttachmentRef(att))
+		texts = append(texts, fmt.Sprintf("（图片已作为附件 #%d 回传：%s %dx%d）", att.ID, att.MimeType, att.Width, att.Height))
+	}
+	text := trunc(strings.TrimSpace(strings.Join(texts, "\n")), 8000)
+	if text == "" && len(refs) > 0 {
+		text = "（已读取图片，见附件）"
+	}
+	if res.IsError && !strings.HasPrefix(text, "错误:") {
+		text = "错误: " + text
+	}
+	return toolOutcome{Text: text, Attachments: refs}
 }
 
 // needsConfirm 该调用是否需要走「执行前确认」。

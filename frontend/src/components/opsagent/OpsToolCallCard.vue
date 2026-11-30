@@ -20,6 +20,19 @@
         <div class="om-tc-label">输出</div>
         <pre class="om-tc-pre out">{{ msg.content }}</pre>
       </template>
+      <template v-if="msg.attachments?.length">
+        <div class="om-tc-label">图片</div>
+        <div class="om-tc-imgs">
+          <img
+            v-for="a in msg.attachments"
+            :key="a.id"
+            :src="attachmentUrl(a.id, true)"
+            :alt="a.name"
+            :title="`${a.name} · ${a.width || '?'}×${a.height || '?'}`"
+            @click="preview(a.id)"
+          />
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -34,25 +47,30 @@ export default { name: 'OpsToolCallCard' }
 import { computed, ref, watch } from 'vue'
 import { CaretRightFilled, CheckCircleFilled, LoadingOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
+import { attachmentUrl } from '../../store/opsagent'
 import { fmtArgs, isPending, prettyArgs } from './meta'
 
 const props = defineProps<{ msg: OpsMessage }>()
 
 const pending = computed(() => isPending(props.msg))
+const hasAttachments = computed(() => !!props.msg.attachments?.length)
 const argsPretty = computed(() => prettyArgs(props.msg.toolArgs) || '（无参数）')
+function preview(id: number) {
+  window.open(attachmentUrl(id, false), '_blank', 'noopener')
+}
 
-// 无记忆时：挂起中默认展开，完成默认收起 → 即「完成自动收起」
-const open = ref(toolOpenMap.get(props.msg.id) ?? pending.value)
+// 无记忆时：挂起中或带图片默认展开，完成默认收起 → 即「完成自动收起」
+const open = ref(toolOpenMap.get(props.msg.id) ?? (pending.value || hasAttachments.value))
 const toggle = () => {
   open.value = !open.value
   toolOpenMap.set(props.msg.id, open.value)
 }
 watch(() => props.msg.id, () => {
-  open.value = toolOpenMap.get(props.msg.id) ?? pending.value
+  open.value = toolOpenMap.get(props.msg.id) ?? (pending.value || hasAttachments.value)
 })
 // 挂起行从未被手动操作过时，确认完成后自动收起
 watch(pending, (p, old) => {
-  if (old && !p && !toolOpenMap.has(props.msg.id)) open.value = false
+  if (old && !p && !toolOpenMap.has(props.msg.id) && !hasAttachments.value) open.value = false
 })
 </script>
 
@@ -87,5 +105,10 @@ watch(pending, (p, old) => {
   max-height: 130px; overflow: auto;
 }
 .om-tc-pre.out { max-height: 200px; }
+.om-tc-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.om-tc-imgs img {
+  width: 110px; height: 110px; border-radius: 6px; object-fit: cover; cursor: zoom-in;
+  border: 1px solid var(--border-card, rgba(128,128,128,.18));
+}
 html[data-theme='dark'] .om-tc-pre { color: #b8bcc4; }
 </style>

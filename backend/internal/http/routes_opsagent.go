@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -16,18 +17,81 @@ import (
 func (s *Server) registerOpsAgentRoutes() {
 	g := s.r.Group("/api/opsagent", s.auth.Require())
 
+	// ---- 图片附件：上传即压缩落盘；前端粘贴/选择图片后先上传，发送时只带 attachmentIds ----
+	g.POST("/attachments", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(opsagent.MaxImageInputBytes+1<<20))
+		fh, err := c.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file 必填"})
+			return
+		}
+		src, err := fh.Open()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "打开上传文件失败"})
+			return
+		}
+		defer src.Close()
+		data, err := io.ReadAll(io.LimitReader(src, int64(opsagent.MaxImageInputBytes)+1))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "读取上传文件失败"})
+			return
+		}
+		if len(data) > opsagent.MaxImageInputBytes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("图片超过 %dMB，请先裁剪", opsagent.MaxImageInputBytes/1024/1024)})
+			return
+		}
+		sessionID, _ := strconv.ParseUint(c.PostForm("sessionId"), 10, 64)
+		if sessionID > 0 {
+			if _, err := s.OpsAgent.GetSession(uint(sessionID)); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "会话不存在"})
+				return
+			}
+		}
+		a, err := s.OpsAgent.SaveImageAttachment(uint(sessionID), "user", fh.Filename, fh.Header.Get("Content-Type"), data)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"attachment": opsagent.AttachmentRef(a)})
+	})
+	g.GET("/attachments/:id", func(c *gin.Context) {
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil || id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "附件 ID 非法"})
+			return
+		}
+		a, err := s.OpsAgent.GetAttachment(uint(id))
+		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在"})
+			return
+		}
+		p := a.Path
+		if c.Query("variant") == "thumb" && a.ThumbPath != "" {
+			p = a.ThumbPath
+			c.Header("Content-Type", "image/jpeg")
+		} else {
+			c.Header("Content-Type", a.MimeType)
+		}
+		c.Header("Cache-Control", "private, max-age=3600")
+		c.File(p)
+	})
+
 	// ---- 会话 ----
 	g.POST("/sessions", func(c *gin.Context) {
 		var req struct {
-			Message     string `json:"message"`
-			HostID      uint   `json:"hostId"`
-			DefenseMode string `json:"defenseMode"` // 会话级防御模式；空 = 全局默认
+			Message       string `json:"message"`
+			HostID        uint   `json:"hostId"`
+			DefenseMode   string `json:"defenseMode"` // 会话级防御模式；空 = 全局默认
+			AttachmentIDs []uint `json:"attachmentIds"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.Message == "" {
+		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
 			return
 		}
 		msg := req.Message
+		if msg == "" {
+			msg = "（图片）"
+		}
 		title := msg
 		if len(title) > 60 {
 			title = title[:60]
@@ -36,7 +100,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		if req.HostID > 0 {
 			hostID = &req.HostID
 		}
-		sess, err := s.OpsAgent.CreateSession(title, "manual", hostID, "user", msg, req.DefenseMode)
+		sess, err := s.OpsAgent.CreateSessionWithAttachments(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.AttachmentIDs)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -103,13 +167,61 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.POST("/sessions/:id/messages", func(c *gin.Context) {
 		var req struct {
-			Message string `json:"message"`
+			Message       string `json:"message"`
+			Mode          string `json:"mode"`
+			AttachmentIDs []uint `json:"attachmentIds"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.Message == "" {
+		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
 			return
 		}
-		if err := s.OpsAgent.SendMessage(idParam(c), req.Message); err != nil {
+		id := idParam(c)
+		switch req.Mode {
+		case "queue":
+			if err := s.OpsAgent.EnqueueMessageWithAttachments(id, req.Message, req.AttachmentIDs); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "queued": true})
+		case "interrupt":
+			interrupted, err := s.OpsAgent.InterruptSendWithAttachments(id, req.Message, req.AttachmentIDs)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "interrupted": interrupted})
+		default:
+			if err := s.OpsAgent.SendMessageWithAttachments(id, req.Message, req.AttachmentIDs); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+	})
+	// ---- 排队消息（服务端持久化，刷新/切后台不丢；逐条出队发送） ----
+	g.GET("/sessions/:id/queue", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"items": s.OpsAgent.ListQueue(idParam(c))})
+	})
+	g.POST("/sessions/:id/queue/:itemId/promote", func(c *gin.Context) {
+		itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
+		if err != nil || itemID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "排队消息 ID 非法"})
+			return
+		}
+		interrupted, err := s.OpsAgent.PromoteQueued(idParam(c), uint(itemID))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "interrupted": interrupted})
+	})
+	g.DELETE("/sessions/:id/queue/:itemId", func(c *gin.Context) {
+		itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
+		if err != nil || itemID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "排队消息 ID 非法"})
+			return
+		}
+		if err := s.OpsAgent.RemoveQueued(idParam(c), uint(itemID)); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

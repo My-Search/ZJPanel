@@ -356,19 +356,60 @@ type WafHit struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// OpsAgentAttachmentRef 消息/排队项引用的附件元数据（文件实体在 OpsAgentAttachment 表，
+// 路径不暴露给前端；前端用 /api/opsagent/attachments/:id 取图片）。
+type OpsAgentAttachmentRef struct {
+	ID       uint   `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+
+// OpsAgentAttachment 智能体会话附件实体：用户粘贴/选择的图片，或 read_file 工具读取的图片。
+// 入库前统一做高清压缩（长边/体积双上限），磁盘只存压缩后的成品 + 小缩略图。
+type OpsAgentAttachment struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	SessionID uint      `gorm:"index" json:"sessionId"`
+	Kind      string    `gorm:"size:16" json:"kind"` // user | tool
+	Name      string    `gorm:"size:255" json:"name"`
+	MimeType  string    `gorm:"size:64" json:"mimeType"`
+	Size      int64     `json:"size"`
+	Width     int       `json:"width,omitempty"`
+	Height    int       `json:"height,omitempty"`
+	Path      string    `gorm:"type:text" json:"-"` // 压缩后的原图绝对路径
+	ThumbPath string    `gorm:"type:text" json:"-"` // 列表/气泡用的小缩略图路径
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // OpsAgentMessage 会话消息。role=user|assistant|tool|event；tool 消息记录工具名/参数，
 // Meta 存 JSON（confirm 模式下待确认动作的完整信息，前端据此渲染确认卡片）；
 // Reasoning 仅 assistant 行使用（思考模型的推理过程，仅前端展示，不回流模型上下文）。
 type OpsAgentMessage struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	SessionID uint      `gorm:"index:idx_ops_msg_session" json:"sessionId"`
-	Role      string    `gorm:"size:16;index:idx_ops_msg_session" json:"role"`
-	Content   string    `gorm:"type:text" json:"content"`
-	Reasoning string    `gorm:"type:text" json:"reasoning,omitempty"`
-	ToolName  string    `gorm:"size:128" json:"toolName,omitempty"`
-	ToolArgs  string    `gorm:"type:text" json:"toolArgs,omitempty"`
-	Meta      string    `gorm:"type:text" json:"meta,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          uint                    `gorm:"primaryKey" json:"id"`
+	SessionID   uint                    `gorm:"index:idx_ops_msg_session" json:"sessionId"`
+	Role        string                  `gorm:"size:16;index:idx_ops_msg_session" json:"role"`
+	Content     string                  `gorm:"type:text" json:"content"`
+	Reasoning   string                  `gorm:"type:text" json:"reasoning,omitempty"`
+	ToolName    string                  `gorm:"size:128" json:"toolName,omitempty"`
+	ToolArgs    string                  `gorm:"type:text" json:"toolArgs,omitempty"`
+	Meta        string                  `gorm:"type:text" json:"meta,omitempty"`
+	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
+	CreatedAt   time.Time               `json:"createdAt"`
+}
+
+// OpsAgentQueueItem 会话排队中的待发送消息：会话运行中用户仍可继续输入，
+// 消息先落到这张表（页面刷新/关闭/切后台都不丢），当前一轮结束后由 runner 逐条取出，
+// 每次只把队首一条转成用户消息并继续下一轮（不会一次性把整队全部塞给模型）。
+// Priority=true 是「立即发送」产生的优先项：即使会话刚被中断/出错，也会立即下发。
+type OpsAgentQueueItem struct {
+	ID          uint                    `gorm:"primaryKey" json:"id"`
+	SessionID   uint                    `gorm:"index" json:"sessionId"`
+	Content     string                  `gorm:"type:text" json:"content"`
+	Priority    bool                    `json:"priority"`
+	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
+	CreatedAt   time.Time               `json:"createdAt"`
 }
 
 // OpsAgentMemory 智能体持久记忆：跨会话生效。Scope=global 全局事实 / host 主机事实（RefID=主机ID）。

@@ -49,11 +49,24 @@ type ToolCall struct {
 	Arguments string `json:"arguments"` // JSON 字符串（原样透传）
 }
 
+// Part 多模态消息片段：text 或 image_url（OpenAI vision 兼容格式）。
+// ImageURL 可以是 data:image/...;base64,...，也可以是 http(s) URL；
+// Width/Height 只用于本地 token 估算，不进入 wire 请求。
+type Part struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"imageUrl,omitempty"`
+	Width    int    `json:"-"`
+	Height   int    `json:"-"`
+}
+
 // Message 对话消息。Role: system | user | assistant | tool；
 // assistant 消息可携带 ToolCalls；tool 消息用 ToolCallID 对应被调用的工具。
+// Parts 非空时按 OpenAI 多模态 content 数组发送（Content 会作为首个 text 片段）。
 type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	Parts      []Part     `json:"parts,omitempty"`
 	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`
 	ToolCallID string     `json:"toolCallId,omitempty"`
 }
@@ -71,11 +84,45 @@ type wireToolCall struct {
 	Function wireFunc `json:"function"`
 }
 
+type wireImageURL struct {
+	URL string `json:"url"`
+}
+
+type wireContent struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+}
+
 type wireMsg struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+// contentForWire 单条消息转为 OpenAI content：纯文本用 string，带图片时用片段数组。
+func contentForWire(m Message) any {
+	if len(m.Parts) == 0 {
+		return m.Content
+	}
+	parts := make([]wireContent, 0, len(m.Parts)+1)
+	if strings.TrimSpace(m.Content) != "" {
+		parts = append(parts, wireContent{Type: "text", Text: m.Content})
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case "image_url":
+			if p.ImageURL != "" {
+				parts = append(parts, wireContent{Type: "image_url", ImageURL: &wireImageURL{URL: p.ImageURL}})
+			}
+		default:
+			if p.Text != "" {
+				parts = append(parts, wireContent{Type: "text", Text: p.Text})
+			}
+		}
+	}
+	return parts
 }
 
 type wireToolDef struct {
@@ -212,7 +259,7 @@ func (c *Client) Chat(ctx context.Context, cfg Config, msgs []Message, tools []T
 	}
 	req := chatRequest{Model: cfg.Model, Temperature: 0.3}
 	for _, m := range msgs {
-		wm := wireMsg{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		wm := wireMsg{Role: m.Role, Content: contentForWire(m), ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID: tc.ID, Type: "function", Function: wireFunc{Name: tc.Name, Arguments: tc.Arguments},
@@ -343,7 +390,7 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 	}
 	req := chatRequest{Model: cfg.Model, Temperature: 0.3, Stream: true}
 	for _, m := range msgs {
-		wm := wireMsg{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		wm := wireMsg{Role: m.Role, Content: contentForWire(m), ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID: tc.ID, Type: "function", Function: wireFunc{Name: tc.Name, Arguments: tc.Arguments},

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"zjpanel/backend/internal/buildinfo"
@@ -17,11 +18,52 @@ type Tool struct {
 	Name        string
 	Description string
 	InputSchema map[string]any
-	Handler     func(args map[string]any) (string, error)
+	// Handler 文本结果（绝大多数面板/插件工具）。
+	Handler func(args map[string]any) (string, error)
+	// RichHandler 需要返回图片等结构化内容时使用（read_file）；与 Handler 二选一。
+	RichHandler func(args map[string]any) (*ToolResult, error)
 	Owner       string // core | pluginId
 	// Mutating 标记处置类（改变系统状态）的工具：AI 运维智能体在「仅观察」模式下
 	// 从工具表剔除、在「执行前确认」模式下拦截挂起（确认后才执行）。普通 MCP 调用不受影响。
 	Mutating bool
+}
+
+// Content MCP tools/call 内容块：text 或 image（base64 + mimeType，MCP 规范字段）。
+type Content struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// ToolResult 一次工具调用的结构化结果。
+type ToolResult struct {
+	Content []Content
+	IsError bool
+}
+
+// Call 执行工具（优先 RichHandler），统一返回结构化结果；Handler 错误也转成 isError 文本。
+func (t *Tool) Call(args map[string]any) (*ToolResult, error) {
+	if t.RichHandler != nil {
+		out, err := t.RichHandler(args)
+		if out == nil && err == nil {
+			out = &ToolResult{Content: []Content{{Type: "text", Text: ""}}}
+		}
+		return out, err
+	}
+	if t.Handler == nil {
+		return &ToolResult{Content: []Content{{Type: "text", Text: "工具未实现: " + t.Name}}, IsError: true}, nil
+	}
+	out, err := t.Handler(args)
+	if err != nil {
+		if out != "" {
+			out = strings.TrimSpace(out + "\n错误: " + err.Error())
+		} else {
+			out = "错误: " + err.Error()
+		}
+		return &ToolResult{Content: []Content{{Type: "text", Text: out}}, IsError: true}, nil
+	}
+	return &ToolResult{Content: []Content{{Type: "text", Text: out}}}, nil
 }
 
 type Registry struct {
@@ -82,10 +124,10 @@ type rpcError struct {
 }
 
 type rpcResponse struct {
-	JSONRPC string      `json:"jsonrpc"`
-	ID      any         `json:"id"`
-	Result  any         `json:"result,omitempty"`
-	Error   *rpcError   `json:"error,omitempty"`
+	JSONRPC string    `json:"jsonrpc"`
+	ID      any       `json:"id"`
+	Result  any       `json:"result,omitempty"`
+	Error   *rpcError `json:"error,omitempty"`
 }
 
 type Server struct {
@@ -158,13 +200,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}})
 			return
 		}
-		out, err := tool.Handler(args)
-		result := map[string]any{
-			"content": []map[string]any{{"type": "text", "text": out}},
-		}
+		out, err := tool.Call(args)
 		if err != nil {
+			out = &ToolResult{Content: []Content{{Type: "text", Text: "错误: " + err.Error()}}, IsError: true}
+		}
+		content := make([]map[string]any, 0, len(out.Content))
+		for _, c := range out.Content {
+			if c.Type == "image" {
+				content = append(content, map[string]any{"type": "image", "data": c.Data, "mimeType": c.MimeType})
+				continue
+			}
+			content = append(content, map[string]any{"type": "text", "text": c.Text})
+		}
+		result := map[string]any{"content": content}
+		if out.IsError {
 			result["isError"] = true
-			result["content"] = []map[string]any{{"type": "text", "text": out + "\n错误: " + err.Error()}}
 		}
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
 	default:

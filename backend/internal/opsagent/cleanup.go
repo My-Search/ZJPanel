@@ -17,6 +17,10 @@ type sessionCleaner struct{ s *Service }
 func (sessionCleaner) Name() string { return "opsagent.sessions" }
 
 func (c sessionCleaner) Cleanup(now time.Time) (int, error) {
+	// 先清理选好图但一直没发送的孤儿附件（session_id=0 超过 24h），不受会话保留期影响。
+	if n := c.s.CleanupOrphanAttachments(now); n > 0 {
+		slog.Info("清理未发送的智能体附件", "count", n)
+	}
 	days := c.s.AgentConfig().SessionRetentionDays
 	if days <= 0 {
 		return 0, nil

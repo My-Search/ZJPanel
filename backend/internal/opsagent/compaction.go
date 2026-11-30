@@ -65,6 +65,25 @@ func estimateMessagesTokens(msgs []llm.Message) int {
 	for i := range msgs {
 		m := &msgs[i]
 		n += estimateTextTokens(m.Content) + estimateTextTokens(m.ToolCallID) + rowTokenOverhead
+		for _, p := range m.Parts {
+			if p.Type == "image_url" {
+				// 视觉模型的图片 token 与像素相关：按面积估算，设上限避免 4K 图把估算值拉爆。
+				w, h := p.Width, p.Height
+				if w <= 0 || h <= 0 {
+					w, h = 720, 720
+				}
+				t := (w * h) / 750
+				if t < 256 {
+					t = 256
+				}
+				if t > 2000 {
+					t = 2000
+				}
+				n += t
+			} else {
+				n += estimateTextTokens(p.Text)
+			}
+		}
 		for _, tc := range m.ToolCalls {
 			n += estimateTextTokens(tc.Name) + estimateTextTokens(tc.Arguments) + rowTokenOverhead
 		}
@@ -85,7 +104,7 @@ func pickCompactBoundary(rows []model.OpsAgentMessage) int {
 		return 0
 	}
 	const (
-		minWorthTokens = 1500
+		minWorthTokens  = 1500
 		maxSummaryChars = 100_000
 	)
 	worth, chars, boundary := 0, 0, 0
@@ -110,6 +129,9 @@ func serializeRow(r *model.OpsAgentMessage) string {
 	switch r.Role {
 	case "user":
 		line = "[用户] " + r.Content
+		if len(r.Attachments) > 0 {
+			line += fmt.Sprintf("（图片附件 %d 张）", len(r.Attachments))
+		}
 	case "event":
 		line = "[事件] " + r.Content
 	case "assistant":
@@ -123,6 +145,9 @@ func serializeRow(r *model.OpsAgentMessage) string {
 		}
 	case "tool":
 		line = "[工具:" + r.ToolName + "] " + r.Content
+		if len(r.Attachments) > 0 {
+			line += fmt.Sprintf("（图片附件 %d 张）", len(r.Attachments))
+		}
 	case "summary":
 		line = "[既有摘要] " + r.Content
 	}

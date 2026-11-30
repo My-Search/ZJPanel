@@ -9,7 +9,19 @@
   <div class="om-turn">
     <!-- 输入行 -->
     <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-row">
-      <div class="om-turn-user">{{ turn.input.content }}</div>
+      <div class="om-turn-user">
+        <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
+        <div v-if="turn.input.attachments?.length" class="om-turn-user-atts">
+          <img
+            v-for="a in turn.input.attachments"
+            :key="a.id"
+            :src="attachmentUrl(a.id, true)"
+            :alt="a.name"
+            :title="a.name"
+            @click="preview(a.id)"
+          />
+        </div>
+      </div>
     </div>
     <div v-else-if="turn.input" class="om-turn-event">
       <ThunderboltOutlined class="om-turn-ev-icon" />
@@ -66,6 +78,7 @@ export default { name: 'OpsTurnGroup' }
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { CaretRightFilled, ThunderboltOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
+import { attachmentUrl } from '../../store/opsagent'
 import type { OpsTurn } from '../../composables/useConversationTurns'
 import { turnWorkDefaultOpen } from '../../composables/useConversationTurns'
 import { isErrText, isStreaming } from './meta'
@@ -74,6 +87,10 @@ import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
 
 const props = defineProps<{ turn: OpsTurn }>()
+
+function preview(id: number) {
+  window.open(attachmentUrl(id, false), '_blank', 'noopener')
+}
 
 const workOpen = ref(workOpenMap.get(props.turn.key) ?? turnWorkDefaultOpen(props.turn))
 const toggleWork = () => {
@@ -142,6 +159,12 @@ const rowDuration = (m: OpsMessage) => {
   font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
   background: linear-gradient(135deg, #1677ff, #4c8dff); color: #fff;
   box-shadow: 0 4px 12px rgba(22, 119, 255, 0.22);
+}
+.om-turn-user-text { display: block; }
+.om-turn-user-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.om-turn-user-atts img {
+  width: 108px; max-height: 108px; border-radius: 7px; object-fit: cover;
+  cursor: zoom-in; border: 1px solid rgba(255,255,255,.34); background: rgba(255,255,255,.12);
 }
 
 /* 事件横幅（事件/巡检会话的触发输入） */

@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { get, post, put, del } from '../api'
+import { get, post, put, del, upload } from '../api'
 
 export interface OpsSession {
   id: number
@@ -37,6 +37,18 @@ export function isSessionRead(s: Pick<OpsSession, 'status' | 'viewedAt' | 'updat
   return new Date(s.viewedAt).getTime() >= new Date(s.updatedAt).getTime()
 }
 
+// 会话图片附件：上传后只传 ID；缩略图/原图都走鉴权接口。
+export interface OpsAttachment {
+  id: number
+  name: string
+  mimeType: string
+  size: number
+  width?: number
+  height?: number
+}
+export const attachmentUrl = (id: number, thumb = false) =>
+  `/api/opsagent/attachments/${id}${thumb ? '?variant=thumb' : ''}`
+
 export interface OpsMessage {
   id: number
   sessionId: number
@@ -46,10 +58,22 @@ export interface OpsMessage {
   toolName?: string
   toolArgs?: string
   meta?: string | null // JSON：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}
+  attachments?: OpsAttachment[]
   createdAt: string
 }
 
 export interface OpsEventDesc { topic: string; desc: string }
+
+// 排队中的待发送消息：会话运行中继续输入 → 落库排队，当前任务结束后由后端逐条发送；
+// priority=true 是「立即发送」项（会打断当前任务优先下发）。刷新页面后由 /queue 回填。
+export interface OpsQueueItem {
+  id: number
+  sessionId: number
+  content: string
+  priority: boolean
+  attachments?: OpsAttachment[]
+  createdAt: string
+}
 
 // 会话任务清单（内置 todo_write 工具维护）
 export type OpsTodoStatus = 'pending' | 'in_progress' | 'completed'
@@ -92,6 +116,7 @@ export interface OpsAgentAPI {
   sessionQuery: string  // 当前会话搜索关键词（侧栏搜索框）
   currentId: number | null
   messages: Record<number, OpsMessage[]>
+  queues: Record<number, OpsQueueItem[]> // 各会话的服务端排队消息（刷新/后台不丢）
   todos: Record<number, OpsTodo[]>
   running: number // 运行中/待确认会话数（顶栏角标）
   settings: OpsAgentSettings | null
@@ -105,11 +130,17 @@ export interface OpsAgentAPI {
   loadMoreSessions(): Promise<void>
   markViewed(id: number): Promise<void>
   fetchMessages(id: number, afterId?: number): Promise<OpsMessage[]>
+  fetchQueue(id: number): Promise<void>
   fetchTodos(id: number): Promise<void>
   selectSession(id: number | null): void
   fetchSessionDetail(id: number): Promise<void>
-  newSession(message: string, hostId?: number, defenseMode?: OpsMode): Promise<any>
-  sendMessage(id: number, message: string): Promise<void>
+  uploadAttachment(file: File): Promise<OpsAttachment>
+  newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[]): Promise<any>
+  sendMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
+  enqueueMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
+  interruptSend(id: number, message: string, attachmentIds?: number[]): Promise<{ interrupted?: boolean }>
+  promoteQueued(id: number, itemId: number): Promise<{ interrupted?: boolean }>
+  removeQueued(id: number, itemId: number): Promise<void>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
   confirm(id: number, approve: boolean): Promise<void>
   stop(id: number): Promise<void>
@@ -136,6 +167,7 @@ export const api: OpsAgentAPI = reactive({
   sessionQuery: '',
   currentId: null as number | null,
   messages: {} as Record<number, OpsMessage[]>,
+  queues: {} as Record<number, OpsQueueItem[]>,
   todos: {} as Record<number, OpsTodo[]>,
   running: 0,
   settings: null as OpsAgentSettings | null,
@@ -204,6 +236,12 @@ export const api: OpsAgentAPI = reactive({
     }
     return rows
   },
+  async fetchQueue(id: number) {
+    try {
+      const r = await get<{ items: OpsQueueItem[] }>(`/api/opsagent/sessions/${id}/queue`)
+      api.queues[id] = r.items || []
+    } catch { /* ignore：队列回填失败不阻塞主流程，WS 后续帧会补齐 */ }
+  },
   async fetchTodos(id: number) {
     try {
       const r = await get<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
@@ -214,6 +252,7 @@ export const api: OpsAgentAPI = reactive({
     api.currentId = id
     if (id == null) return
     if (!api.messages[id]) void api.fetchMessages(id)
+    void api.fetchQueue(id)       // 刷新/重开后回填服务端排队消息
     void api.fetchSessionDetail(id) // 回填上下文用量等详情字段
     void api.markViewed(id)         // 打开即已查看（完成后未查看的分组排序依据）
   },
@@ -228,17 +267,47 @@ export const api: OpsAgentAPI = reactive({
       if (Array.isArray(d?.todos)) api.todos[id] = d.todos
     } catch { /* ignore */ }
   },
-  async newSession(message: string, hostId?: number, defenseMode?: OpsMode) {
-    const r = await post<any>('/api/opsagent/sessions', { message, hostId: hostId || 0, defenseMode })
+  async uploadAttachment(file: File): Promise<OpsAttachment> {
+    const r = await upload('/api/opsagent/attachments', file, 'file', { timeout: 0, silent: true })
+    if (!r?.attachment) throw new Error('上传响应异常')
+    return r.attachment
+  },
+  async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[]) {
+    const r = await post<any>('/api/opsagent/sessions', {
+      message, hostId: hostId || 0, defenseMode, attachmentIds: attachmentIds || [],
+    })
     await api.fetchSessions()
     api.todos[r.session.id] = []
     api.selectSession(r.session.id)
     await api.fetchMessages(r.session.id)
     return r
   },
-  async sendMessage(id: number, message: string) {
-    await post(`/api/opsagent/sessions/${id}/messages`, { message })
+  async sendMessage(id: number, message: string, attachmentIds?: number[]) {
+    // silent：由调用方统一提示（会话刚好开始运行时自动改走排队，不必先弹一条报错）
+    await post(`/api/opsagent/sessions/${id}/messages`, { message, attachmentIds: attachmentIds || [] }, { silent: true })
     await api.fetchMessages(id)
+  },
+  /** 排队发送：会话运行中也不打断当前任务，消息持久化在服务端，当前任务结束后由后端逐条发送。 */
+  async enqueueMessage(id: number, message: string, attachmentIds?: number[]) {
+    await post(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'queue', attachmentIds: attachmentIds || [] }, { silent: true })
+    // WS 帧可能丢（断连/后台），显式回补消息与队列，保证界面立即反映
+    await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
+  },
+  /** 立即发送：运行中打断当前一轮，消息优先下发（当前工具调用完成后生效）。 */
+  async interruptSend(id: number, message: string, attachmentIds?: number[]) {
+    const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'interrupt', attachmentIds: attachmentIds || [] }, { silent: true })
+    await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
+    return r
+  },
+  /** 某条排队消息改为立即发送（运行中会打断当前任务）。 */
+  async promoteQueued(id: number, itemId: number) {
+    const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/queue/${itemId}/promote`, {}, { silent: true })
+    await Promise.all([api.fetchQueue(id), api.fetchMessages(id)])
+    return r
+  },
+  async removeQueued(id: number, itemId: number) {
+    await del(`/api/opsagent/sessions/${id}/queue/${itemId}`, { silent: true })
+    await api.fetchQueue(id)
   },
   async setSessionMode(id: number, mode: OpsMode) {
     await put(`/api/opsagent/sessions/${id}/mode`, { defenseMode: mode })
@@ -256,6 +325,7 @@ export const api: OpsAgentAPI = reactive({
     await del(`/api/opsagent/sessions/${id}`)
     delete api.messages[id]
     delete api.todos[id]
+    delete api.queues[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
   },
@@ -336,6 +406,9 @@ export const api: OpsAgentAPI = reactive({
       }
       if (frame.path === 'reasoning') row.reasoning = (row.reasoning || '') + (frame.append || '')
       else row.content += frame.append || ''
+    } else if (frame.type === 'queue' && frame.sessionId != null) {
+      // 排队变更（入队/出队/删除/提升）：服务端为准整表替换，刷新/后台期间也不会错位
+      api.queues[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
     } else if (frame.type === 'todo' && frame.sessionId != null) {
       api.todos[frame.sessionId] = Array.isArray(frame.todos) ? frame.todos : []
     } else if (frame.type === 'status' && frame.sessionId != null) {

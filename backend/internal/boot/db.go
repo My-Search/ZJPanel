@@ -44,7 +44,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 		&model.Notification{}, &model.QuickCmd{},
 		&model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
 		&model.PortForward{},
-		&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{},
+		&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{},
 		&model.WafHit{},
 	); err != nil {
 		return nil, err

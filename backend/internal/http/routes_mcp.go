@@ -21,6 +21,7 @@ import (
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
+	"zjpanel/backend/internal/opsagent"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/plugin"
 	portforwardpanel "zjpanel/backend/internal/portforward/panel"
@@ -370,6 +371,23 @@ func (s *Server) registerMCPTools() {
 	regMut := func(name, desc string, schema map[string]any, h func(args map[string]any) (string, error)) {
 		_ = s.MCPReg.Register(&mcp.Tool{Name: name, Description: desc, InputSchema: schema, Handler: h, Owner: "core", Mutating: true})
 	}
+	// 文件读写：默认面板本机，hostId 指定远端主机（SFTP）。read_file 同时支持文本与图片，
+	// 图片可来自路径或 URL，返回 MCP image 内容块（已按模型预算做高清压缩）。
+	_ = s.MCPReg.Register(&mcp.Tool{
+		Name:        "read_file",
+		Description: "读取文件：支持文本（自动分页/限流）和图片（路径或 URL，高清压缩后以图片内容返回）；hostId 指定远端主机",
+		InputSchema: opsagent.ReadFileSchema(),
+		RichHandler: s.OpsAgent.ToolReadFile,
+		Owner:       "core",
+	})
+	_ = s.MCPReg.Register(&mcp.Tool{
+		Name:        "write_file",
+		Description: "写入文件（默认覆盖，可 append）：自动创建父目录，mode 可指定权限；hostId 指定远端主机",
+		InputSchema: opsagent.WriteFileSchema(),
+		RichHandler: s.OpsAgent.ToolWriteFile,
+		Owner:       "core",
+		Mutating:    true,
+	})
 	reg("panel_notify", "发送一条面板统一通知（站内信必发；邮件按类型订阅设置发送）",
 		map[string]any{"type": "object", "properties": map[string]any{
 			"type":  map[string]any{"type": "string", "description": "消息类型，建议带前缀（如 ops.backup）"},

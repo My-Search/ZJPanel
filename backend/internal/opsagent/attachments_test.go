@@ -1,0 +1,211 @@
+package opsagent
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"zjpanel/backend/internal/model"
+)
+
+// makeNoisePNG 生成高熵 PNG，用于验证「大图必压缩」。
+func makeNoisePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	r := rand.New(rand.NewSource(42))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i] = uint8(r.Intn(256))
+		img.Pix[i+1] = uint8(r.Intn(256))
+		img.Pix[i+2] = uint8(r.Intn(256))
+		img.Pix[i+3] = 255
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("生成测试 PNG 失败: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPrepareImageCompressesBigPNG(t *testing.T) {
+	raw := makeNoisePNG(t, 2400, 1600)
+	if len(raw) <= MaxImageBytes {
+		t.Fatalf("测试图应大于预算，实际 %d", len(raw))
+	}
+	prep, err := PrepareImage(raw, "image/png")
+	if err != nil {
+		t.Fatalf("压缩失败: %v", err)
+	}
+	if prep.TransformedSize > MaxImageBytes {
+		t.Fatalf("压缩后体积 %d 超过上限 %d", prep.TransformedSize, MaxImageBytes)
+	}
+	if longestEdge(prep.Width, prep.Height) > MaxImageDimension {
+		t.Fatalf("压缩后长边 %d 超过上限 %d", longestEdge(prep.Width, prep.Height), MaxImageDimension)
+	}
+	if prep.Strategy == "original" || !prep.Resized {
+		t.Fatalf("大图应被缩放/重编码，strategy=%s resized=%v", prep.Strategy, prep.Resized)
+	}
+	if _, _, err := image.Decode(bytes.NewReader(prep.Data)); err != nil {
+		t.Fatalf("压缩结果不可解码: %v", err)
+	}
+}
+
+func TestPrepareImageKeepsSmallPNG(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	for y := 0; y < 20; y++ {
+		for x := 0; x < 20; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 128, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	raw := buf.Bytes()
+	prep, err := PrepareImage(raw, "image/png")
+	if err != nil {
+		t.Fatalf("小图处理失败: %v", err)
+	}
+	if prep.Strategy != "original" || !bytes.Equal(prep.Data, raw) {
+		t.Fatalf("小图应原样透传，strategy=%s", prep.Strategy)
+	}
+}
+
+func TestAttachmentStoreAndAdopt(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db, dataDir: t.TempDir()}
+	sess := model.OpsAgentSession{Title: "附件", Status: "idle", Source: "manual", DefenseMode: ModeObserve}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	raw := makeNoisePNG(t, 300, 200)
+	a, err := s.SaveImageAttachment(0, "user", "屏幕截图.png", "image/png", raw)
+	if err != nil {
+		t.Fatalf("保存附件失败: %v", err)
+	}
+	if _, err := os.Stat(a.Path); err != nil {
+		t.Fatalf("附件文件不存在: %v", err)
+	}
+	if a.ThumbPath == "" {
+		t.Fatal("应生成缩略图")
+	}
+	list, err := s.ValidateAttachments(sess.ID, []uint{a.ID})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("认领附件失败: %v list=%d", err, len(list))
+	}
+	if list[0].SessionID != sess.ID {
+		t.Fatalf("附件未认领到会话: %d", list[0].SessionID)
+	}
+	refs := attachmentRefs(list)
+	if refs[0].MimeType == "" || refs[0].Width <= 0 || refs[0].Height <= 0 {
+		t.Fatalf("附件元数据不完整: %+v", refs[0])
+	}
+}
+
+func TestToolReadFileTextAndImage(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db, dataDir: t.TempDir()}
+	dir := t.TempDir()
+	textPath := filepath.Join(dir, "nginx.conf")
+	content := "server {\n  listen 80;\n}\n"
+	if err := os.WriteFile(textPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ToolReadFile(map[string]any{"path": textPath, "offset": 2, "limit": 2})
+	if err != nil {
+		t.Fatalf("读文本失败: %v", err)
+	}
+	got := res.Content[0].Text
+	if !bytes.Contains([]byte(got), []byte("listen 80")) {
+		t.Fatalf("文本结果异常: %s", got)
+	}
+
+	imgPath := filepath.Join(dir, "shot.png")
+	raw := makeNoisePNG(t, 1400, 900)
+	if err := os.WriteFile(imgPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.ToolReadFile(map[string]any{"path": imgPath})
+	if err != nil {
+		t.Fatalf("读图片失败: %v", err)
+	}
+	if len(res.Content) != 2 || res.Content[1].Type != "image" {
+		t.Fatalf("图片应返回 text+image 两个内容块: %+v", res.Content)
+	}
+	data, err := base64.StdEncoding.DecodeString(res.Content[1].Data)
+	if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
+		t.Fatalf("图片 base64 异常: err=%v len=%d", err, len(data))
+	}
+}
+
+func TestToolReadImageURL(t *testing.T) {
+	raw := makeNoisePNG(t, 600, 400)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+	s := &Service{dataDir: t.TempDir()}
+	res, err := s.ToolReadFile(map[string]any{"url": srv.URL + "/shot.png"})
+	if err != nil {
+		t.Fatalf("读 URL 图片失败: %v", err)
+	}
+	if len(res.Content) != 2 || res.Content[1].Type != "image" {
+		t.Fatalf("URL 图片应返回图片内容块: %+v", res.Content)
+	}
+}
+
+func TestToolWriteFileLocal(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db, dataDir: t.TempDir()}
+	p := filepath.Join(t.TempDir(), "sub", "a.conf")
+	if _, err := s.ToolWriteFile(map[string]any{"path": p, "content": "hello\n"}); err != nil {
+		t.Fatalf("写文件失败: %v", err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil || string(got) != "hello\n" {
+		t.Fatalf("写入结果异常: %v %q", err, got)
+	}
+	if _, err := s.ToolWriteFile(map[string]any{"path": p, "content": "world\n", "append": true}); err != nil {
+		t.Fatalf("追加失败: %v", err)
+	}
+	got, _ = os.ReadFile(p)
+	if string(got) != "hello\nworld\n" {
+		t.Fatalf("追加结果异常: %q", got)
+	}
+}
+
+func TestQueueItemKeepsAttachments(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db}
+	sess := model.OpsAgentSession{Title: "q", Status: "idle", Source: "manual", DefenseMode: ModeObserve}
+	_ = db.Create(&sess).Error
+	refs := []model.OpsAgentAttachmentRef{{ID: 9, Name: "a.png", MimeType: "image/png", Size: 100, Width: 10, Height: 10}}
+	if err := db.Create(&model.OpsAgentQueueItem{SessionID: sess.ID, Content: "看图", Attachments: refs}).Error; err != nil {
+		t.Fatalf("排队写入失败: %v", err)
+	}
+	item, ok := s.takeQueueItem(sess.ID)
+	if !ok || len(item.Attachments) != 1 || item.Attachments[0].ID != 9 {
+		t.Fatalf("排队附件丢失: %+v", item)
+	}
+	raw, _ := json.Marshal(item)
+	if !bytes.Contains(raw, []byte(`"attachments":[`)) {
+		t.Fatalf("排队项 JSON 应包含 attachments 数组: %s", raw)
+	}
+}
+
+func TestOversizeAttachmentRejected(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir()}
+	_, err := s.SaveImageAttachment(0, "user", "big.png", "image/png", make([]byte, MaxImageInputBytes+1))
+	if err == nil {
+		t.Fatal("超大图片应被拒绝")
+	}
+	_ = fmt.Sprintf("%v", err)
+}

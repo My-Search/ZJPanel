@@ -190,20 +190,83 @@
               </div>
             </div>
           </div>
+          <!-- 排队消息：会话运行中继续输入会排到这里；服务端持久化，刷新/切后台不丢，
+               当前任务结束后由后端逐条自动发送（每次只发一条） -->
+          <div v-if="curQueue.length" class="om-queue">
+            <div class="om-queue-head">
+              <ClockCircleOutlined class="om-queue-icon" />
+              <span class="om-queue-title">排队 {{ curQueue.length }} 条</span>
+              <span class="om-queue-tip">{{ queueTip }}</span>
+            </div>
+            <div class="om-queue-list">
+              <div v-for="(q, i) in curQueue" :key="q.id" class="om-queue-item">
+                <span class="om-queue-idx">{{ i + 1 }}</span>
+                <img
+                  v-if="q.attachments?.length"
+                  class="om-queue-thumb"
+                  :src="attachmentUrl(q.attachments[0].id, true)"
+                  :alt="q.attachments[0].name"
+                  @click="previewAttachment(q.attachments[0])"
+                />
+                <span class="om-queue-text" :title="q.content || '（图片）'">
+                  {{ q.content || '（图片）' }}
+                  <span v-if="q.attachments?.length" class="om-queue-attach">· 图 {{ q.attachments.length }}</span>
+                </span>
+                <a-popconfirm
+                  title="立即发送这条排队消息？运行中将打断当前任务（当前工具调用结束后生效）"
+                  ok-text="立即发送"
+                  cancel-text="取消"
+                  @confirm="promoteQueued(q)"
+                >
+                  <button type="button" class="om-queue-act" title="立即发送这条排队消息"><ThunderboltOutlined /></button>
+                </a-popconfirm>
+                <a-tooltip title="取消这条排队">
+                  <button type="button" class="om-queue-act del" @click="removeQueued(q)"><CloseOutlined /></button>
+                </a-tooltip>
+              </div>
+            </div>
+          </div>
+          <!-- 图片附件：粘贴或选择后先上传压缩，发送时仅携带附件 ID -->
+          <div v-if="composerAttachments.length || uploading" class="om-attach-list">
+            <div v-for="a in composerAttachments" :key="a.id" class="om-attach-item" :title="a.name">
+              <img :src="attachmentUrl(a.id, true)" :alt="a.name" @click="previewAttachment(a)" />
+              <button type="button" class="om-attach-del" title="移除图片" @click="removeAttachment(a.id)">
+                <CloseOutlined />
+              </button>
+            </div>
+            <div v-if="uploading" class="om-attach-item om-attach-uploading">
+              <LoadingOutlined spin />
+              <span>{{ uploading }}</span>
+            </div>
+          </div>
           <textarea
             ref="taRef"
             v-model="input"
             class="om-input"
             rows="3"
-            placeholder="描述任务…"
+            placeholder="描述任务…（可直接粘贴图片，或点回形针选择图片）"
             @keydown="onComposerKeydown"
+            @paste="onComposerPaste"
             @focus="composerFocus = true"
             @blur="composerFocus = false"
           ></textarea>
+          <input
+            ref="fileInput"
+            type="file"
+            class="om-file-input"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            @change="onPickFiles"
+          />
           <div class="om-composer-bar">
             <!-- 新建会话：与左栏「新会话」同一动作，侧栏收起/移动端下也能快速开新会话 -->
             <a-tooltip title="新建会话">
               <button type="button" class="om-plus" @click="startNew"><PlusOutlined /></button>
+            </a-tooltip>
+            <a-tooltip title="添加图片（也可直接粘贴）">
+              <button type="button" class="om-plus om-attach-btn" :disabled="uploading > 0" @click="pickFiles">
+                <PaperClipOutlined />
+              </button>
             </a-tooltip>
             <!-- 防御模式：会话级授权级别，新建时选、空闲时可切换（运行中锁定） -->
             <a-dropdown :trigger="['click']" placement="topLeft" :disabled="modeLocked">
@@ -252,6 +315,7 @@
             <a-popover
               v-model:open="toolsOpen"
               trigger="click"
+              :arrow="false"
               placement="topLeft"
               :overlay-style="{ width: isMobile ? 'min(92vw, 380px)' : '430px', zIndex: 1100 }"
               overlay-class-name="om-tools-pop"
@@ -259,40 +323,47 @@
               <template #content>
                 <div class="om-tools-panel">
                   <div class="om-tools-head">
-                    <span class="om-tools-title">可用工具 <b>{{ tools.length }}</b></span>
-                    <a-input v-model:value="toolQuery" size="small" allow-clear placeholder="搜索工具" class="om-tools-search">
+                    <span class="om-tools-ico"><ToolOutlined /></span>
+                    <span class="om-tools-title">可用工具</span>
+                    <span class="om-tools-count">{{ tools.length }}</span>
+                    <button type="button" class="om-tools-close" title="关闭" @click.stop="toolsOpen = false">
+                      <CloseOutlined />
+                    </button>
+                  </div>
+                  <div class="om-tools-body">
+                    <a-input v-model:value="toolQuery" size="small" allow-clear placeholder="搜索工具名称 / 用途" class="om-tools-search">
                       <template #prefix><SearchOutlined /></template>
                     </a-input>
+                    <div class="om-tools-tip">已按「{{ modeLabel }}」过滤；处置类工具会单独标注。</div>
+                    <a-spin :spinning="toolsLoading">
+                      <div class="om-tools-scroll">
+                        <template v-if="builtinTools.length">
+                          <div class="om-tools-group">内置工具</div>
+                          <div v-for="t in builtinTools" :key="t.name" class="om-tool-row">
+                            <div class="om-tool-name">
+                              <span class="mono">{{ t.name }}</span>
+                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                            </div>
+                            <div class="om-tool-desc">{{ t.desc }}</div>
+                          </div>
+                        </template>
+                        <template v-if="panelTools.length">
+                          <div class="om-tools-group">面板工具</div>
+                          <div v-for="t in panelTools" :key="t.name" class="om-tool-row">
+                            <div class="om-tool-name">
+                              <span class="mono">{{ t.name }}</span>
+                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                            </div>
+                            <div class="om-tool-desc">{{ t.desc }}</div>
+                          </div>
+                        </template>
+                        <div v-if="!filteredTools.length && !toolsLoading" class="om-tools-empty">没有匹配的工具</div>
+                      </div>
+                    </a-spin>
                   </div>
-                  <div class="om-tools-tip">已按「{{ modeLabel }}」过滤；处置类工具会单独标注。</div>
-                  <a-spin :spinning="toolsLoading">
-                    <div class="om-tools-scroll">
-                      <template v-if="builtinTools.length">
-                        <div class="om-tools-group">内置工具</div>
-                        <div v-for="t in builtinTools" :key="t.name" class="om-tool-row">
-                          <div class="om-tool-name">
-                            <span class="mono">{{ t.name }}</span>
-                            <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
-                          </div>
-                          <div class="om-tool-desc">{{ t.desc }}</div>
-                        </div>
-                      </template>
-                      <template v-if="panelTools.length">
-                        <div class="om-tools-group">面板工具</div>
-                        <div v-for="t in panelTools" :key="t.name" class="om-tool-row">
-                          <div class="om-tool-name">
-                            <span class="mono">{{ t.name }}</span>
-                            <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
-                          </div>
-                          <div class="om-tool-desc">{{ t.desc }}</div>
-                        </div>
-                      </template>
-                      <div v-if="!filteredTools.length && !toolsLoading" class="om-tools-empty">没有匹配的工具</div>
-                    </div>
-                  </a-spin>
                 </div>
               </template>
-              <button type="button" class="om-pill om-pill-tools" title="查看当前可用工具">
+              <button type="button" class="om-pill om-pill-tools" :class="{ on: toolsOpen }" title="查看当前可用工具">
                 <ToolOutlined class="om-pill-icon" />
                 <span class="om-pill-label">工具</span>
               </button>
@@ -300,15 +371,26 @@
             <span class="om-kbd om-ctx" :class="{ warn: ctxRatio > 0.75 }" v-if="curSession?.contextLimit" :title="'估算值，超过窗口 75% 时自动压缩上下文'">
               ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
             </span>
-            <span class="om-kbd om-hint">Enter 发送 · Shift+Enter 换行</span>
+            <span class="om-kbd om-hint">{{ busySession ? 'Enter 排队发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}</span>
+            <a-popconfirm
+              v-if="curSession && curSession.status === 'running'"
+              title="打断当前任务，立即发送这条消息？（当前工具调用结束后生效）"
+              ok-text="立即发送"
+              cancel-text="取消"
+              @confirm="interruptSendNow"
+            >
+              <a-button size="small" class="om-now" :loading="sending" :disabled="!canSend || uploading > 0" title="立即发送（打断当前任务）">
+                <template #icon><ThunderboltOutlined /></template>
+              </a-button>
+            </a-popconfirm>
             <a-tooltip v-if="curSession && curSession.status === 'running'" title="停止会话">
               <a-button size="small" type="primary" danger class="om-stop" @click="ops.stop(curSession.id)">
                 <template #icon><PoweroffOutlined /></template>
               </a-button>
             </a-tooltip>
-            <a-button v-else size="small" type="primary" class="om-send" :loading="sending" :disabled="!input.trim()" @click="send">
+            <a-button size="small" type="primary" class="om-send" :loading="sending" :disabled="!canSend || uploading > 0" @click="send">
               <template #icon><SendOutlined /></template>
-              发送
+              {{ busySession ? '排队' : '发送' }}
             </a-button>
           </div>
         </div>
@@ -326,9 +408,10 @@ import {
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
   UnorderedListOutlined, CheckCircleOutlined, ClockCircleOutlined, ToolOutlined,
+  ThunderboltOutlined, PaperClipOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, type OpsSession, type OpsMode, type OpsToolInfo } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, type OpsSession, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment } from '../store/opsagent'
 import { wsTopic, get } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -353,6 +436,69 @@ const sending = ref(false)
 const taRef = ref<HTMLTextAreaElement | null>(null)
 const isMobile = ref(window.innerWidth < 768)
 const composerFocus = ref(false)
+// 图片附件：粘贴/选择后立即上传压缩，发送只带 ID；上传未完成时禁用发送，避免漏图。
+const MAX_ATTACHMENTS = 4
+const composerAttachments = ref<OpsAttachment[]>([])
+const uploading = ref(0)
+const fileInput = ref<HTMLInputElement | null>(null)
+const canSend = computed(() => !!input.value.trim() || composerAttachments.value.length > 0)
+
+function pickFiles() {
+  fileInput.value?.click()
+}
+function previewAttachment(a: OpsAttachment) {
+  window.open(attachmentUrl(a.id, false), '_blank', 'noopener')
+}
+function removeAttachment(id: number) {
+  composerAttachments.value = composerAttachments.value.filter(a => a.id !== id)
+}
+function clearAttachments() {
+  composerAttachments.value = []
+}
+async function addFiles(files: File[]) {
+  const images = files.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+  if (!images.length) {
+    message.warning('目前只支持图片附件（PNG/JPG/WebP/GIF）')
+    return
+  }
+  for (const f of images) {
+    if (composerAttachments.value.length >= MAX_ATTACHMENTS) {
+      message.warning(`最多添加 ${MAX_ATTACHMENTS} 张图片`)
+      break
+    }
+    if (f.size > 20 * 1024 * 1024) {
+      message.warning(`「${f.name}」超过 20MB，请先裁剪`)
+      continue
+    }
+    uploading.value++
+    try {
+      const a = await ops.uploadAttachment(f)
+      composerAttachments.value.push(a)
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || e?.message || `「${f.name}」上传失败`)
+    } finally {
+      uploading.value--
+    }
+  }
+}
+function onPickFiles(e: Event) {
+  const el = e.target as HTMLInputElement
+  if (el.files?.length) void addFiles(Array.from(el.files))
+  el.value = ''
+}
+function onComposerPaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items || []
+  const files: File[] = []
+  for (const item of items) {
+    if (item.kind !== 'file') continue
+    const f = item.getAsFile()
+    if (f && (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''))) files.push(f)
+  }
+  if (files.length) {
+    e.preventDefault()
+    void addFiles(files)
+  }
+}
 
 // 左栏会话列表折叠：桌面记忆用户选择（localStorage），无记录时默认展开；
 // 移动端展开即浮层遮罩挡住聊天，不随记忆自动展开，每次打开默认收起
@@ -405,6 +551,19 @@ const { setScrollEl, showBackToBottom, onContentChanged, resetToBottom } = useTi
 const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId) || null)
 // ---- 会话任务清单：仅未完成时展示在输入框上方，默认收起 ----
 const curTodos = computed(() => (ops.currentId != null ? ops.todos[ops.currentId] || [] : []))
+// ---- 排队消息：运行中继续输入 → 服务端排队，当前任务结束后逐条发送 ----
+const curQueue = computed(() => (ops.currentId != null ? ops.queues[ops.currentId] || [] : []))
+// 会话是否正忙（运行中/待确认）：此时发送走「排队」，另给「立即发送」打断入口
+const busySession = computed(() => {
+  const st = curSession.value?.status
+  return st === 'running' || st === 'waiting_confirm'
+})
+const queueTip = computed(() => {
+  const st = curSession.value?.status
+  if (st === 'interrupted' || st === 'error') return '已暂停 · 点「立即发送」继续'
+  if (st === 'running' || st === 'waiting_confirm') return '当前任务结束后逐条自动发送'
+  return '正在发送'
+})
 const openTodos = computed(() => curTodos.value.filter(t => t.status !== 'completed'))
 const todoDone = computed(() => curTodos.value.filter(t => t.status === 'completed').length)
 const todoPercent = computed(() => curTodos.value.length ? Math.round((todoDone.value / curTodos.value.length) * 100) : 0)
@@ -549,20 +708,77 @@ const startNew = () => {
 
 async function send() {
   const msg = input.value.trim()
-  if (!msg || sending.value) return
+  const attachmentIds = composerAttachments.value.map(a => a.id)
+  if ((!msg && !attachmentIds.length) || sending.value || uploading.value > 0) return
   sending.value = true
   try {
     if (ops.currentId == null) {
-      await ops.newSession(msg, hostId.value, newMode.value)
+      await ops.newSession(msg, hostId.value, newMode.value, attachmentIds)
+    } else if (busySession.value) {
+      // 运行中/待确认：排队（当前任务结束后由后端逐条发送，不打断）
+      await ops.enqueueMessage(ops.currentId, msg, attachmentIds)
     } else {
-      await ops.sendMessage(ops.currentId, msg)
+      await ops.sendMessage(ops.currentId, msg, attachmentIds)
     }
     input.value = ''
+    clearAttachments()
+  } catch (e: any) {
+    const err = String(e?.response?.data?.error || '')
+    // 状态帧滞后（本地显示空闲、服务端已开始跑）：不弹报错，自动改走排队
+    if (ops.currentId != null && err.includes('会话正在运行中')) {
+      try {
+        await ops.enqueueMessage(ops.currentId, msg, attachmentIds)
+        input.value = ''
+        clearAttachments()
+        message.info('会话刚开始运行，消息已加入排队')
+      } catch (e2: any) {
+        message.error(e2?.response?.data?.error || '排队失败')
+      }
+      return
+    }
+    message.error(err || '发送失败')
+  } finally {
+    sending.value = false
+    onContentChanged()
+  }
+}
+
+// 立即发送（打断当前任务）：消息以优先项下发，当前工具调用结束后生效
+async function interruptSendNow() {
+  const msg = input.value.trim()
+  const attachmentIds = composerAttachments.value.map(a => a.id)
+  if ((!msg && !attachmentIds.length) || sending.value || uploading.value > 0 || ops.currentId == null) return
+  sending.value = true
+  try {
+    const r = await ops.interruptSend(ops.currentId, msg, attachmentIds)
+    input.value = ''
+    clearAttachments()
+    if (r?.interrupted) message.success('已打断当前任务，正在立即发送')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '发送失败')
   } finally {
     sending.value = false
     onContentChanged()
+  }
+}
+
+// 把某条排队消息改为立即发送（运行中会打断当前任务；空闲则直接开跑）
+async function promoteQueued(q: OpsQueueItem) {
+  if (ops.currentId == null) return
+  try {
+    const r = await ops.promoteQueued(ops.currentId, q.id)
+    if (r?.interrupted) message.success('已打断当前任务，正在发送该条排队消息')
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '操作失败')
+  }
+}
+
+async function removeQueued(q: OpsQueueItem) {
+  if (ops.currentId == null) return
+  try {
+    await ops.removeQueued(ops.currentId, q.id)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '取消失败')
   }
 }
 
@@ -572,7 +788,7 @@ async function openWorkbench() {
   if (ops.currentId == null && ops.sessions.length) ops.selectSession(ops.sessions[0].id)
   // 会话在后台持续运行：重开工作台先全量回补当前会话（覆盖关闭/断连期间的缺帧），再贴底
   if (ops.currentId != null) {
-    try { await ops.fetchMessages(ops.currentId) } catch { /* ignore */ }
+    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId)]) } catch { /* ignore */ }
   }
   resetToBottom()
 }
@@ -611,7 +827,7 @@ let hiddenAt = 0
 async function resyncToLatest() {
   try {
     const tasks: Promise<unknown>[] = [ops.fetchSessions()]
-    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId))
+    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId))
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
   resetToBottom()
@@ -806,6 +1022,25 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
+/* 输入区图片附件：缩略图条 + 上传中的占位；发送时只带附件 ID，原图走鉴权接口 */
+.om-attach-list { display: flex; align-items: center; gap: 7px; padding: 9px 13px 0; flex-wrap: wrap; }
+.om-attach-item {
+  position: relative; width: 54px; height: 54px; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--border-card, rgba(128,128,128,.22)); background: rgba(128,128,128,.08);
+}
+.om-attach-item img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; display: block; }
+.om-attach-del {
+  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
+  border: 0; border-radius: 50%; background: rgba(0,0,0,.58); color: #fff;
+  font-size: 9px; cursor: pointer; display: grid; place-items: center; opacity: .8;
+}
+.om-attach-del:hover { opacity: 1; background: rgba(239,68,68,.92); }
+.om-attach-uploading { display: grid; place-items: center; color: #1677ff; font-size: 14px; gap: 2px; }
+.om-attach-uploading span { font-size: 10px; color: var(--color-slate); }
+.om-file-input { display: none; }
+.om-attach-btn { font-size: 14px; }
+.om-queue-thumb { flex-shrink: 0; width: 18px; height: 18px; border-radius: 4px; object-fit: cover; cursor: zoom-in; }
+.om-queue-attach { color: var(--color-slate); font-size: 11px; }
 /* 任务清单：折叠头 + 细进度条 + 展开列表；无未完成项时整块不渲染 */
 .om-todo { padding: 9px 13px 7px; border-bottom: 1px dashed var(--border-card, rgba(128,128,128,.2)); }
 .om-todo-head {
@@ -828,6 +1063,34 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .om-todo-st.pending { color: var(--color-slate); }
 .om-todo-text { min-width: 0; word-break: break-word; color: var(--color-ink); }
 .om-todo-item.st-completed .om-todo-text { color: var(--color-slate); text-decoration: line-through; }
+/* 排队消息：输入框上方的待发送条（服务端持久化；逐条发送） */
+.om-queue { padding: 9px 13px 7px; border-bottom: 1px dashed var(--border-card, rgba(128,128,128,.2)); }
+.om-queue-head { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.om-queue-icon { flex-shrink: 0; color: #1677ff; font-size: 12px; }
+.om-queue-title { flex-shrink: 0; font-weight: 600; color: var(--color-ink); }
+.om-queue-tip { min-width: 0; font-size: 11px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-queue-list { display: flex; flex-direction: column; gap: 4px; margin-top: 7px; max-height: 132px; overflow-y: auto; }
+.om-queue-item {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  padding: 3px 5px 3px 4px; border-radius: 6px; background: rgba(22,119,255,.07);
+}
+.om-queue-idx {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px;
+  display: inline-grid; place-items: center;
+  font-size: 10px; color: #1677ff; background: rgba(22,119,255,.14);
+  font-variant-numeric: tabular-nums;
+}
+.om-queue-text {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--color-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.om-queue-act {
+  flex-shrink: 0; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--color-slate); font-size: 11px; cursor: pointer;
+  display: inline-grid; place-items: center; transition: color .15s, background .15s;
+}
+.om-queue-act:hover { color: #1677ff; background: rgba(22,119,255,.14); }
+.om-queue-act.del:hover { color: #ef4444; background: rgba(239,68,68,.14); }
 .om-composer-bar { display: flex; align-items: center; gap: 2px; padding: 5px 10px 9px 8px; flex-wrap: wrap; row-gap: 6px; }
 
 /* 左下工具行：幽灵「+」图标 + 胶囊下拉，图标/文字/箭头紧贴成组（参考 Claude 输入框） */
@@ -852,6 +1115,9 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .om-pill-icon { font-size: 13.5px; line-height: 1; }
 .om-pill-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .om-pill-caret { font-size: 10px; opacity: .75; flex-shrink: 0; }
+/* 工具浮层展开时胶囊高亮：标明这个浮卡挂在哪个入口上 */
+.om-pill.om-pill-tools.on { color: var(--color-action-blue); background: rgba(59, 130, 246, .16); }
+html[data-theme='light'] .om-pill.om-pill-tools.on { color: #1e40af; background: rgba(30, 64, 175, .10); }
 /* 模式等级配色（唯一展示位在输入区胶囊，替代原标题栏标签）：仅观察=蓝、执行前确认=琥珀、自动处置=红 */
 .om-pill.om-md-observe { color: var(--color-action-blue); }
 .om-pill.om-md-confirm { color: #b45309; }
@@ -866,6 +1132,14 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .om-ctx + .om-kbd { margin-left: 0; padding-left: 8px; }
 .om-ctx.warn { color: #f59e0b; font-weight: 600; }
 .om-send { border-radius: 8px; font-weight: 600; margin-left: 6px; }
+/* 立即发送（打断当前任务）：琥珀色描边的图标按钮，与排队主按钮区分 */
+.om-now {
+  flex-shrink: 0; width: 24px; padding: 0; border-radius: 6px; margin-left: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #b45309; border-color: rgba(245,158,11,.55); background: rgba(245,158,11,.08);
+}
+html[data-theme='dark'] .om-now { color: #fbbf24; background: rgba(245,158,11,.12); }
+.om-now:not(:disabled):hover { color: #fff !important; border-color: #f59e0b !important; background: #f59e0b !important; }
 /* 停止按钮：实心红方块（24×24 + 白色电源图标），与左侧提示文字留出间距；
    padding:0 + flex 居中，避免 antd 默认内边距把内容盒压扁导致图标偏移 */
 .om-stop {
@@ -942,14 +1216,59 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .owm-name b { font-size: 15px; color: var(--color-ink, #fff); }
 .owm-name small { font-size: 11px; font-weight: 400; color: var(--color-slate, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---- 可用工具悬浮清单（teleport 到 body，需非 scoped 样式） ---- */
-.om-tools-panel { display: flex; flex-direction: column; max-height: min(64vh, 520px); }
-.om-tools-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-.om-tools-title { flex-shrink: 0; font-size: 12.5px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
-.om-tools-title b { color: #1677ff; }
-.om-tools-search { flex: 1; min-width: 0; }
-.om-tools-tip { margin-bottom: 7px; font-size: 11px; color: var(--color-slate, #94a3b8); }
-.om-tools-scroll { max-height: min(54vh, 430px); overflow-y: auto; padding-right: 2px; }
+/* ---- 可用工具悬浮清单（teleport 到 body，需非 scoped 样式） ----
+   与大弹框拉开层级：独立浮层底色 + 描边 + 深阴影 + 品牌色标题带，
+   让它读起来是「从输入区弹出的小浮卡」，而不是弹框里的另一块内容 */
+.om-tools-pop {
+  --om-pop-bg: #ffffff;
+  --om-pop-border: #d8e2f2;
+  --om-pop-head: linear-gradient(180deg, #f1f6ff, #ffffff);
+  --om-pop-shadow: 0 26px 56px -18px rgba(15, 23, 42, .34), 0 8px 18px rgba(15, 23, 42, .10);
+}
+html[data-theme='dark'] .om-tools-pop {
+  --om-pop-bg: #242833;
+  --om-pop-border: rgba(148, 163, 184, .34);
+  --om-pop-head: linear-gradient(180deg, #2c3340, #242833);
+  --om-pop-shadow: 0 30px 68px -20px rgba(0, 0, 0, .82), 0 10px 24px rgba(0, 0, 0, .5);
+}
+.om-tools-pop .ant-popover-inner {
+  padding: 0; overflow: hidden; border-radius: 12px;
+  background: var(--om-pop-bg);
+  border: 1px solid var(--om-pop-border);
+  box-shadow: var(--om-pop-shadow);
+}
+.om-tools-panel { display: flex; flex-direction: column; }
+.om-tools-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 9px 9px 13px;
+  background: var(--om-pop-head);
+  border-bottom: 1px solid var(--om-pop-border);
+}
+.om-tools-ico {
+  flex-shrink: 0; width: 22px; height: 22px; border-radius: 7px;
+  display: inline-grid; place-items: center; font-size: 12px; color: #fff;
+  background: linear-gradient(135deg, #1677ff, #6a5cff);
+  box-shadow: 0 4px 10px rgba(22, 119, 255, .28);
+}
+.om-tools-title { flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
+.om-tools-count {
+  flex-shrink: 0; min-width: 24px; height: 18px; padding: 0 6px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: #1e40af; background: rgba(30, 64, 175, .09);
+}
+html[data-theme='dark'] .om-tools-count { color: #93c5fd; background: rgba(96, 165, 250, .18); }
+.om-tools-close {
+  margin-left: auto; flex-shrink: 0; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; cursor: pointer;
+  display: inline-grid; place-items: center; font-size: 11px; color: var(--color-slate, #94a3b8);
+  transition: background .15s, color .15s;
+}
+.om-tools-close:hover { background: rgba(128, 128, 128, .18); color: var(--color-ink, #e6e6e6); }
+.om-tools-body { padding: 10px 12px 12px; }
+.om-tools-search { width: 100%; }
+.om-tools-tip { margin: 7px 2px 8px; font-size: 11px; color: var(--color-slate, #94a3b8); }
+.om-tools-scroll { max-height: min(44vh, 336px); overflow-y: auto; padding-right: 2px; }
 .om-tools-group {
   margin: 8px 0 4px; padding-top: 7px; border-top: 1px solid rgba(128,128,128,.16);
   font-size: 11px; font-weight: 600; color: var(--color-slate, #94a3b8); letter-spacing: .02em;
