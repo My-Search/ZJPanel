@@ -65,7 +65,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			"id": sess.ID, "title": sess.Title, "source": sess.Source, "status": sess.Status,
 			"defenseMode": sess.DefenseMode, "hostId": sess.HostID, "error": sess.Error,
 			"createdAt": sess.CreatedAt, "updatedAt": sess.UpdatedAt, "viewedAt": sess.ViewedAt,
-			"contextTokens": tokens, "contextLimit": limit,
+			"contextTokens": tokens, "contextLimit": limit, "todos": opsagent.ParseTodos(sess.Todos),
 		})
 	})
 	// 标记已查看：前端打开会话 / 正查看的会话收到终态帧时调用，支撑「完成未查看」分组排序。
@@ -82,6 +82,24 @@ func (s *Server) registerOpsAgentRoutes() {
 		after, _ := strconv.Atoi(c.Query("afterId"))
 		limit, _ := strconv.Atoi(c.Query("limit"))
 		c.JSON(http.StatusOK, s.OpsAgent.Messages(idParam(c), uint(after), limit))
+	})
+	g.GET("/sessions/:id/todos", func(c *gin.Context) {
+		items, err := s.OpsAgent.TodoItems(idParam(c))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+	// 当前可用工具：按会话防御模式过滤后的真实工具表（前端「工具」面板展示）
+	g.GET("/tools", func(c *gin.Context) {
+		sessionID, _ := strconv.ParseUint(c.Query("sessionId"), 10, 64)
+		items, err := s.OpsAgent.ToolList(uint(sessionID), c.Query("mode"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
 	})
 	g.POST("/sessions/:id/messages", func(c *gin.Context) {
 		var req struct {

@@ -66,15 +66,16 @@ func (s *Service) buildToolset(mode string, allowSSH bool) []agentTool {
 				"id": map[string]any{"type": "integer", "description": "条目 id（来自 kb_search 或系统提示词中的常驻知识）"},
 			}, "required": []string{"id"}},
 			Builtin: true},
+		todoTool(),
 	)
 	if allowSSH && mode != ModeObserve {
 		out = append(out, agentTool{Name: "host_exec", Desc: "在指定主机上通过 SSH 执行一段 shell 命令（输出截断）。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
-				Schema: map[string]any{"type": "object", "properties": map[string]any{
-					"hostId":     map[string]any{"type": "integer", "description": "主机 ID"},
-					"command":    map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
-					"timeoutSec": map[string]any{"type": "integer", "description": "超时秒数，默认 60，上限 180"},
-				}, "required": []string{"hostId", "command"}},
-				Mutating: true, Builtin: true})
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"hostId":     map[string]any{"type": "integer", "description": "主机 ID"},
+				"command":    map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
+				"timeoutSec": map[string]any{"type": "integer", "description": "超时秒数，默认 60，上限 180"},
+			}, "required": []string{"hostId", "command"}},
+			Mutating: true, Builtin: true})
 	}
 	return out
 }
@@ -125,6 +126,8 @@ func (s *Service) dispatch(sess *model.OpsAgentSession, call llm.ToolCall) strin
 		return s.toolKBSearch(args)
 	case "kb_read":
 		return s.toolKBRead(args)
+	case "todo_write":
+		return s.toolTodoWrite(sess, args)
 	case "host_exec":
 		// 与处置类 MCP 工具同样的双保险：observe 模式下即使被唤起也不执行
 		if sess.DefenseMode == ModeObserve {
@@ -173,11 +176,43 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		agentTool{Name: "memory_forget", Builtin: true},
 		agentTool{Name: "kb_search", Builtin: true},
 		agentTool{Name: "kb_read", Builtin: true},
+		todoTool(),
 	)
 	if cfg.AllowSSHExec {
 		out = append(out, agentTool{Name: "host_exec", Mutating: true, Builtin: true})
 	}
 	return out
+}
+
+// ToolInfo UI 工具清单展示项（按当前会话防御模式过滤后的真实可用工具）。
+type ToolInfo struct {
+	Name     string `json:"name"`
+	Desc     string `json:"desc"`
+	Mutating bool   `json:"mutating"`
+	Builtin  bool   `json:"builtin"`
+}
+
+// ToolList 返回某会话（或某防御模式草稿）当前可用的工具清单。
+// sessionID>0 时以会话的模式为准；否则使用传入的 mode（非法值按仅观察处理）。
+func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
+	if sessionID > 0 {
+		sess, err := s.GetSession(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		mode = sess.DefenseMode
+	}
+	switch mode {
+	case ModeObserve, ModeConfirm, ModeAuto:
+	default:
+		mode = ModeObserve
+	}
+	tools := s.buildToolset(mode, s.AgentConfig().AllowSSHExec)
+	out := make([]ToolInfo, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, ToolInfo{Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin})
+	}
+	return out, nil
 }
 
 // ---- 内建工具实现 ----

@@ -86,6 +86,14 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	}
 	b.WriteString("\n")
 
+	// 当前任务清单：模型在多轮/压缩后仍能看到真实进度，避免重复建清单或忘记收尾。
+	if items := ParseTodos(sess.Todos); len(items) > 0 {
+		b.WriteString("\n# 当前任务清单（用 todo_write 更新；完成一项立即改状态）\n")
+		for _, it := range items {
+			fmt.Fprintf(&b, "- [%s] %s（id=%s）\n", todoStatusLabel(it.Status), it.Content, it.ID)
+		}
+	}
+
 	if len(memories) > 0 {
 		b.WriteString("\n# 已有记忆（跨会话持久，可直接引用）\n")
 		for _, m := range memories {
@@ -125,6 +133,13 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 # 知识库使用
 运维知识库是人工维护的操作规范/手册（kb_search 检索条目，kb_read 按 id 读全文）。
 任务涉及知识库覆盖的内容（如既定处置流程、变更规范、面板约定）时，先查知识库并遵循其约定。
+
+# 任务清单
+多步骤任务（排查、变更、批量操作等）开始时先用 todo_write 建一份 3~7 项的清单，
+每完成一步立即更新状态（pending → in_progress → completed），全部完成后把清单全部标为 completed。
+单步查询、简单问答不要建清单；清单内容要具体可执行，不要写空泛的“分析问题”。
+若当前清单属于已结束或已放弃的旧任务，调用 todo_write 传空数组清除。
+前端会在输入框上方展示未完成项，用户可展开查看完整清单。
 
 # 行为准则
 - 先查询后行动：处置前先用只读工具确认现状，避免凭猜测操作

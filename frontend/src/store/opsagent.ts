@@ -51,6 +51,13 @@ export interface OpsMessage {
 
 export interface OpsEventDesc { topic: string; desc: string }
 
+// 会话任务清单（内置 todo_write 工具维护）
+export type OpsTodoStatus = 'pending' | 'in_progress' | 'completed'
+export interface OpsTodo { id: string; content: string; status: OpsTodoStatus }
+
+// 当前可用工具（按会话防御模式过滤后由后端返回）
+export interface OpsToolInfo { name: string; desc: string; mutating: boolean; builtin: boolean }
+
 export interface OpsAgentSettings {
   llm: { baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number }
   agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; sessionRetentionDays: number }
@@ -85,6 +92,7 @@ export interface OpsAgentAPI {
   sessionQuery: string  // 当前会话搜索关键词（侧栏搜索框）
   currentId: number | null
   messages: Record<number, OpsMessage[]>
+  todos: Record<number, OpsTodo[]>
   running: number // 运行中/待确认会话数（顶栏角标）
   settings: OpsAgentSettings | null
   memories: OpsMemory[]
@@ -97,6 +105,7 @@ export interface OpsAgentAPI {
   loadMoreSessions(): Promise<void>
   markViewed(id: number): Promise<void>
   fetchMessages(id: number, afterId?: number): Promise<OpsMessage[]>
+  fetchTodos(id: number): Promise<void>
   selectSession(id: number | null): void
   fetchSessionDetail(id: number): Promise<void>
   newSession(message: string, hostId?: number, defenseMode?: OpsMode): Promise<any>
@@ -127,6 +136,7 @@ export const api: OpsAgentAPI = reactive({
   sessionQuery: '',
   currentId: null as number | null,
   messages: {} as Record<number, OpsMessage[]>,
+  todos: {} as Record<number, OpsTodo[]>,
   running: 0,
   settings: null as OpsAgentSettings | null,
   memories: [] as OpsMemory[],
@@ -194,6 +204,12 @@ export const api: OpsAgentAPI = reactive({
     }
     return rows
   },
+  async fetchTodos(id: number) {
+    try {
+      const r = await get<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
+      api.todos[id] = r.items || []
+    } catch { /* 无清单按空处理 */ }
+  },
   selectSession(id: number | null) {
     api.currentId = id
     if (id == null) return
@@ -209,11 +225,13 @@ export const api: OpsAgentAPI = reactive({
         s.contextTokens = d.contextTokens
         s.contextLimit = d.contextLimit
       }
+      if (Array.isArray(d?.todos)) api.todos[id] = d.todos
     } catch { /* ignore */ }
   },
   async newSession(message: string, hostId?: number, defenseMode?: OpsMode) {
     const r = await post<any>('/api/opsagent/sessions', { message, hostId: hostId || 0, defenseMode })
     await api.fetchSessions()
+    api.todos[r.session.id] = []
     api.selectSession(r.session.id)
     await api.fetchMessages(r.session.id)
     return r
@@ -237,6 +255,7 @@ export const api: OpsAgentAPI = reactive({
   async removeSession(id: number) {
     await del(`/api/opsagent/sessions/${id}`)
     delete api.messages[id]
+    delete api.todos[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
   },
@@ -317,6 +336,8 @@ export const api: OpsAgentAPI = reactive({
       }
       if (frame.path === 'reasoning') row.reasoning = (row.reasoning || '') + (frame.append || '')
       else row.content += frame.append || ''
+    } else if (frame.type === 'todo' && frame.sessionId != null) {
+      api.todos[frame.sessionId] = Array.isArray(frame.todos) ? frame.todos : []
     } else if (frame.type === 'status' && frame.sessionId != null) {
       const s = api.sessions.find(x => x.id === frame.sessionId)
       if (s) { s.status = frame.status; s.error = frame.error || '' }

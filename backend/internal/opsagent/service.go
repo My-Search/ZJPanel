@@ -492,6 +492,15 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			slog.Error("智能体会话异常退出", "session", id, "panic", r)
 			s.finish(id, "error", fmt.Sprintf("内部异常: %v", r))
 		}
+		// 兜底终态：runLoop 任何 return 路径都必须离开 running/waiting_confirm，
+		// 否则前端会把已停止的会话一直显示为「正在思考」。
+		var stillRunning int64
+		s.db.Model(&model.OpsAgentSession{}).
+			Where("id = ? AND status IN ?", id, []string{"running", "waiting_confirm"}).
+			Count(&stillRunning)
+		if stillRunning > 0 {
+			s.finish(id, "error", "会话执行器异常退出")
+		}
 		s.mu.Lock()
 		delete(s.runs, id)
 		s.mu.Unlock()

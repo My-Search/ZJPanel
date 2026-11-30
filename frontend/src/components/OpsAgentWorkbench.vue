@@ -16,12 +16,17 @@
   >
     <template #title>
       <div class="owm-title">
-        <!-- 左栏折叠开关：状态记忆在 localStorage，移动端屏窄默认收起 -->
-        <a-button type="text" class="owm-fold" :title="sideOpen ? '收起会话列表' : '展开会话列表'" @click="toggleSide">
-          <MenuUnfoldOutlined v-if="!sideOpen" />
-          <MenuFoldOutlined v-else />
-        </a-button>
-        <span class="owm-logo"><RobotOutlined /></span>
+        <!-- 折叠开关与 Logo 合并为一个按钮：默认显示 Logo，悬停时表面切换为折叠图标 -->
+        <button
+          type="button"
+          class="owm-logo owm-logo-btn"
+          :title="sideOpen ? '收起会话列表' : '展开会话列表'"
+          @click="toggleSide"
+        >
+          <RobotOutlined class="owm-logo-mark" />
+          <MenuFoldOutlined v-if="sideOpen" class="owm-logo-fold" />
+          <MenuUnfoldOutlined v-else class="owm-logo-fold" />
+        </button>
         <span class="owm-name">
           <b>运维Agent</b>
           <small>会话在服务器后台运行 · 关闭/刷新页面不中断</small>
@@ -167,6 +172,24 @@
 
         <!-- 输入区：统一 composer（常驻；未选会话时发送即新建会话） -->
         <div class="om-composer" :class="{ focused: composerFocus }">
+          <!-- 任务清单：仅存在未完成项时出现；默认收起，点击展开完整列表 -->
+          <div v-if="openTodos.length" class="om-todo">
+            <button type="button" class="om-todo-head" :aria-expanded="todoExpanded" @click="todoExpanded = !todoExpanded">
+              <UnorderedListOutlined class="om-todo-icon" />
+              <span class="om-todo-count">待办 {{ todoDone }}/{{ curTodos.length }}</span>
+              <span class="om-todo-now">{{ currentTodo?.content || '' }}</span>
+              <DownOutlined class="om-todo-caret" :class="{ open: todoExpanded }" />
+            </button>
+            <div class="om-todo-progress"><span :style="{ width: todoPercent + '%' }"></span></div>
+            <div v-if="todoExpanded" class="om-todo-list">
+              <div v-for="t in curTodos" :key="t.id" class="om-todo-item" :class="'st-' + t.status">
+                <CheckCircleOutlined v-if="t.status === 'completed'" class="om-todo-st done" />
+                <LoadingOutlined v-else-if="t.status === 'in_progress'" class="om-todo-st doing" spin />
+                <ClockCircleOutlined v-else class="om-todo-st pending" />
+                <span class="om-todo-text">{{ t.content }}</span>
+              </div>
+            </div>
+          </div>
           <textarea
             ref="taRef"
             v-model="input"
@@ -225,6 +248,55 @@
                 </a-menu>
               </template>
             </a-dropdown>
+            <!-- 可用工具：按当前会话防御模式过滤；可搜索的悬浮清单，不额外占正文空间 -->
+            <a-popover
+              v-model:open="toolsOpen"
+              trigger="click"
+              placement="topLeft"
+              :overlay-style="{ width: isMobile ? 'min(92vw, 380px)' : '430px', zIndex: 1100 }"
+              overlay-class-name="om-tools-pop"
+            >
+              <template #content>
+                <div class="om-tools-panel">
+                  <div class="om-tools-head">
+                    <span class="om-tools-title">可用工具 <b>{{ tools.length }}</b></span>
+                    <a-input v-model:value="toolQuery" size="small" allow-clear placeholder="搜索工具" class="om-tools-search">
+                      <template #prefix><SearchOutlined /></template>
+                    </a-input>
+                  </div>
+                  <div class="om-tools-tip">已按「{{ modeLabel }}」过滤；处置类工具会单独标注。</div>
+                  <a-spin :spinning="toolsLoading">
+                    <div class="om-tools-scroll">
+                      <template v-if="builtinTools.length">
+                        <div class="om-tools-group">内置工具</div>
+                        <div v-for="t in builtinTools" :key="t.name" class="om-tool-row">
+                          <div class="om-tool-name">
+                            <span class="mono">{{ t.name }}</span>
+                            <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                          </div>
+                          <div class="om-tool-desc">{{ t.desc }}</div>
+                        </div>
+                      </template>
+                      <template v-if="panelTools.length">
+                        <div class="om-tools-group">面板工具</div>
+                        <div v-for="t in panelTools" :key="t.name" class="om-tool-row">
+                          <div class="om-tool-name">
+                            <span class="mono">{{ t.name }}</span>
+                            <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                          </div>
+                          <div class="om-tool-desc">{{ t.desc }}</div>
+                        </div>
+                      </template>
+                      <div v-if="!filteredTools.length && !toolsLoading" class="om-tools-empty">没有匹配的工具</div>
+                    </div>
+                  </a-spin>
+                </div>
+              </template>
+              <button type="button" class="om-pill om-pill-tools" title="查看当前可用工具">
+                <ToolOutlined class="om-pill-icon" />
+                <span class="om-pill-label">工具</span>
+              </button>
+            </a-popover>
             <span class="om-kbd om-ctx" :class="{ warn: ctxRatio > 0.75 }" v-if="curSession?.contextLimit" :title="'估算值，超过窗口 75% 时自动压缩上下文'">
               ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
             </span>
@@ -253,9 +325,10 @@ import {
   CloseCircleOutlined, DashboardOutlined,
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
+  UnorderedListOutlined, CheckCircleOutlined, ClockCircleOutlined, ToolOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, type OpsSession, type OpsMode } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, type OpsSession, type OpsMode, type OpsToolInfo } from '../store/opsagent'
 import { wsTopic, get } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -330,6 +403,15 @@ const onListScroll = (e: Event) => {
 const { setScrollEl, showBackToBottom, onContentChanged, resetToBottom } = useTimelineScroll()
 
 const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId) || null)
+// ---- 会话任务清单：仅未完成时展示在输入框上方，默认收起 ----
+const curTodos = computed(() => (ops.currentId != null ? ops.todos[ops.currentId] || [] : []))
+const openTodos = computed(() => curTodos.value.filter(t => t.status !== 'completed'))
+const todoDone = computed(() => curTodos.value.filter(t => t.status === 'completed').length)
+const todoPercent = computed(() => curTodos.value.length ? Math.round((todoDone.value / curTodos.value.length) * 100) : 0)
+const currentTodo = computed(() => curTodos.value.find(t => t.status === 'in_progress') || openTodos.value[0] || null)
+const todoExpanded = ref(false)
+watch(() => ops.currentId, () => { todoExpanded.value = false })
+watch(() => openTodos.value.length, n => { if (!n) todoExpanded.value = false })
 // 绑定主机回显：选中会话时只读展示该会话绑定的主机（数据在会话上，此前的草稿 ref 看不到它）；
 // 未选会话时是待创建会话的草稿选择
 const hostSel = computed<number | undefined>(() =>
@@ -364,6 +446,32 @@ const modeTip = computed(() => {
   if (modeLocked.value) return '会话运行中不可切换防御模式，停止后可改'
   return '切换该会话的防御模式（下一轮对话生效）'
 })
+// ---- 可用工具面板：后端按当前防御模式过滤，前端做搜索与分组 ----
+const toolsOpen = ref(false)
+const toolsLoading = ref(false)
+const tools = ref<OpsToolInfo[]>([])
+const toolQuery = ref('')
+const filteredTools = computed(() => {
+  const q = toolQuery.value.trim().toLowerCase()
+  if (!q) return tools.value
+  return tools.value.filter(t => t.name.toLowerCase().includes(q) || (t.desc || '').toLowerCase().includes(q))
+})
+const builtinTools = computed(() => filteredTools.value.filter(t => t.builtin))
+const panelTools = computed(() => filteredTools.value.filter(t => !t.builtin))
+async function loadTools() {
+  toolsLoading.value = true
+  try {
+    const q = ops.currentId != null ? `sessionId=${ops.currentId}` : `mode=${curMode.value}`
+    const r = await get<{ items: OpsToolInfo[] }>(`/api/opsagent/tools?${q}`)
+    tools.value = r.items || []
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '获取工具列表失败')
+  } finally {
+    toolsLoading.value = false
+  }
+}
+watch(toolsOpen, open => { if (open) void loadTools() })
+watch([curMode, () => ops.currentId], () => { if (toolsOpen.value) void loadTools() })
 const pendingMsg = computed(() => curMessages.value.find(m => m.role === 'tool' && isPending(m)) || null)
 
 // 防御模式切换：新会话只改待创建快照；已有会话调接口（空闲才允许）
@@ -487,9 +595,13 @@ watch(
   () => onContentChanged(),
 )
 
-// 常驻 WS：角标实时刷新，弹框开着时增量消息由 store upsert
+// 常驻 WS：角标实时刷新，弹框开着时增量消息由 store upsert。
+// 重连成功后全量回补：断连期间可能错过 status 帧，仅靠后续增量会把会话卡在 running，
+// 表现为面板重启/网络闪断后仍一直显示「正在思考」。
 const stopWs = wsTopic('opsagent', (frame: any) => {
   ops.onWsFrame(frame)
+}, false, {
+  onOpen: (reconnected) => { if (reconnected && ops.open) void resyncToLatest() },
 })
 usePolling(() => ops.fetchRunning(), 60000, { immediate: false })
 
@@ -499,7 +611,7 @@ let hiddenAt = 0
 async function resyncToLatest() {
   try {
     const tasks: Promise<unknown>[] = [ops.fetchSessions()]
-    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId))
+    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId))
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
   resetToBottom()
@@ -694,6 +806,28 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
+/* 任务清单：折叠头 + 细进度条 + 展开列表；无未完成项时整块不渲染 */
+.om-todo { padding: 9px 13px 7px; border-bottom: 1px dashed var(--border-card, rgba(128,128,128,.2)); }
+.om-todo-head {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 0; border: none; background: transparent; cursor: pointer; outline: none;
+  font-family: inherit; text-align: left; color: inherit;
+}
+.om-todo-icon { flex-shrink: 0; color: #1677ff; font-size: 13px; }
+.om-todo-count { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--color-ink); }
+.om-todo-now { flex: 1; min-width: 0; font-size: 12px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-todo-caret { flex-shrink: 0; font-size: 10px; color: var(--color-slate); transition: transform .15s; }
+.om-todo-caret.open { transform: rotate(180deg); }
+.om-todo-progress { height: 2px; margin-top: 7px; border-radius: 2px; overflow: hidden; background: rgba(128,128,128,.16); }
+.om-todo-progress span { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, #1677ff, #6a5cff); transition: width .2s ease; }
+.om-todo-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; max-height: 176px; overflow-y: auto; }
+.om-todo-item { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.5; }
+.om-todo-st { flex-shrink: 0; margin-top: 2px; font-size: 12px; }
+.om-todo-st.done { color: #22c55e; }
+.om-todo-st.doing { color: #1677ff; }
+.om-todo-st.pending { color: var(--color-slate); }
+.om-todo-text { min-width: 0; word-break: break-word; color: var(--color-ink); }
+.om-todo-item.st-completed .om-todo-text { color: var(--color-slate); text-decoration: line-through; }
 .om-composer-bar { display: flex; align-items: center; gap: 2px; padding: 5px 10px 9px 8px; flex-wrap: wrap; row-gap: 6px; }
 
 /* 左下工具行：幽灵「+」图标 + 胶囊下拉，图标/文字/箭头紧贴成组（参考 Claude 输入框） */
@@ -778,17 +912,56 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 }
 .ops-workbench .ant-modal-close { top: 14px; right: 16px; }
 .owm-title { display: flex; align-items: center; gap: 11px; padding-right: 34px; }
-/* 左栏折叠开关（标题栏最左）：常驻可见，收起后靠它展开 */
-.owm-fold { flex-shrink: 0; padding: 0 6px; font-size: 15px; color: var(--color-slate, #999); }
+/* 折叠开关与 Logo 合并为一个按钮：默认是品牌 Logo，悬停时整体切换为折叠按钮的观感 */
 .owm-logo {
-  flex-shrink: 0;
-  width: 36px; height: 36px; border-radius: 10px; display: inline-grid; place-items: center;
+  flex-shrink: 0; position: relative; overflow: hidden;
+  width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; cursor: pointer;
+  display: inline-grid; place-items: center;
   font-size: 18px; color: #fff; background: linear-gradient(135deg, #1677ff, #6a5cff);
   box-shadow: 0 6px 16px rgba(22,119,255,.3);
+  transition: background .18s ease, color .18s ease, box-shadow .18s ease;
 }
+.owm-logo-btn:hover,
+.owm-logo-btn:focus-visible {
+  color: var(--color-slate, #999);
+  background: rgba(128,128,128,.14);
+  box-shadow: none;
+}
+.owm-logo-btn:focus-visible { outline: 2px solid rgba(22,119,255,.5); outline-offset: 2px; }
+.owm-logo-mark,
+.owm-logo-fold {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  transition: opacity .16s ease, transform .16s ease;
+}
+.owm-logo-fold { opacity: 0; transform: scale(.82); font-size: 16px; }
+.owm-logo-btn:hover .owm-logo-mark,
+.owm-logo-btn:focus-visible .owm-logo-mark { opacity: 0; transform: scale(.8); }
+.owm-logo-btn:hover .owm-logo-fold,
+.owm-logo-btn:focus-visible .owm-logo-fold { opacity: 1; transform: scale(1); }
 .owm-name { display: flex; flex-direction: column; gap: 1px; line-height: 1.3; min-width: 0; }
 .owm-name b { font-size: 15px; color: var(--color-ink, #fff); }
 .owm-name small { font-size: 11px; font-weight: 400; color: var(--color-slate, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- 可用工具悬浮清单（teleport 到 body，需非 scoped 样式） ---- */
+.om-tools-panel { display: flex; flex-direction: column; max-height: min(64vh, 520px); }
+.om-tools-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.om-tools-title { flex-shrink: 0; font-size: 12.5px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
+.om-tools-title b { color: #1677ff; }
+.om-tools-search { flex: 1; min-width: 0; }
+.om-tools-tip { margin-bottom: 7px; font-size: 11px; color: var(--color-slate, #94a3b8); }
+.om-tools-scroll { max-height: min(54vh, 430px); overflow-y: auto; padding-right: 2px; }
+.om-tools-group {
+  margin: 8px 0 4px; padding-top: 7px; border-top: 1px solid rgba(128,128,128,.16);
+  font-size: 11px; font-weight: 600; color: var(--color-slate, #94a3b8); letter-spacing: .02em;
+}
+.om-tools-scroll > .om-tools-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.om-tool-row { padding: 5px 0; border-bottom: 1px solid rgba(128,128,128,.1); }
+.om-tool-row:last-child { border-bottom: 0; }
+.om-tool-name { display: flex; align-items: center; gap: 6px; }
+.om-tool-name .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
+.om-tool-tag { margin: 0; font-size: 10px; line-height: 16px; }
+.om-tool-desc { margin-top: 1px; font-size: 11px; line-height: 1.45; color: var(--color-slate, #94a3b8); white-space: normal; }
+.om-tools-empty { padding: 26px 0; text-align: center; font-size: 12px; color: var(--color-slate, #94a3b8); }
 
 /* ---- 输入区胶囊下拉菜单（teleport 到 body，需非 scoped 样式） ---- */
 .om-pill-menu { min-width: 190px; padding: 4px; border-radius: 10px; }

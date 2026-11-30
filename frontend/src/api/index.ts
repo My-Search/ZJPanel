@@ -40,17 +40,28 @@ export const upload = (url: string, file: File, field = 'file', cfg?: ReqCfg) =>
 // WebSocket 主题订阅（统一 /api/ws?topic=xxx，带自动重连）。
 // 重连用指数退避（1s→2s→4s…上限 30s + 随机抖动，连上即重置）：
 // 固定 3s 重试在后端宕机/网络中断时会形成重连风暴，白耗前后端 CPU。
-export function wsTopic(topic: string, onData: (msg: any) => void, isBinary = false): () => void {
+export function wsTopic(
+  topic: string,
+  onData: (msg: any) => void,
+  isBinary = false,
+  hooks: { onOpen?: (reconnected: boolean) => void; onClose?: () => void } = {},
+): () => void {
   let ws: WebSocket | null = null
   let closed = false
   let timer: any = null
   let attempt = 0
+  let everOpened = false
   const connect = () => {
     if (closed) return
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const sock = new WebSocket(`${proto}://${location.host}/api/ws?topic=${encodeURIComponent(topic)}`)
     ws = sock
-    sock.onopen = () => { if (sock === ws) attempt = 0 }
+    sock.onopen = () => {
+      if (sock !== ws) return
+      attempt = 0
+      hooks.onOpen?.(everOpened)
+      everOpened = true
+    }
     sock.onmessage = (ev) => {
       if (isBinary) onData(ev.data)
       else {
@@ -61,6 +72,7 @@ export function wsTopic(topic: string, onData: (msg: any) => void, isBinary = fa
       if (sock !== ws) return // 被强制重建的旧连接：关闭事件不再触发退避重连
       ws = null
       if (closed) return
+      hooks.onClose?.()
       attempt++
       const delay = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) + Math.random() * 500
       clearTimeout(timer)
