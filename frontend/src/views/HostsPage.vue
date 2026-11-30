@@ -58,7 +58,6 @@
           </div>
           <a-space wrap class="dh-actions">
             <a-button size="small" v-if="!current.local" @click="testHost" :loading="testing"><ApiOutlined /> 测试连接</a-button>
-            <a-button size="small" type="primary" ghost @click="openTerminal"><CodeSandboxOutlined /> 打开终端</a-button>
             <a-button v-if="canInstall" size="small" type="primary" :loading="installing" @click="installAgent">安装 Agent</a-button>
             <a-button v-if="current.online && !current.local" size="small" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
           </a-space>
@@ -313,7 +312,6 @@
           <a-tab-pane key="terminal" tab="终端">
             <div class="pane term-pane">
               <HostTerminal
-                ref="termRef"
                 :host-id="current.local ? null : current.id"
                 :local="current.local"
                 :name="current.name"
@@ -417,9 +415,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Empty, message } from 'ant-design-vue'
-import { PlusOutlined, ApiOutlined, CodeSandboxOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ApiOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
@@ -860,14 +858,8 @@ const doUnban = async (ip: string) => {
   }
 }
 
-// 详情页的「打开终端」= 切到内嵌终端 Tab 并直接建立会话（终端 Tab 默认不打开，这里是显式打开意图）；
-// 多标签/刷新恢复走 Tab 内的「多标签终端」入口
-const termRef = ref<any>(null)
-const openTerminal = async () => {
-  tab.value = 'terminal'
-  await nextTick() // Tab 首次激活时组件才挂载，等一拍再拿 ref
-  termRef.value?.open()
-}
+// 终端只从「终端」Tab 内开启（Tab 默认不建立会话，避免浏览主机就悄悄建常驻 SSH）；
+// 多标签/刷新恢复仍走 Tab 内的「多标签终端」入口
 
 const openAdd = () => {
   Object.assign(form, { name: '', group: '', host: '', port: 22, username: 'root', authType: 'password', password: '', privateKey: '', passphrase: '', panelUrl: '', install: true })

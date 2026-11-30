@@ -376,8 +376,7 @@ const reset = async (deleteOld: boolean) => {
   state.value = 'idle'
 }
 
-// 打开终端：占位按钮与主机列表「打开终端」共用（列表侧经 defineExpose 调用）。
-// 有本地句柄（自己开过且未关闭的会话）则快照回填 + attach 恢复，否则新建会话。
+// 打开终端：由占位按钮触发。有本地句柄（自己开过且未关闭的会话）则快照回填 + attach 恢复，否则新建会话。
 const open = async () => {
   if (disposed) return
   if (opened.value) {
@@ -495,7 +494,7 @@ watch(() => ui.isDark, () => {
   fitSoon()
 })
 
-// 主机列表「打开终端」按钮 = 切 Tab + 直接建连（表达明确打开意图），经模板 ref 调用
+// 终端会话的唯一入口在 Tab 内占位按钮上；仍暴露 open 供页面需要时显式调用
 defineExpose({ open })
 </script>
 
