@@ -42,6 +42,8 @@ func (s *Server) registerHostRoutes() {
 
 	// 防火墙托管（策略/规则/应用/确认/回滚）单独一个文件，避免本文件继续膨胀。
 	s.registerHostFirewallRoutes(g)
+	// 主机端口转发（TCP/UDP L4 用户态转发）。
+	s.registerPortForwardRoutes(g)
 
 	list := func(c *gin.Context) {
 		var hosts []model.SshHost

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/plugin"
+	portforwardpanel "zjpanel/backend/internal/portforward/panel"
 	sitePkg "zjpanel/backend/internal/site"
 	"zjpanel/backend/internal/update"
 	"zjpanel/backend/internal/waf"
@@ -724,6 +726,150 @@ func (s *Server) registerMCPTools() {
 			return msg, nil
 		})
 
+	// ---- 端口转发（只读清单 + 处置类新增/启停/删除；与 HTTP API 共用 panel.Service） ----
+	pfCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 20*time.Second)
+	}
+	pfStr := func(args map[string]any, key, def string) string {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		return def
+	}
+	reg("list_port_forwards", "列出端口转发配置与运行状态（监听/目标/来源 CIDR/连接与流量/revision）。hostId 省略时列出全部主机",
+		map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"hostId": map[string]any{"type": "integer", "description": "主机 ID；省略则列出全部"},
+			},
+		},
+		func(args map[string]any) (string, error) {
+			if s.PortForward == nil {
+				return "", fmt.Errorf("端口转发服务未装配")
+			}
+			ctx, cancel := pfCtx()
+			defer cancel()
+			hostID := uint(numOf(args["hostId"]))
+			if hostID > 0 {
+				view, err := s.PortForward.List(ctx, hostID)
+				if err != nil {
+					return "", err
+				}
+				return jstr(view), nil
+			}
+			var hosts []model.SshHost
+			s.db.Order("local desc, id").Find(&hosts)
+			out := []map[string]any{}
+			for _, h := range hosts {
+				view, err := s.PortForward.List(ctx, h.ID)
+				if err != nil {
+					out = append(out, map[string]any{"hostId": h.ID, "name": h.Name, "error": err.Error()})
+					continue
+				}
+				out = append(out, map[string]any{"hostId": h.ID, "name": h.Name, "view": view})
+			}
+			return jstr(out), nil
+		})
+	regMut("create_port_forward", "在指定主机创建一条 TCP/UDP 端口转发并立即下发（Agent 需 v1.0.69+；本机映射由面板进程监听）。高危公网暴露配置需显式 riskAck=true",
+		map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"hostId":                     map[string]any{"type": "integer", "description": "主机 ID"},
+				"name":                       map[string]any{"type": "string", "description": "名称，可空"},
+				"listenAddr":                 map[string]any{"type": "string", "description": "监听地址：0.0.0.0 / :: / 指定 IP，默认 0.0.0.0"},
+				"listenPort":                 map[string]any{"type": "integer", "description": "监听端口 1-65535"},
+				"protocol":                   map[string]any{"type": "string", "enum": []string{"tcp", "udp", "both"}, "description": "默认 tcp"},
+				"targetAddr":                 map[string]any{"type": "string", "description": "目标地址，支持 127.0.0.1，默认 127.0.0.1"},
+				"targetPort":                 map[string]any{"type": "integer", "description": "目标端口 1-65535"},
+				"sourceCidrs":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "允许来源 CIDR/IP；空=不限制。会下沉 nftables 内核态"},
+				"maxConns":                   map[string]any{"type": "integer", "description": "最大并发连接，0=不限"},
+				"proxyProtocol":              map[string]any{"type": "string", "enum": []string{"none", "v1", "v2"}, "description": "TCP PROXY protocol，默认 none"},
+				"dropExistingOnTargetChange": map[string]any{"type": "boolean", "description": "目标变更时断开存量 TCP 连接"},
+				"riskAck":                    map[string]any{"type": "boolean", "description": "高危暴露确认；未确认会被拒绝"},
+				"allowReservedPort":          map[string]any{"type": "boolean", "description": "允许占用 80/443/9000/9100/2022 等保留端口"},
+			},
+			"required": []string{"hostId", "listenPort", "targetPort"},
+		},
+		func(args map[string]any) (string, error) {
+			if s.PortForward == nil {
+				return "", fmt.Errorf("端口转发服务未装配")
+			}
+			hostID := uint(numOf(args["hostId"]))
+			enabled := true
+			if v, ok := args["enabled"].(bool); ok {
+				enabled = v
+			}
+			req := portforwardpanel.CreateRequest{
+				Name:                       pfStr(args, "name", ""),
+				Enabled:                    &enabled,
+				ListenAddr:                 pfStr(args, "listenAddr", "0.0.0.0"),
+				ListenPort:                 int(numOf(args["listenPort"])),
+				Protocol:                   pfStr(args, "protocol", "tcp"),
+				TargetAddr:                 pfStr(args, "targetAddr", "127.0.0.1"),
+				TargetPort:                 int(numOf(args["targetPort"])),
+				SourceCIDRs:                pfStringList(args["sourceCidrs"]),
+				MaxConns:                   int(numOf(args["maxConns"])),
+				ProxyProtocol:              pfStr(args, "proxyProtocol", "none"),
+				DropExistingOnTargetChange: pfBool(args["dropExistingOnTargetChange"]),
+				RiskAck:                    pfBool(args["riskAck"]),
+				AllowReservedPort:          pfBool(args["allowReservedPort"]),
+			}
+			ctx, cancel := pfCtx()
+			defer cancel()
+			item, err := s.PortForward.Create(ctx, hostID, req)
+			if err != nil {
+				return "", err
+			}
+			s.auditMCP("host.portforward.create", fmt.Sprintf("host=%d id=%d listen=%s:%d target=%s:%d riskAck=%v",
+				hostID, item.ID, item.ListenAddr, item.ListenPort, item.TargetAddr, item.TargetPort, req.RiskAck))
+			return jstr(item), nil
+		})
+	regMut("toggle_port_forward", "启用/停用一条端口转发并立即下发（停用会关闭监听）",
+		map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"hostId": map[string]any{"type": "integer", "description": "主机 ID"},
+				"id":     map[string]any{"type": "integer", "description": "端口转发 ID"},
+			},
+			"required": []string{"hostId", "id"},
+		},
+		func(args map[string]any) (string, error) {
+			if s.PortForward == nil {
+				return "", fmt.Errorf("端口转发服务未装配")
+			}
+			hostID, fid := uint(numOf(args["hostId"])), uint(numOf(args["id"]))
+			ctx, cancel := pfCtx()
+			defer cancel()
+			item, err := s.PortForward.Toggle(ctx, hostID, fid)
+			if err != nil {
+				return "", err
+			}
+			s.auditMCP("host.portforward.toggle", fmt.Sprintf("host=%d id=%d enabled=%v", hostID, fid, item.Enabled))
+			return jstr(item), nil
+		})
+	regMut("delete_port_forward", "删除一条端口转发并立即下发（监听随即关闭）",
+		map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"hostId": map[string]any{"type": "integer", "description": "主机 ID"},
+				"id":     map[string]any{"type": "integer", "description": "端口转发 ID"},
+			},
+			"required": []string{"hostId", "id"},
+		},
+		func(args map[string]any) (string, error) {
+			if s.PortForward == nil {
+				return "", fmt.Errorf("端口转发服务未装配")
+			}
+			hostID, fid := uint(numOf(args["hostId"])), uint(numOf(args["id"]))
+			ctx, cancel := pfCtx()
+			defer cancel()
+			if err := s.PortForward.Delete(ctx, hostID, fid); err != nil {
+				return "", err
+			}
+			s.auditMCP("host.portforward.delete", fmt.Sprintf("host=%d id=%d", hostID, fid))
+			return jstr(map[string]any{"ok": true, "hostId": hostID, "id": fid}), nil
+		})
+
 	// ---- 安全中心（与 HTTP API 共用同一套 service 与数据；处置类操作留审计） ----
 	reg("security_overview", "获取安全中心态势快照（RPS/错误率/健康分/Top IP 与国家/路径/活跃严重事件/生效策略）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
@@ -886,6 +1032,40 @@ func (s *Server) registerMCPTools() {
 			}
 			return jstr(res), nil
 		})
+}
+
+// pfStringList 兼容 MCP 客户端把 CIDR 列表传成数组或逗号/空白分隔字符串。
+func pfStringList(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, x := range v {
+			if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		return strings.FieldsFunc(v, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+		})
+	}
+	return nil
+}
+
+func pfBool(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return strings.EqualFold(strings.TrimSpace(x), "true") || strings.TrimSpace(x) == "1"
+	}
+	return false
 }
 
 // auditMCP MCP 工具的写操作留痕（无 HTTP 上下文，IP 记为 mcp 以区分来源）。

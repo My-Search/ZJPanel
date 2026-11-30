@@ -95,6 +95,60 @@ func validateScript(script string) error {
 	return nil
 }
 
+func pfAllowChainPresent() bool {
+	_, err := nftRun("list", "chain", "inet", tableName, "pf_allow")
+	return err == nil
+}
+
+func pfAllowJumpPresent() bool {
+	out, err := nftRun("list", "chain", "inet", tableName, "input")
+	if err != nil {
+		return false
+	}
+	return strings.Contains(out, "jump pf_allow")
+}
+
+func pfAllowPatchScript(hasChain, hasJump bool, script string) string {
+	prefix := ""
+	if !hasChain {
+		prefix += "add chain inet " + tableName + " pf_allow\n"
+	}
+	if !hasJump {
+		prefix += "add rule inet " + tableName + " input jump pf_allow\n"
+	}
+	return prefix + script
+}
+
+// SyncPFAllow 只刷新 pf_allow 子链，不重建整张表。
+// 表不存在（防火墙未接管）时直接跳过：此时没有默认拒绝，无需放行。
+// 旧版本防火墙升级后可能还没有 pf_allow 链/跳转：这里按最小补丁补齐，
+// 不触发整表重建，也不进入 deadman 回滚流程。
+func SyncPFAllow(script string) error {
+	if !tableExists() {
+		return nil
+	}
+	name, err := writeTemp("zjpanel-pf", pfAllowPatchScript(pfAllowChainPresent(), pfAllowJumpPresent(), script))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	if out, err := exec.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
+		return fmt.Errorf("pf_allow 校验失败: %s", strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("nft", "-f", name).CombinedOutput(); err != nil {
+		return fmt.Errorf("pf_allow 应用失败: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// SyncPFAllow 是 Runner 上的兼容入口，便于本机模式直接调用。
+// 必须与整表 Apply 共用同一把锁，避免 nft 脚本交叉执行。
+func (r *Runner) SyncPFAllow(script string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return SyncPFAllow(script)
+}
+
 // applyScript 原子替换整张表。
 func applyScript(script string) error {
 	if err := nftAvailable(); err != nil {
@@ -330,14 +384,21 @@ var ipv4Slash32 = regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3})/32`)
 func normalizeForCompare(text string) string {
 	var b strings.Builder
 	skipBanSet := false
+	skipPFChain := false
 	depth := 0
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if skipBanSet {
+		if skipBanSet || skipPFChain {
 			depth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
 			if depth <= 0 {
 				skipBanSet = false
+				skipPFChain = false
 			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "chain pf_allow") {
+			skipPFChain = true
+			depth = strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
 			continue
 		}
 		if strings.HasPrefix(trimmed, "set ") {

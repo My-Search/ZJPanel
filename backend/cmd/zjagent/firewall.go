@@ -43,6 +43,11 @@ func firewallApplyCmd(p map[string]any) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
+	// 整表重建会把 pf_allow 清空；应用成功后必须按当前监听状态补回放行规则。
+	if pfErr := refreshPortForwardAllows(); pfErr != nil {
+		status["portForwardError"] = pfErr.Error()
+		logf("防火墙应用后刷新 pf_allow 失败: %v", pfErr)
+	}
 	b, _ := json.Marshal(status)
 	return true, string(b)
 }
@@ -61,6 +66,10 @@ func firewallRollbackCmd(_ map[string]any) (bool, string) {
 	status, err := firewallRunner().Rollback()
 	if err != nil {
 		return false, err.Error()
+	}
+	if pfErr := refreshPortForwardAllows(); pfErr != nil {
+		status["portForwardError"] = pfErr.Error()
+		logf("防火墙回滚后刷新 pf_allow 失败: %v", pfErr)
 	}
 	b, _ := json.Marshal(status)
 	return true, string(b)

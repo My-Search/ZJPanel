@@ -55,6 +55,10 @@ type SshHost struct {
 	OSArch        string     `gorm:"size:64" json:"osArch"`
 	TokenHash     string     `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里
 	Claimed       bool       `json:"claimed"`                // 命令安装的主机：回连后等待人工认领
+
+	// ---- 端口转发控制面 ----
+	PortFwdRevision     int64 `gorm:"not null;default:0" json:"portFwdRevision"`
+	PortFwdSyncRequired bool  `gorm:"not null;default:false" json:"portFwdSyncRequired"`
 }
 
 // AgentCommand 一次下发给 Agent 的指令（审计 + 幂等 + 超时重试）。

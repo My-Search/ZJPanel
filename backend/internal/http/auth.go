@@ -27,6 +27,7 @@ import (
 	"zjpanel/backend/internal/opsagent"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/plugin"
+	portforwardpanel "zjpanel/backend/internal/portforward/panel"
 	"zjpanel/backend/internal/security"
 	"zjpanel/backend/internal/sftp"
 	"zjpanel/backend/internal/site"
@@ -47,26 +48,27 @@ type Server struct {
 	r    *gin.Engine
 
 	// 服务实例由 boot 装配后注入（RegisterRoutes 前必须全部就绪）
-	Nginx    *nginx.Service
-	Sites    *site.Service
-	Check    *sitecheck.Service
-	Compose  *compose.Service
-	Term     *terminal.Manager
-	Sftp     *sftp.Manager
-	Docker   *docker.Service
-	Metrics  *metrics.Service
-	Logmap   *logmap.Service
-	Security *security.Service
-	WAF      *waf.Service
-	Agent    *agent.Service
-	Cert     *cert.Service
-	Updater  *update.Service
-	Plugins  *plugin.Manager
-	Notify   *notify.Service
-	MCPReg   *mcp.Registry
-	MCPSrv   *mcp.Server
-	Backup   *backup.Service
-	OpsAgent *opsagent.Service
+	Nginx       *nginx.Service
+	Sites       *site.Service
+	Check       *sitecheck.Service
+	Compose     *compose.Service
+	Term        *terminal.Manager
+	Sftp        *sftp.Manager
+	Docker      *docker.Service
+	Metrics     *metrics.Service
+	Logmap      *logmap.Service
+	Security    *security.Service
+	WAF         *waf.Service
+	Agent       *agent.Service
+	PortForward *portforwardpanel.Service
+	Cert        *cert.Service
+	Updater     *update.Service
+	Plugins     *plugin.Manager
+	Notify      *notify.Service
+	MCPReg      *mcp.Registry
+	MCPSrv      *mcp.Server
+	Backup      *backup.Service
+	OpsAgent    *opsagent.Service
 }
 
 func NewServer(cfg *pkg.Config, db *gorm.DB, auth *middleware.Auth, hub *ws.Hub, box *pkg.SecretBox) *Server {

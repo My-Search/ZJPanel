@@ -357,6 +357,9 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	writeBanSets(&b)
 	writePortSet(&b, "allow_tcp", append(portElements(tcpPorts), tcpSpecs...))
 	writePortSet(&b, "allow_udp", append(portElements(udpPorts), udpSpecs...))
+	// 端口转发专用放行链：只由面板/Agent 局部刷新，不参与整表重建。
+	b.WriteString("\t# 端口转发专用放行链（由 portforward 模块局部刷新）\n")
+	b.WriteString("\tchain pf_allow {\n\t}\n\n")
 
 	// ---- INPUT：保护宿主机自身端口与服务 ----
 	b.WriteString("\tchain input {\n")
@@ -366,6 +369,8 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	b.WriteString("\t\t# [Layer 2] 动态威胁封禁最优先（WAF 阶梯封禁 / SSH 爆破）\n")
 	b.WriteString("\t\tip saddr @ban_v4 drop\n")
 	b.WriteString("\t\tip6 saddr @ban_v6 drop\n\n")
+	b.WriteString("\t\t# [Layer 2.5] 端口转发监听端口（黑名单之后）\n")
+	b.WriteString("\t\tjump pf_allow\n\n")
 	b.WriteString("\t\t# [Layer 3] 有状态回包与非法状态\n")
 	b.WriteString("\t\tct state established,related accept\n")
 	b.WriteString("\t\tct state invalid drop\n\n")
@@ -432,11 +437,15 @@ func disabledScript() string {
 		flags interval, timeout
 	}
 
+	chain pf_allow {
+	}
+
 	chain input {
 		type filter hook input priority filter; policy accept;
 		iifname "lo" accept
 		ip saddr @ban_v4 drop
 		ip6 saddr @ban_v6 drop
+		jump pf_allow
 	}
 
 	chain forward {

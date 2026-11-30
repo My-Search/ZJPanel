@@ -20,7 +20,7 @@ Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主
 | **维护页** | 全局模板 + 站点级覆盖；开启维护生成 `sites-enabled/<域名>_maintenance.conf`，请求代理到面板渲染器 |
 | **默认页** | 404 / 50x / 首页 HTML 可视化编辑（Nginx → html 目录） |
 | **Compose 导入** | 「应用 → 通过 docker-compose.yml 文件导入」文件夹选择向导（宿主机目录默认映射 `/opt:/opt`，容器内路径=宿主机路径），解析服务与发布端口导入为反代站点；站点声明写入目录下 `zjpanel.json`，面板变化自动写回，迁移时扫目录即恢复；「更多 → 删除」二次确认后删除关联网站并把项目从面板列表移除（容器与目录不动，`zjpanel.json` 保留，下次经导入向导「按声明恢复」即可重新管理）；「更多 → 标记停用/恢复正常」声明应用运维状态，停用应用的关联网站掉线不告警、不计入安全中心（探测仍按常规频率）；「一切安好？」二次确认后现场复检全部网站，把网站全 down 的应用置停用、有站点可用的应用置正常，并回显变更清单与方向 |
-| **主机** | 一台机器一个对象：SSH 主机管理与终端合并；SSH 添加时可选「立即安装 Agent」，也可用面板生成的一行命令安装；Agent 出站反连（首帧 hello 认证 + 长期 token），15s 心跳上报负载/内存/磁盘/连接/SSH 会话/端口；详情页概览/防御/事件/终端/设置五个 Tab，Agent 版本落后可见并支持一键升级与卸载（ack 成功才删记录）；面板内置 Agent 更新时主机回连会**自动升级**（默认开，`ZJPANEL_AGENT_AUTOUPDATE=0` 关闭；与手动升级共用冷却通道，10 分钟起、连续失败指数退避封顶 1 小时）；内置不可删除的「本机」承接容器内 Shell。防御页含 SSH/账号/持久化/暴露面/Webshell 五类只读基线检查（结果按主机落库，刷新/切换主机不丢；Agent 在线时每 6 小时自动检查），以及**前置云防火墙**：单一总开关（开启后公网入站默认拒绝，仅白名单端口可达），端口规则的来源支持多个 IPv4/IPv6 地址或 CIDR（一行粘贴 Cloudflare 等 CDN 的全部网段即可），IPv4/IPv6 动态封禁集合（`ban_v4`/`ban_v6`，TTL 到期自动解封），独立表 `inet zjpanel` 不触碰系统已有规则；回环、Docker 网桥/容器网段、私网（RFC1918/CGNAT/IPv6 ULA）结构性天然放行，FORWARD 链 `priority -5` 抢在 Docker 之前按 DNAT 前原始端口拦截；规则增删改即下发，1.5s 探活后自动确认，180s 未确认自动回滚到上一版；host 网络容器需 `cap_add: NET_ADMIN` 且镜像内置 nftables；终端 Tab 内嵌单会话终端，自带文件上传/下载/在线编辑与底部资源条；概览每 5 秒自动刷新，在线状态以 60 秒内心跳为准 |
+| **主机** | 一台机器一个对象：SSH 主机管理与终端合并；SSH 添加时可选「立即安装 Agent」，也可用面板生成的一行命令安装；Agent 出站反连（首帧 hello 认证 + 长期 token），15s 心跳上报负载/内存/磁盘/连接/SSH 会话/端口；详情页概览/防御/防火墙/端口转发/事件/终端/设置七个 Tab，Agent 版本落后可见并支持一键升级与卸载（ack 成功才删记录）；面板内置 Agent 更新时主机回连会**自动升级**（默认开，`ZJPANEL_AGENT_AUTOUPDATE=0` 关闭；与手动升级共用冷却通道，10 分钟起、连续失败指数退避封顶 1 小时）；内置不可删除的「本机」承接容器内 Shell。防御页含 SSH/账号/持久化/暴露面/Webshell 五类只读基线检查（结果按主机落库，刷新/切换主机不丢；Agent 在线时每 6 小时自动检查），以及**前置云防火墙**：单一总开关（开启后公网入站默认拒绝，仅白名单端口可达），端口规则的来源支持多个 IPv4/IPv6 地址或 CIDR（一行粘贴 Cloudflare 等 CDN 的全部网段即可），IPv4/IPv6 动态封禁集合（`ban_v4`/`ban_v6`，TTL 到期自动解封），独立表 `inet zjpanel` 不触碰系统已有规则；回环、Docker 网桥/容器网段、私网（RFC1918/CGNAT/IPv6 ULA）结构性天然放行，FORWARD 链 `priority -5` 抢在 Docker 之前按 DNAT 前原始端口拦截；规则增删改即下发，1.5s 探活后自动确认，180s 未确认自动回滚到上一版；host 网络容器需 `cap_add: NET_ADMIN` 且镜像内置 nftables；**端口转发**在防火墙 Tab 旁独立管理：TCP/UDP 用户态 L4 转发（目标支持 `127.0.0.1`、来源 CIDR 下沉内核 `pf_allow` 子链、PROXY v1/v2、连接上限、目标热更新、TCP 半关闭），本机映射由面板进程监听、远程由 `zjagent` 执行，变更按主机 revision 全量下发，Agent 回连/重启与备份恢复后自动对账；终端 Tab 内嵌单会话终端，自带文件上传/下载/在线编辑与底部资源条；概览每 5 秒自动刷新，在线状态以 60 秒内心跳为准 |
 | **Docker** | 容器/镜像/网络/卷管理，日志跟随、exec 终端、镜像拉取（WS 进度） |
 | **证书** | certd 式管线：申请（HTTP-01/DNS-01，lego 多 DNS 提供商）→ 部署目标（本机 nginx / SSH 上传 / 本地脚本，可插件扩展）→ cron 自动续期；证书仓库 + 运行历史实时日志 |
 | **请求地图** | access log 增量解析 + GeoLite2 城市级聚合（城市/国家/坐标），ECharts 世界地图 + 城市散点 + 流向线，WS 实时刷新 |
@@ -161,7 +161,8 @@ ZJPanel/
 │   ├── cmd/zjpanel/
 │   ├── cmd/zjagent/        # 主机 Agent（单二进制：run/install/uninstall/upgrade/doctor）
 │   ├── sdk/plugin/         # 插件 SDK（稳定接口）
-│   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/agent/mcp/opsagent/llm/cleanup/plugin/update/http
+│   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/
+│   │                       # agent/mcp/opsagent/llm/cleanup/plugin/update/portforward/firewall/http
 │   └── plugins/notifywebhook/  # 内置示例插件
 └── frontend/               # Vue3 + TS + Ant Design Vue
 ```

@@ -283,6 +283,15 @@
             </div>
           </a-tab-pane>
 
+          <a-tab-pane key="portforward" tab="端口转发">
+            <div class="pane">
+              <HostPortForward
+                :host-id="current.id" :local="!!current.local" :online="!!current.online"
+                :active="tab === 'portforward'"
+              />
+            </div>
+          </a-tab-pane>
+
           <a-tab-pane key="events" tab="事件">
             <div class="pane">
               <a-table
@@ -413,6 +422,7 @@ import { Empty, message } from 'ant-design-vue'
 import { PlusOutlined, ApiOutlined, CodeSandboxOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
+import HostPortForward from '../components/HostPortForward.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
@@ -424,7 +434,7 @@ const tab = ref('overview')
 // 刷新/从菜单返回时回到上次的主机与标签：终端会话按主机常驻，恢复后直接 attach
 const HOST_KEY = 'zj.hosts.current'
 const TAB_KEY = 'zj.hosts.tab'
-const TABS = ['overview', 'defense', 'firewall', 'events', 'terminal', 'settings']
+const TABS = ['overview', 'defense', 'firewall', 'portforward', 'events', 'terminal', 'settings']
 const m = ref<any>({})
 const ports = ref<any[]>([])
 const events = ref<any[]>([])

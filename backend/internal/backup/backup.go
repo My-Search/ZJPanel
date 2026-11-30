@@ -123,6 +123,9 @@ type Service struct {
 	schedMu sync.Mutex
 	sched   Scheduler
 	schedID any
+
+	// 备份恢复完成回调：数据库可能回滚，依赖 DB 的后台状态需要重新对账。
+	onRestoreComplete func()
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
@@ -135,6 +138,8 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		bus:        eventBus,
 	}
 }
+
+func (s *Service) SetOnRestoreComplete(fn func()) { s.onRestoreComplete = fn }
 
 // BackupsDir 本地备份目录。
 func (s *Service) BackupsDir() string { return s.backupsDir }

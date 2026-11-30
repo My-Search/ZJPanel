@@ -31,6 +31,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/portforward"
 )
 
 type config struct {
@@ -172,9 +173,22 @@ func run() {
 	_ = os.MkdirAll(stateDir, 0o755)
 	// 先恢复本机已确认的防火墙规则，再连面板：面板宕机 + 主机重启时不能裸奔。
 	restoreFirewallOnBoot()
+	restorePortForwardsOnBoot()
 	c := &client{cfg: cfg, seen: map[string]string{}}
 	c.host, _ = os.Hostname()
 	c.agentID = readOrCreateID()
+	// 端口转发运行期事件走现有 event 通道，面板会写入主机事件流并发布 portfwd.* 总线事件。
+	setPortForwardEventReporter(func(ev portforward.Event) {
+		go func() {
+			_ = c.send(map[string]any{
+				"type": "event",
+				"event": map[string]any{
+					"kind": ev.Kind, "severity": "warning", "detail": ev.Detail,
+					"mappingId": ev.MappingID, "time": time.Now().Format(time.RFC3339),
+				},
+			})
+		}()
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -366,6 +380,10 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return firewallTakeoverCmd(p)
 	case "firewall_panic", "fw.panic":
 		return firewallPanicCmd(p)
+	case "portfwd_apply":
+		return portfwdApplyCmd(p)
+	case "portfwd_status":
+		return portfwdStatusCmd(p)
 	case "ban_ip":
 		return banIP(p)
 	case "unban_ip":

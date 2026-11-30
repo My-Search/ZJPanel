@@ -261,6 +261,9 @@ func (s *Service) StartRestore(tempPath string, items []string) (*BackupJob, err
 			j.push(s, "恢复出错: "+e)
 		}
 		j.push(s, fmt.Sprintf("恢复结束：写回 %d 个文件，跳过 %d 项，失败 %d 处", len(res.Restored), len(res.Skipped), len(res.Errors)))
+		if s.onRestoreComplete != nil {
+			s.onRestoreComplete()
+		}
 		return nil
 	})
 }

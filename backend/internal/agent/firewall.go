@@ -251,6 +251,16 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 			Updates(map[string]any{"status": "failed", "error": err.Error()})
 		return nil, err
 	}
+	// 本机防火墙整表重建会清空 pf_allow：立即按当前端口转发监听状态补回。
+	if local {
+		if pfErr := s.refreshPortForwardAllows(); pfErr != nil {
+			slog.Warn("本机防火墙应用后刷新 pf_allow 失败", "host", hostID, "err", pfErr)
+			if status == nil {
+				status = map[string]any{}
+			}
+			status["portForwardError"] = pfErr.Error()
+		}
+	}
 
 	now := time.Now()
 	hash := managedString(status, "hash")

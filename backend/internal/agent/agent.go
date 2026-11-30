@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,16 +61,17 @@ type Port struct {
 
 // Event 主机侧事件（SSH 爆破、登录成功等）。
 type Event struct {
-	ID       int64     `json:"id"`
-	Time     time.Time `json:"time"`
-	HostID   uint      `json:"hostId"`
-	Kind     string    `json:"kind"`
-	Severity string    `json:"severity"`
-	IP       string    `json:"ip,omitempty"`
-	User     string    `json:"user,omitempty"`
-	Detail   string    `json:"detail"`
-	Count    int       `json:"count"`
-	Action   string    `json:"action,omitempty"` // banned/alert 等已采取的动作
+	ID        int64     `json:"id"`
+	Time      time.Time `json:"time"`
+	HostID    uint      `json:"hostId"`
+	Kind      string    `json:"kind"`
+	Severity  string    `json:"severity"`
+	IP        string    `json:"ip,omitempty"`
+	User      string    `json:"user,omitempty"`
+	Detail    string    `json:"detail"`
+	Count     int       `json:"count"`
+	Action    string    `json:"action,omitempty"` // banned/alert 等已采取的动作
+	MappingID uint      `json:"mappingId,omitempty"`
 }
 
 // securityEventKinds 会发布到事件总线（host.security）供 AI 运维订阅的安全类事件。
@@ -131,6 +133,11 @@ type Service struct {
 	// 本机（容器内）防火墙执行器：单容器部署时直接操作宿主内核的 inet zjpanel。
 	fwLocalOnce sync.Once
 	fwLocal     *runner.Runner
+
+	// portFwdSync 主机上线回调：由 boot 注入端口转发服务，触发全量 revision 对账。
+	portFwdSync func(uint)
+	// portFwdRefresh 本机防火墙整表重建后刷新 pf_allow：由 boot 注入 local Manager。
+	portFwdRefresh func() error
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
@@ -369,6 +376,28 @@ func tokenOf(s *Service, hostID uint) string {
 	return ""
 }
 
+func (s *Service) SetPortForwardSyncHook(fn func(uint)) {
+	s.mu.Lock()
+	s.portFwdSync = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) SetPortForwardRefreshHook(fn func() error) {
+	s.mu.Lock()
+	s.portFwdRefresh = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) refreshPortForwardAllows() error {
+	s.mu.Lock()
+	fn := s.portFwdRefresh
+	s.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
 func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken string) {
 	version := str(msg["version"])
 	proto := str(msg["proto"])
@@ -404,6 +433,12 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken st
 	go s.maybeAutoUpgrade(hostID, version, str(msg["os"]), str(msg["arch"]))
 	// 回连即下发主动防御策略（老版本 Agent 回「未知指令」，升级后自动具备检测能力）
 	go s.PushDefensePolicy(hostID)
+	s.mu.Lock()
+	pfSync := s.portFwdSync
+	s.mu.Unlock()
+	if pfSync != nil {
+		go pfSync(hostID)
+	}
 	slog.Info("Agent 上线", "host", hostID, "version", version, "os", osarch)
 	s.emitSystem(hostID, "Agent 上线", "info", name+" "+version)
 }
@@ -432,6 +467,12 @@ func (s *Service) onEvent(hostID uint, msg map[string]any) {
 	if json.Unmarshal(raw, &e) != nil {
 		return
 	}
+	s.EmitEvent(hostID, e)
+}
+
+// EmitEvent 写入主机事件环、广播 host-event，并把安全/端口转发事件发布到总线。
+// 本机端口转发运行期事件也经此进入事件 Tab，避免只发总线、页面看不到。
+func (s *Service) EmitEvent(hostID uint, e Event) {
 	e.HostID = hostID
 	if e.Time.IsZero() {
 		e.Time = time.Now()
@@ -463,6 +504,14 @@ func (s *Service) onEvent(hostID uint, msg map[string]any) {
 			"action":   e.Action,
 			"detail":   e.Detail,
 			"time":     e.Time.Format(time.RFC3339),
+		})
+	}
+	// 端口转发运行期事件（目标不可达、会话超限等）同样进入总线，供 AI/Webhook 订阅。
+	if strings.HasPrefix(e.Kind, "portfwd.") && s.bus != nil {
+		s.bus.Publish(e.Kind, map[string]any{
+			"hostId": e.HostID, "kind": e.Kind, "detail": e.Detail,
+			"mappingId": e.MappingID,
+			"severity":  e.Severity, "time": e.Time.Format(time.RFC3339),
 		})
 	}
 }

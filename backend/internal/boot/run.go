@@ -1,6 +1,7 @@
 package boot
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	nethttp "net/http"
@@ -147,6 +148,8 @@ func Run() {
 	agentSvc.EnsureLocalHost()
 	// 本机（单容器）前置云防火墙：进程重启后先回滚未确认变更，再恢复已确认规则。
 	agentSvc.RestoreLocalFirewall()
+	// 端口转发：本机进程内 Manager + 远程 Agent RPC；Firewall 放行由 pf_allow 局部刷新。
+	portFwdSvc := initPortForward(cfg, db, agentSvc, eventBus)
 	// 防御检查定时跑并落库：即使没人打开页面，刷新后也有最近一次的审计结果。
 	agentSvc.StartAuditScheduler(6 * time.Hour)
 
@@ -230,12 +233,21 @@ func Run() {
 	srv.Security = securitySvc
 	srv.WAF = wafSvc
 	srv.Agent = agentSvc
+	srv.PortForward = portFwdSvc
 	srv.Cert = certSvc
 	srv.Updater = updater
 	srv.Plugins = pluginMgr
 	srv.Notify = notifySvc
 	backupSvc := backup.New(cfg, db, box, hub, eventBus)
 	backupSvc.StartScheduler(cronSvc) // 定时备份挂共享 cron，设置页可改频率并即时重排
+	// 备份恢复可能回滚数据库 revision：恢复完成后让所有主机端口映射重新对账。
+	backupSvc.SetOnRestoreComplete(func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			portFwdSvc.ResyncAll(ctx)
+		}()
+	})
 	srv.Backup = backupSvc
 	srv.MCPReg = mcpReg
 	srv.MCPSrv = mcpSrv
@@ -251,6 +263,11 @@ func Run() {
 	cleanupMgr.Start(cronSvc, "30 3 * * *")
 	srv.RegisterStatic(srv.Engine())
 	srv.RegisterRoutes()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		portFwdSvc.Startup(ctx)
+	}()
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	slog.Info("ZJPanel 启动完成", "addr", addr, "data", cfg.DataDir, "version", update.CurrentVersion())

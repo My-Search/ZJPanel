@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
 	fwmodel "zjpanel/backend/internal/firewall"
+	"zjpanel/backend/internal/portforward"
 )
 
 func TestParseTTL(t *testing.T) {
@@ -191,5 +194,101 @@ func TestCountRules(t *testing.T) {
 }`
 	if n := countRules(dump); n < 2 {
 		t.Fatalf("规则计数应包含 accept/drop 行，实际 %d", n)
+	}
+}
+
+func TestPFAllowPatchScript(t *testing.T) {
+	const base = "flush chain inet zjpanel pf_allow\nadd rule inet zjpanel pf_allow meta nfproto ipv4 tcp dport 8080 accept\n"
+	if got := pfAllowPatchScript(true, true, base); got != base {
+		t.Fatalf("链和跳转都存在时不应改写脚本: %q", got)
+	}
+	got := pfAllowPatchScript(false, false, base)
+	if !strings.Contains(got, "add chain inet zjpanel pf_allow") {
+		t.Fatalf("缺链时应补建: %q", got)
+	}
+	if !strings.Contains(got, "add rule inet zjpanel input jump pf_allow") {
+		t.Fatalf("缺跳转时应补规则: %q", got)
+	}
+	if !strings.HasSuffix(got, base) {
+		t.Fatalf("补丁必须排在业务刷新之前: %q", got)
+	}
+	got = pfAllowPatchScript(true, false, base)
+	if strings.Contains(got, "add chain") || !strings.Contains(got, "jump pf_allow") {
+		t.Fatalf("只缺跳转时补丁不正确: %q", got)
+	}
+}
+
+// TestSyncPFAllowRealNft 在真实内核验证 pf_allow 语法、自动补链与哈希排除。
+// 需要 root/NET_ADMIN（例如 docker run --privileged）并设置 ZJ_TEST_NFT=1：
+//
+//	docker run --rm --privileged -e ZJ_TEST_NFT=1 ... golang:alpine \
+//	  sh -c "apk add nftables && go test ./internal/firewall/runner -run RealNft -v"
+func TestSyncPFAllowRealNft(t *testing.T) {
+	if os.Getenv("ZJ_TEST_NFT") != "1" {
+		t.Skip("未设置 ZJ_TEST_NFT=1，跳过真实 nft 集成测试")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		t.Skip("容器内未安装 nftables")
+	}
+	runNft := func(script string) string {
+		t.Helper()
+		name := t.TempDir() + "/fw.nft"
+		if err := os.WriteFile(name, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("nft", "-f", name).CombinedOutput()
+		if err != nil {
+			t.Fatalf("nft 执行失败: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	cleanup := func() { _ = deleteTable() }
+	defer cleanup()
+	_ = deleteTable()
+
+	// 1. 正常路径：整表生成 → pf_allow 局部刷新 → 动态规则不出现在比对哈希里。
+	res, err := fwmodel.Generate(fwmodel.Policy{Enabled: true}, nil, fwmodel.Options{PanelPort: 9000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runNft(res.Script)
+	rules := []portforward.AllowRule{
+		{NfProto: "ipv4", Proto: "tcp", ListenAddr: "0.0.0.0", Port: 18080, Sources: []string{"10.0.0.0/8"}},
+		{NfProto: "ipv4", Proto: "udp", ListenAddr: "::", Port: 18080},
+	}
+	if err := SyncPFAllow(portforward.PFAllowScript(rules)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := nftRun("list", "chain", "inet", tableName, "pf_allow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tcp dport 18080 accept") || !strings.Contains(out, "10.0.0.0/8") {
+		t.Fatalf("pf_allow 未写入内核: %s", out)
+	}
+	dump, err := nftRun("list", "table", "inet", tableName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if structuralHash(dump) != structuralHash(res.Script) {
+		t.Fatal("pf_allow 动态规则不应改变结构哈希（会导致漂移误报）")
+	}
+
+	// 2. 旧表升级路径：表存在但没有 pf_allow 链/跳转，局部刷新必须能补齐。
+	_ = deleteTable()
+	runNft(`table inet zjpanel {
+	chain input {
+		type filter hook input priority filter; policy accept;
+	}
+}`)
+	if err := SyncPFAllow(portforward.PFAllowScript(rules[:1])); err != nil {
+		t.Fatalf("旧表补链失败: %v", err)
+	}
+	out, err = nftRun("list", "chain", "inet", tableName, "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "jump pf_allow") {
+		t.Fatalf("旧表未补上 input 跳转: %s", out)
 	}
 }
