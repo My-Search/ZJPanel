@@ -176,7 +176,18 @@
                   <span class="mono">{{ record.portSpec || '全部端口' }}</span>
                 </template>
                 <template v-else-if="column.key === 'source'">
-                  <span class="mono source-cell" :title="record.sourceCidr || '所有公网'">{{ record.sourceCidr || '所有公网' }}</span>
+                  <span v-if="!record.sourceCidr" class="source-empty">所有公网</span>
+                  <a-tooltip v-else placement="topLeft" :overlay-style="{ maxWidth: '420px' }">
+                    <template #title>
+                      <div class="source-tip mono">
+                        <div v-for="s in splitSources(record.sourceCidr)" :key="s">{{ s }}</div>
+                      </div>
+                    </template>
+                    <a-tag v-if="splitSources(record.sourceCidr).length > 1" class="source-count">
+                      {{ splitSources(record.sourceCidr).length }} 个来源
+                    </a-tag>
+                    <span v-else class="source-cell mono">{{ splitSources(record.sourceCidr)[0] }}</span>
+                  </a-tooltip>
                 </template>
                 <template v-else-if="column.key === 'enabled'">
                   <a-switch size="small" :checked="record.enabled" :disabled="!canEdit" @change="(v: any) => toggleRule(record, v)" />
@@ -406,6 +417,7 @@ const revCols = [
 ]
 
 const protoLabel = (p: string) => p === 'both' ? 'TCP+UDP' : String(p || 'tcp').toUpperCase()
+const splitSources = (spec: string) => String(spec || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
 const portFromSpec = (spec: string) => {
   const s = String(spec || '').trim()
   if (!s) return 0
@@ -664,7 +676,10 @@ watch(() => props.online, () => {
 .fw-title { font-size: 15px; font-weight: 600; color: var(--color-ink); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; line-height: 1.5; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.source-cell { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.source-cell { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.source-count { margin-inline-end: 0; font-size: 12px; }
+.source-empty { color: var(--color-slate); font-size: 12px; }
+.source-tip { max-height: 280px; overflow-y: auto; line-height: 1.7; font-size: 12px; padding-right: 4px; }
 .status-pill { cursor: help; }
 .base-desc :deep(.ant-descriptions-item-label) { width: 78px; color: var(--color-slate); font-size: 12px; }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
