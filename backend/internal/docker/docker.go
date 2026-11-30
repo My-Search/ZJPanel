@@ -56,7 +56,15 @@ func (s *Service) ContainersList() ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(list))
 	for _, c := range list {
 		ports := []map[string]any{}
+		// 端口按绑定地址逐条返回（IPv4/IPv6/具体网卡各一条），偶发重复上报；
+		// 完全相同的记录先去重，避免前端与 MCP 输出出现重复端口。
+		seenPorts := make(map[string]struct{}, len(c.Ports))
 		for _, p := range c.Ports {
+			key := fmt.Sprintf("%s|%d|%d|%s", p.IP, p.PublicPort, p.PrivatePort, p.Type)
+			if _, ok := seenPorts[key]; ok {
+				continue
+			}
+			seenPorts[key] = struct{}{}
 			ports = append(ports, map[string]any{
 				"privatePort": p.PrivatePort, "publicPort": p.PublicPort, "type": p.Type, "ip": p.IP,
 			})
