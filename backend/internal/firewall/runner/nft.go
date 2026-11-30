@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -294,10 +295,15 @@ func tableDump() string {
 	return out
 }
 
+// ipv4Slash32 匹配 IPv4 的 /32 写法：nft 落盘后会把 203.0.113.9/32 打印成
+// 203.0.113.9（二者语义相同），漂移比对必须视为等价。
+var ipv4Slash32 = regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3})/32`)
+
 // normalizeForCompare 归一化 nft 脚本文本：去掉注释/空白，整块移除 ban_v4/ban_v6
 // 集合定义（运行时封禁状态不参与漂移判断），并把 nft dump 的等价写法折叠成同一形态：
 //   - `priority filter - 5` → `priority-5`（filter 基数即 0）
 //   - `ipv6-icmp` → `icmpv6`（nft 1.x 的两种叫法）
+//   - IPv4 `/32` → 裸 IP（nft dump 的标准写法）
 //   - 花括号内的逗号列表排序（集合语义无序，dump 会按内核内部顺序输出）
 //
 // 端口白名单集合仍参与比较。
@@ -332,6 +338,7 @@ func normalizeForCompare(text string) string {
 		s = strings.ReplaceAll(s, "priorityfilter-", "priority-")
 		s = strings.ReplaceAll(s, "priorityfilter+", "priority+")
 		s = strings.ReplaceAll(s, "ipv6-icmp", "icmpv6")
+		s = ipv4Slash32.ReplaceAllString(s, "$1")
 		s = canonicalizeBraces(s)
 		b.WriteString(s)
 		b.WriteByte('\n')

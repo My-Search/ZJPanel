@@ -123,6 +123,7 @@ func TestNormalizeNftDumpEquivalence(t *testing.T) {
 		type filter hook input priority filter; policy drop;
 		ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } accept
 		ip6 nexthdr icmpv6 icmpv6 type { destination-unreachable, echo-request, packet-too-big, nd-router-advert } accept
+		ip saddr 203.0.113.9/32 tcp dport 443 accept comment "single ip"
 	}
 	chain forward {
 		type filter hook forward priority -5; policy drop;
@@ -143,6 +144,7 @@ func TestNormalizeNftDumpEquivalence(t *testing.T) {
 		type filter hook input priority filter; policy drop;
 		ip protocol icmp icmp type { destination-unreachable, echo-request, time-exceeded } accept
 		ip6 nexthdr ipv6-icmp icmpv6 type { destination-unreachable, echo-request, nd-router-advert, packet-too-big } accept
+		ip saddr 203.0.113.9 tcp dport 443 accept comment "single ip"
 	}
 	chain forward {
 		type filter hook forward priority filter - 5; policy drop;
