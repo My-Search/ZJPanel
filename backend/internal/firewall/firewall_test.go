@@ -182,6 +182,13 @@ func TestValidateRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsCommentOnlySource(t *testing.T) {
+	r := Rule{Proto: "tcp", PortSpec: "2096", Enabled: true, SourceCIDR: "# IPv6\nallow"}
+	if err := ValidateRule(r); err == nil {
+		t.Fatal("只有注释/allow 前缀而无有效地址的来源应被拒绝，不能静默变成所有公网")
+	}
+}
+
 func TestDisabledRuleSkipped(t *testing.T) {
 	res, err := Generate(Policy{Enabled: true}, []Rule{
 		{ID: 1, Proto: "tcp", PortSpec: "3306", Enabled: false},

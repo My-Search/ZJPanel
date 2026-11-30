@@ -158,7 +158,7 @@ func NormalizeRule(r Rule) Rule {
 		r.PortSpec = FormatPortSpec(lo, hi)
 	}
 	r.SourceCIDR = strings.TrimSpace(r.SourceCIDR)
-	if list, err := SplitSources(r.SourceCIDR); err == nil {
+	if list, err := SplitSources(r.SourceCIDR); err == nil && len(list) > 0 {
 		r.SourceCIDR = strings.Join(list, ", ")
 	}
 	r.Comment = strings.TrimSpace(r.Comment)
@@ -182,8 +182,12 @@ func ValidateRule(r Rule) error {
 	if r.PortSpec == "" && r.SourceCIDR == "" {
 		return fmt.Errorf("开放所有端口时必须限定来源 IP/CIDR")
 	}
-	if _, err := SplitSources(r.SourceCIDR); err != nil {
+	sources, err := SplitSources(r.SourceCIDR)
+	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(r.SourceCIDR) != "" && len(sources) == 0 {
+		return fmt.Errorf("来源地址不合法: 未包含有效 IP/CIDR")
 	}
 	return nil
 }
