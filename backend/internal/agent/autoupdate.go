@@ -153,6 +153,10 @@ func versionNewer(a, b string) bool {
 	return pb != ""
 }
 
+// VersionNewer 是 versionNewer 的对外入口：HTTP 层用它判断面板版本是否比 Agent 新。
+// 只有面板确实更新才提示升级，避免面板降级或同版本被误标为「可升级」。
+func VersionNewer(a, b string) bool { return versionNewer(a, b) }
+
 // splitVersion 解析 v1.2.3-rc1：返回数字段、预发布后缀。
 func splitVersion(v string) ([]int, string, bool) {
 	v = strings.TrimSpace(v)

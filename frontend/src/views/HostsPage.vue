@@ -59,7 +59,7 @@
           <a-space wrap class="dh-actions">
             <a-button size="small" v-if="!current.local" @click="testHost" :loading="testing"><ApiOutlined /> 测试连接</a-button>
             <a-button v-if="canInstall" size="small" type="primary" :loading="installing" @click="installAgent">安装 Agent</a-button>
-            <a-button v-if="current.online && !current.local" size="small" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
+            <a-button v-if="current.online && !current.local && current.outdated && tab !== 'settings'" size="small" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
           </a-space>
         </div>
 
@@ -333,6 +333,10 @@
                 </a-form-item>
                 <a-space>
                   <a-button type="primary" :loading="saving" @click="saveHost">保存</a-button>
+                  <template v-if="!current.local && current.online">
+                    <a-button v-if="current.outdated" :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> 升级 Agent</a-button>
+                    <a-button v-else :loading="reinstalling" @click="reinstallAgent"><SyncOutlined /> 重新安装 Agent</a-button>
+                  </template>
                   <a-popconfirm
                     v-if="!current.local" title="确认卸载该主机的 Agent？卸载成功后才能删除记录。"
                     @confirm="uninstallAgent"
@@ -343,6 +347,9 @@
                     <a-button danger type="text" :disabled="current.online">删除记录</a-button>
                   </a-popconfirm>
                 </a-space>
+                <div v-if="!current.local && current.online" class="hint">
+                  {{ current.outdated ? '有新版本：这里显示升级；回连时也会自动升级。' : '已是最新版本：重新安装用于修复 Agent 二进制或服务异常。' }}
+                </div>
               </a-form>
             </div>
           </a-tab-pane>
@@ -417,7 +424,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Empty, message } from 'ant-design-vue'
-import { PlusOutlined, ApiOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ApiOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
@@ -438,6 +445,7 @@ const ports = ref<any[]>([])
 const events = ref<any[]>([])
 const installing = ref(false)
 const upgrading = ref(false)
+const reinstalling = ref(false)
 const testing = ref(false)
 const saving = ref(false)
 const output = ref('')
@@ -742,6 +750,28 @@ const upgradeAgent = async () => {
   } catch (e: any) {
     message.error(e?.response?.data?.error || '升级失败')
   } finally { upgrading.value = false }
+}
+
+// 重新安装 Agent（已是最新版本时用）：SSH 主机走幂等注入脚本（校正配置 + 重装二进制 + 重启），
+// 命令注册（无 SSH 地址）的主机退回 Agent 自更新，仅刷新二进制并重启。
+const reinstallAgent = async () => {
+  if (!current.value) return
+  const id = current.value.id
+  const hasSsh = !!current.value.host
+  reinstalling.value = true
+  try {
+    const r = hasSsh
+      ? await post<any>(`/api/hosts/${id}/agent/install`, { panelUrl: panelUrl.value || '' })
+      : await post<any>(`/api/hosts/${id}/agent/upgrade`)
+    output.value = r.output || '已下发重新安装'
+    outOpen.value = true
+    message.success(hasSsh ? '重装脚本已执行，Agent 会重启并回连' : '重装指令已下发，Agent 会重启并回连')
+    setTimeout(load, 3000)
+  } catch (e: any) {
+    output.value = e?.response?.data?.output || ''
+    outOpen.value = !!output.value
+    message.error(e?.response?.data?.error || '重新安装失败')
+  } finally { reinstalling.value = false }
 }
 
 const uninstallAgent = async () => {

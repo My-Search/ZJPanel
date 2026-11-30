@@ -59,7 +59,7 @@ func (s *Server) registerHostRoutes() {
 				"online":      online,
 				"agentStatus": status, "agentVersion": h.AgentVersion, "agentProto": h.AgentProto,
 				"osArch": h.OSArch, "remoteIp": h.RemoteIP, "lastSeen": h.AgentLastSeen,
-				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && h.AgentVersion != buildinfo.Version,
+				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 				"panelVersion": buildinfo.Version,
 			})
 		}

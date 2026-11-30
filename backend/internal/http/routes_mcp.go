@@ -613,7 +613,7 @@ func (s *Server) registerMCPTools() {
 					"local": h.Local, "group": h.Group,
 					"agentStatus": h.AgentStatus, "agentVersion": h.AgentVersion,
 					"online": s.Agent.Online(h.ID), "claimed": h.Claimed,
-					"outdated": h.AgentVersion != "" && h.AgentVersion != buildinfo.Version,
+					"outdated": agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 					"lastSeen": h.AgentLastSeen,
 				})
 			}
