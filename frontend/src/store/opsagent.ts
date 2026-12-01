@@ -80,7 +80,79 @@ export type OpsTodoStatus = 'pending' | 'in_progress' | 'completed'
 export interface OpsTodo { id: string; content: string; status: OpsTodoStatus }
 
 // 当前可用工具（按会话防御模式过滤后由后端返回）
-export interface OpsToolInfo { name: string; desc: string; mutating: boolean; builtin: boolean }
+export interface OpsToolInfo { name: string; desc: string; mutating: boolean; builtin: boolean; source?: 'builtin' | 'panel' | 'ext'; server?: string }
+
+// 外部 MCP（第三方 Server，仅运维 Agent 可见）
+export interface ExtMCPStatus {
+  syncedAt: string
+  protocol: string
+  serverName: string
+  toolCount: number
+  readOnlyCount: number
+  error: string
+  circuitOpenUntil: string
+  lastCallError: string
+}
+export interface ExtMCPServerView {
+  id: string
+  name: string
+  enabled: boolean
+  transport: string
+  url: string
+  authMode: 'none' | 'bearer' | 'header'
+  authHeader: string
+  tokenSet: boolean
+  headers: Record<string, string>
+  secretHeaderKeys: string[]
+  timeoutSec: number
+  proxy: string
+  allowPrivate: boolean
+  toolMode: 'all' | 'readonly'
+  enabledTools: string[]
+  readOnlyTools: string[]
+  allowBackgroundAuto: boolean
+  maxTools: number
+  status: ExtMCPStatus
+}
+export interface ExtMCPView { servers: ExtMCPServerView[]; globalMax: number }
+export interface ExtMCPToolOption {
+  name: string
+  description: string
+  readOnlyHint: boolean
+  destructiveHint: boolean
+  enabled: boolean
+  readOnly: boolean
+}
+export interface ExtMCPTestResult {
+  ok: boolean
+  error?: string
+  protocol?: string
+  serverName?: string
+  elapsedMs: number
+  tools: ExtMCPToolOption[]
+}
+// 编辑草稿：token 留空=沿用旧密文；secretHeaders 值为空=沿用旧值，__DELETE__=删除
+export interface ExtMCPServerDraft {
+  id: string
+  prevId?: string // 编辑已有 Server 时携带原 ID（后端据此强制 ID 不可变）
+  name: string
+  enabled: boolean
+  transport: string
+  url: string
+  authMode: 'none' | 'bearer' | 'header'
+  authHeader: string
+  token: string
+  headers: Record<string, string>
+  secretHeaders: Record<string, string>
+  timeoutSec: number
+  proxy: string
+  allowPrivate: boolean
+  toolMode: 'all' | 'readonly'
+  enabledTools: string[]
+  readOnlyTools: string[]
+  allowBackgroundAuto: boolean
+  maxTools: number
+}
 
 export interface OpsAgentSettings {
   llm: { baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number }
@@ -124,6 +196,7 @@ export interface OpsAgentAPI {
   knowledge: OpsKnowledge[]
   inspects: InspectTaskView[]
   inspectCatalog: InspectItem[]
+  extmcp: ExtMCPView | null
   fetchRunning(): Promise<void>
   fetchSessions(opts?: { limit?: number; offset?: number; append?: boolean }): Promise<void>
   searchSessions(q: string): Promise<void>
@@ -157,6 +230,11 @@ export interface OpsAgentAPI {
   saveInspect(t: InspectTask): Promise<void>
   deleteInspect(id: string): Promise<void>
   runInspect(id: string): Promise<void>
+  loadExtMCP(): Promise<void>
+  saveExtMCP(servers: ExtMCPServerDraft[]): Promise<void>
+  testExtMCP(draft: ExtMCPServerDraft): Promise<ExtMCPTestResult>
+  syncExtMCP(id: string): Promise<{ ok: boolean; error?: string }>
+  deleteExtMCP(id: string): Promise<void>
   onWsFrame(frame: any): void
 }
 
@@ -175,6 +253,7 @@ export const api: OpsAgentAPI = reactive({
   knowledge: [] as OpsKnowledge[],
   inspects: [] as InspectTaskView[],
   inspectCatalog: [] as InspectItem[],
+  extmcp: null as ExtMCPView | null,
 
   async fetchRunning() {
     try { api.running = (await get<any>('/api/opsagent/running-count')).count ?? 0 } catch { /* ignore */ }
@@ -375,6 +454,25 @@ export const api: OpsAgentAPI = reactive({
   async runInspect(id: string) {
     await post(`/api/opsagent/inspects/${id}/run`, {})
     await Promise.all([api.loadInspects(), api.fetchSessions()])
+  },
+  async loadExtMCP() {
+    api.extmcp = await get<ExtMCPView>('/api/opsagent/extmcp')
+  },
+  async saveExtMCP(servers: ExtMCPServerDraft[]) {
+    const r = await put<any>('/api/opsagent/extmcp', { version: 1, servers })
+    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40 }
+  },
+  async testExtMCP(draft: ExtMCPServerDraft) {
+    return await post<ExtMCPTestResult>('/api/opsagent/extmcp/test', draft, { timeout: 30000 })
+  },
+  async syncExtMCP(id: string) {
+    const r = await post<any>(`/api/opsagent/extmcp/${encodeURIComponent(id)}/sync`, {}, { timeout: 30000, silent: true })
+    await api.loadExtMCP()
+    return r
+  },
+  async deleteExtMCP(id: string) {
+    await del(`/api/opsagent/extmcp/${encodeURIComponent(id)}`)
+    await api.loadExtMCP()
   },
 
   /**

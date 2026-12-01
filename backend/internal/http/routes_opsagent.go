@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"zjpanel/backend/internal/extmcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/opsagent"
 )
@@ -403,6 +406,55 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		s.audit(c, "opsagent.kb.delete", c.Param("id"))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	// ---- 外部 MCP（第三方 Server，仅运维 Agent 可见；不进 /mcp 对外端点） ----
+	ext := s.OpsAgent.ExtMCP()
+	g.GET("/extmcp", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"servers": ext.View(), "globalMax": extmcp.GlobalMaxTools})
+	})
+	g.PUT("/extmcp", func(c *gin.Context) {
+		var cfg extmcp.Config
+		if err := c.ShouldBindJSON(&cfg); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		if err := ext.SaveConfig(cfg); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "extmcp.config.save", fmt.Sprintf("servers=%d", len(cfg.Servers)))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "servers": ext.View()})
+	})
+	g.POST("/extmcp/test", func(c *gin.Context) {
+		var draft extmcp.Server
+		if err := c.ShouldBindJSON(&draft); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		// 测试是探测动作：给一个总超时，避免前端一直转圈
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c.JSON(http.StatusOK, ext.Test(ctx, draft))
+	})
+	g.POST("/extmcp/:id/sync", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		st, err := ext.Sync(ctx, c.Param("id"))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "status": st})
+			return
+		}
+		s.audit(c, "extmcp.sync", fmt.Sprintf("server=%s tools=%d", c.Param("id"), st.ToolCount))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "status": st})
+	})
+	g.DELETE("/extmcp/:id", func(c *gin.Context) {
+		if err := ext.Delete(c.Param("id")); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "extmcp.config.delete", c.Param("id"))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 }

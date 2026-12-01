@@ -56,13 +56,13 @@ func TestListSessionsGroupOrder(t *testing.T) {
 	s := &Service{db: testDB(t)}
 	base := time.Now().Add(-24 * time.Hour)
 
-	a := mustCreateSession(t, s, "排查运行中", "running", nil)                     // 组0
-	b := mustCreateSession(t, s, "待确认", "waiting_confirm", nil)                 // 组0
-	c := mustCreateSession(t, s, "完成没看过", "idle", nil)                        // 组1（从未打开）
-	d := mustCreateSession(t, s, "出错没看过", "error", ptrTime(base))             // 组1（看完之后又出错）
-	f := mustCreateSession(t, s, "中断没看过", "interrupted", nil)                  // 组1
-	e := mustCreateSession(t, s, "完成已看", "idle", nil)                         // 组2
-	g := mustCreateSession(t, s, "较早已看", "idle", nil)                         // 组2
+	a := mustCreateSession(t, s, "排查运行中", "running", nil)         // 组0
+	b := mustCreateSession(t, s, "待确认", "waiting_confirm", nil)   // 组0
+	c := mustCreateSession(t, s, "完成没看过", "idle", nil)            // 组1（从未打开）
+	d := mustCreateSession(t, s, "出错没看过", "error", ptrTime(base)) // 组1（看完之后又出错）
+	f := mustCreateSession(t, s, "中断没看过", "interrupted", nil)     // 组1
+	e := mustCreateSession(t, s, "完成已看", "idle", nil)             // 组2
+	g := mustCreateSession(t, s, "较早已看", "idle", nil)             // 组2
 
 	stamp(t, s, a.ID, base.Add(10*time.Hour))
 	stamp(t, s, b.ID, base.Add(9*time.Hour))

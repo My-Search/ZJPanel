@@ -1,6 +1,7 @@
 package opsagent
 
 import (
+	"context"
 	"testing"
 
 	"zjpanel/backend/internal/model"
@@ -15,7 +16,7 @@ func TestTodoWrite(t *testing.T) {
 		t.Fatalf("建会话失败: %v", err)
 	}
 
-	s.dispatch(&sess, llmCall("c1", "todo_write", `{"todos":[
+	s.dispatch(context.Background(), &sess, llmCall("c1", "todo_write", `{"todos":[
 		{"content":"检查磁盘","status":"in_progress"},
 		{"content":"清理日志","status":"pending"}]}`))
 
@@ -31,7 +32,7 @@ func TestTodoWrite(t *testing.T) {
 	}
 
 	// 全量覆盖：第二项完成、新增一项；已有 id 保持不变
-	s.dispatch(&sess, llmCall("c2", "todo_write", `{"todos":[
+	s.dispatch(context.Background(), &sess, llmCall("c2", "todo_write", `{"todos":[
 		{"id":"t1","content":"检查磁盘","status":"completed"},
 		{"id":"t2","content":"清理日志","status":"completed"},
 		{"id":"t3","content":"复核磁盘水位","status":"in_progress"}]}`))
@@ -41,7 +42,7 @@ func TestTodoWrite(t *testing.T) {
 	}
 
 	// 空数组=清空
-	s.dispatch(&sess, llmCall("c3", "todo_write", `{"todos":[]}`))
+	s.dispatch(context.Background(), &sess, llmCall("c3", "todo_write", `{"todos":[]}`))
 	items, _ = s.TodoItems(sess.ID)
 	if len(items) != 0 {
 		t.Fatalf("清空后应无清单项: %+v", items)

@@ -30,7 +30,7 @@ func SHA256Hex(s string) string {
 
 // PwFingerprint 密码哈希指纹（用于会话与当前凭据绑定，不落任何明文/完整哈希）。
 func PwFingerprint(hash string) string {
-	return SHA256Hex("zjpanel-pwfp:"+hash)[:16]
+	return SHA256Hex("zjpanel-pwfp:" + hash)[:16]
 }
 
 func BcryptHash(s string) string {
@@ -71,20 +71,27 @@ const v2Prefix = "v2:"
 
 // AAD 字段上下文（各加密字段的全局唯一标识；迁移与读写两侧必须一致）。
 const (
-	CtxSSHPassword   = "ssh_hosts.password_enc"
-	CtxSSHPrivateKey = "ssh_hosts.private_key_enc"
-	CtxSSHPassphrase = "ssh_hosts.passphrase_enc"
-	CtxAcmeKey       = "acme_accounts.key_enc"
-	CtxDnsConfig     = "dns_credentials.config_enc"
-	CtxSMTPPass      = "settings.notify.smtp.pass"
-	CtxMySQLConnPwd  = "mysqladmin.connection.password"
+	CtxSSHPassword      = "ssh_hosts.password_enc"
+	CtxSSHPrivateKey    = "ssh_hosts.private_key_enc"
+	CtxSSHPassphrase    = "ssh_hosts.passphrase_enc"
+	CtxAcmeKey          = "acme_accounts.key_enc"
+	CtxDnsConfig        = "dns_credentials.config_enc"
+	CtxSMTPPass         = "settings.notify.smtp.pass"
+	CtxMySQLConnPwd     = "mysqladmin.connection.password"
 	CtxBackupRemotePass = "settings.backup.remote.pass"
 	// 云盘 OAuth：客户端密钥与刷新令牌分别绑定上下文，密文不可互换。
 	CtxBackupRemoteSecret = "settings.backup.remote.client_secret"
 	CtxBackupRemoteToken  = "settings.backup.remote.refresh_token"
-	CtxBackupCrypt        = "settings.backup.crypt.pass" // 备份包加密密码
+	CtxBackupCrypt        = "settings.backup.crypt.pass"    // 备份包加密密码
 	CtxLLMApiKey          = "settings.opsagent.llm.api_key" // AI 运维智能体的 LLM API Key
 )
+
+// CtxExtMCPSecret 外部 MCP Server 密钥的 AAD 上下文。
+// field 为 "token"（Bearer/Header 鉴权值）或 "header.<名称>"（敏感附加请求头）。
+// 密文与 serverID 强绑定：沿用旧密文时必须保持 serverID 不变。
+func CtxExtMCPSecret(serverID, field string) string {
+	return "settings.opsagent.extmcp." + serverID + "." + field
+}
 
 // CtxPluginSetting 插件 password 类型设置项的 AAD 上下文。
 func CtxPluginSetting(pluginID, key string) string {

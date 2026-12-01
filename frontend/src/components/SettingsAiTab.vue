@@ -176,6 +176,159 @@
     </div>
   </a-card>
 
+  <a-card v-else-if="page === 'extmcp'" size="small" title="外部 MCP（第三方工具）" class="ai-card">
+    <a-alert
+      type="info"
+      show-icon
+      message="接入第三方 MCP Server（如 GitHub），其工具只在运维 Agent 会话内可用，不会暴露到面板对外 /mcp 端点。工具默认按处置类处理：只有人工标记为「只读」的工具才允许在仅观察模式使用；巡检/事件等后台会话默认禁用外部处置类工具。"
+      style="margin-bottom: 12px"
+    />
+    <div class="ai-ext-bar">
+      <a-button size="small" type="primary" @click="openExt(null)"><PlusOutlined /> 添加 Server</a-button>
+      <a-button size="small" :loading="extLoading" @click="loadExt">刷新状态</a-button>
+    </div>
+    <div class="ai-ext-list">
+      <div v-for="s in extServers" :key="s.id" class="ai-ext-row">
+        <div class="ai-ext-main">
+          <div class="ai-ext-top">
+            <a-badge :status="extBadge(s)" />
+            <b class="ai-ext-name">{{ s.name }}</b>
+            <code class="ai-ext-id">{{ s.id }}</code>
+            <a-tag v-if="!s.enabled" style="margin-right: 0">已停用</a-tag>
+            <a-tag v-if="s.toolMode === 'readonly'" color="green" style="margin-right: 0">只读白名单</a-tag>
+            <a-tag v-if="s.allowBackgroundAuto" color="orange" style="margin-right: 0">后台可执行处置</a-tag>
+          </div>
+          <div class="ai-ext-url">{{ s.url }}</div>
+          <div class="ai-ext-meta">
+            工具 {{ s.status.toolCount }} 个 · 只读 {{ s.status.readOnlyCount }} 个 · 同步 {{ syncedText(s) }}
+            <span v-if="s.status.toolCount > s.maxTools" style="color: #d46b08"> · 已注入 {{ s.maxTools }}/{{ s.status.toolCount }}（超出单 Server 上限）</span>
+            <span v-if="s.status.protocol"> · 协议 {{ s.status.protocol }}</span>
+          </div>
+          <div v-if="s.status.error" class="ai-ext-err">同步错误：{{ s.status.error }}</div>
+          <div v-if="s.status.lastCallError" class="ai-ext-err">最近调用：{{ s.status.lastCallError }}</div>
+        </div>
+        <a-space size="4" wrap>
+          <a-button size="small" :loading="extSyncId === s.id" @click="syncExt(s.id)">同步工具</a-button>
+          <a-button size="small" @click="openExt(s)">编辑</a-button>
+          <a-popconfirm title="删除该 Server？" @confirm="removeExt(s.id)">
+            <a-button size="small" danger>删除</a-button>
+          </a-popconfirm>
+        </a-space>
+      </div>
+      <div v-if="!extServers.length" class="ai-mem-empty">
+        尚未配置外部 MCP Server。示例：GitHub 远端 MCP（https://api.githubcopilot.com/mcp/，Bearer PAT）
+      </div>
+    </div>
+  </a-card>
+
+  <!-- 外部 MCP Server 编辑弹窗 -->
+  <a-modal v-model:open="extOpen" :title="extEditing ? '编辑外部 MCP Server' : '添加外部 MCP Server'" :width="760" :confirm-loading="extSaving" @ok="saveExt">
+    <a-form layout="vertical">
+      <div class="ai-ext-grid">
+        <a-form-item label="Server ID（工具前缀，创建后不可改）" required>
+          <a-input v-model:value="extForm.id" :disabled="extEditing" placeholder="github" />
+        </a-form-item>
+        <a-form-item label="显示名称" required>
+          <a-input v-model:value="extForm.name" placeholder="GitHub" />
+        </a-form-item>
+      </div>
+      <a-form-item label="MCP 端点（Streamable HTTP）" required>
+        <a-input v-model:value="extForm.url" placeholder="https://api.githubcopilot.com/mcp/" />
+        <p class="ai-hint">Phase 1 仅支持 Streamable HTTP；stdio 型 Server（npx/docker）暂不支持。</p>
+      </a-form-item>
+      <div class="ai-ext-grid">
+        <a-form-item label="鉴权方式">
+          <a-select v-model:value="extForm.authMode" style="width: 100%">
+            <a-select-option value="none">无需鉴权</a-select-option>
+            <a-select-option value="bearer">Bearer Token</a-select-option>
+            <a-select-option value="header">自定义请求头</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item v-if="extForm.authMode !== 'none'" :label="extForm.authMode === 'bearer' ? 'Token（留空沿用）' : '鉴权头名'">
+          <a-input-password
+            v-if="extForm.authMode === 'bearer'"
+            v-model:value="extForm.token"
+            autocomplete="new-password"
+            :placeholder="extEditing ? '••••••（留空沿用）' : 'ghp_…'"
+          />
+          <a-input v-else v-model:value="extForm.authHeader" placeholder="X-Api-Key" />
+        </a-form-item>
+        <a-form-item v-if="extForm.authMode === 'header'" label="鉴权头值（留空沿用）">
+          <a-input-password v-model:value="extForm.token" autocomplete="new-password" placeholder="••••••" />
+        </a-form-item>
+      </div>
+      <div v-if="extEditing && extForm.authMode !== 'none'" class="ai-ext-clear">
+        <a-checkbox v-model:checked="extClearToken">清除已保存的鉴权值</a-checkbox>
+      </div>
+      <a-collapse ghost style="margin-bottom: 12px">
+        <a-collapse-panel key="adv" header="高级：请求头 / 超时 / 代理 / 工具范围">
+          <a-form-item label="普通请求头（每行 Key: Value，如 X-MCP-Toolsets: repos,issues）">
+            <a-textarea v-model:value="extHeadersText" :rows="2" placeholder="X-MCP-Toolsets: repos,issues,pull_requests" />
+          </a-form-item>
+          <a-form-item label="敏感请求头（每行 Key: Value；已有值留空=沿用，删除整行=移除）">
+            <a-textarea v-model:value="extSecretText" :rows="2" placeholder="X-Api-Secret: 值" />
+          </a-form-item>
+          <div class="ai-ext-grid">
+            <a-form-item label="单次调用超时（秒）">
+              <a-input-number v-model:value="extForm.timeoutSec" :min="5" :max="120" style="width: 100%" />
+            </a-form-item>
+            <a-form-item label="单 Server 工具上限">
+              <a-input-number v-model:value="extForm.maxTools" :min="1" :max="extGlobalMax" style="width: 100%" />
+            </a-form-item>
+          </div>
+          <a-form-item label="出站代理（可选）">
+            <a-input v-model:value="extForm.proxy" placeholder="http://127.0.0.1:7890（境内访问 GitHub 远端通常需要）" />
+            <p class="ai-hint">仅支持 http/https 代理；配置代理后目标域名解析交给代理，但目标 host 字面量仍做私网校验。</p>
+          </a-form-item>
+          <a-form-item>
+            <a-switch v-model:checked="extForm.allowPrivate" />
+            <span class="ai-switch-hint">允许访问私网/回环地址（自建内网 MCP 才打开；默认禁止，防 SSRF）</span>
+          </a-form-item>
+          <a-form-item>
+            <a-switch v-model:checked="extForm.allowBackgroundAuto" />
+            <span class="ai-switch-hint">允许后台任务（巡检/事件）直接执行该 Server 的处置类工具（默认关闭）</span>
+          </a-form-item>
+        </a-collapse-panel>
+      </a-collapse>
+      <a-form-item label="工具范围">
+        <a-radio-group v-model:value="extForm.toolMode">
+          <a-radio value="all">全部工具（未标记只读的按处置类）</a-radio>
+          <a-radio value="readonly">只注入「只读」工具</a-radio>
+        </a-radio-group>
+        <p class="ai-hint">「只读」是唯一授权依据；服务端 annotations 仅用于预填建议，不能直接决定权限。</p>
+        <p v-if="extForm.toolMode === 'all' && extReadOnlySet.size === 0" class="ai-hint" style="color: #d46b08">
+          当前没有标记任何只读工具：全部按处置类，仅观察模式下不可用。
+        </p>
+      </a-form-item>
+      <a-form-item label="工具选择（先拉取，再勾选启用/只读）">
+        <a-space style="margin-bottom: 8px">
+          <a-button size="small" :loading="extTesting" @click="testExt">拉取工具 / 测试连通</a-button>
+          <a-button v-if="extTools.length" size="small" @click="presetReadOnly">按 annotations 预选只读</a-button>
+          <span v-if="extTestError" class="ai-ext-test-err">{{ extTestError }}</span>
+        </a-space>
+        <div v-if="extTools.length" class="ai-ext-tools">
+          <div class="ai-ext-tool-head"><span>工具</span><span>启用</span><span>只读</span></div>
+          <div v-for="t in extTools" :key="t.name" class="ai-ext-tool-row">
+            <div class="ai-ext-tool-name">
+              <b>{{ t.name }}</b>
+              <a-tag v-if="t.readOnlyHint" color="green" style="margin-left: 6px">服务端称只读</a-tag>
+              <a-tag v-if="t.destructiveHint" color="red" style="margin-left: 4px">破坏性</a-tag>
+              <div class="ai-ext-tool-desc">{{ t.description }}</div>
+            </div>
+            <a-checkbox :checked="extEnabledSet.has(t.name)" @change="(e: any) => setExtEnabled(t.name, !!e.target.checked)" />
+            <a-checkbox :checked="extReadOnlySet.has(t.name)" @change="(e: any) => setExtReadOnly(t.name, !!e.target.checked)" />
+          </div>
+        </div>
+        <div v-else class="ai-ext-tools-empty">
+          {{ extEditing ? '点击「拉取工具」加载远端工具清单；已选：' + extSelectionSummary : '先填写端点与鉴权，再拉取工具清单' }}
+        </div>
+      </a-form-item>
+      <a-form-item label="启用">
+        <a-switch v-model:checked="extForm.enabled" />
+      </a-form-item>
+    </a-form>
+  </a-modal>
+
   <!-- 知识条目编辑弹窗 -->
   <a-modal v-model:open="kbOpen" :title="kbForm.id ? '编辑知识条目' : '新建知识条目'" :width="640" @ok="saveKB">
     <a-form layout="vertical">
@@ -241,19 +394,22 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, toRefs } from 'vue'
+import { computed, onMounted, ref, toRefs } from 'vue'
 import { message } from 'ant-design-vue'
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import { get, fmtTime } from '../api'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, type InspectTask, type OpsKnowledge } from '../store/opsagent'
+import {
+  useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
+  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge,
+} from '../store/opsagent'
 
-// page：当前渲染的子页（llm | agent | session | kb | memory | inspect），由 SettingsPage 的下拉二级菜单切换
+// page：当前渲染的子页（llm | agent | session | kb | memory | inspect | extmcp），由 SettingsPage 的下拉二级菜单切换
 defineProps<{ page: string }>()
 
 const api = useOpsAgent()
 // 模板一律消费 toRefs 拆出的顶层 ref（自动解包的类型检查路径最稳），
 // store 对象只用于脚本内调方法，避免模板上下文类型退化
-const { memories, knowledge, settings, inspects, inspectCatalog } = toRefs(api)
+const { memories, knowledge, settings, inspects, inspectCatalog, extmcp } = toRefs(api)
 const loadMemories = (q?: string) => api.loadMemories(q)
 const deleteMemory = (id: number) => api.deleteMemory(id)
 const loadKnowledge = (q?: string) => api.loadKnowledge(q)
@@ -357,6 +513,179 @@ const loadHosts = async () => {
   } catch { /* ignore */ }
 }
 
+// ---- 外部 MCP ----
+const extServers = ref<ExtMCPServerView[]>([])
+const extGlobalMax = ref(40)
+const extLoading = ref(false)
+const extOpen = ref(false)
+const extEditing = ref(false)
+const extOriginalId = ref('')
+const extClearToken = ref(false)
+const extSaving = ref(false)
+const extTesting = ref(false)
+const extTestError = ref('')
+const extSyncId = ref('')
+const extTools = ref<ExtMCPToolOption[]>([])
+const extEnabledSet = ref<Set<string>>(new Set<string>())
+const extReadOnlySet = ref<Set<string>>(new Set<string>())
+
+const blankExt = (): ExtMCPServerDraft => ({
+  id: '', prevId: '', name: '', enabled: true, transport: 'http', url: '',
+  authMode: 'bearer', authHeader: '', token: '', headers: {}, secretHeaders: {},
+  timeoutSec: 30, proxy: '', allowPrivate: false,
+  toolMode: 'readonly', enabledTools: [], readOnlyTools: [], allowBackgroundAuto: false, maxTools: 20,
+})
+const extForm = ref<ExtMCPServerDraft>(blankExt())
+const extHeadersText = ref('')
+const extSecretText = ref('')
+
+const parseHeaderLines = (text: string): Record<string, string> => {
+  const out: Record<string, string> = {}
+  for (const line of (text || '').split('\n')) {
+    const idx = line.indexOf(':')
+    if (idx <= 0) continue
+    const k = line.slice(0, idx).trim()
+    if (k) out[k] = line.slice(idx + 1).trim()
+  }
+  return out
+}
+const headerLines = (m: Record<string, string> | undefined) =>
+  Object.entries(m || {}).map(([k, v]) => `${k}: ${v}`).join('\n')
+const viewToDraft = (s: ExtMCPServerView): ExtMCPServerDraft => ({
+  id: s.id, prevId: s.id, name: s.name, enabled: s.enabled, transport: s.transport, url: s.url,
+  authMode: s.authMode, authHeader: s.authHeader, token: '', headers: { ...(s.headers || {}) }, secretHeaders: {},
+  timeoutSec: s.timeoutSec, proxy: s.proxy, allowPrivate: s.allowPrivate,
+  toolMode: s.toolMode, enabledTools: [...(s.enabledTools || [])], readOnlyTools: [...(s.readOnlyTools || [])],
+  allowBackgroundAuto: s.allowBackgroundAuto, maxTools: s.maxTools,
+})
+const setOf = (arr: string[] | undefined) => new Set<string>((arr || []).filter(Boolean))
+const setExtEnabled = (name: string, on: boolean) => {
+  const s = new Set(extEnabledSet.value)
+  on ? s.add(name) : s.delete(name)
+  extEnabledSet.value = s
+}
+const setExtReadOnly = (name: string, on: boolean) => {
+  const s = new Set(extReadOnlySet.value)
+  on ? s.add(name) : s.delete(name)
+  extReadOnlySet.value = s
+}
+const presetReadOnly = () => {
+  extReadOnlySet.value = new Set(extTools.value.filter(t => t.readOnlyHint).map(t => t.name))
+}
+const extSelectionSummary = computed(() => {
+  const names = [...extReadOnlySet.value]
+  if (!names.length) return '未选择只读工具（全部按处置类）'
+  return names.slice(0, 6).join('、') + (names.length > 6 ? ` 等 ${names.length} 个` : '')
+})
+const syncedText = (s: ExtMCPServerView) => {
+  const t = s.status.syncedAt
+  if (!t || new Date(t).getFullYear() < 2000) return '未同步'
+  return fmtTime(t)
+}
+const extBadge = (s: ExtMCPServerView): 'success' | 'warning' | 'error' | 'default' => {
+  if (!s.enabled) return 'default'
+  const until = s.status.circuitOpenUntil ? new Date(s.status.circuitOpenUntil).getTime() : 0
+  if (until > Date.now()) return 'error'
+  if (s.status.error) return 'warning'
+  if (!s.status.syncedAt || new Date(s.status.syncedAt).getFullYear() < 2000) return 'default'
+  return 'success'
+}
+const loadExt = async () => {
+  extLoading.value = true
+  try {
+    await api.loadExtMCP()
+    extServers.value = [...(extmcp.value?.servers || [])]
+    extGlobalMax.value = extmcp.value?.globalMax || 40
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '加载外部 MCP 配置失败')
+  } finally { extLoading.value = false }
+}
+const openExt = (s: ExtMCPServerView | null) => {
+  extEditing.value = !!s
+  extOriginalId.value = s?.id || ''
+  extForm.value = s ? viewToDraft(s) : blankExt()
+  extHeadersText.value = headerLines(s?.headers)
+  extSecretText.value = (s?.secretHeaderKeys || []).map(k => `${k}: `).join('\n')
+  extClearToken.value = false
+  extTools.value = []
+  extTestError.value = ''
+  extEnabledSet.value = setOf(s?.enabledTools)
+  extReadOnlySet.value = setOf(s?.readOnlyTools)
+  extOpen.value = true
+}
+const buildDraft = (): ExtMCPServerDraft => {
+  const f = extForm.value
+  return {
+    ...f,
+    id: f.id.trim().toLowerCase(),
+    name: f.name.trim(),
+    url: f.url.trim(),
+    headers: parseHeaderLines(extHeadersText.value),
+    secretHeaders: parseHeaderLines(extSecretText.value),
+    token: extClearToken.value ? '__DELETE__' : f.token.trim(),
+    enabledTools: [...extEnabledSet.value],
+    readOnlyTools: [...extReadOnlySet.value],
+  }
+}
+const testExt = async () => {
+  extTesting.value = true
+  extTestError.value = ''
+  try {
+    const r = await api.testExtMCP(buildDraft())
+    extTools.value = r.tools || []
+    if (r.ok) {
+      extEnabledSet.value = new Set(r.tools.filter(t => t.enabled).map(t => t.name))
+      extReadOnlySet.value = new Set(r.tools.filter(t => t.readOnly).map(t => t.name))
+      message.success(`连接成功：${r.tools.length} 个工具（${r.protocol || '协议未知'}，${r.elapsedMs}ms）`)
+    } else {
+      extTestError.value = r.error || '连接失败'
+    }
+  } catch (e: any) {
+    extTestError.value = e?.response?.data?.error || e?.message || '连接失败'
+  } finally { extTesting.value = false }
+}
+const saveExt = async () => {
+  const d = buildDraft()
+  if (!/^[a-z0-9_]{1,24}$/.test(d.id)) { message.warning('Server ID 只允许小写字母、数字、下划线（1-24 位）'); return }
+  if (!d.name) { message.warning('显示名称必填'); return }
+  if (!/^http(s)?:\/\//.test(d.url)) { message.warning('MCP 端点必须是 http/https URL'); return }
+  const drafts = extServers.value.map(viewToDraft)
+  const idx = drafts.findIndex(x => x.id === extOriginalId.value)
+  if (extEditing.value && idx >= 0) drafts[idx] = d
+  else {
+    if (drafts.some(x => x.id === d.id)) { message.warning('Server ID 已存在'); return }
+    drafts.push(d)
+  }
+  extSaving.value = true
+  try {
+    await api.saveExtMCP(drafts)
+    extOpen.value = false
+    message.success('外部 MCP 配置已保存，启用的 Server 正在同步工具清单')
+    await loadExt()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '保存失败')
+  } finally { extSaving.value = false }
+}
+const syncExt = async (id: string) => {
+  extSyncId.value = id
+  try {
+    const r = await api.syncExtMCP(id)
+    if (r.ok) message.success('工具清单已同步')
+    else message.error(r.error || '同步失败')
+    await loadExt()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '同步失败')
+  } finally { extSyncId.value = '' }
+}
+const removeExt = async (id: string) => {
+  try {
+    await api.deleteExtMCP(id)
+    await loadExt()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '删除失败')
+  }
+}
+
 const load = async () => {
   try {
     await api.loadSettings()
@@ -374,6 +703,7 @@ const load = async () => {
     api.loadKnowledge()
     api.loadInspects()
     loadHosts()
+    loadExt()
   } catch { /* ignore */ }
 }
 const saveLLM = async () => {
@@ -449,4 +779,27 @@ onMounted(load)
 .ai-inspect-cron { font-size: 12px; font-family: ui-monospace, Consolas, monospace; color: #1677ff; background: rgba(22,119,255,.08); border-radius: 5px; padding: 1px 7px; flex-shrink: 0; }
 .ai-inspect-meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
 .ai-inspect-next { font-size: 11px; color: var(--color-slate); }
+/* 外部 MCP */
+.ai-ext-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ai-ext-list { max-height: 420px; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }
+.ai-ext-row { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.12); }
+.ai-ext-row:last-child { border-bottom: none; }
+.ai-ext-main { flex: 1; min-width: 0; }
+.ai-ext-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ai-ext-name { font-size: 13px; color: var(--color-ink); }
+.ai-ext-id { font-size: 11px; color: #1677ff; background: rgba(22,119,255,.08); border-radius: 5px; padding: 1px 6px; }
+.ai-ext-url { font-size: 12px; color: var(--color-slate); margin-top: 3px; word-break: break-all; }
+.ai-ext-meta { font-size: 11px; color: var(--color-slate); margin-top: 3px; }
+.ai-ext-err { font-size: 11px; color: #cf1322; margin-top: 3px; word-break: break-all; }
+.ai-ext-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.ai-ext-grid :deep(.ant-form-item) { margin-bottom: 12px; }
+.ai-ext-clear { margin: -4px 0 10px; }
+.ai-ext-test-err { font-size: 12px; color: #cf1322; }
+.ai-ext-tools { border: 1px solid rgba(128,128,128,.2); border-radius: 8px; max-height: 260px; overflow: auto; }
+.ai-ext-tool-head { display: grid; grid-template-columns: 1fr 48px 48px; gap: 4px; padding: 6px 10px; font-size: 12px; color: var(--color-slate); background: rgba(128,128,128,.06); position: sticky; top: 0; }
+.ai-ext-tool-row { display: grid; grid-template-columns: 1fr 48px 48px; gap: 4px; align-items: center; padding: 6px 10px; border-bottom: 1px solid rgba(128,128,128,.1); }
+.ai-ext-tool-row:last-child { border-bottom: none; }
+.ai-ext-tool-name { min-width: 0; font-size: 12px; }
+.ai-ext-tool-desc { font-size: 11px; color: var(--color-slate); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ai-ext-tools-empty { font-size: 12px; color: var(--color-slate); padding: 10px 0; }
 </style>

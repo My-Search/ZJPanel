@@ -9,7 +9,7 @@ import (
 )
 
 func TestEstimateTextTokens(t *testing.T) {
-	cn := estimateTextTokens("检查主机安全状态")      // 8 个非 ASCII → 8+1（非空下限）= 9
+	cn := estimateTextTokens("检查主机安全状态")         // 8 个非 ASCII → 8+1（非空下限）= 9
 	en := estimateTextTokens("check disk usage") // 17 ASCII → 17/4+1 = 5
 	if cn != 9 {
 		t.Errorf("中文估算=%d 期望 9", cn)
@@ -28,10 +28,10 @@ func TestPickCompactBoundary(t *testing.T) {
 		return model.OpsAgentMessage{Role: role, Content: content}
 	}
 	rows := []model.OpsAgentMessage{
-		mk("user", strings.Repeat("早", 200)), // ~201
-		mk("assistant", "收到"),                // ~11
+		mk("user", strings.Repeat("早", 200)),  // ~201
+		mk("assistant", "收到"),                 // ~11
 		mk("tool", strings.Repeat("t", 300)),  // ~84
-		mk("assistant", "查看站点"),              // ~35（带 toolCalls）
+		mk("assistant", "查看站点"),               // ~35（带 toolCalls）
 		mk("user", strings.Repeat("中", 1600)), // ~1601 ← 合法切点（累积 ~1930）
 		mk("assistant", "结论"),
 		mk("user", "最新问题一"),
@@ -67,11 +67,11 @@ func TestBuildContextSkipsSummarizedRange(t *testing.T) {
 	s := &Service{db: db}
 	sess := model.OpsAgentSession{Title: "t", DefenseMode: "observe"}
 	db.Create(&sess)
-	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "第一条（将被压缩）"})       // id=1
-	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant", Content: "好的"})               // id=2
+	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "第一条（将被压缩）"}) // id=1
+	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant", Content: "好的"})   // id=2
 	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "summary", Content: "摘要：用户问过 X",
-		Meta: `{"toId":2,"count":2}`})                                                                        // id=3
-	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "最新问题"})                  // id=4
+		Meta: `{"toId":2,"count":2}`}) // id=3
+	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "最新问题"}) // id=4
 
 	msgs := s.buildContext(&sess, nil, nil)
 	// system + 摘要(system) + 最新问题 = 3；id 1/2 被跳过

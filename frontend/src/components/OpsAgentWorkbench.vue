@@ -335,6 +335,9 @@
                       <template #prefix><SearchOutlined /></template>
                     </a-input>
                     <div class="om-tools-tip">已按「{{ modeLabel }}」过滤；处置类工具会单独标注。</div>
+                    <div v-if="unsyncedExtNames" class="om-tools-tip om-tools-warn">
+                      外部 MCP（{{ unsyncedExtNames }}）尚未同步工具清单，请到 设置 → 运维Agent → 外部 MCP 点「同步工具」。
+                    </div>
                     <a-spin :spinning="toolsLoading">
                       <div class="om-tools-scroll">
                         <template v-if="builtinTools.length">
@@ -352,6 +355,17 @@
                           <div v-for="t in panelTools" :key="t.name" class="om-tool-row">
                             <div class="om-tool-name">
                               <span class="mono">{{ t.name }}</span>
+                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                            </div>
+                            <div class="om-tool-desc">{{ t.desc }}</div>
+                          </div>
+                        </template>
+                        <template v-if="extMcpTools.length">
+                          <div class="om-tools-group">外部 MCP</div>
+                          <div v-for="t in extMcpTools" :key="t.name" class="om-tool-row">
+                            <div class="om-tool-name">
+                              <span class="mono">{{ t.name }}</span>
+                              <a-tag v-if="t.server" class="om-tool-tag">{{ t.server }}</a-tag>
                               <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
                             </div>
                             <div class="om-tool-desc">{{ t.desc }}</div>
@@ -616,7 +630,12 @@ const filteredTools = computed(() => {
   return tools.value.filter(t => t.name.toLowerCase().includes(q) || (t.desc || '').toLowerCase().includes(q))
 })
 const builtinTools = computed(() => filteredTools.value.filter(t => t.builtin))
-const panelTools = computed(() => filteredTools.value.filter(t => !t.builtin))
+const panelTools = computed(() => filteredTools.value.filter(t => !t.builtin && t.source !== 'ext'))
+const extMcpTools = computed(() => filteredTools.value.filter(t => t.source === 'ext'))
+const unsyncedExtNames = computed(() => (ops.extmcp?.servers || [])
+  .filter(s => s.enabled && (!s.status?.syncedAt || new Date(s.status.syncedAt).getFullYear() < 2000))
+  .map(s => s.name || s.id)
+  .join('、'))
 async function loadTools() {
   toolsLoading.value = true
   try {
@@ -844,7 +863,11 @@ document.addEventListener('visibilitychange', onVisibility)
 
 const onResize = () => { isMobile.value = window.innerWidth < 768 }
 window.addEventListener('resize', onResize)
-onMounted(() => { ops.fetchRunning() })
+onMounted(() => {
+  ops.fetchRunning()
+  // 外部 MCP 同步状态：用于工具面板「尚未同步」提示（失败不打扰用户）
+  void ops.loadExtMCP().catch(() => {})
+})
 onUnmounted(() => {
   stopWs()
   document.removeEventListener('visibilitychange', onVisibility)
@@ -1268,6 +1291,7 @@ html[data-theme='dark'] .om-tools-count { color: #93c5fd; background: rgba(96, 1
 .om-tools-body { padding: 10px 12px 12px; }
 .om-tools-search { width: 100%; }
 .om-tools-tip { margin: 7px 2px 8px; font-size: 11px; color: var(--color-slate, #94a3b8); }
+.om-tools-warn { color: #d46b08; }
 .om-tools-scroll { max-height: min(44vh, 336px); overflow-y: auto; padding-right: 2px; }
 .om-tools-group {
   margin: 8px 0 4px; padding-top: 7px; border-top: 1px solid rgba(128,128,128,.16);

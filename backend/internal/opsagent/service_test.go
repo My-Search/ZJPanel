@@ -1,6 +1,7 @@
 package opsagent
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -74,7 +75,7 @@ func TestBuildToolsetFiltering(t *testing.T) {
 		return m
 	}
 
-	observe := names(s.buildToolset("observe", false))
+	observe := names(s.buildToolset("observe", false, false))
 	if observe["host_ban_ip"] {
 		t.Fatal("observe 模式不应包含处置工具 host_ban_ip")
 	}
@@ -85,20 +86,20 @@ func TestBuildToolsetFiltering(t *testing.T) {
 		t.Fatal("未开启 AllowSSHExec 不应包含 host_exec")
 	}
 	// 开了 SSH 执行也必须遵守会话防御模式：仅观察不暴露 host_exec
-	if names(s.buildToolset("observe", true))["host_exec"] {
+	if names(s.buildToolset("observe", true, false))["host_exec"] {
 		t.Fatal("observe 模式不应包含 host_exec（即使 AllowSSHExec 已开启）")
 	}
 
-	auto := names(s.buildToolset("auto", true))
+	auto := names(s.buildToolset("auto", true, false))
 	if !auto["host_ban_ip"] || !auto["host_exec"] {
 		t.Fatal("auto 模式应包含处置工具与 host_exec")
 	}
 
 	// observe 二次拦截：dispatch 对处置类 MCP 工具与 host_exec 直接拒绝
-	if got := s.dispatch(&model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c1", "host_ban_ip", "{}")); got != observeBlocked {
+	if got := s.dispatch(context.Background(), &model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c1", "host_ban_ip", "{}")); got != observeBlocked {
 		t.Fatalf("observe 拦截失效: %s", got)
 	}
-	if got := s.dispatch(&model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c2", "host_exec", `{"hostId":1,"command":"id"}`)); got != observeBlocked {
+	if got := s.dispatch(context.Background(), &model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c2", "host_exec", `{"hostId":1,"command":"id"}`)); got != observeBlocked {
 		t.Fatalf("observe 模式 host_exec 未拦截: %s", got)
 	}
 }

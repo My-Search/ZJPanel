@@ -362,6 +362,7 @@ const aiPages = [
   { key: 'kb', label: '知识库' },
   { key: 'memory', label: '长期记忆' },
   { key: 'inspect', label: '定时巡检' },
+  { key: 'extmcp', label: '外部 MCP' },
 ]
 const aiSub = ref('')
 const aiDropdownOpen = ref(false)

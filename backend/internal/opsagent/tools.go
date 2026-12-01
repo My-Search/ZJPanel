@@ -1,40 +1,57 @@
 package opsagent
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/llm"
+	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/terminal"
 )
 
-// agentTool 统一的工具表示：MCP 注册表工具 + 内建工具（记忆 / SSH 执行）。
+// agentTool 统一的工具表示：MCP 注册表工具 + 内建工具（记忆 / SSH 执行）+ 外部 MCP 工具。
 type agentTool struct {
 	Name     string
 	Desc     string
 	Schema   map[string]any
 	Mutating bool
-	Builtin  bool // memory_* / host_exec
+	Builtin  bool   // memory_* / host_exec
+	Source   string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
+	Server   string // 外部工具所属 Server（Source=ext）
 }
 
 // observeBlocked observe 模式下对处置工具的拦截文案。
 const observeBlocked = "（「仅观察」模式已阻止该处置操作。请分析现状并给出建议方案，不要尝试绕过。）"
 
+// backgroundBlocked 后台会话（巡检/事件）默认禁止外部处置类工具的拦截文案。
+const backgroundBlocked = "（后台任务（巡检/事件）默认禁止外部 MCP 的处置类工具。如需允许，请在设置「外部 MCP」中为该 Server 勾选「允许后台自动执行」。）"
+
 // buildToolset 组装当前会话可用的工具表：
-// MCP 注册表全量工具按防御模式过滤 + 内建工具（host_exec 需设置显式开启）。
-func (s *Service) buildToolset(mode string, allowSSH bool) []agentTool {
+// MCP 注册表全量工具按防御模式过滤 + 内建工具（host_exec 需设置显式开启）+ 外部 MCP 工具。
+// background=true（巡检/事件会话）时，外部处置类工具默认剔除（Server 显式开启才保留）。
+func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
 		if t.Mutating && mode == ModeObserve {
 			continue
 		}
-		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema), Mutating: t.Mutating})
+		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema), Mutating: t.Mutating, Source: "panel"})
+	}
+	if s.ext != nil {
+		for _, t := range s.ext.Tools(mode, background) {
+			out = append(out, agentTool{
+				Name: t.Name, Desc: t.Desc, Schema: t.Schema,
+				Mutating: t.Mutating, Source: "ext", Server: t.ServerID,
+			})
+		}
 	}
 	out = append(out,
 		agentTool{Name: "memory_save", Desc: "保存/更新一条长期记忆（跨会话生效）。适合记录主机特殊路径、故障结论、用户交代的事项",
@@ -78,6 +95,10 @@ func (s *Service) buildToolset(mode string, allowSSH bool) []agentTool {
 			}, "required": []string{"hostId", "command"}},
 			Mutating: true, Builtin: true})
 	}
+	// 部分模型网关对单次请求 tools 数组有 128/96 硬上限：超限时留痕，提示用户在设置里精简
+	if len(out) > 96 {
+		slog.Warn("Agent 工具数超过 96，部分模型网关可能拒绝请求", "session_mode", mode, "background", background, "tools", len(out))
+	}
 	return out
 }
 
@@ -117,13 +138,14 @@ type toolOutcome struct {
 
 // dispatch 执行一次工具调用，返回作为 tool 消息回传给模型的结果文本。
 // observe 模式对处置工具在此二次拦截（过滤之外的双保险）。
-func (s *Service) dispatch(sess *model.OpsAgentSession, call llm.ToolCall) string {
-	return s.dispatchRich(sess, call).Text
+func (s *Service) dispatch(ctx context.Context, sess *model.OpsAgentSession, call llm.ToolCall) string {
+	return s.dispatchRich(ctx, sess, call).Text
 }
 
 // dispatchRich 与 dispatch 相同的权限门控，但保留 MCP image 内容块：
 // 图片先压缩落盘为附件（前端可展示），再把附件引用随 tool 消息回传模型。
-func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) toolOutcome {
+// ctx 透传到外部 MCP 调用，停止/立即发送可取消网络请求。
+func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession, call llm.ToolCall) toolOutcome {
 	args := map[string]any{}
 	if call.Arguments != "" {
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
@@ -148,6 +170,34 @@ func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) t
 		}
 		return toolOutcome{Text: s.toolHostExec(args)}
 	}
+	// 外部 MCP 工具：先查反向映射（不解析名字前缀，避免工具名含下划线时歧义）
+	if s.ext != nil {
+		if et, ok := s.ext.Lookup(call.Name); ok {
+			if et.Mutating && sess.DefenseMode == ModeObserve {
+				return toolOutcome{Text: observeBlocked}
+			}
+			if et.Mutating && isBackgroundSession(sess) && !et.AllowBackgroundAuto {
+				return toolOutcome{Text: backgroundBlocked}
+			}
+			start := time.Now()
+			res, err := s.ext.Call(ctx, call.Name, args)
+			if err != nil {
+				s.audit("extmcp.call", fmt.Sprintf("server=%s tool=%s session=%d ms=%d error=%s",
+					et.ServerID, et.Remote, sess.ID, time.Since(start).Milliseconds(), trunc(err.Error(), 200)))
+				return toolOutcome{Text: "错误: " + err.Error()}
+			}
+			s.audit("extmcp.call", fmt.Sprintf("server=%s tool=%s session=%d ms=%d isError=%t",
+				et.ServerID, et.Remote, sess.ID, time.Since(start).Milliseconds(), res.IsError))
+			out := s.outcomeFromResult(sess, call.Name, res)
+			prefix := "[外部MCP · " + et.ServerID + "/" + et.Remote + "]\n"
+			if out.Text == "" {
+				out.Text = prefix + "（无文本输出）"
+			} else {
+				out.Text = trunc(prefix+out.Text, 8000)
+			}
+			return out
+		}
+	}
 	tool := s.reg.Get(call.Name)
 	if tool == nil {
 		return toolOutcome{Text: "工具不存在: " + call.Name}
@@ -165,6 +215,11 @@ func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) t
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
+	return s.outcomeFromResult(sess, call.Name, res)
+}
+
+// outcomeFromResult 把 MCP ToolResult 归一为 tool 消息文本 + 图片附件。
+func (s *Service) outcomeFromResult(sess *model.OpsAgentSession, callName string, res *mcp.ToolResult) toolOutcome {
 	var texts []string
 	var refs []model.OpsAgentAttachmentRef
 	for _, c := range res.Content {
@@ -179,7 +234,7 @@ func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) t
 			texts = append(texts, "（工具返回图片解码失败）")
 			continue
 		}
-		att, aerr := s.SaveImageAttachment(sess.ID, "tool", call.Name+" 图片", c.MimeType, data)
+		att, aerr := s.SaveImageAttachment(sess.ID, "tool", callName+" 图片", c.MimeType, data)
 		if aerr != nil {
 			texts = append(texts, "（图片保存失败："+aerr.Error()+"）")
 			continue
@@ -195,6 +250,15 @@ func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) t
 		text = "错误: " + text
 	}
 	return toolOutcome{Text: text, Attachments: refs}
+}
+
+// isBackgroundSession 巡检/事件等自动会话：外部处置工具默认不注入、调用时二次拦截。
+func isBackgroundSession(sess *model.OpsAgentSession) bool {
+	if sess == nil {
+		return false
+	}
+	src := strings.TrimSpace(sess.Source)
+	return src == "inspect" || strings.HasPrefix(src, "event:")
 }
 
 // needsConfirm 该调用是否需要走「执行前确认」。
@@ -215,7 +279,13 @@ func lookupTool(s *Service, name string) *agentTool {
 func (s *Service) buildToolsetUnfiltered() []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
-		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: t.InputSchema, Mutating: t.Mutating})
+		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: t.InputSchema, Mutating: t.Mutating, Source: "panel"})
+	}
+	if s.ext != nil {
+		// 外部工具全量（含 dispose 类），否则 confirm 模式查表会报「工具不存在」
+		for _, t := range s.ext.AllTools() {
+			out = append(out, agentTool{Name: t.Name, Desc: t.Desc, Schema: t.Schema, Mutating: t.Mutating, Source: "ext", Server: t.ServerID})
+		}
 	}
 	cfg := s.AgentConfig()
 	out = append(out,
@@ -238,27 +308,35 @@ type ToolInfo struct {
 	Desc     string `json:"desc"`
 	Mutating bool   `json:"mutating"`
 	Builtin  bool   `json:"builtin"`
+	Source   string `json:"source"` // builtin | panel | ext
+	Server   string `json:"server,omitempty"`
 }
 
 // ToolList 返回某会话（或某防御模式草稿）当前可用的工具清单。
-// sessionID>0 时以会话的模式为准；否则使用传入的 mode（非法值按仅观察处理）。
+// sessionID>0 时以会话的模式/来源为准；否则使用传入的 mode（非法值按仅观察处理）。
 func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
+	background := false
 	if sessionID > 0 {
 		sess, err := s.GetSession(sessionID)
 		if err != nil {
 			return nil, err
 		}
 		mode = sess.DefenseMode
+		background = isBackgroundSession(sess)
 	}
 	switch mode {
 	case ModeObserve, ModeConfirm, ModeAuto:
 	default:
 		mode = ModeObserve
 	}
-	tools := s.buildToolset(mode, s.AgentConfig().AllowSSHExec)
+	tools := s.buildToolset(mode, s.AgentConfig().AllowSSHExec, background)
 	out := make([]ToolInfo, 0, len(tools))
 	for _, t := range tools {
-		out = append(out, ToolInfo{Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin})
+		src := t.Source
+		if src == "" {
+			src = "panel"
+		}
+		out = append(out, ToolInfo{Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin, Source: src, Server: t.Server})
 	}
 	return out, nil
 }

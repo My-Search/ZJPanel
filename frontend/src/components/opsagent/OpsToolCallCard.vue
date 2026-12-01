@@ -1,17 +1,17 @@
 <template>
   <!--
     工具调用折叠卡（对齐 ZCode ToolLayout/ToolSummaryRow）：
-    头部 = 状态图标（挂起 spinner / 完成 check）+ 工具名 + 参数单行摘要 + chevron；
+    头部 = chevron（行首，收起指向右、展开转向下）+ 状态图标（挂起 spinner / 完成 check）+ 工具名 + 参数单行摘要；
     内容 = pretty 参数 JSON + 输出 pre（限高内滚动）。
     挂起/执行中默认展开、完成自动收起；用户手动切换后按记忆状态（模块级 Map，重挂载不丢）。
   -->
   <div class="om-tc" :class="{ pending: pending }">
     <button type="button" class="om-tc-head" @click="toggle">
+      <CaretRightFilled class="om-tc-caret" :class="{ open }" />
       <LoadingOutlined v-if="pending" spin class="om-tc-status" />
       <CheckCircleFilled v-else class="om-tc-status done" />
       <span class="om-tc-name">{{ msg.toolName || '工具' }}</span>
       <span class="om-tc-args">{{ fmtArgs(msg.toolArgs, 88) }}</span>
-      <CaretRightFilled class="om-tc-caret" :class="{ open }" />
     </button>
     <div v-if="open" class="om-tc-body">
       <div class="om-tc-label">参数</div>

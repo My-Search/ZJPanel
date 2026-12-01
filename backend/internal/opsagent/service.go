@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/extmcp"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
@@ -59,6 +60,9 @@ type Service struct {
 	sftp    *sftp.Manager
 	dataDir string
 
+	// ext 外部 MCP 接入（第三方 Server，仅对本 Agent 可见，不进 mcp.Registry）。
+	ext *extmcp.Provider
+
 	mu        sync.Mutex
 	runs      map[uint]*sessionRun
 	queueMu   sync.Mutex // 排队消息的取用/变更互斥（runner 轮次间出队与 HTTP 入队/删除/提升并发）
@@ -84,16 +88,21 @@ type pendingAction struct {
 }
 
 func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *mcp.Registry, notifySvc *notify.Service, sftpMgr *sftp.Manager, dataDir string) *Service {
-	return &Service{
+	s := &Service{
 		db: db, box: box, hub: hub, bus: eventBus, reg: reg, notify: notifySvc,
 		sftp: sftpMgr, dataDir: dataDir,
 		llm: llm.NewClient(), runs: map[uint]*sessionRun{},
 		inspectEntries: map[string]any{},
 	}
+	s.ext = extmcp.New(db, box, dataDir)
+	return s
 }
 
 // Start 启动：清理重启残留 + 订阅事件主题（按配置门控，改配置无需重订阅）。
 func (s *Service) Start() {
+	// 外部 MCP：加载配置 + 磁盘工具快照，预热反向映射。
+	// 即使远端 Server 暂时不可达，重启前已同步的工具仍能被 confirm 确认单找回。
+	s.ext.Start()
 	// 面板重启会杀掉 runner：残留 running/waiting_confirm 会话标记中断（可发消息续聊），
 	// 残留的待确认工具行在下次构建上下文时按「未执行」补答案，保证协议完整。
 	if err := s.db.Model(&model.OpsAgentSession{}).
@@ -108,6 +117,9 @@ func (s *Service) Start() {
 }
 
 // ===================== 配置 =====================
+
+// ExtMCP 外部 MCP 接入层（配置/同步/测试由 HTTP 层直接调用）。
+func (s *Service) ExtMCP() *extmcp.Provider { return s.ext }
 
 type llmSetting struct {
 	BaseURL string `json:"baseURL"`
@@ -791,7 +803,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 				slog.Warn("上下文压缩失败，保持原上下文继续", "session", id, "err", cerr)
 			}
 		}
-		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec))
+		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec, isBackgroundSession(sess)))
 
 		// 流式调用：正文/思考增量经 sink 合并广播（delta 帧），定稿在调用结束后统一落库。
 		// 自愈重试（最多 3 轮，不退避），保证"卡住"总能恢复：
@@ -933,7 +945,7 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		}
 		s.setStatus(id, "running", "")
 	}
-	result := s.dispatchRich(sess, call)
+	result := s.dispatchRich(ctx, sess, call)
 	s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments)
 	return false
 }
