@@ -1152,7 +1152,10 @@ html[data-theme='dark'] .sep { color: #475569; }
     flex-direction: row; overflow-x: auto; overflow-y: hidden;
     padding-bottom: 4px; margin-top: 8px; gap: 8px;
     scroll-snap-type: x proximity;
+    /* 主机胶囊靠「半露的下一颗」提示可横滑，不显示原生滚动条 */
+    scrollbar-width: none; -ms-overflow-style: none;
   }
+  .list-body::-webkit-scrollbar { display: none; }
   .list-body :deep(.ant-empty) { margin: 4px auto; }
   .host-item { flex: 0 0 auto; max-width: 72vw; padding: 8px 12px; min-height: 44px; scroll-snap-align: start; }
   .host-name { font-size: 13px; }
@@ -1169,7 +1172,9 @@ html[data-theme='dark'] .sep { color: #475569; }
   .dh-actions .pill-btn { height: 36px; padding: 0 14px; }
   .detail-tabs { padding: 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 10px; }
-  .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 12px 0 0 !important; padding: 6px 0 8px; font-size: 13px; }
+  /* 页签整体居中：图标+小字等宽排布，两侧留白一致，避免贴左/右侧留一大块空 */
+  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 12px; }
+  .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 !important; padding: 6px 0 8px; font-size: 13px; }
   /* 7 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
   .detail-tabs :deep(.ant-tabs-tab-btn) { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; }
@@ -1210,5 +1215,10 @@ html[data-theme='dark'] .sep { color: #475569; }
   .def-icon { width: 38px; height: 38px; border-radius: 10px; font-size: 17px; }
   .def-name { white-space: normal; overflow: visible; text-overflow: clip; }
   .def-desc { min-height: 0; }
+}
+/* 340px 以下的超窄屏：收紧页签间距/字号，保证 7 个页签仍然完整居中 */
+@media (max-width: 340px) {
+  .detail-tabs :deep(.ant-tabs-nav-list) { gap: 6px; }
+  .detail-tabs .tab-text { font-size: 10.5px; }
 }
 </style>
