@@ -509,7 +509,9 @@ watch(() => form.protocol, (v) => {
 .pf-card-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-card); }
 
 @media (max-width: 900px) {
-  .pf-head { flex-direction: column; gap: 8px; }
+  .pf-head { flex-direction: column; gap: 8px; justify-content: flex-start; }
+  /* 纵向排列后不能沿用桌面端的 flex-basis:320px，否则标题区会被拉成 320px 高的空白 */
+  .pf-title-wrap { flex: 0 0 auto; }
   .pf-title { flex-wrap: wrap; }
   /* 刷新/重新同步/新增映射：三个按钮等宽铺满，触屏好点 */
   .pf-head :deep(.ant-space) { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
