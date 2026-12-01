@@ -1173,11 +1173,13 @@ html[data-theme='dark'] .sep { color: #475569; }
   .detail-tabs { padding: 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 10px; }
   /* 页签整体居中：图标+小字等宽排布，两侧留白一致，避免贴左/右侧留一大块空 */
-  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 12px; }
+  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 16px; }
   .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 !important; padding: 6px 0 8px; font-size: 13px; }
   /* 7 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
   .detail-tabs :deep(.ant-tabs-tab-btn) { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-  .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; }
+  /* 去掉 antd 给图标预留的右外边距，否则竖排后图标会相对文字偏左 */
+  .detail-tabs :deep(.ant-tabs-tab-btn .anticon) { margin: 0 !important; }
+  .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; margin-left: 0; }
   .term-pane { height: clamp(340px, 56vh, 580px); min-height: 0; }
   .defense-head { flex-direction: column; align-items: stretch; }
   .defense-head :deep(.ant-space) { width: 100%; }
