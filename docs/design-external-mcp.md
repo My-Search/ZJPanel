@@ -1,7 +1,7 @@
 # 运维 Agent 接入第三方 MCP 能力设计方案
 
-> 版本：v0.2.1（2026-12-01，融合评审修订；Phase 1 已实施）
-> 状态：**Phase 1 已实施，待验收**
+> 版本：v1.1.0（2026-12-01，v0.2.1 评审版 + 多传输/JSON 导入/Agent 自管理增量）
+> 状态：**Phase 1 与 v1.1 增量已实施，待验收**
 > 关联模块：`backend/internal/mcp`、`backend/internal/opsagent`、`backend/internal/http/routes_opsagent.go`、`backend/internal/pkg/util.go`、`backend/internal/boot/run.go`、`frontend/src/components/SettingsAiTab.vue`、`frontend/src/components/OpsAgentWorkbench.vue`
 > 目标场景：运维 Agent 在会话中可直接使用 GitHub 等第三方 MCP Server 提供的工具（查仓库、看 issue、提 PR 等）
 
@@ -13,7 +13,7 @@
 2. 因此需要新增一个 **外部 MCP 接入层（`internal/extmcp`）**：标准 MCP Client（initialize / tools/list / tools/call），把第三方工具**适配为 opsagent 的 `agentTool`**，与内置工具、面板工具并列进入同一套防御门控与审计。
 3. **不把第三方工具注册进 `mcp.Registry`**。理由有三：① 注册表会被 `/mcp` 对外暴露，等于把"带着管理员凭据的第三方工具"开放给任意持有 API Key 的 MCP 客户端，还能被再转发形成环路；② 注册表没有"未知工具默认按处置类"的语义；③ 插件禁用语义、Owner 归属都会串味。外部工具只对 opsagent 可见（后续如需对外，单独开只读白名单开关）。
 4. **默认不信任第三方工具标注**：MCP 规范里的 `readOnlyHint / destructiveHint` 只是"服务端自述"，没有任何签名约束，不能当作授权依据。默认策略是"未人工标记为只读的工具 = 处置类"，进入 `observe` 模式即被剔除、进入 `confirm` 模式必须人工放行。只读清单由配置页拉取工具后人工勾选确认；非人工交互的后台巡检/事件会话默认仅允许调用只读工具。
-5. **Phase 1 只做 Streamable HTTP（远程 MCP）**：镜像运行层是 `alpine:3.20`，没有 Node，stdio 型 Server（`npx @modelcontextprotocol/server-*`）跑不起来。stdio 放 Phase 2，且采用"复用面板已有的 `docker.sock` 起一次性容器 + attach stdio"的方式，而不是往基础镜像里塞 Node。
+5. **Phase 1 只做 Streamable HTTP（远程 MCP）**：镜像运行层是 `alpine:3.20`，没有 Node，stdio 型 Server（`npx @modelcontextprotocol/server-*`）跑不起来。stdio 在 v1.1 以「面板进程内 argv 执行 + 全局 AllowStdio 显式开关」实现（见 §18），不往基础镜像塞 Node。
 6. **必须补一个现有缺陷**：`dispatchRich` 当前没有 `ctx`，工具调用无法被"停止/立即发送"打断。外部工具是网络调用，动辄 30s，不接 `ctx` 会让"停止"形同虚设——本次一并改签名。
 
 ---
@@ -69,7 +69,7 @@ yaegi 插件注册工具 ──────────────────�
 
 1. 不做 MCP 的 `resources` / `prompts` / `sampling` / `elicitation`，只做 `tools`。
 2. 不做 OAuth 授权码流程（Phase 1 用 PAT/静态 Token；GitHub 远端 OAuth 放 Phase 2）。
-3. 不做 stdio 型 Server（Phase 2 走 `docker.sock` 一次性容器）。
+3. 不做 stdio 型 Server（v1.1 已实现；见 §18 的安全边界）。
 4. 不把外部工具暴露到面板的 `/mcp` 端点（后续可做"只读白名单对外"的独立需求）。
 5. 不做多用户/多租户隔离，不做按主机维度的外部工具授权。
 6. 不做工具结果缓存、不做跨 Server 的并行调用（现有 runner 是串行执行工具）。
@@ -127,8 +127,9 @@ const (
 )
 
 type Config struct {
-	Version int      `json:"version"` // 1；预留迁移
-	Servers []Server `json:"servers"`
+	Version    int      `json:"version"`    // 1；预留迁移
+	AllowStdio bool     `json:"allowStdio"` // v1.1：允许 stdio 型 Server（默认 false，高风险）
+	Servers    []Server `json:"servers"`
 }
 
 type Server struct {
@@ -136,8 +137,13 @@ type Server struct {
 	Name    string `json:"name"`    // 展示名
 	Enabled bool   `json:"enabled"`
 
-	Transport string `json:"transport"` // http（Streamable HTTP，Phase 1 唯一支持）
-	URL       string `json:"url"`       // https://api.githubcopilot.com/mcp/
+	Transport string   `json:"transport"` // http | sse | stdio
+	URL       string   `json:"url"`       // http/sse 端点；stdio 为空
+	Command   string   `json:"command"`   // stdio 命令（argv 执行，不经 shell）
+	Args      []string `json:"args"`
+	Cwd       string   `json:"cwd"`
+	Env       map[string]string `json:"env"`       // stdio 普通环境变量
+	SecretEnv map[string]string `json:"secretEnv"` // stdio 敏感环境变量（SecretBox 密文；接口仅回显 secretEnvKeys）
 
 	AuthMode      string            `json:"authMode"`      // none | bearer | header
 	Token         string            `json:"token"`         // SecretBox 密文（AuthMode=bearer 或 AuthMode=header 时的值）
@@ -535,3 +541,97 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 | 本地面板冒烟启动（ZJPANEL_DATA 临时目录 / :19000） | ✅ 启动完成，无 extmcp 相关报错；`GET /api/opsagent/extmcp` 返回空配置 |
 | HTTP API 冒烟 | ✅ 保存/回读、`tokenSet` 脱敏、Bearer Token 密文落库（SQLite 中搜不到明文）、改 ID 返回 400、私网 URL 返回 400、DELETE 删除 |
 | 本地假 MCP Server（JSON-RPC：initialize/tools-list/tools-call） | ✅ SaveConfig 自动同步出 2 工具/1 只读；`/api/opsagent/tools` observe 仅返回只读 ext 工具，confirm 返回只读+处置 |
+
+---
+
+## 18. v1.1 增量：多传输 / JSON 导入 / Agent 自管理（2026-12-01）
+
+### 18.1 目标与结论
+
+在 v1.0.79 的 Streamable HTTP 基础上补齐：
+
+1. **三种传输**：`http`（Streamable HTTP）、`sse`（旧版 HTTP+SSE，协议 `2024-11-05`）、`stdio`（本机 argv 子进程，JSONL stdin/stdout）；
+2. **JSON 导入**：直接粘贴 Claude Desktop / Cursor 的 `{"mcpServers":{...}}`、VS Code 的 `{"servers":{...}}`、`{"mcp":{...}}`、顶层数组、单 Server 对象，自动识别 `command/url/type` 与敏感 Header/Env；
+3. **Agent 自管理**：新增 `extmcp_list / extmcp_import / extmcp_remove / extmcp_sync`，让运维 Agent 查看、添加、删除、同步任意 MCP；仍遵守三级防御门控；
+4. **设置页多传输表单**：远程 URL/Auth/Proxy 与 stdio Command/Args/Cwd/Env/SecretEnv 分栏，不再只有 HTTP 表单。
+
+### 18.2 传输实现
+
+| 传输 | 客户端 | 要点 |
+|---|---|---|
+| `http` | `client.go` | 既有 JSON/SSE 响应、`Mcp-Session-Id`、404 重建、4MB 限流 |
+| `sse` | `client_sse.go` | GET 建流等待 `event: endpoint`，POST JSON-RPC，SSE `event: message` 按 id 投递；兼容 POST 直接 JSON；串行调用，失败重置后下次重连 |
+| `stdio` | `client_stdio.go` | `exec.Command` argv 不经过 shell；stdin/stdout JSONL；stderr drain；分页 `tools/list`；进程退出/超时后重建；子进程环境白名单 |
+
+### 18.3 安全边界（重点）
+
+- **stdio 全局开关 `allowStdio` 默认 false**：未开启时保存/测试/导入 stdio 一律拒绝；Agent 的 `extmcp_import` 也不能静默打开该开关，必须由管理员在设置页显式开启。
+- **stdio 子进程环境白名单**：只继承 `PATH/HOME/TMP/TZ` 及 Windows 基础变量、`DOCKER_HOST` 等；不传 `ZJPANEL_*`，避免面板主密钥/数据库路径泄露给第三方命令。
+- **Agent 管理工具属于处置类**：`extmcp_import/remove/sync` 标记 `Mutating`；`observe` 不暴露，`confirm` 逐次人工放行，`auto` 直行并审计；后台巡检/事件会话默认全部屏蔽（只保留 `extmcp_list`）。
+- **配置变更审计**：`extmcp.import`、`extmcp.remove`、`extmcp.sync` 均落 `AuditLog`，记录 session/id/count，不记录密钥。
+- **JSON 导入密钥分类**：键名含 `token/secret/password/authorization/cookie/api_key/credential/pat` 的 Header/Env 进入 SecretHeaders/SecretEnv，SecretBox v2 加密且 AAD 绑定 `serverID + env.<KEY>`；接口只回显键名。
+- **同 ID 默认跳过**：导入不会静默覆盖已有配置；覆盖需显式 `overwrite`，未提供的旧密钥沿用，避免密文二次加密。
+
+### 18.4 Agent 工具契约
+
+| 工具 | 类型 | 参数 | 行为 |
+|---|---|---|---|
+| `extmcp_list` | 只读 | 无 | 返回 `allowStdio/globalMax/servers`（含传输、状态、工具数、只读、错误；密钥只回显是否设置） |
+| `extmcp_import` | 处置 | `json`、`overwrite`、`allowPrivate` | 解析常见 JSON，重复 ID 跳过/覆盖；返回 added/updated/skipped |
+| `extmcp_remove` | 处置 | `id` | 删除配置、快照、客户端，关闭 stdio 进程 |
+| `extmcp_sync` | 处置 | `id?` | 刷新单 Server 或全部已启用 Server 的工具清单 |
+
+工具名固定为上述四个，避免与 `ext_<server>_<tool>` 前缀冲突；在 `buildToolsetUnfiltered` 中始终存在，保证重启后挂起的确认单仍可查表。
+
+### 18.5 JSON 导入格式
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_TOKEN": "ghp_xxx", "LOG_LEVEL": "info" }
+    },
+    "github-remote": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ghp_xxx", "X-MCP-Toolsets": "repos,issues" }
+    }
+  }
+}
+```
+
+支持的别名/变体：`servers`、`mcp`、顶层数组、单对象；`type/transport`（含 `streamable-http`、`http+sse`、`stdio/process`）；`serverUrl/endpoint`；`command` 字符串或数组；`args` 字符串（按换行拆）或数组；`bearerToken/apiKey/authHeaderValue`；`allowPrivate/allowBackgroundAuto/toolMode/enabledTools/readOnlyTools/timeoutSec/maxTools`。ID 会小写化、非法字符转 `_`、折叠重复下划线、截 24 字符，同次导入重复自动加 `_2` 后缀。
+
+### 18.6 本轮新增/修改文件
+
+| 文件 | 状态 | 说明 |
+|---|---|---|
+| `backend/internal/extmcp/config.go` | 修改 | 三传输常量、`AllowStdio`、stdio 字段、Env/SecretEnv 校验 |
+| `backend/internal/extmcp/import.go` | 新增 | 多形态 JSON 解析、敏感键分类、ID 清洗 |
+| `backend/internal/extmcp/transport.go` | 新增 | `rpcClient` 接口与三传输工厂 |
+| `backend/internal/extmcp/client.go` | 修改 | 改名 `newStreamableClient`、`rpcResponse.Method` |
+| `backend/internal/extmcp/client_sse.go` | 新增 | 旧版 HTTP+SSE 客户端 |
+| `backend/internal/extmcp/client_stdio.go` | 新增 | stdio 子进程客户端（环境白名单/重建/分页） |
+| `backend/internal/extmcp/provider.go` | 修改 | 视图字段、`AllowStdio` 门控、SecretEnv 合并、JSON 导入、客户端生命周期、stdio 测试 |
+| `backend/internal/opsagent/tools.go` | 修改 | 注入管理工具、dispatch 分支、后台/observe 二次拦截 |
+| `backend/internal/opsagent/tools_extmcp.go` | 新增 | 四个 Agent 管理工具实现与审计 |
+| `backend/internal/opsagent/prompt.go` | 修改 | 告知 Agent 可用自管理工具及 stdio 开关边界 |
+| `backend/internal/http/routes_opsagent.go` | 修改 | GET 返回 `allowStdio`；新增 `POST /extmcp/import` |
+| `frontend/src/store/opsagent.ts` | 修改 | 传输/Env 类型、`allowStdio`、`importExtMCP` |
+| `frontend/src/components/SettingsAiTab.vue` | 修改 | stdio/SSE 表单、JSON 导入弹窗、stdio 总开关 |
+| `docs/design-external-mcp.md` | 修改 | 本 §18 |
+
+### 18.7 自动化验证
+
+- `go build ./...`：通过；
+- `go test ./...`：通过（新增 `TestParseImportFormats`、`TestImportJSONRequiresStdioToggle`、`TestSSE`、`TestStdio`、`TestExtMCPManageToolGating`）；
+- `npm run build`：通过（vue-tsc + vite）。
+
+### 18.8 已知边界
+
+1. stdio 在面板进程内直接执行，隔离强度弱于一次性容器；仅建议部署在可信管理员环境，且必须显式开启 `allowStdio`。
+2. stdio 子进程环境白名单会过滤 `HTTP_PROXY/HTTPS_PROXY` 等变量；需要代理的 stdio 工具请通过命令参数/自身配置解决。
+3. JSON 导入不解析 OAuth 授权码流程与 `envFile`；OAuth 仍走手工 Token。
+4. 敏感 Header/Env 的「删除全部行」会因空 map 被解释为沿用旧值；需保留至少一行 `__DELETE__` 或改用单项 `__DELETE__`（后续可补显式清空开关）。
+5. 导出 JSON 暂未提供（避免密钥回显）；可通过 `extmcp_list` 查看脱敏配置。

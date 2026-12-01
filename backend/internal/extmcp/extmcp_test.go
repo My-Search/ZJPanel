@@ -1,12 +1,14 @@
 package extmcp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -361,6 +363,224 @@ func TestSSRFGuards(t *testing.T) {
 			t.Errorf("checkHostLiteral(%s) 不应被拒绝: %v", host, err)
 		}
 	}
+}
+
+func TestSSEClientRoundTrip(t *testing.T) {
+	msgs := make(chan string, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			_, _ = fmt.Fprint(w, "event: endpoint\ndata: /message\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+			for {
+				select {
+				case m := <-msgs:
+					_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", m)
+					if fl != nil {
+						fl.Flush()
+					}
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case "/message":
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusAccepted)
+			if len(req.ID) == 0 || string(req.ID) == "null" {
+				return
+			}
+			out := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+			switch req.Method {
+			case "initialize":
+				out["result"] = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}}
+			case "tools/list":
+				out["result"] = map[string]any{"tools": []any{
+					map[string]any{"name": "echo", "description": "echo", "inputSchema": map[string]any{"type": "object"}},
+				}}
+			case "tools/call":
+				out["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "ok"}}}
+			default:
+				out["result"] = map[string]any{}
+			}
+			b, _ := json.Marshal(out)
+			msgs <- string(b)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := newSSEClient(Server{ID: "sse", Transport: TransportSSE, URL: srv.URL + "/sse", TimeoutSec: 10, AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(context.Background(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tools, proto, err := c.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) == 0 || proto == "" {
+		t.Fatalf("SSE tools/list 不符: %+v proto=%s", tools, proto)
+	}
+	res, err := c.CallTool(ctx, "echo", map[string]any{"text": "hi"}, nil)
+	if err != nil || len(res.Content) == 0 || res.Content[0].Text != "ok" {
+		t.Fatalf("SSE tools/call 不符: %+v %v", res, err)
+	}
+}
+
+func TestParseImportFormats(t *testing.T) {
+	raw := `{
+	  "mcpServers": {
+	    "github": {
+	      "command": "npx",
+	      "args": ["-y", "@modelcontextprotocol/server-github"],
+	      "env": {"GITHUB_TOKEN": "ghp_secret", "LOG_LEVEL": "info", "PATH": "/usr/local/bin"}
+	    },
+	    "remote": {
+	      "url": "https://api.githubcopilot.com/mcp/",
+	      "headers": {"Authorization": "Bearer pat_x", "X-MCP-Toolsets": "repos,issues"}
+	    }
+	  }
+	}`
+	servers, err := ParseImportJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("server 数不符: %d", len(servers))
+	}
+	var gh, remote Server
+	for _, s := range servers {
+		switch s.ID {
+		case "github":
+			gh = s
+		case "remote":
+			remote = s
+		}
+	}
+	if gh.Transport != TransportStdio || gh.Command != "npx" || len(gh.Args) != 2 {
+		t.Fatalf("stdio 解析不符: %+v", gh)
+	}
+	if gh.Env["LOG_LEVEL"] != "info" || gh.Env["PATH"] == "" || gh.SecretEnv["GITHUB_TOKEN"] != "ghp_secret" {
+		t.Fatalf("env 分类不符: %+v %+v", gh.Env, gh.SecretEnv)
+	}
+	if remote.Transport != TransportHTTP || remote.URL == "" {
+		t.Fatalf("远程解析不符: %+v", remote)
+	}
+	if remote.SecretHeaders["Authorization"] == "" || remote.Headers["X-MCP-Toolsets"] == "" {
+		t.Fatalf("header 分类不符: %+v %+v", remote.Headers, remote.SecretHeaders)
+	}
+
+	// VS Code 的 servers + 显式 type
+	vs, err := ParseImportJSON(`{"servers":{"local":{"type":"stdio","command":"uvx","args":["demo"]}}}`)
+	if err != nil || len(vs) != 1 || vs[0].Transport != TransportStdio {
+		t.Fatalf("VS Code 解析失败: %+v %v", vs, err)
+	}
+	// 兼容 serverUrl / transport 对象
+	alt, err := ParseImportJSON(`{"mcpServers":{"alt":{"serverUrl":"https://example.com/mcp","transport":{"type":"sse"}}}}`)
+	if err != nil || len(alt) != 1 || alt[0].Transport != TransportSSE || alt[0].URL == "" {
+		t.Fatalf("serverUrl/transport 对象解析失败: %+v %v", alt, err)
+	}
+}
+
+func TestImportJSONRequiresStdioToggle(t *testing.T) {
+	p, _, _, _ := newTestProvider(t)
+	_, err := p.ImportJSON(`{"mcpServers":{"local":{"command":"echo","args":["hi"]}}}`, ImportOptions{})
+	if err == nil || !strings.Contains(err.Error(), "允许 stdio") {
+		t.Fatalf("stdio 未拦截: %v", err)
+	}
+}
+
+func TestSaveStdioConfigGate(t *testing.T) {
+	p, _, _, _ := newTestProvider(t)
+	mk := func(allow bool) Config {
+		return Config{Version: 1, AllowStdio: allow, Servers: []Server{{
+			ID: "local", Name: "Local", Enabled: false, Transport: TransportStdio,
+			Command: "echo", Args: []string{"hi"}, Env: map[string]string{"FOO": "bar"},
+		}}}
+	}
+	if err := p.SaveConfig(mk(true)); err != nil {
+		t.Fatalf("开启 allowStdio 后保存失败: %v", err)
+	}
+	if !p.AllowStdio() || len(p.View()) != 1 || p.View()[0].Command != "echo" {
+		t.Fatalf("stdio 配置回读不符: %+v", p.View())
+	}
+	if err := p.SaveConfig(mk(false)); err == nil {
+		t.Fatal("关闭 allowStdio 但保留 stdio Server 时应拒绝")
+	}
+}
+
+func TestStdioClientRoundTrip(t *testing.T) {
+	c, err := newStdioClient(Server{ID: "local", Transport: TransportStdio, Command: os.Args[0],
+		Args: []string{"-test.run=TestStdioHelperProcess"}}, map[string]string{"GO_WANT_HELPER_PROCESS": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(context.Background(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tools, proto, err := c.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 2 || proto == "" {
+		t.Fatalf("stdio tools/list 不符: %+v proto=%s", tools, proto)
+	}
+	res, err := c.CallTool(ctx, "echo", map[string]any{"text": "hi"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "echo") {
+		t.Fatalf("stdio tools/call 不符: %+v", res.Content)
+	}
+}
+
+// TestStdioHelperProcess 既是普通测试（直接返回），也是子进程里的假 stdio MCP Server。
+func TestStdioHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	enc := json.NewEncoder(os.Stdout)
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}},
+			}})
+		case "notifications/initialized":
+		case "tools/list":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{
+				map[string]any{"name": "echo", "description": "echo", "inputSchema": map[string]any{"type": "object"}},
+				map[string]any{"name": "write", "description": "write", "inputSchema": map[string]any{"type": "object"}},
+			}}})
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": fmt.Sprintf("%s:%v", name, req.Params["arguments"])}},
+			}})
+		}
+	}
+	os.Exit(0)
 }
 
 func TestNormalizeCallResult(t *testing.T) {

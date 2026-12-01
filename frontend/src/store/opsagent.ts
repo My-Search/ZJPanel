@@ -97,8 +97,13 @@ export interface ExtMCPServerView {
   id: string
   name: string
   enabled: boolean
-  transport: string
+  transport: 'http' | 'sse' | 'stdio' | string
   url: string
+  command: string
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  secretEnvKeys: string[]
   authMode: 'none' | 'bearer' | 'header'
   authHeader: string
   tokenSet: boolean
@@ -114,7 +119,8 @@ export interface ExtMCPServerView {
   maxTools: number
   status: ExtMCPStatus
 }
-export interface ExtMCPView { servers: ExtMCPServerView[]; globalMax: number }
+export interface ExtMCPView { servers: ExtMCPServerView[]; globalMax: number; allowStdio: boolean }
+export interface ExtMCPImportResult { added: string[]; updated: string[]; skipped: string[] }
 export interface ExtMCPToolOption {
   name: string
   description: string
@@ -137,8 +143,13 @@ export interface ExtMCPServerDraft {
   prevId?: string // 编辑已有 Server 时携带原 ID（后端据此强制 ID 不可变）
   name: string
   enabled: boolean
-  transport: string
+  transport: 'http' | 'sse' | 'stdio'
   url: string
+  command: string
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  secretEnv: Record<string, string>
   authMode: 'none' | 'bearer' | 'header'
   authHeader: string
   token: string
@@ -231,7 +242,8 @@ export interface OpsAgentAPI {
   deleteInspect(id: string): Promise<void>
   runInspect(id: string): Promise<void>
   loadExtMCP(): Promise<void>
-  saveExtMCP(servers: ExtMCPServerDraft[]): Promise<void>
+  saveExtMCP(servers: ExtMCPServerDraft[], allowStdio?: boolean): Promise<void>
+  importExtMCP(json: string, overwrite?: boolean, allowPrivate?: boolean): Promise<ExtMCPImportResult>
   testExtMCP(draft: ExtMCPServerDraft): Promise<ExtMCPTestResult>
   syncExtMCP(id: string): Promise<{ ok: boolean; error?: string }>
   deleteExtMCP(id: string): Promise<void>
@@ -458,9 +470,14 @@ export const api: OpsAgentAPI = reactive({
   async loadExtMCP() {
     api.extmcp = await get<ExtMCPView>('/api/opsagent/extmcp')
   },
-  async saveExtMCP(servers: ExtMCPServerDraft[]) {
-    const r = await put<any>('/api/opsagent/extmcp', { version: 1, servers })
-    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40 }
+  async saveExtMCP(servers: ExtMCPServerDraft[], allowStdio?: boolean) {
+    const r = await put<any>('/api/opsagent/extmcp', { version: 1, servers, allowStdio: allowStdio ?? api.extmcp?.allowStdio ?? false })
+    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40, allowStdio: !!r.allowStdio }
+  },
+  async importExtMCP(json: string, overwrite = false, allowPrivate = false) {
+    const r = await post<any>('/api/opsagent/extmcp/import', { json, overwrite, allowPrivate }, { timeout: 60000 })
+    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40, allowStdio: !!r.allowStdio }
+    return r.result as ExtMCPImportResult
   },
   async testExtMCP(draft: ExtMCPServerDraft) {
     return await post<ExtMCPTestResult>('/api/opsagent/extmcp/test', draft, { timeout: 30000 })

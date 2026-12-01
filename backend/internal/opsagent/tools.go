@@ -52,6 +52,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 				Mutating: t.Mutating, Source: "ext", Server: t.ServerID,
 			})
 		}
+		out = append(out, s.extManageTools(mode, background)...)
 	}
 	out = append(out,
 		agentTool{Name: "memory_save", Desc: "保存/更新一条长期记忆（跨会话生效）。适合记录主机特殊路径、故障结论、用户交代的事项",
@@ -169,6 +170,24 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 			return toolOutcome{Text: observeBlocked}
 		}
 		return toolOutcome{Text: s.toolHostExec(args)}
+	case "extmcp_list":
+		return s.toolExtMCPList(sess)
+	}
+	if s.ext != nil && (call.Name == "extmcp_import" || call.Name == "extmcp_remove" || call.Name == "extmcp_sync") {
+		if sess.DefenseMode == ModeObserve {
+			return toolOutcome{Text: observeBlocked}
+		}
+		if isBackgroundSession(sess) {
+			return toolOutcome{Text: backgroundBlocked}
+		}
+		switch call.Name {
+		case "extmcp_import":
+			return s.toolExtMCPImport(ctx, sess, args)
+		case "extmcp_remove":
+			return s.toolExtMCPRemove(sess, args)
+		case "extmcp_sync":
+			return s.toolExtMCPSync(ctx, sess, args)
+		}
 	}
 	// 外部 MCP 工具：先查反向映射（不解析名字前缀，避免工具名含下划线时歧义）
 	if s.ext != nil {
@@ -286,6 +305,7 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		for _, t := range s.ext.AllTools() {
 			out = append(out, agentTool{Name: t.Name, Desc: t.Desc, Schema: t.Schema, Mutating: t.Mutating, Source: "ext", Server: t.ServerID})
 		}
+		out = append(out, s.extManageAllTools()...)
 	}
 	cfg := s.AgentConfig()
 	out = append(out,

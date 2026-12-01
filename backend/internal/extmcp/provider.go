@@ -76,6 +76,12 @@ type ServerView struct {
 
 	Transport string `json:"transport"`
 	URL       string `json:"url"`
+	// stdio
+	Command       string            `json:"command"`
+	Args          []string          `json:"args"`
+	Cwd           string            `json:"cwd"`
+	Env           map[string]string `json:"env"`
+	SecretEnvKeys []string          `json:"secretEnvKeys"`
 
 	AuthMode         string            `json:"authMode"`
 	AuthHeader       string            `json:"authHeader"`
@@ -133,7 +139,7 @@ type Provider struct {
 	cache   Cache
 	tools   []Tool
 	mapping map[string]int
-	clients map[string]*client
+	clients map[string]rpcClient
 	runtime map[string]*runtimeState
 }
 
@@ -145,7 +151,7 @@ func New(db *gorm.DB, box *pkg.SecretBox, dataDir string) *Provider {
 		cfg:       Config{Version: 1},
 		cache:     Cache{Version: 1, Servers: map[string]CacheEntry{}},
 		mapping:   map[string]int{},
-		clients:   map[string]*client{},
+		clients:   map[string]rpcClient{},
 		runtime:   map[string]*runtimeState{},
 	}
 }
@@ -178,6 +184,13 @@ func (p *Provider) SetCacheForTest(entry CacheEntry, id string) {
 	p.mu.Unlock()
 }
 
+// AllowStdio 是否允许 stdio 型 Server（全局高危开关）。
+func (p *Provider) AllowStdio() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cfg.AllowStdio
+}
+
 // View 脱敏配置 + 状态。
 func (p *Provider) View() []ServerView {
 	p.mu.RLock()
@@ -187,6 +200,8 @@ func (p *Provider) View() []ServerView {
 		v := ServerView{
 			ID: s.ID, Name: s.Name, Enabled: s.Enabled,
 			Transport: s.Transport, URL: s.URL,
+			Command: s.Command, Args: append([]string{}, s.Args...), Cwd: s.Cwd,
+			Env: cloneMap(s.Env), SecretEnvKeys: secretKeys(s.SecretEnv),
 			AuthMode: s.AuthMode, AuthHeader: s.AuthHeader,
 			TokenSet:         s.Token != "",
 			Headers:          cloneMap(s.Headers),
@@ -256,6 +271,9 @@ func (p *Provider) Tools(mode string, background bool) []Tool {
 	defer p.mu.RUnlock()
 	out := make([]Tool, 0, len(p.tools))
 	for _, t := range p.tools {
+		if srv, ok := p.cfg.Find(t.ServerID); ok && srv.Transport == TransportStdio && !p.cfg.AllowStdio {
+			continue
+		}
 		if mode == "observe" && t.Mutating {
 			continue
 		}
@@ -324,6 +342,57 @@ func (p *Provider) Call(ctx context.Context, name string, args map[string]any) (
 	return res, nil
 }
 
+// ImportJSON 解析常见 MCP JSON 并合并进配置。已有 ID 默认跳过，overwrite=true 时覆盖。
+// 旧密钥（Token/敏感头/敏感环境变量）在覆盖且未显式提供时保持原值。
+func (p *Provider) ImportJSON(raw string, opts ImportOptions) (ImportResult, error) {
+	res := ImportResult{}
+	servers, err := ParseImportJSON(raw)
+	if err != nil {
+		return res, err
+	}
+	p.mu.RLock()
+	old := p.cfg
+	p.mu.RUnlock()
+	// 旧配置一律以「密钥留空」草稿参与合并，防止密文被二次加密
+	drafts := make([]Server, 0, len(old.Servers)+len(servers))
+	index := map[string]int{}
+	for _, s := range old.Servers {
+		d := s
+		d.Token = ""
+		d.SecretHeaders = nil
+		d.SecretEnv = nil
+		index[d.ID] = len(drafts)
+		drafts = append(drafts, d)
+	}
+	for _, s := range servers {
+		if opts.AllowPrivate {
+			s.AllowPrivate = true
+		}
+		if i, ok := index[s.ID]; ok {
+			if !opts.Overwrite {
+				res.Skipped = append(res.Skipped, s.ID)
+				continue
+			}
+			drafts[i] = s
+			res.Updated = append(res.Updated, s.ID)
+			continue
+		}
+		index[s.ID] = len(drafts)
+		drafts = append(drafts, s)
+		res.Added = append(res.Added, s.ID)
+	}
+	if len(res.Added) == 0 && len(res.Updated) == 0 {
+		return res, nil
+	}
+	if err := p.SaveConfig(Config{Version: 1, AllowStdio: old.AllowStdio, Servers: drafts}); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// Remove 删除 Server（兼容 Agent 工具调用）。
+func (p *Provider) Remove(id string) error { return p.Delete(id) }
+
 // Sync 强制刷新单个 Server 的工具快照；失败保留旧快照并记录错误。
 func (p *Provider) Sync(ctx context.Context, id string) (StatusView, error) {
 	p.mu.RLock()
@@ -385,7 +454,13 @@ func (p *Provider) Test(ctx context.Context, draft Server) TestResult {
 	tokenIsSealed := false
 	p.mu.RLock()
 	old, hasOld := p.cfg.Find(draft.ID)
+	allowStdio := p.cfg.AllowStdio
 	p.mu.RUnlock()
+	if draft.Transport == TransportStdio && !allowStdio {
+		res.Error = "stdio 型 Server 需要先在外部 MCP 页开启「允许 stdio」"
+		res.ElapsedMs = time.Since(start).Milliseconds()
+		return res
+	}
 	if hasOld {
 		// 只有鉴权字段未变时才继承旧密文；切换 bearer/header 或改头名必须重新填值
 		if old.SecretField() == draft.SecretField() {
@@ -417,6 +492,30 @@ func (p *Provider) Test(ctx context.Context, draft Server) TestResult {
 			}
 			draft.SecretHeaders = merged
 		}
+		if len(draft.SecretEnv) == 0 {
+			draft.SecretEnv = old.SecretEnv // 未提交敏感环境变量 → 全量沿用
+		} else {
+			merged := map[string]string{}
+			for k, v := range old.SecretEnv {
+				merged[k] = v
+			}
+			for k, v := range draft.SecretEnv {
+				v = strings.TrimSpace(v)
+				switch {
+				case v == "" || v == "__KEEP__":
+				case v == "__DELETE__":
+					delete(merged, k)
+				default:
+					merged[k] = v
+				}
+			}
+			for k := range merged {
+				if _, ok := draft.SecretEnv[k]; !ok {
+					delete(merged, k)
+				}
+			}
+			draft.SecretEnv = merged
+		}
 	}
 	if draft.RequiresAuth() && strings.TrimSpace(draft.Token) == "" {
 		draft.Token = tokenSealed // 复用旧密文
@@ -427,7 +526,13 @@ func (p *Provider) Test(ctx context.Context, draft Server) TestResult {
 		res.ElapsedMs = time.Since(start).Milliseconds()
 		return res
 	}
-	c, err := newClient(draft)
+	env, err := p.envForTest(draft)
+	if err != nil {
+		res.Error = err.Error()
+		res.ElapsedMs = time.Since(start).Milliseconds()
+		return res
+	}
+	c, err := newClient(draft, env)
 	if err != nil {
 		res.Error = err.Error()
 		res.ElapsedMs = time.Since(start).Milliseconds()
@@ -479,11 +584,32 @@ func (p *Provider) SaveConfig(in Config) error {
 		return err
 	}
 	p.mu.Lock()
+	oldCfg := p.cfg
+	oldClients := p.clients
 	p.cfg = normalized
+	p.clients = map[string]rpcClient{}
 	p.rebuildLocked()
 	p.mu.Unlock()
+	p.closeClients(oldClients, oldCfg)
 	p.syncEnabled()
 	return nil
+}
+
+func (p *Provider) closeClients(clients map[string]rpcClient, cfg Config) {
+	if len(clients) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for id, c := range clients {
+		srv, ok := cfg.Find(id)
+		if !ok {
+			c.Close(ctx, nil)
+			continue
+		}
+		headers, _ := p.headersFor(srv, true)
+		c.Close(ctx, headers)
+	}
 }
 
 // Delete 删除 Server（配置、快照、会话、映射）。
@@ -501,6 +627,7 @@ func (p *Provider) Delete(id string) error {
 		p.mu.Unlock()
 		return fmt.Errorf("Server 不存在: %s", id)
 	}
+	oldSrv := cfg.Servers[idx]
 	cfg.Servers = append(cfg.Servers[:idx], cfg.Servers[idx+1:]...)
 	if err := saveConfig(p.db, cfg); err != nil {
 		p.mu.Unlock()
@@ -508,11 +635,18 @@ func (p *Provider) Delete(id string) error {
 	}
 	p.cfg = cfg
 	delete(p.cache.Servers, id)
+	oldClient := p.clients[id]
 	delete(p.clients, id)
 	delete(p.runtime, id)
 	p.rebuildLocked()
 	p.mu.Unlock()
 	p.persistCache()
+	if oldClient != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		headers, _ := p.headersFor(oldSrv, true)
+		oldClient.Close(ctx, headers)
+		cancel()
+	}
 	return nil
 }
 
@@ -520,7 +654,7 @@ func (p *Provider) Delete(id string) error {
 func (p *Provider) CloseAll() {
 	p.mu.Lock()
 	clients := p.clients
-	p.clients = map[string]*client{}
+	p.clients = map[string]rpcClient{}
 	cfg := p.cfg
 	p.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -543,12 +677,15 @@ func (p *Provider) mergeConfig(in Config) (Config, error) {
 	p.mu.RLock()
 	old := p.cfg
 	p.mu.RUnlock()
-	out := Config{Version: 1, Servers: make([]Server, 0, len(in.Servers))}
+	out := Config{Version: 1, AllowStdio: in.AllowStdio, Servers: make([]Server, 0, len(in.Servers))}
 	seen := map[string]bool{}
 	for _, s := range in.Servers {
 		s.Normalize()
 		if err := s.Validate(); err != nil {
 			return Config{}, err
+		}
+		if s.Transport == TransportStdio && !out.AllowStdio {
+			return Config{}, fmt.Errorf("Server %s 为 stdio 型：请先在「外部 MCP」页开启「允许 stdio」（本机命令执行，高风险）", s.ID)
 		}
 		// PrevID：前端编辑已有 Server 时随行携带，强制 ID 不可变（密文 AAD 与 ID 绑定）
 		if s.PrevID != "" {
@@ -613,6 +750,31 @@ func (p *Provider) mergeConfig(in Config) (Config, error) {
 			}
 		}
 		s.SecretHeaders = merged
+		var prevSecretEnv map[string]string
+		if hasPrev {
+			prevSecretEnv = prev.SecretEnv
+		}
+		mergedEnv := map[string]string{}
+		if len(s.SecretEnv) == 0 && len(prevSecretEnv) > 0 {
+			mergedEnv = prevSecretEnv // 未提交敏感环境变量 → 全量沿用
+		}
+		for k, v := range s.SecretEnv {
+			v = strings.TrimSpace(v)
+			switch {
+			case v == "__DELETE__":
+			case v == "" || v == "__KEEP__":
+				if oldV, ok := prevSecretEnv[k]; ok && oldV != "" {
+					mergedEnv[k] = oldV
+				}
+			default:
+				sealed, err := p.box.SealECtx(pkg.CtxExtMCPSecret(s.ID, "env."+k), v)
+				if err != nil {
+					return Config{}, err
+				}
+				mergedEnv[k] = sealed
+			}
+		}
+		s.SecretEnv = mergedEnv
 		out.Servers = append(out.Servers, s)
 	}
 	// 兜底防重命名：旧 Server 消失、同时又出现同名同 URL 的新 ID，视为修改 ID。
@@ -746,7 +908,7 @@ func truncRunes(s string, n int) string {
 }
 
 // clientFor 取或建该 Server 的客户端。
-func (p *Provider) clientFor(id string) (Server, *client, error) {
+func (p *Provider) clientFor(id string) (Server, rpcClient, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	srv, ok := p.cfg.Find(id)
@@ -756,12 +918,65 @@ func (p *Provider) clientFor(id string) (Server, *client, error) {
 	if c, ok := p.clients[id]; ok {
 		return srv, c, nil
 	}
-	c, err := newClient(srv)
+	var env map[string]string
+	var err error
+	if srv.Transport == TransportStdio {
+		if !p.cfg.AllowStdio {
+			return srv, nil, fmt.Errorf("stdio 型 Server 未启用：请先在外部 MCP 页开启「允许 stdio」")
+		}
+		env, err = p.envFor(srv, true)
+		if err != nil {
+			return srv, nil, err
+		}
+	}
+	c, err := newClient(srv, env)
 	if err != nil {
 		return srv, nil, err
 	}
 	p.clients[id] = c
 	return srv, c, nil
+}
+
+// envFor 组装 stdio 子进程环境变量（普通值 + 解密后的敏感值）。
+func (p *Provider) envFor(srv Server, sealed bool) (map[string]string, error) {
+	out := cloneMap(srv.Env)
+	if !sealed {
+		for k, v := range srv.SecretEnv {
+			out[k] = v
+		}
+		return out, nil
+	}
+	for k, v := range srv.SecretEnv {
+		if strings.TrimSpace(k) == "" || v == "" {
+			continue
+		}
+		dec, err := p.box.OpenCtx(pkg.CtxExtMCPSecret(srv.ID, "env."+k), v)
+		if err != nil {
+			return nil, fmt.Errorf("解密敏感环境变量 %s 失败: %w", k, err)
+		}
+		out[k] = dec
+	}
+	return out, nil
+}
+
+// envForTest 草稿环境变量：已是 v2: 密文的值解密，其余按明文使用。
+func (p *Provider) envForTest(srv Server) (map[string]string, error) {
+	out := cloneMap(srv.Env)
+	for k, v := range srv.SecretEnv {
+		if strings.TrimSpace(k) == "" || v == "" {
+			continue
+		}
+		if strings.HasPrefix(v, "v2:") {
+			dec, err := p.box.OpenCtx(pkg.CtxExtMCPSecret(srv.ID, "env."+k), v)
+			if err != nil {
+				return nil, fmt.Errorf("解密敏感环境变量 %s 失败: %w", k, err)
+			}
+			out[k] = dec
+			continue
+		}
+		out[k] = v
+	}
+	return out, nil
 }
 
 // headersFor 组装鉴权与附加请求头。sealed=true 时 srv.Token/SecretHeaders 为密文。

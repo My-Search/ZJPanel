@@ -57,6 +57,7 @@ type rpcError struct {
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
 	Result  json.RawMessage `json:"result"`
 	Error   *rpcError       `json:"error"`
 }
@@ -113,7 +114,7 @@ type client struct {
 	seq         int64
 }
 
-func newClient(s Server) (*client, error) {
+func newStreamableClient(s Server) (*client, error) {
 	hc, err := newHTTPClient(s, time.Duration(s.TimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err

@@ -412,7 +412,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	// ---- 外部 MCP（第三方 Server，仅运维 Agent 可见；不进 /mcp 对外端点） ----
 	ext := s.OpsAgent.ExtMCP()
 	g.GET("/extmcp", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"servers": ext.View(), "globalMax": extmcp.GlobalMaxTools})
+		c.JSON(http.StatusOK, gin.H{"servers": ext.View(), "globalMax": extmcp.GlobalMaxTools, "allowStdio": ext.AllowStdio()})
 	})
 	g.PUT("/extmcp", func(c *gin.Context) {
 		var cfg extmcp.Config
@@ -425,7 +425,25 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		s.audit(c, "extmcp.config.save", fmt.Sprintf("servers=%d", len(cfg.Servers)))
-		c.JSON(http.StatusOK, gin.H{"ok": true, "servers": ext.View()})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "servers": ext.View(), "allowStdio": ext.AllowStdio()})
+	})
+	g.POST("/extmcp/import", func(c *gin.Context) {
+		var req struct {
+			JSON         string `json:"json"`
+			Overwrite    bool   `json:"overwrite"`
+			AllowPrivate bool   `json:"allowPrivate"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || len(req.JSON) > 256*1024 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误（JSON 最大 256KB）"})
+			return
+		}
+		res, err := ext.ImportJSON(req.JSON, extmcp.ImportOptions{Overwrite: req.Overwrite, AllowPrivate: req.AllowPrivate})
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "extmcp.import", fmt.Sprintf("added=%v updated=%v skipped=%v", res.Added, res.Updated, res.Skipped))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "result": res, "servers": ext.View(), "allowStdio": ext.AllowStdio()})
 	})
 	g.POST("/extmcp/test", func(c *gin.Context) {
 		var draft extmcp.Server

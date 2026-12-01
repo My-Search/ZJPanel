@@ -8,9 +8,11 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/extmcp"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/pkg"
 )
 
 func llmCall(id, name, args string) llm.ToolCall {
@@ -101,6 +103,36 @@ func TestBuildToolsetFiltering(t *testing.T) {
 	}
 	if got := s.dispatch(context.Background(), &model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c2", "host_exec", `{"hostId":1,"command":"id"}`)); got != observeBlocked {
 		t.Fatalf("observe 模式 host_exec 未拦截: %s", got)
+	}
+}
+
+func TestExtMCPManageToolGating(t *testing.T) {
+	reg := mcp.NewRegistry()
+	db := testDB(t)
+	p := extmcp.New(db, pkg.NewSecretBox([]byte("0123456789abcdef0123456789abcdef")), t.TempDir())
+	s := &Service{db: db, reg: reg, ext: p}
+	names := func(tools []agentTool) map[string]bool {
+		m := map[string]bool{}
+		for _, x := range tools {
+			m[x.Name] = true
+		}
+		return m
+	}
+	observe := names(s.buildToolset("observe", false, false))
+	if !observe["extmcp_list"] || observe["extmcp_import"] || observe["extmcp_remove"] || observe["extmcp_sync"] {
+		t.Fatal("observe 只应暴露 extmcp_list")
+	}
+	confirm := names(s.buildToolset("confirm", false, false))
+	if !confirm["extmcp_import"] || !confirm["extmcp_remove"] || !confirm["extmcp_sync"] {
+		t.Fatal("confirm 应暴露全部 MCP 管理工具")
+	}
+	background := names(s.buildToolset("confirm", false, true))
+	if !background["extmcp_list"] || background["extmcp_import"] || background["extmcp_remove"] || background["extmcp_sync"] {
+		t.Fatal("后台会话不应暴露 MCP 管理处置工具")
+	}
+	// 确认门控查表必须包含处置类管理工具，否则重启后确认单报「工具不存在」
+	if !names(s.buildToolsetUnfiltered())["extmcp_import"] {
+		t.Fatal("buildToolsetUnfiltered 缺少 extmcp_import")
 	}
 }
 
