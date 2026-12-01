@@ -139,7 +139,7 @@
 
               <!-- 项目容器 -->
               <a-card size="small" title="容器">
-                <a-table :data-source="projContainers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 880 }">
+                <a-table :data-source="projContainers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1080 }">
                   <template #emptyText>
                     <a-empty :description="runningCount(selected) === 0 ? '项目未启动（点上方「up」启动 compose 服务）' : '未找到带该项目标签的容器'" style="margin: 24px 0" />
                   </template>
@@ -147,6 +147,12 @@
                     <template v-if="column.key === 'name'">{{ (record.name || '').replace('/', '') }}</template>
                     <template v-else-if="column.key === 'state'">
                       <a-tag :color="record.state === 'running' ? 'green' : 'red'">{{ record.status }}</a-tag>
+                    </template>
+                    <template v-else-if="column.key === 'ports'">
+                      <div class="ports-cell">
+                        <span v-for="p in dockerPortLabels(record.ports)" :key="p.key">{{ p.label }}</span>
+                        <span v-if="!record.ports?.length" class="dim">—</span>
+                      </div>
                     </template>
                     <template v-else-if="column.key === 'action'">
                       <a-space>
@@ -329,6 +335,7 @@ import { message, Modal } from 'ant-design-vue'
 import { get, getQuiet, post, del, fmtBytes, wsTopic } from '../api'
 import { useTermTheme } from '../utils/termTheme'
 import { wsMessageToText } from '../utils/wsMessage'
+import { dockerPortLabels } from '../utils/dockerPorts'
 import Sites from './Sites.vue'
 import SiteActions from '../components/SiteActions.vue'
 import DockerPage from './DockerPage.vue'
@@ -494,6 +501,7 @@ const containerCols = [
   { title: '名称', key: 'name', width: 200 },
   { title: '镜像', dataIndex: 'image', key: 'image' },
   { title: '状态', key: 'state', width: 150 },
+  { title: '端口', key: 'ports', width: 220 },
   { title: '操作', key: 'action', width: 320 },
 ]
 
@@ -960,6 +968,7 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 <style scoped>
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .dim { color: var(--color-slate); font-size: 12px; }
+.ports-cell { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--color-slate); font-size: 12px; line-height: 20px; }
 .proj-card { border: 1px solid var(--border-card); border-radius: 8px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all var(--motion-fast); }
 .proj-card.active { border-color: var(--color-corporate-blue); background: var(--bg-selected); }
 .proj-card.disabled .proj-name { color: var(--text-secondary); }
