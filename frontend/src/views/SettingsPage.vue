@@ -6,12 +6,12 @@
         <a-card size="small" title="访问安全入口" style="margin-bottom: 16px">
           <a-alert type="warning" show-icon style="margin-bottom: 12px"
             message="启用后，访问域名根 / 或其他未知路径将返回 404，只有输入下方秘密入口路径才能打开登录页。请牢记入口地址；入口仅隐藏页面，接口仍需登录鉴权。若忘记入口，可在部署环境设置环境变量 ZJPANEL_ENTRY_OFF=1 后重启面板临时关闭。" />
-          <a-form layout="inline">
+          <a-form layout="inline" class="entry-form">
             <a-form-item label="入口路径">
-              <a-input v-model:value="entryInput" style="width: 260px" placeholder="如 /admin-x7k2（留空=关闭）" />
-            </a-form-item>
-            <a-form-item>
-              <a-button type="primary" :loading="entrySaving" @click="saveEntry">保存入口</a-button>
+              <div class="entry-row">
+                <a-input v-model:value="entryInput" style="width: 260px" placeholder="如 /admin-x7k2（留空=关闭）" />
+                <a-button type="primary" :loading="entrySaving" @click="saveEntry">保存入口</a-button>
+              </div>
             </a-form-item>
           </a-form>
           <div class="dim" style="margin-top: 8px">
@@ -892,6 +892,8 @@ onUnmounted(() => {
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; }
+/* 安全入口：输入框和保存按钮固定同一行，窄屏时输入框吃掉剩余宽度 */
+.entry-row { display: flex; align-items: center; gap: 8px; max-width: 100%; }
 /* 「Agent运维」下拉 tab：选中子页以 tag 形式跟在名称后 */
 .ai-tab-label { display: inline-flex; align-items: center; gap: 3px; }
 .ai-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
@@ -910,5 +912,10 @@ onUnmounted(() => {
   .item-row { padding: 8px 0; }
   .runlog { max-height: 220px; }
   .dim code { word-break: break-all; }
+  /* 安全入口：不再把保存按钮挤到下一行，输入框占满按钮之外的剩余宽度 */
+  .entry-row { width: 100%; flex-wrap: nowrap; }
+  .entry-row :deep(.ant-input) { width: 100% !important; min-width: 0; }
+  .entry-row :deep(.ant-btn) { flex: 0 0 auto; }
+  .entry-form :deep(.ant-form-item) { margin-inline-end: 0; }
 }
 </style>
