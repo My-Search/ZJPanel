@@ -1,6 +1,7 @@
 package opsagent
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -26,8 +27,40 @@ func testDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// observe 模式必须剔除处置工具；auto 模式 + AllowSSHExec 才有 host_exec；内建记忆工具始终在场。
+func TestMessagesFullFetchReturnsLatest(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db}
+	sess := model.OpsAgentSession{Title: "long", Status: "idle", Source: "manual", DefenseMode: ModeObserve}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 250; i++ {
+		if err := db.Create(&model.OpsAgentMessage{
+			SessionID: sess.ID, Role: "user", Content: fmt.Sprintf("m%d", i),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := s.Messages(sess.ID, 0, 200)
+	if len(rows) != 200 {
+		t.Fatalf("全量首屏应取最近 200 条，实际 %d", len(rows))
+	}
+	if rows[0].Content != "m50" || rows[len(rows)-1].Content != "m249" {
+		t.Fatalf("全量首屏应覆盖最新消息，实际首 %q 尾 %q", rows[0].Content, rows[len(rows)-1].Content)
+	}
+	if rows[0].ID >= rows[len(rows)-1].ID {
+		t.Fatalf("全量首屏应按 id 升序返回: %d -> %d", rows[0].ID, rows[len(rows)-1].ID)
+	}
+
+	// afterID 增量仍按时间正序，取该 id 之后的一页。
+	more := s.Messages(sess.ID, rows[len(rows)-1].ID, 10)
+	if len(more) != 0 {
+		t.Fatalf("最新消息之后不应再有增量，实际 %d 条", len(more))
+	}
+}
+
 func TestBuildToolsetFiltering(t *testing.T) {
+	// observe 模式必须剔除处置工具；auto 模式 + AllowSSHExec 才有 host_exec；内建记忆工具始终在场。
 	reg := mcp.NewRegistry()
 	_ = reg.Register(&mcp.Tool{Name: "list_sites", Owner: "core"})
 	_ = reg.Register(&mcp.Tool{Name: "host_ban_ip", Owner: "core", Mutating: true})

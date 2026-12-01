@@ -11,7 +11,7 @@
       </template>
       <a-alert v-if="newKey" type="success" show-icon style="margin-bottom: 12px"
         :message="`新 Key（仅展示一次，请立即保存）：${newKey}`" />
-      <a-table :data-source="keys" :columns="keyCols" size="small" row-key="id" :pagination="false">
+      <a-table :data-source="keys" :columns="keyCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 760 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'prefix'"><code>{{ record.prefix }}…</code></template>
           <template v-else-if="column.key === 'action'">
@@ -22,7 +22,7 @@
     </a-card>
 
     <a-card title="工具清单" size="small" style="margin-bottom: 12px">
-      <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false">
+      <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 700 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'owner'">
             <a-tag :color="record.owner === 'core' ? 'blue' : 'purple'">{{ record.owner === 'core' ? '核心' : '插件 ' + record.owner }}</a-tag>
@@ -88,3 +88,10 @@ const revoke = async (k: any) => { await del(`/api/mcp/keys/${k.id}`); load() }
 onMounted(load)
 onActivated(load)
 </script>
+
+<style scoped>
+@media (max-width: 767px) {
+  /* 快速接入 JSON 在窄屏缩小字号，尽量一屏看到完整结构 */
+  .code-block { padding: 8px; font-size: 11px; line-height: 1.5; }
+}
+</style>

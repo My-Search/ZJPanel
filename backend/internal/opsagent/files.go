@@ -3,6 +3,7 @@ package opsagent
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -18,7 +19,8 @@ import (
 	"zjpanel/backend/internal/mcp"
 )
 
-// MCP 文件工具：read_file / write_file。默认操作面板本机；带 hostId 时走该主机的 SFTP。
+// MCP 文件工具：read_file / write_file / edit_file。默认操作面板本机；带 hostId 时走该主机的 SFTP。
+// 三个工具成功时统一返回紧凑 JSON（路径、范围/替换数、内容或写入字节数），不再拼接说明性长文本。
 // read_file 自动识别图片（常见图片扩展名或魔数），压缩后以 MCP image 内容块返回；
 // 文本读取有字节/行数上限并支持 offset/limit，避免把超大日志一次性灌给模型。
 
@@ -26,6 +28,7 @@ const (
 	maxTextReadBytes = 1 << 20 // 文本单次最多读 1MB
 	defaultTextBytes = 256 << 10
 	maxWriteBytes    = 2 << 20 // 单次写入内容上限 2MB
+	maxEditBytes     = 4 << 20 // edit_file 可编辑文件上限 4MB（整文件载入内存做精确替换）
 	defaultTextLimit = 2000
 	maxTextReadLines = 5000
 )
@@ -64,6 +67,87 @@ func WriteFileSchema() map[string]any {
 		},
 		"required": []string{"path", "content"},
 	}
+}
+
+// EditFileSchema edit_file 的 MCP InputSchema：按精确文本片段替换，避免整文件重写。
+func EditFileSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{"type": "string", "description": "文件绝对路径；本机或 hostId 指定主机上的路径"},
+			"old_string": map[string]any{"type": "string",
+				"description": "要替换的原文本，必须与文件内容逐字符一致（含缩进/换行）；默认要求全文唯一匹配"},
+			"new_string": map[string]any{"type": "string",
+				"description": "替换后的文本；空字符串表示删除匹配片段"},
+			"replace_all": map[string]any{"type": "boolean",
+				"description": "true=替换所有匹配处，默认 false（多处匹配会报错，需补充上下文或显式开启）"},
+			"hostId": map[string]any{"type": "integer",
+				"description": "可选：SSH 主机 ID；不填=面板本机（会话已绑定主机时默认该主机）。编辑指定机器上的文件时必须带此参数"},
+		},
+		"required": []string{"path", "old_string", "new_string"},
+	}
+}
+
+// ---- 结构化返回值 ----
+
+type fileLineRange struct {
+	Start int  `json:"start"`
+	End   int  `json:"end"`
+	Total *int `json:"total,omitempty"` // 完整载入文件时的总行数；字节截断时无法确定则省略
+}
+
+type readTextOutput struct {
+	OK         bool          `json:"ok"`
+	Path       string        `json:"path"`
+	HostID     uint          `json:"hostId,omitempty"`
+	Range      fileLineRange `json:"range"`
+	Truncated  bool          `json:"truncated"`
+	NextOffset int           `json:"nextOffset,omitempty"` // 还有未读内容时的下一次 offset
+	Content    string        `json:"content"`
+}
+
+type readImageOutput struct {
+	OK     bool   `json:"ok"`
+	Type   string `json:"type"`
+	Path   string `json:"path,omitempty"`
+	URL    string `json:"url,omitempty"`
+	HostID uint   `json:"hostId,omitempty"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type writeFileOutput struct {
+	OK     bool   `json:"ok"`
+	Path   string `json:"path"`
+	HostID uint   `json:"hostId,omitempty"`
+	Bytes  int    `json:"bytes"`
+	Append bool   `json:"append,omitempty"`
+	Mode   string `json:"mode,omitempty"`
+}
+
+type editFileOutput struct {
+	OK           bool   `json:"ok"`
+	Path         string `json:"path"`
+	HostID       uint   `json:"hostId,omitempty"`
+	Replacements int    `json:"replacements"`
+	Bytes        int    `json:"bytes"`
+}
+
+// jsonResult 把成功结果统一编码为紧凑 JSON，避免自然语言说明里夹杂重复元数据。
+func jsonResult(v any) *mcp.ToolResult {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: `{"ok":false}`}}, IsError: true}
+	}
+	return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: string(data)}}}
+}
+
+func mustJSON(v any) []byte {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return []byte(`{"ok":false}`)
+	}
+	return data
 }
 
 // ToolReadFile MCP read_file 处理器。
@@ -175,13 +259,113 @@ func (s *Service) ToolWriteFile(args map[string]any) (*mcp.ToolResult, error) {
 			return nil, err
 		}
 	}
-	label := filePath
-	if hostID > 0 {
-		label += fmt.Sprintf("（主机 #%d）", hostID)
-	}
 	s.audit("opsagent.file.write", fmt.Sprintf("host=%d path=%s bytes=%d append=%v", hostID, filePath, len(content), appendMode))
-	return &mcp.ToolResult{Content: []mcp.Content{{Type: "text",
-		Text: fmt.Sprintf("已写入 %s，%d 字节%s", label, len(content), map[bool]string{true: "（追加）", false: "（覆盖）"}[appendMode])}}}, nil
+	return jsonResult(writeFileOutput{
+		OK:     true,
+		Path:   filePath,
+		HostID: hostID,
+		Bytes:  len(content),
+		Append: appendMode,
+		Mode:   modeStr,
+	}), nil
+}
+
+// ToolEditFile MCP edit_file 处理器（处置类，由 MCP Mutating 标记触发确认门控）。
+// 读取整文件后按 old_string 精确替换；多处匹配默认拒绝，replace_all=true 才全部替换。
+func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
+	filePath, _ := args["path"].(string)
+	rawOld, hasOld := args["old_string"]
+	oldString, oldOK := rawOld.(string)
+	rawNew, hasNew := args["new_string"]
+	newString, newOK := rawNew.(string)
+	replaceAll, _ := args["replace_all"].(bool)
+	hostID := uint(numOf(args["hostId"]))
+
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return nil, fmt.Errorf("path 必填")
+	}
+	if !hasOld || !oldOK {
+		return nil, fmt.Errorf("old_string 必填且必须是字符串")
+	}
+	if !hasNew || !newOK {
+		return nil, fmt.Errorf("new_string 必填且必须是字符串（删除片段请传空字符串）")
+	}
+	if oldString == "" {
+		return nil, fmt.Errorf("old_string 不能为空；删除整段内容请提供至少一行原文作为锚点")
+	}
+	if hostID > 0 {
+		if !strings.HasPrefix(filePath, "/") {
+			return nil, fmt.Errorf("指定主机上的路径必须是绝对路径（以 / 开头）")
+		}
+	} else {
+		if err := validateLocalFilePath(filePath); err != nil {
+			return nil, err
+		}
+		filePath = resolveLocalPath(filePath)
+	}
+	if err := checkForbiddenPath(filePath); err != nil {
+		return nil, err
+	}
+
+	data, size, isDir, err := s.readFilePath(hostID, filePath, maxEditBytes)
+	if err != nil {
+		return nil, err
+	}
+	if isDir {
+		return nil, fmt.Errorf("目标是一个目录，不是文件: %s", filePath)
+	}
+	if size > maxEditBytes || len(data) > maxEditBytes {
+		return nil, fmt.Errorf("文件超过 %dKB，edit_file 不支持；请先 read_file 分页确认，再用 write_file 或 host_exec 处理", maxEditBytes/1024)
+	}
+	if isBinary(data) {
+		return nil, fmt.Errorf("这是二进制文件，edit_file 只能编辑文本；请改用 host_exec 配合对应工具处理")
+	}
+	content := string(data)
+	pattern, replacement := oldString, newString
+	count := strings.Count(content, pattern)
+	if count == 0 {
+		// read_file 展示时会把 CRLF 归一为 LF；这里做一次换行风格对齐，避免模型按展示内容复述的片段匹配不上。
+		switch {
+		case strings.Contains(content, "\r\n") && !strings.Contains(pattern, "\r") && strings.Contains(pattern, "\n"):
+			pattern = strings.ReplaceAll(pattern, "\n", "\r\n")
+			replacement = strings.ReplaceAll(replacement, "\n", "\r\n")
+		case !strings.Contains(content, "\r\n") && strings.Contains(pattern, "\r\n"):
+			pattern = strings.ReplaceAll(pattern, "\r\n", "\n")
+			replacement = strings.ReplaceAll(replacement, "\r\n", "\n")
+		}
+		count = strings.Count(content, pattern)
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("old_string 未在文件中找到；请先 read_file 确认精确原文（含缩进与换行）")
+	}
+	if count > 1 && !replaceAll {
+		return nil, fmt.Errorf("old_string 匹配到 %d 处；请补充上下文保证唯一，或设置 replace_all=true", count)
+	}
+	if !replaceAll {
+		count = 1
+	}
+	updated := strings.ReplaceAll(content, pattern, replacement)
+	if len(updated) > maxEditBytes {
+		return nil, fmt.Errorf("编辑后内容超过 %dKB 上限，请拆分后再改", maxEditBytes/1024)
+	}
+	if hostID > 0 {
+		if err := s.writeRemoteFile(hostID, filePath, updated, false, 0); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := writeLocalFile(filePath, updated, false, 0); err != nil {
+			return nil, err
+		}
+	}
+	s.audit("opsagent.file.edit", fmt.Sprintf("host=%d path=%s replacements=%d old=%d new=%d", hostID, filePath, count, len(oldString), len(newString)))
+	return jsonResult(editFileOutput{
+		OK:           true,
+		Path:         filePath,
+		HostID:       hostID,
+		Replacements: count,
+		Bytes:        len(updated),
+	}), nil
 }
 
 // ---- 读取实现 ----
@@ -250,15 +434,15 @@ func (s *Service) readImageData(filePath string, hostID uint, data []byte) (*mcp
 	if err != nil {
 		return nil, err
 	}
-	label := filePath
-	if hostID > 0 {
-		label += fmt.Sprintf("（主机 #%d）", hostID)
-	}
-	desc := fmt.Sprintf("图片: %s\n尺寸: %dx%d（原始 %dx%d）\n大小: %.1fKB（原始 %.1fKB）\n压缩策略: %s",
-		label, prepared.Width, prepared.Height, prepared.OriginalWidth, prepared.OriginalHeight,
-		float64(prepared.TransformedSize)/1024, float64(prepared.OriginalSize)/1024, prepared.Strategy)
 	return &mcp.ToolResult{Content: []mcp.Content{
-		{Type: "text", Text: desc},
+		{Type: "text", Text: string(mustJSON(readImageOutput{
+			OK:     true,
+			Type:   "image",
+			Path:   filePath,
+			HostID: hostID,
+			Width:  prepared.Width,
+			Height: prepared.Height,
+		}))},
 		{Type: "image", Data: base64.StdEncoding.EncodeToString(prepared.Data), MimeType: prepared.MimeType},
 	}}, nil
 }
@@ -288,27 +472,31 @@ func (s *Service) readTextData(filePath string, hostID uint, data []byte, size i
 	if end > totalLines {
 		end = totalLines
 	}
-	var b strings.Builder
-	label := filePath
-	if hostID > 0 {
-		label += fmt.Sprintf("（主机 #%d）", hostID)
+	startLine := start + 1
+	if totalLines == 0 {
+		startLine = 0
 	}
-	fmt.Fprintf(&b, "文件: %s\n", label)
-	if truncatedByBytes {
-		fmt.Fprintf(&b, "大小: %d 字节；已加载行数: %d；已读行: %d-%d\n", size, totalLines, start+1, end)
-	} else {
-		fmt.Fprintf(&b, "大小: %d 字节；总行数: %d；已读行: %d-%d\n", size, totalLines, start+1, end)
+	hasMore := end < totalLines || truncatedByBytes
+	nextOffset := 0
+	if hasMore {
+		nextOffset = end + 1
 	}
-	if truncatedByBytes {
-		fmt.Fprintf(&b, "注意: 文件较大，本次最多读取 %dKB；可用 offset/limit 继续读取后续内容。\n", maxBytes/1024)
+	out := readTextOutput{
+		OK:         true,
+		Path:       filePath,
+		HostID:     hostID,
+		Range:      fileLineRange{Start: startLine, End: end},
+		Truncated:  hasMore,
+		NextOffset: nextOffset,
 	}
-	b.WriteString("------------------------------------------------------------\n")
+	if !truncatedByBytes {
+		total := totalLines
+		out.Range.Total = &total
+	}
 	if end > start {
-		b.WriteString(strings.Join(lines[start:end], "\n"))
-	} else {
-		b.WriteString("（指定范围内没有内容）")
+		out.Content = strings.Join(lines[start:end], "\n")
 	}
-	return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: b.String()}}}
+	return jsonResult(out)
 }
 
 func (s *Service) readImageURL(raw string) (*mcp.ToolResult, error) {
@@ -356,11 +544,14 @@ func (s *Service) readImageURL(raw string) (*mcp.ToolResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	desc := fmt.Sprintf("图片 URL: %s\n尺寸: %dx%d（原始 %dx%d）\n大小: %.1fKB（原始 %.1fKB）\n压缩策略: %s",
-		u.String(), prepared.Width, prepared.Height, prepared.OriginalWidth, prepared.OriginalHeight,
-		float64(prepared.TransformedSize)/1024, float64(prepared.OriginalSize)/1024, prepared.Strategy)
 	return &mcp.ToolResult{Content: []mcp.Content{
-		{Type: "text", Text: desc},
+		{Type: "text", Text: string(mustJSON(readImageOutput{
+			OK:     true,
+			Type:   "image",
+			URL:    u.String(),
+			Width:  prepared.Width,
+			Height: prepared.Height,
+		}))},
 		{Type: "image", Data: base64.StdEncoding.EncodeToString(prepared.Data), MimeType: prepared.MimeType},
 	}}, nil
 }
@@ -471,7 +662,7 @@ func checkForbiddenPath(filePath string) error {
 	base := path.Base(clean)
 	switch {
 	case base == "shadow", base == "gshadow", base == "secret.key", strings.HasPrefix(base, "zjpanel.db"):
-		return fmt.Errorf("出于安全考虑，read_file/write_file 不允许访问 %s；请使用面板对应功能或 host_exec", filePath)
+		return fmt.Errorf("出于安全考虑，文件工具不允许访问 %s；请使用面板对应功能或 host_exec", filePath)
 	}
 	if strings.Contains(clean, "/.ssh/") || strings.HasSuffix(clean, "/id_rsa") || strings.HasSuffix(clean, "/id_ed25519") {
 		return fmt.Errorf("出于安全考虑，不允许读取/写入 SSH 私钥")

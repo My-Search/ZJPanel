@@ -371,20 +371,29 @@ func (s *Server) registerMCPTools() {
 	regMut := func(name, desc string, schema map[string]any, h func(args map[string]any) (string, error)) {
 		_ = s.MCPReg.Register(&mcp.Tool{Name: name, Description: desc, InputSchema: schema, Handler: h, Owner: "core", Mutating: true})
 	}
-	// 文件读写：默认面板本机，hostId 指定远端主机（SFTP）。read_file 同时支持文本与图片，
+	// 文件读写编辑：默认面板本机，hostId 指定远端主机（SFTP）。read_file 同时支持文本与图片，
 	// 图片可来自路径或 URL，返回 MCP image 内容块（已按模型预算做高清压缩）。
+	// 三个工具成功结果统一为紧凑 JSON，便于模型和前端直接消费。
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "read_file",
-		Description: "读取文件：支持文本（自动分页/限流）和图片（路径或 URL，高清压缩后以图片内容返回）；hostId 指定远端主机",
+		Description: "读取文件：文本按行分页，图片按路径或 URL 读取并压缩；返回紧凑 JSON（文本含 range/content，图片含尺寸）",
 		InputSchema: opsagent.ReadFileSchema(),
 		RichHandler: s.OpsAgent.ToolReadFile,
 		Owner:       "core",
 	})
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "write_file",
-		Description: "写入文件（默认覆盖，可 append）：自动创建父目录，mode 可指定权限；hostId 指定远端主机",
+		Description: "写入文件（默认覆盖，可 append）：自动创建父目录，mode 可指定权限；返回 {ok,path,bytes,append}",
 		InputSchema: opsagent.WriteFileSchema(),
 		RichHandler: s.OpsAgent.ToolWriteFile,
+		Owner:       "core",
+		Mutating:    true,
+	})
+	_ = s.MCPReg.Register(&mcp.Tool{
+		Name:        "edit_file",
+		Description: "精确编辑文本文件：old_string 唯一匹配后替换为 new_string；多处匹配需 replace_all=true；返回 {ok,path,replacements,bytes}",
+		InputSchema: opsagent.EditFileSchema(),
+		RichHandler: s.OpsAgent.ToolEditFile,
 		Owner:       "core",
 		Mutating:    true,
 	})

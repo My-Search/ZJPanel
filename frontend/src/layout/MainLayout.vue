@@ -30,7 +30,7 @@
           <a-button v-if="isMobile" type="text" class="menu-btn" @click="drawerOpen = true">
             <MenuOutlined />
           </a-button>
-          <span class="ver">ZJPanel {{ fmtVer(version) }}</span>
+          <span class="ver"><span class="ver-brand">ZJPanel </span>{{ fmtVer(version) }}</span>
         </div>
         <a-space :size="4">
           <OpsAgentWorkbench />
@@ -48,7 +48,7 @@
             </template>
           </a-dropdown>
           <a-dropdown>
-            <span class="user"><UserOutlined /> {{ auth.username || 'admin' }}</span>
+            <span class="user" :title="auth.username || 'admin'"><UserOutlined /> <span v-if="!isMobile">{{ auth.username || 'admin' }}</span></span>
             <template #overlay>
               <a-menu>
                 <a-menu-item key="logout" @click="doLogout">退出登录</a-menu-item>
@@ -324,7 +324,10 @@ html[data-theme='dark'] .app-shell :deep(.ant-layout-sider-trigger:hover) { colo
 html[data-theme='light'] .app-shell :deep(.ant-layout-sider-trigger) { color: rgba(0,0,0,.35); }
 html[data-theme='light'] .app-shell :deep(.ant-layout-sider-trigger:hover) { color: rgba(0,0,0,.75); }
 @media (max-width: 767px) {
-  .content { margin: 12px; }
-  .header { padding: 0 8px; height: 56px; line-height: 56px; }
+  .content { margin: 10px; }
+  .header { padding: 0 6px; height: 56px; line-height: 56px; }
+  /* 窄屏顶栏只留版本号，避免和右侧四个入口抢宽度 */
+  .ver-brand { display: none; }
+  .user { padding: 0 4px; font-size: 15px; }
 }
 </style>

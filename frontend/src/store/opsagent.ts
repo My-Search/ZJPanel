@@ -224,16 +224,17 @@ export const api: OpsAgentAPI = reactive({
     } catch { /* ignore */ }
   },
   async fetchMessages(id: number, afterId = 0) {
+    // 同一会话可能有多个全量回补并发（发送后回读、切会话、WS 重连、前台恢复）。
+    // 只让最后一次请求落地；并且按 id upsert 合并，避免较晚返回的旧快照把 WS 刚推来的
+    // 新消息覆盖掉（表现为消息闪一下就消失）。
+    const seq = (msgFetchSeq[id] || 0) + 1
+    msgFetchSeq[id] = seq
     const rows = await get<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?afterId=${afterId}`)
+    if (msgFetchSeq[id] !== seq) return rows
     const cur = api.messages[id] || []
-    if (afterId > 0) {
-      // WS 增量帧可能带来「已存在行的更新」（确认结果回写），按 id upsert
-      const map = new Map(cur.map(m => [m.id, m]))
-      for (const r of rows) map.set(r.id, r)
-      api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
-    } else {
-      api.messages[id] = rows
-    }
+    const map = new Map(cur.map(m => [m.id, m]))
+    for (const r of rows) map.set(r.id, r)
+    api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
     return rows
   },
   async fetchQueue(id: number) {
@@ -326,6 +327,7 @@ export const api: OpsAgentAPI = reactive({
     delete api.messages[id]
     delete api.todos[id]
     delete api.queues[id]
+    delete msgFetchSeq[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
   },
@@ -449,6 +451,9 @@ let loadingMore = false
 
 // delta 帧发现行缺失时防重复全量修复的会话集合（fetch 进行中标记）
 const missingFetch = new Set<number>()
+
+// 各会话消息回补请求序号：并发全量请求只允许最后一次落地，避免旧快照覆盖新消息。
+const msgFetchSeq: Record<number, number> = {}
 
 // 会话状态/新增帧的防抖列表刷新：状态转移会改变三组排序，本地改 status 只是不重排，
 // 统一重拉列表保持分组正确；limit 保持已加载条数，避免已点过「加载更多」的列表塌回第一页。

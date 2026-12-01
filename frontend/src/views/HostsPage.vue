@@ -1,11 +1,13 @@
 <template>
   <div class="hosts-page">
     <!-- 左：主机列表 -->
-    <a-card size="small" class="list-card" :body-style="{ padding: '14px 12px' }">
+    <a-card size="small" class="list-card" :body-style="listBodyStyle">
       <div class="list-head">
-        <a-input v-model:value="kw" class="host-search" placeholder="搜索主机 / 地址 / 分组" allow-clear>
-          <template #prefix><SearchOutlined class="search-icon" /></template>
-        </a-input>
+        <div class="search-wrap">
+          <a-input v-model:value="kw" class="host-search" placeholder="搜索主机 / 地址 / 分组" allow-clear>
+            <template #prefix><SearchOutlined class="search-icon" /></template>
+          </a-input>
+        </div>
         <a-dropdown>
           <a-button type="primary" block class="add-host-btn">
             <PlusOutlined /> 添加主机
@@ -22,7 +24,7 @@
         <div
           v-for="h in filtered" :key="h.id"
           class="host-item" :class="{ active: h.id === current?.id }"
-          @click="select(h)"
+          @click="select(h, true)"
         >
           <span class="dot" :class="statusClass(h)" />
           <div class="host-meta">
@@ -239,7 +241,7 @@
 
                 <a-table
                   v-if="bans.length" :data-source="bans" :columns="banCols" row-key="ip" size="small"
-                  :pagination="false" class="ban-table" :scroll="{ x: 360 }" style="margin-top: 4px"
+                  :pagination="false" class="ban-table" :scroll="{ x: 320 }" style="margin-top: 4px"
                 >
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'ip'"><span class="mono">{{ record.ip }}</span></template>
@@ -371,7 +373,7 @@
           </a-tab-pane>
         </a-tabs>
       </template>
-      <a-empty v-else description="选择左侧主机查看详情" style="padding: 80px 0" />
+      <a-empty v-else :description="narrow ? '选择上方主机查看详情' : '选择左侧主机查看详情'" style="padding: 80px 0" />
     </a-card>
 
     <!-- 添加主机 -->
@@ -438,7 +440,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, markRaw, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Empty, message } from 'ant-design-vue'
 import {
   PlusOutlined, LinkOutlined, ReloadOutlined, SyncOutlined, SearchOutlined,
@@ -611,9 +613,9 @@ const defCols = [
   { title: '建议', dataIndex: 'advice', key: 'advice', ellipsis: true },
 ]
 const banCols = [
-  { title: 'IP', dataIndex: 'ip', key: 'ip', width: 160 },
-  { title: '剩余时间', dataIndex: 'expires', key: 'expires', width: 130 },
-  { title: '操作', key: 'act', width: 70 },
+  { title: 'IP', dataIndex: 'ip', key: 'ip', width: 132 },
+  { title: '剩余时间', dataIndex: 'expires', key: 'expires', width: 118 },
+  { title: '操作', key: 'act', width: 64 },
 ]
 
 const pct = (used: any, total: any) => {
@@ -683,7 +685,7 @@ const loadChecks = async (hostId = current.value?.id) => {
     // 读取失败不阻塞页面；保留当前内存态，下一轮切换/刷新再试。
   }
 }
-const select = async (h: any) => {
+const select = async (h: any, userClick = false) => {
   current.value = h
   localStorage.setItem(HOST_KEY, String(h.id))
   tab.value = 'overview'
@@ -692,6 +694,10 @@ const select = async (h: any) => {
   resetDefense()
   await loadDetail()
   if (!h.local) loadChecks(h.id)
+  // 移动端：详情在主机胶囊下方，用户点选后自动滚到详情；首次进页面不滚，避免跳过主机列表
+  if (narrow.value && userClick) {
+    nextTick(() => document.querySelector('.detail-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
 }
 
 // 概览轮询：只刷新指标/端口/在线态，不清空已有数据，避免每次刷新闪一下
@@ -960,6 +966,8 @@ let unsub: (() => void) | null = null
 const narrow = ref(false)
 const mq = window.matchMedia('(max-width: 767px)')
 const syncNarrow = () => { narrow.value = mq.matches }
+// 移动端列表卡内边距收紧，把纵向空间让给主机胶囊与详情
+const listBodyStyle = computed(() => narrow.value ? { padding: '10px 10px 8px' } : { padding: '14px 12px' })
 
 onMounted(async () => {
   syncNarrow()
@@ -1131,35 +1139,76 @@ html[data-theme='dark'] .rp-critical { color: #fca5a5; background: rgba(239, 68,
 html[data-theme='dark'] .sp-off, html[data-theme='dark'] .rp-none { color: #94a3b8; background: rgba(148, 163, 184, .14); }
 html[data-theme='dark'] .sep { color: #475569; }
 @media (max-width: 900px) {
-  .hosts-page { flex-direction: column; height: auto; gap: 8px; }
-  .list-card { width: 100%; max-height: none; flex: none; }
+  .hosts-page { flex-direction: column; height: auto; gap: 10px; }
+  .list-card { width: 100%; max-height: none; flex: none; border-radius: 12px; }
+  /* 搜索框 + 添加主机同排：只占一行，把纵向空间让给主机胶囊与详情 */
+  .list-head { display: flex; align-items: center; gap: 8px; }
+  .search-wrap { flex: 1 1 auto; min-width: 0; display: flex; }
+  .search-wrap .host-search { width: 100%; }
+  .host-search :deep(.ant-input-affix-wrapper) { height: 38px; }
+  .add-host-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 14px; font-size: 13px; }
   /* 列表降级为横向滑动的「主机胶囊」：不占纵向空间，也不会把详情挤到屏幕外 */
-  .list-body { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; margin-top: 8px; }
+  .list-body {
+    flex-direction: row; overflow-x: auto; overflow-y: hidden;
+    padding-bottom: 4px; margin-top: 8px; gap: 8px;
+    scroll-snap-type: x proximity;
+  }
   .list-body :deep(.ant-empty) { margin: 4px auto; }
-  .host-item { flex: 0 0 auto; max-width: 70vw; padding: 6px 10px; }
+  .host-item { flex: 0 0 auto; max-width: 72vw; padding: 8px 12px; min-height: 44px; scroll-snap-align: start; }
+  .host-name { font-size: 13px; }
   .host-right { align-self: center; }
   .host-addr { display: none; }
-  .detail-card { width: 100%; min-width: 0; min-height: 0; overflow: hidden; }
-  .detail-head { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 14px 16px; }
+  .detail-card { width: 100%; min-width: 0; min-height: 0; overflow: hidden; border-radius: 12px; }
+  .detail-head { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 12px 12px; }
   .dh-title { font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
-  .dh-sub { font-size: 11.5px; overflow-wrap: anywhere; }
-  .dh-actions { width: 100%; flex-wrap: wrap; }
-  .detail-tabs { padding: 0 12px; }
-  /* 窄屏详情卡不再有固定高度：终端回落到视口高度，避免被 flex 高度链拉成长条 */
-  .term-pane { height: clamp(360px, 62vh, 640px); min-height: 0; }
+  .dh-sub { font-size: 11.5px; overflow-wrap: anywhere; margin-top: 4px; }
+  .dh-sub .sep { margin: 0 6px; }
+  /* 操作按钮按内容宽度换行排列：只有一颗时不至于拉成一整条 */
+  .dh-actions { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
+  .dh-actions :deep(.ant-space-item) { flex: 0 1 auto; }
+  .dh-actions .pill-btn { height: 36px; padding: 0 14px; }
+  .detail-tabs { padding: 0 10px; }
+  .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 10px; }
+  .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 12px 0 0 !important; padding: 6px 0 8px; font-size: 13px; }
+  /* 7 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
+  .detail-tabs :deep(.ant-tabs-tab-btn) { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; }
+  .term-pane { height: clamp(340px, 56vh, 580px); min-height: 0; }
   .defense-head { flex-direction: column; align-items: stretch; }
+  .defense-head :deep(.ant-space) { width: 100%; }
+  .defense-head :deep(.ant-space-item) { flex: 1 1 auto; }
+  .defense-head .pill-btn { width: 100%; }
   .def-panel { padding: 12px; }
-  .def-desc { min-height: 0; }
-  .def-filter { margin-top: 4px; }
-  .pane { padding-bottom: 12px; }
+  .def-desc { min-height: 36px; }
+  /* 防御结果筛选：横向滑动，避免换行成两三排 */
+  .def-filter { display: flex; overflow-x: auto; scrollbar-width: none; margin-top: 4px; }
+  .def-filter::-webkit-scrollbar { display: none; }
+  .def-filter :deep(.ant-radio-button-wrapper) { flex: none; }
+  .pane { padding: 4px 0 12px; }
+  /* 主动防御策略：窄屏逐项一行，开关/输入框贴右，避免多列挤压 */
+  .pol-grid { display: block; }
+  .pol-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 0; }
+  .pol-item + .pol-item { border-top: 1px dashed var(--border-card); }
+  .pol-label { white-space: nowrap; }
+  /* 封禁表单：IP 独占一行，时长与按钮各半 */
+  .ban-form { flex-wrap: wrap; gap: 8px; }
+  .ban-form .ban-input { flex: 1 1 100%; width: 100%; }
+  .ban-form .ban-ttl { flex: 1 1 calc(50% - 4px); width: auto; }
+  .ban-form > .ant-btn { flex: 1 1 calc(50% - 4px); }
+  .ban-table { max-width: none; }
 }
 @media (max-width: 767px) {
-  .stat { height: auto; min-height: 76px; }
+  .stat { height: auto; min-height: 72px; }
   .stat-value { font-size: 20px; }
   .cmd-box, .out-box { font-size: 11px; }
   .detail-head { padding-top: 10px; }
-  .detail-tabs :deep(.ant-tabs-nav) { margin: 2px 0 14px; }
+  .detail-tabs :deep(.ant-tabs-nav) { margin: 2px 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav-list) { flex-wrap: nowrap; }
-  .detail-tabs :deep(.ant-tabs-tab) { padding: 8px 0 10px; font-size: 13px; }
+  .detail-tabs :deep(.ant-tabs-tab) { padding: 5px 0 7px; font-size: 13px; }
+  /* 防御卡单列显示：图标缩小、描述不再预留固定高度 */
+  .def-card { padding: 12px; gap: 10px; }
+  .def-icon { width: 38px; height: 38px; border-radius: 10px; font-size: 17px; }
+  .def-name { white-space: normal; overflow: visible; text-overflow: clip; }
+  .def-desc { min-height: 0; }
 }
 </style>

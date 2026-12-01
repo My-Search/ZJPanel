@@ -4,7 +4,7 @@
       <a-button type="primary" @click="scan">扫描目录</a-button>
     </template>
 
-    <a-table :data-source="projects" :columns="cols" size="small" row-key="dir" :pagination="false">
+    <a-table :data-source="projects" :columns="cols" size="small" row-key="dir" :pagination="false" :scroll="{ x: 900 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'services'">
           <a-tag v-for="s in record.services" :key="s.name" color="blue" style="margin-bottom: 4px">
@@ -130,4 +130,8 @@ onMounted(scan)
 
 <style scoped>
 .compose-log { max-height: 400px; overflow: auto; padding: 12px; font-size: 12px; white-space: pre-wrap; border-radius: 8px; font-family: ui-monospace, Consolas, monospace; background: var(--surface-card); color: var(--color-ink); border: 1px solid var(--border-card); }
+@media (max-width: 767px) {
+  /* 窄屏输出窗口降低高度，弹窗正文自己滚动 */
+  .compose-log { max-height: 52vh; font-size: 11px; }
+}
 </style>

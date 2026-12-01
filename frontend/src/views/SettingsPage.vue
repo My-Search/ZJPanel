@@ -18,7 +18,7 @@
             当前状态：{{ entryEnabled ? `已启用，访问地址 ${origin}${entryPath}` : '未启用（根路径可直接打开登录页）' }}
           </div>
         </a-card>
-        <a-descriptions :column="2" bordered size="small">
+        <a-descriptions :column="narrow ? 1 : 2" bordered size="small">
           <a-descriptions-item label="面板版本">{{ fmtVer(version) || '-' }}</a-descriptions-item>
           <a-descriptions-item label="面板端口">{{ settings.port }}</a-descriptions-item>
           <a-descriptions-item label="数据目录">{{ settings.dataDir }}</a-descriptions-item>
@@ -27,7 +27,7 @@
           <a-descriptions-item label="Nginx HTML 目录">{{ settings.nginxHtmlDir }}</a-descriptions-item>
           <a-descriptions-item label="Compose 扫描根目录">{{ settings.composeRoot }}</a-descriptions-item>
           <a-descriptions-item label="ACME 挑战端口">{{ settings.challengePort }}</a-descriptions-item>
-          <a-descriptions-item label="更新清单 URL" :span="2">{{ settings.updateUrl }}</a-descriptions-item>
+          <a-descriptions-item label="更新清单 URL" :span="narrow ? 1 : 2">{{ settings.updateUrl }}</a-descriptions-item>
         </a-descriptions>
       </a-tab-pane>
 
@@ -82,7 +82,7 @@
       </a-tab-pane>
 
       <a-tab-pane key="audit" tab="审计日志">
-        <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }">
+        <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }" :scroll="{ x: 760 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
           </template>
@@ -289,7 +289,7 @@
                 </template>
                 <template v-if="jobHistory.length">
                   <a-divider style="margin: 10px 0" />
-                  <a-table :data-source="jobHistory" :columns="jobHistCols" size="small" row-key="id" :pagination="false">
+                  <a-table :data-source="jobHistory" :columns="jobHistCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'startedAt'">{{ fmtTime(record.startedAt) }}</template>
                       <template v-if="column.key === 'status'">
@@ -304,7 +304,7 @@
               </a-card>
 
               <a-card size="small" title="备份记录">
-                <a-table :data-source="backupList" :columns="backupCols" size="small" row-key="name" :pagination="{ pageSize: 10 }">
+                <a-table :data-source="backupList" :columns="backupCols" size="small" row-key="name" :pagination="{ pageSize: 10 }" :scroll="{ x: 460 }">
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'createdAt'">{{ fmtTime(record.createdAt) }}</template>
                     <template v-if="column.key === 'size'">{{ fmtBytes(record.size) }}</template>
@@ -339,6 +339,8 @@ import SettingsAiTab from '../components/SettingsAiTab.vue'
 
 
 const auth = useAuth()
+const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
+
 const authName = computed(() => auth.username)
 // 设置页 Tab：从授权回调返回时带 ?tab=backup，直接落到备份页。
 // 受控 activeKey（此前 v-model:value 并非 Tabs 的受控 prop，深链 ?tab= 实际不生效）
@@ -901,4 +903,12 @@ onUnmounted(() => {
 .item-desc { font-size: 12px; color: var(--color-slate); }
 /* 备份任务实时日志：与 AppsPage 的 compose 输出窗同款 */
 .runlog { max-height: 260px; overflow: auto; background: var(--surface-card); color: var(--color-ink); padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; margin: 0; }
+
+@media (max-width: 767px) {
+  /* 备份区：卡片间距收紧，日志高度降低，操作按钮更容易点到 */
+  .backup-card { margin-bottom: 12px; }
+  .item-row { padding: 8px 0; }
+  .runlog { max-height: 220px; }
+  .dim code { word-break: break-all; }
+}
 </style>

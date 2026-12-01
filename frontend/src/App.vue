@@ -117,12 +117,63 @@ html[data-theme='light'] .nav-drawer .ant-drawer-body { background: #fff; }
 
 /* 窄屏：表格横向滚动而非撑破布局；弹窗/抽屉宽度不超过视口 */
 @media (max-width: 767px) {
-  .ant-table-body, .ant-table-content { overflow-x: auto; }
+  /* ---- 表格：字号与内边距收紧，长内容可换行；横向滚动交给 .ant-table-content ---- */
+  .ant-table-wrapper .ant-table { font-size: 12.5px; }
+  .ant-table-wrapper .ant-table-thead > tr > th,
+  .ant-table-wrapper .ant-table-tbody > tr > td { padding: 8px 8px; }
+  .ant-table-wrapper .ant-table-thead > tr > th { white-space: nowrap; }
+  .ant-table-wrapper .ant-table-tbody > tr > td { overflow-wrap: anywhere; }
+  .ant-table-body, .ant-table-content { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+  /* ---- 弹窗：整体限制在视口内，正文自身滚动（长表单/日志不会被顶出屏幕） ---- */
+  .ant-modal { top: 12px !important; margin: 0 auto; padding-bottom: 12px; }
+  .ant-modal-content { max-height: calc(100dvh - 36px); display: flex; flex-direction: column; padding: 16px; }
+  .ant-modal-header { flex: none; margin-bottom: 12px; }
+  .ant-modal-footer { flex: none; margin-top: 12px; }
+  .ant-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: auto; overscroll-behavior: contain; }
   .ant-modal, .ant-modal-content, .ant-drawer-content-wrapper { max-width: 96vw !important; }
-  .ant-modal-body { overflow-x: auto; }
+
+  /* ---- 卡片头：extra 里有按钮/单选组时独占一行，避免把标题挤断；
+        只有状态标签的 extra 仍与标题同行，保持紧凑 ---- */
+  .ant-card-head .ant-card-head-wrapper { flex-wrap: wrap; }
+  .ant-card-head-title { padding: 10px 0; white-space: normal; overflow: visible; text-overflow: clip; }
+  .ant-card-extra:has(.ant-btn),
+  .ant-card-extra:has(.ant-radio-group) { margin-inline-start: 0; width: 100%; padding-bottom: 8px; }
+  /* extra 独占一行时标题也要占满一行，否则 title 的 flex-basis:0 会被挤成 0 宽 */
+  .ant-card-head-wrapper:has(.ant-card-extra .ant-btn) .ant-card-head-title,
+  .ant-card-head-wrapper:has(.ant-card-extra .ant-radio-group) .ant-card-head-title { flex: 1 1 100%; }
+  .ant-card-extra .ant-space { flex-wrap: wrap; max-width: 100%; }
+  /* 默认尺寸卡片在窄屏收内边距（size=small 的卡片本来就是 12px） */
+  .ant-card:not(.ant-card-small) .ant-card-body { padding: 16px; }
+
+  /* ---- Tabs：导航横向滑动（隐藏「更多」折叠按钮），页签间距收紧 ---- */
+  .ant-tabs-top > .ant-tabs-nav .ant-tabs-nav-wrap {
+    overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
+  }
+  .ant-tabs-top > .ant-tabs-nav .ant-tabs-nav-wrap::-webkit-scrollbar { display: none; }
+  .ant-tabs-top > .ant-tabs-nav .ant-tabs-nav-operations { display: none; }
+  .ant-tabs-tab + .ant-tabs-tab { margin-left: 18px !important; }
+
+  /* ---- 表单：inline 表单项逐条占满一行 ---- */
+  .ant-form-inline .ant-form-item { width: 100%; margin-inline-end: 0; }
+  .ant-form-inline .ant-form-item .ant-form-item-control { flex: 1 1 auto; min-width: 0; }
+
+  /* ---- 提示条：操作按钮放到文案下方，避免和长描述抢宽度 ---- */
+  .ant-alert { flex-wrap: wrap; }
+  .ant-alert .ant-alert-action { margin-inline-start: 0 !important; margin-top: 8px; width: 100%; }
+
+  /* ---- 触控友好：小按钮加高到 30px，表内操作不再难点 ---- */
+  .ant-btn-sm { height: 30px; padding: 0 10px; }
+
   /* 表单控件内联固定宽度在窄屏收缩，避免撑出横向滚动条 */
   .ant-select, .ant-input, .ant-input-number, .ant-picker { max-width: 100%; }
   .login-card { max-width: 92vw; }
+  /* 长串（路径/IP/命令）不把卡片撑出横向滚动条 */
+  .ant-card-body, .ant-descriptions-item-content { min-width: 0; }
+  .ant-descriptions-item-content { overflow-wrap: anywhere; }
   /* 工具栏（按钮 + 长说明）在窄屏换行，避免 flex 子项把页面撑出水平滚动条 */
   .toolbar { flex-wrap: wrap; }
   .toolbar > * { max-width: 100%; }

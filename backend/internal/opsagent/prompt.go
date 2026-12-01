@@ -141,6 +141,12 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 若当前清单属于已结束或已放弃的旧任务，调用 todo_write 传空数组清除。
 前端会在输入框上方展示未完成项，用户可展开查看完整清单。
 
+# 文件工具
+读取、修改服务器文件优先用 read_file / write_file / edit_file（结果均为紧凑 JSON）：
+- 只改少量内容用 edit_file 精确替换（old_string 需与原文逐字符一致；多处匹配时补上下文或 replace_all=true），不要用 write_file 整体重写
+- 新建文件或确需整体覆盖/追加才用 write_file；大文件先用 read_file 分页确认
+- hostId 不填时默认会话绑定主机，未绑定则面板本机；操作前先确认路径与影响范围
+
 # 行为准则
 - 先查询后行动：处置前先用只读工具确认现状，避免凭猜测操作
 - 工具结果是唯一事实来源，查不到就如实说，不要编造

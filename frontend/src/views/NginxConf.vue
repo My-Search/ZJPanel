@@ -158,5 +158,11 @@ onActivated(loadPage)
 @media (max-width: 767px) {
   .tree-col { max-height: 300px; }
   .editor-wrap { height: 420px; }
+  /* 工具条：目录选择独占一行，操作按钮等分，状态标签换行不挤 */
+  .nginx-toolbar { gap: 6px; }
+  .nginx-toolbar :deep(.ant-select) { width: 100% !important; }
+  .nginx-toolbar .ant-btn { flex: 1 1 auto; }
+  .nginx-path { width: 100%; margin-left: 0; word-break: break-all; }
+  .nginx-status { margin-left: 0; }
 }
 </style>

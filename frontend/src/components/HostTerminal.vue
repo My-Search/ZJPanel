@@ -519,4 +519,12 @@ html[data-theme='light'] .ht-side { background: #fff; }
   .ht-body { position: relative; }
   .ht-side { position: absolute; inset: 0 0 0 auto; width: min(92%, 420px); z-index: 30; background: var(--color-bg, #141414); border-radius: 8px; box-shadow: -8px 0 24px rgba(0,0,0,.28); overflow: hidden; }
 }
+@media (max-width: 767px) {
+  /* 工具栏只留三个动作按钮，说明文字在窄屏收起 */
+  .ht-bar .dim { display: none; }
+  .ht-bar :deep(.ant-space) { row-gap: 6px; }
+  .ht-idle-box { padding: 16px; }
+  .ht-idle-sub { font-size: 12px; }
+  .ht-term { padding: 4px 6px; }
+}
 </style>

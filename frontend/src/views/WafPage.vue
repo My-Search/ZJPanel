@@ -87,7 +87,7 @@
                 <a-card size="small" title="攻击事件（实时）" :body-style="{ padding: '0 8px 8px' }">
                   <a-table
                     :data-source="snap.events || []" :columns="eventCols" row-key="id"
-                    size="small" :pagination="false" :scroll="{ y: 260 }"
+                    size="small" :pagination="false" :scroll="{ x: 560, y: 260 }"
                     :locale="{ emptyText: '暂无事件，一切正常' }"
                   >
                     <template #bodyCell="{ column, record }">
@@ -121,7 +121,7 @@
                   </div>
                   <a-table
                     :data-source="snap.topCountries || []" :columns="countryCols" row-key="name"
-                    size="small" :pagination="false" :scroll="{ y: 260 }"
+                    size="small" :pagination="false" :scroll="{ x: 320, y: 260 }"
                     :locale="{ emptyText: '暂无数据' }"
                   >
                     <template #bodyCell="{ column, record }">
@@ -161,7 +161,7 @@
                   <div v-if="!blockedRows.length" class="hint">暂无封禁项</div>
                   <a-table
                     v-else :data-source="blockedRows" :columns="blockCols" row-key="key"
-                    size="small" :pagination="false" :scroll="{ y: 160 }"
+                    size="small" :pagination="false" :scroll="{ x: 400, y: 160 }"
                   >
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'kind'">
@@ -348,7 +348,7 @@
               </template>
               <a-table
                 :data-source="cfg.rules" :columns="ruleCols" row-key="id"
-                size="small" :pagination="false" :scroll="{ y: 420 }"
+                size="small" :pagination="false" :scroll="{ x: 760, y: 420 }"
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'name'">
@@ -396,7 +396,7 @@
               <a-table
                 :data-source="hits" :columns="hitCols" row-key="_k"
                 size="small" :loading="hitsLoading"
-                :pagination="{ pageSize: 20, size: 'small' }" :scroll="{ y: 460 }"
+                :pagination="{ pageSize: 20, size: 'small' }" :scroll="{ x: 820, y: 460 }"
                 :locale="{ emptyText: '暂无命中，一切正常' }"
               >
                 <template #bodyCell="{ column, record }">
@@ -1053,5 +1053,10 @@ const runTest = async () => {
   .stat-value { font-size: 20px; }
   .chart { height: 200px; }
   .pipe-hint { margin-left: 0; width: 100%; }
+  /* 手动处置：IP 输入独占一行，时长与封禁按钮各半，避免整组输入被压扁 */
+  .waf-page :deep(.ant-input-group-compact) { display: flex; flex-wrap: wrap; gap: 8px; }
+  .waf-page :deep(.ant-input-group-compact > .ant-input) { flex: 1 1 100%; width: 100% !important; border-radius: 8px !important; }
+  .waf-page :deep(.ant-input-group-compact > .ant-select) { flex: 1 1 calc(50% - 4px); width: auto !important; }
+  .waf-page :deep(.ant-input-group-compact > .ant-btn) { flex: 1 1 calc(50% - 4px); width: auto !important; border-radius: 8px !important; }
 }
 </style>

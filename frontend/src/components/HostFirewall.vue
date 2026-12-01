@@ -163,9 +163,37 @@
                 <a-button size="small" :loading="applying" :disabled="!canEdit" @click="applyAll()">立即应用</a-button>
               </a-space>
             </template>
+            <!-- 手机端：规则改成卡片，开关与操作不再藏在横向滚动之后 -->
+            <div v-if="narrow" class="rule-cards">
+              <div v-for="r in rules" :key="r.id" class="rule-card">
+                <div class="rule-card-top">
+                  <div class="rule-card-title">
+                    <a-tag>{{ protoLabel(r.protocol) }}</a-tag>
+                    <span class="mono rule-port">{{ r.portSpec || '全部端口' }}</span>
+                  </div>
+                  <a-switch size="small" :checked="r.enabled" :disabled="!canEdit" @change="(v: any) => toggleRule(r, v)" />
+                </div>
+                <div class="rule-card-meta">
+                  <span class="hint">来源</span>
+                  <span class="mono">{{ r.sourceCidr ? splitSources(r.sourceCidr).join(', ') : '所有公网' }}</span>
+                </div>
+                <div v-if="r.comment" class="rule-card-meta">
+                  <span class="hint">备注</span>
+                  <span>{{ r.comment }}</span>
+                </div>
+                <div class="rule-card-actions">
+                  <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(r)">编辑</a-button>
+                  <a-popconfirm title="删除这条规则并立即生效？" ok-text="删除" cancel-text="取消" @confirm="removeRule(r)">
+                    <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
+                  </a-popconfirm>
+                </div>
+              </div>
+              <a-empty v-if="!rules.length" description="还没有开放端口；公网默认拒绝，仅 SSH / 面板 / 内网可达" />
+            </div>
             <a-table
+              v-else
               :data-source="rules" :columns="ruleCols" row-key="id" size="small"
-              :pagination="false" :scroll="narrow ? { x: 560 } : undefined"
+              :pagination="false"
               :locale="{ emptyText: '还没有开放端口；公网默认拒绝，仅 SSH / 面板 / 内网可达' }"
             >
               <template #bodyCell="{ column, record }">
@@ -689,4 +717,27 @@ watch(() => props.online, () => {
 .mini-tag { font-size: 10px; margin-left: 6px; }
 .conflict-check { font-size: 12px; }
 .proxy-hint { margin-top: 12px; }
+/* 手机端规则卡片 */
+.rule-cards { display: flex; flex-direction: column; gap: 8px; }
+.rule-card { border: 1px solid var(--border-card); border-radius: 10px; padding: 10px 12px; background: var(--surface-card); }
+.rule-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rule-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rule-port { font-weight: 600; overflow-wrap: anywhere; }
+.rule-card-meta { display: flex; gap: 8px; margin-top: 6px; font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
+.rule-card-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border-card); }
+
+@media (max-width: 767px) {
+  .fw-head { gap: 8px; }
+  .fw-title { font-size: 14px; gap: 6px; }
+  /* 刷新按钮右对齐，避免整条按钮比标题还抢眼 */
+  .fw-head :deep(.ant-space) { width: 100%; justify-content: flex-end; }
+  .fw-head :deep(.ant-space-item) { width: auto; }
+  .fw-head :deep(.ant-btn) { width: auto; min-width: 96px; }
+  .base-desc :deep(.ant-descriptions-item-label) { width: 88px; }
+  .base-desc :deep(.ant-descriptions-item-content) { min-width: 0; }
+  .sys-actions { gap: 8px; }
+  .sys-actions > * { flex: 1 1 auto; }
+  .sys-actions :deep(.ant-btn) { width: 100%; }
+  .rule-pre { max-height: 180px; }
+}
 </style>

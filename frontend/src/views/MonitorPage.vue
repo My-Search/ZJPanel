@@ -2,16 +2,16 @@
   <a-spin :spinning="loading">
   <a-card size="small">
     <a-row :gutter="12">
-      <a-col :span="12"><div ref="cpuBox" class="chart-box"></div></a-col>
-      <a-col :span="12"><div ref="memBox" class="chart-box"></div></a-col>
+      <a-col :span="12" :xs="24" :md="12"><div ref="cpuBox" class="chart-box"></div></a-col>
+      <a-col :span="12" :xs="24" :md="12"><div ref="memBox" class="chart-box"></div></a-col>
     </a-row>
     <a-row :gutter="12" style="margin-top: 8px">
-      <a-col :span="12"><div ref="netBox" class="chart-box"></div></a-col>
-      <a-col :span="12"><div ref="loadBox" class="chart-box"></div></a-col>
+      <a-col :span="12" :xs="24" :md="12"><div ref="netBox" class="chart-box"></div></a-col>
+      <a-col :span="12" :xs="24" :md="12"><div ref="loadBox" class="chart-box"></div></a-col>
     </a-row>
 
     <a-card title="磁盘" size="small" style="margin-top: 12px">
-      <a-descriptions v-if="(snap.disks || []).length" :column="2" size="small">
+      <a-descriptions v-if="(snap.disks || []).length" :column="narrow ? 1 : 2" size="small">
         <a-descriptions-item v-for="d in snap.disks || []" :key="d.mount" :label="d.mount">
           {{ fmtBytes(d.used) }} / {{ fmtBytes(d.total) }}（{{ d.usedPct?.toFixed(1) }}%）
           <a-progress :percent="d.usedPct" size="small" :show-info="false" style="width: 160px" :stroke-color="d.usedPct > 90 ? '#ef4444' : '#10b981'" />
@@ -36,6 +36,7 @@ const loadBox = ref<HTMLElement | null>(null)
 let charts: any[] = []
 let resizeObserver: ResizeObserver | null = null
 const series = { cpu: [] as any[], mem: [] as any[], net: [] as any[], load: [] as any[] }
+const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 
 const mkOption = (title: string, data: any[], formatter?: (v: any) => string, max?: number) => ({
   title: { text: title, textStyle: { fontSize: 13 } },
@@ -111,4 +112,8 @@ onUnmounted(() => {
 
 <style scoped>
 .chart-box { height: min(260px, 30vh); }
+@media (max-width: 767px) {
+  /* 手机单列四个图表：降低单图高度，避免一屏只看到两张图 */
+  .chart-box { height: 190px; }
+}
 </style>

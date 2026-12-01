@@ -20,7 +20,7 @@
       v-if="view.lastError" type="error" show-icon class="mb" :message="view.lastError" />
 
     <div class="pf-head">
-      <div>
+      <div class="pf-title-wrap">
         <div class="pf-title">
           <span>端口转发</span>
           <a-tag :color="summaryColor">{{ summaryLabel }}</a-tag>
@@ -39,6 +39,7 @@
     </div>
 
     <a-table
+      v-if="!narrow"
       :data-source="items" :columns="columns" row-key="id" size="small"
       :pagination="false" :loading="loading" :scroll="{ x: 1180 }" class="pf-table"
     >
@@ -93,6 +94,50 @@
         </template>
       </template>
     </a-table>
+
+    <!-- 手机端：映射改成卡片列表，状态/来源/操作一眼可见，不用横向滚动找按钮 -->
+    <div v-else class="pf-cards">
+      <div v-for="row in items" :key="row.id" class="pf-card">
+        <div class="pf-card-head">
+          <div class="pf-card-name">
+            <span class="pf-name">{{ row.name || `映射 #${row.id}` }}</span>
+            <a-tag v-if="!row.enabled" color="default">已停用</a-tag>
+          </div>
+          <a-tag :color="statusColor(row.runtime?.status)">{{ statusLabel(row.runtime?.status) }}</a-tag>
+        </div>
+        <div class="pf-line">
+          <span class="pf-k">监听</span>
+          <span class="mono">{{ row.listenAddr }}:{{ row.listenPort }}</span>
+          <span class="sub">{{ row.protocol.toUpperCase() }}</span>
+        </div>
+        <div class="pf-line">
+          <span class="pf-k">目标</span>
+          <span class="mono">{{ row.targetAddr }}:{{ row.targetPort }}</span>
+          <span class="sub">{{ row.proxyProtocol && row.proxyProtocol !== 'none' ? `PROXY ${row.proxyProtocol}` : '直连' }}<span v-if="row.maxConns"> · 上限 {{ row.maxConns }}</span></span>
+        </div>
+        <div class="pf-line">
+          <span class="pf-k">来源</span>
+          <a-tag v-for="s in row.sourceCidrs || []" :key="s" class="mono source-tag">{{ s }}</a-tag>
+          <span v-if="!row.sourceCidrs?.length" class="sub">不限来源</span>
+        </div>
+        <div class="pf-card-foot">
+          <span class="sub">{{ row.runtime?.activeConns || 0 }} 连接 · ↓ {{ fmtBytes(row.runtime?.bytesIn || 0) }} · ↑ {{ fmtBytes(row.runtime?.bytesOut || 0) }}</span>
+          <a-space size="small" wrap>
+            <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(row)">编辑</a-button>
+            <a-popconfirm
+              :title="row.enabled ? '停用后立即断开监听，确认？' : '启用后立即开始监听，确认？'"
+              ok-text="确认" cancel-text="取消" @confirm="toggle(row)"
+            >
+              <a-button size="small" type="link" :disabled="!canEdit">{{ row.enabled ? '停用' : '启用' }}</a-button>
+            </a-popconfirm>
+            <a-popconfirm title="删除后不可恢复，确认？" ok-text="删除" cancel-text="取消" @confirm="remove(row)">
+              <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
+            </a-popconfirm>
+          </a-space>
+        </div>
+      </div>
+      <a-empty v-if="!items.length" description="暂无端口映射" />
+    </div>
 
     <a-modal
       v-model:open="modalOpen" :title="editingId ? '编辑端口映射' : '新增端口映射'"
@@ -238,9 +283,9 @@ const columns = [
   { title: '名称', key: 'name', width: 150 },
   { title: '监听', key: 'listen', width: 150 },
   { title: '目标', key: 'target', width: 190 },
-  { title: '来源', key: 'source', width: 180 },
+  { title: '来源', key: 'source', width: 180, responsive: ['md'] },
   { title: '状态', key: 'status', width: 190 },
-  { title: '连接 / 流量', key: 'traffic', width: 145 },
+  { title: '连接 / 流量', key: 'traffic', width: 145, responsive: ['md'] },
   { title: '操作', key: 'actions', width: 170 },
 ]
 
@@ -438,6 +483,8 @@ watch(() => form.protocol, (v) => {
 <style scoped>
 .pf-pane { padding-bottom: 8px; }
 .pf-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.pf-title-wrap { flex: 1 1 320px; min-width: 0; }
+.pf-head > :deep(.ant-space) { flex: none; }
 .pf-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-ink); }
 .rev { font-size: 11px; color: var(--color-slate); font-weight: 400; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 3px; line-height: 1.5; }
@@ -452,8 +499,21 @@ watch(() => form.protocol, (v) => {
 .status-cell { display: flex; flex-wrap: wrap; gap: 3px; }
 .listener-tag { font-size: 10px; margin: 0; }
 .pf-form :deep(.ant-form-item) { margin-bottom: 12px; }
+/* 手机端映射卡片：竖向信息 + 操作按钮，避免宽表格横向滚动 */
+.pf-cards { display: flex; flex-direction: column; gap: 8px; }
+.pf-card { border: 1px solid var(--border-card); border-radius: 10px; padding: 10px 12px; background: var(--surface-card); min-width: 0; }
+.pf-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pf-card-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
+.pf-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12.5px; }
+.pf-k { flex: none; color: var(--color-slate); font-size: 11px; }
+.pf-card-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-card); }
+
 @media (max-width: 900px) {
-  .pf-head { flex-direction: column; }
-  .pf-head :deep(.ant-space) { width: 100%; }
+  .pf-head { flex-direction: column; gap: 8px; }
+  .pf-title { flex-wrap: wrap; }
+  /* 刷新/重新同步/新增映射：三个按钮等宽铺满，触屏好点 */
+  .pf-head :deep(.ant-space) { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
+  .pf-head :deep(.ant-space-item) { flex: 1 1 30%; }
+  .pf-head :deep(.ant-btn) { width: 100%; }
 }
 </style>

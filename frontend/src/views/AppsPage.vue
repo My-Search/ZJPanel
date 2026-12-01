@@ -161,7 +161,7 @@
                 </a-table>
               </a-card>
             </template>
-            <a-empty v-else description="选择左侧项目查看详情" style="margin-top: 60px" />
+            <a-empty v-else :description="isMobile ? '选择上方项目查看详情' : '选择左侧项目查看详情'" style="margin-top: 60px" />
           </a-col>
         </a-row>
       </a-tab-pane>
@@ -284,7 +284,7 @@
 
     <!-- 已删除的项目（恢复入口） -->
     <a-modal v-model:open="hiddenOpen" title="已删除的项目" :footer="null" :width="660">
-      <a-table :data-source="hiddenList" :columns="hiddenCols" size="small" row-key="id" :pagination="false">
+      <a-table :data-source="hiddenList" :columns="hiddenCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
         <template #emptyText><a-empty description="没有已删除的项目" /></template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
@@ -318,7 +318,7 @@
 
     <!-- 容器终端 -->
     <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @cancel="closeExec" @after-close="closeExec">
-      <div ref="execBox" style="height: 420px" :style="{ background: boxBg() }"></div>
+      <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
     </a-modal>
   </a-card>
 </template>
@@ -341,6 +341,7 @@ const projects = ref<any[]>([])
 const sites = ref<any[]>([])
 const containers = ref<any[]>([])
 const selected = ref<any>(null)
+const isMobile = ref(window.matchMedia('(max-width: 767px)').matches)
 const scanning = ref(true)
 // 已从面板删除的项目（hidden）：列表不展示，工具栏「已删除 N」提供恢复入口
 const hiddenList = ref<any[]>([])
@@ -999,11 +1000,14 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 .dir-item { display: flex; align-items: center; padding: 9px 14px; cursor: pointer; border-bottom: 1px solid var(--border-card); }
 .dir-item:hover { background: var(--bg-selected); }
 /* 移动端：项目列表压缩成横向滑动的卡片带，详情占满宽度（上下布局，不出横向溢出） */
+.exec-box { height: 420px; }
 @media (max-width: 767px) {
   .apps-layout { display: block; }
   .proj-col { width: 100%; max-width: 100%; display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
   .proj-col .proj-card { flex: 0 0 74%; max-width: 74%; margin-bottom: 0; }
   .proj-col .ant-empty { flex: 0 0 100%; }
   .detail-col { width: 100%; max-width: 100%; margin-top: 10px; }
+  /* 容器终端按视口取高，避免弹窗超出屏幕 */
+  .exec-box { height: 58vh; }
 }
 </style>

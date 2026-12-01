@@ -123,8 +123,15 @@ func TestToolReadFileTextAndImage(t *testing.T) {
 		t.Fatalf("读文本失败: %v", err)
 	}
 	got := res.Content[0].Text
-	if !bytes.Contains([]byte(got), []byte("listen 80")) {
-		t.Fatalf("文本结果异常: %s", got)
+	var readOut readTextOutput
+	if err := json.Unmarshal([]byte(got), &readOut); err != nil {
+		t.Fatalf("read_file 应返回结构化 JSON: %v\n%s", err, got)
+	}
+	if readOut.Range.Start != 2 || readOut.Range.End != 3 || readOut.Range.Total == nil || *readOut.Range.Total != 3 {
+		t.Fatalf("read_file 范围异常: %+v", readOut)
+	}
+	if readOut.Truncated || !bytes.Contains([]byte(readOut.Content), []byte("listen 80")) {
+		t.Fatalf("read_file 内容异常: %+v", readOut)
 	}
 
 	imgPath := filepath.Join(dir, "shot.png")
@@ -166,8 +173,16 @@ func TestToolWriteFileLocal(t *testing.T) {
 	db := testDB(t)
 	s := &Service{db: db, dataDir: t.TempDir()}
 	p := filepath.Join(t.TempDir(), "sub", "a.conf")
-	if _, err := s.ToolWriteFile(map[string]any{"path": p, "content": "hello\n"}); err != nil {
+	res, err := s.ToolWriteFile(map[string]any{"path": p, "content": "hello\n"})
+	if err != nil {
 		t.Fatalf("写文件失败: %v", err)
+	}
+	var writeOut writeFileOutput
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &writeOut); err != nil {
+		t.Fatalf("write_file 应返回结构化 JSON: %v", err)
+	}
+	if !writeOut.OK || writeOut.Bytes != 6 || writeOut.Append {
+		t.Fatalf("write_file 结果异常: %+v", writeOut)
 	}
 	got, err := os.ReadFile(p)
 	if err != nil || string(got) != "hello\n" {
@@ -179,6 +194,66 @@ func TestToolWriteFileLocal(t *testing.T) {
 	got, _ = os.ReadFile(p)
 	if string(got) != "hello\nworld\n" {
 		t.Fatalf("追加结果异常: %q", got)
+	}
+}
+
+func TestToolEditFileLocal(t *testing.T) {
+	db := testDB(t)
+	s := &Service{db: db, dataDir: t.TempDir()}
+	p := filepath.Join(t.TempDir(), "nginx.conf")
+	if err := os.WriteFile(p, []byte("server {\n  listen 80;\n  server_name a.com;\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ToolEditFile(map[string]any{
+		"path":       p,
+		"old_string": "listen 80;",
+		"new_string": "listen 8080;",
+	})
+	if err != nil {
+		t.Fatalf("编辑文件失败: %v", err)
+	}
+	var out editFileOutput
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+		t.Fatalf("edit_file 应返回结构化 JSON: %v", err)
+	}
+	if !out.OK || out.Replacements != 1 {
+		t.Fatalf("edit_file 结果异常: %+v", out)
+	}
+	got, _ := os.ReadFile(p)
+	if !bytes.Contains(got, []byte("listen 8080;")) || bytes.Contains(got, []byte("listen 80;")) {
+		t.Fatalf("编辑后内容异常: %q", got)
+	}
+
+	// 多处匹配默认拒绝，避免误改。
+	if _, err := s.ToolEditFile(map[string]any{
+		"path": p, "old_string": "server", "new_string": "server",
+	}); err == nil {
+		t.Fatal("多处匹配且未开启 replace_all 时应报错")
+	}
+	if _, err := s.ToolEditFile(map[string]any{
+		"path": p, "old_string": "server", "new_string": "server", "replace_all": true,
+	}); err != nil {
+		t.Fatalf("replace_all 应成功: %v", err)
+	}
+	if _, err := s.ToolEditFile(map[string]any{
+		"path": p, "old_string": "不存在的片段", "new_string": "x",
+	}); err == nil {
+		t.Fatal("old_string 不存在时应报错")
+	}
+
+	// read_file 展示时会归一 CRLF；edit_file 应能按 LF 片段匹配 CRLF 文件并保留原换行风格。
+	crlfPath := filepath.Join(t.TempDir(), "crlf.conf")
+	if err := os.WriteFile(crlfPath, []byte("a\r\nb\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ToolEditFile(map[string]any{
+		"path": crlfPath, "old_string": "a\nb", "new_string": "x\ny",
+	}); err != nil {
+		t.Fatalf("CRLF 文件编辑失败: %v", err)
+	}
+	got, _ = os.ReadFile(crlfPath)
+	if string(got) != "x\r\ny\r\n" {
+		t.Fatalf("CRLF 编辑后内容异常: %q", got)
 	}
 }
 

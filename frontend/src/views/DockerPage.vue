@@ -3,7 +3,7 @@
     <a-alert v-if="!available" type="warning" show-icon message="Docker 不可用（检查 docker.sock 挂载 / DOCKER_HOST 环境变量）" style="margin-bottom: 12px" />
     <a-tabs v-model:activeKey="tab">
       <a-tab-pane key="containers" tab="容器">
-        <a-table :data-source="containers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 900, y: 460 }">
+        <a-table :data-source="containers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 900 } : { x: 900, y: 460 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">{{ (record.name || '').replace('/', '') }}</template>
             <template v-else-if="column.key === 'state'">
@@ -29,11 +29,11 @@
       </a-tab-pane>
 
       <a-tab-pane key="images" tab="镜像">
-        <a-space style="margin-bottom: 12px">
+        <a-space class="pull-bar" style="margin-bottom: 12px">
           <a-input v-model:value="pullRef" placeholder="镜像名:tag，如 redis:7" style="width: 300px" />
           <a-button type="primary" @click="doPull">拉取镜像</a-button>
         </a-space>
-        <a-table :data-source="images" :columns="imageCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 720, y: 440 }">
+        <a-table :data-source="images" :columns="imageCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 720 } : { x: 720, y: 440 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'tags'">
               <a-tag v-for="t in record.tags.slice(0, 3)" :key="t">{{ t }}</a-tag>
@@ -64,7 +64,7 @@
 
     <!-- exec 终端 -->
     <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @after-close="closeExec" @cancel="closeExec">
-      <div ref="execBox" style="height: 420px" :style="{ background: boxBg() }"></div>
+      <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
     </a-modal>
 
     <!-- 拉取进度 -->
@@ -240,13 +240,14 @@ const removeImage = async (r: any) => {
   load()
 }
 
-onMounted(() => { load() })
+onMounted(() => { narrow.value = window.matchMedia('(max-width: 767px)').matches; load() })
 
 // 轮询门控三条件：Docker 标签激活（antd Tabs 的 v-show 切换不触发 activated/deactivated，
 // 由父级传 active prop，watch 驱动启停）+ 路由级 keep-alive 激活（切其它页面时传播触发，
 // 仅设标记，恢复动作交给 usePolling 内部钩子避免重复 resume 双请求）+ 标签页可见（内部处理）。
 const props = defineProps<{ active?: boolean }>()
 let routeActive = true
+const narrow = ref(false)
 onActivated(() => { routeActive = true })
 onDeactivated(() => { routeActive = false })
 const poll = usePolling(load, 10000, { immediate: false, enabled: () => routeActive && props.active !== false })
@@ -256,5 +257,13 @@ onUnmounted(() => { poll.stop(); logsWs?.close(); closeExec() })
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; margin-right: 6px; }
+.exec-box { height: 420px; }
 .docker-log { max-height: 480px; overflow: auto; padding: 12px; font-size: 12px; white-space: pre-wrap; border-radius: 8px; font-family: ui-monospace, Consolas, monospace; background: var(--surface-card); color: var(--color-ink); border: 1px solid var(--border-card); }
+@media (max-width: 767px) {
+  /* 日志与容器终端在窄屏按视口取高，避免弹窗被顶出屏幕 */
+  .exec-box { height: 58vh; }
+  .docker-log { max-height: 58vh; font-size: 11px; }
+  /* 镜像拉取输入框独占一行，按钮不再被挤到屏幕外 */
+  .pull-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+}
 </style>

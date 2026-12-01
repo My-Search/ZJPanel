@@ -20,7 +20,7 @@ type Tool struct {
 	InputSchema map[string]any
 	// Handler 文本结果（绝大多数面板/插件工具）。
 	Handler func(args map[string]any) (string, error)
-	// RichHandler 需要返回图片等结构化内容时使用（read_file）；与 Handler 二选一。
+	// RichHandler 需要返回图片等结构化内容时使用（文件/图片工具）；与 Handler 二选一。
 	RichHandler func(args map[string]any) (*ToolResult, error)
 	Owner       string // core | pluginId
 	// Mutating 标记处置类（改变系统状态）的工具：AI 运维智能体在「仅观察」模式下

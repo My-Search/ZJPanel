@@ -14,7 +14,7 @@
         <a-empty v-if="!tasks.length" description="还没有证书任务" style="margin: 48px 0">
           <a-button type="primary" @click="openWizard()">立即申请第一张证书</a-button>
         </a-empty>
-        <a-table v-else :data-source="tasks" :columns="taskCols" size="small" row-key="id" :pagination="false">
+        <a-table v-else :data-source="tasks" :columns="taskCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 1260 } : undefined">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'domains'">
               <a-tag v-for="d in record.domains" :key="d" color="blue">{{ d }}</a-tag>
@@ -55,7 +55,7 @@
 
       <!-- ===== 证书仓库 ===== -->
       <a-tab-pane key="infos" tab="证书仓库">
-        <a-table :data-source="infos" :columns="infoCols" size="small" row-key="id" :pagination="false">
+        <a-table :data-source="infos" :columns="infoCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1000 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'domains'">
               <a-tag v-for="d in parseDomains(record.domains)" :key="d">{{ d }}</a-tag>
@@ -87,7 +87,7 @@
 
       <!-- ===== 运行历史 ===== -->
       <a-tab-pane key="runs" tab="运行历史">
-        <a-table :data-source="runs" :columns="runCols" size="small" row-key="id" :pagination="{ pageSize: 10 }">
+        <a-table :data-source="runs" :columns="runCols" size="small" row-key="id" :pagination="{ pageSize: 10 }" :scroll="{ x: 640 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">
               <a-tag :color="runColor(record.status)">{{ record.status }}</a-tag>
@@ -104,7 +104,7 @@
         <a-space direction="vertical" style="width: 100%">
           <a-card title="ACME 账户" size="small">
             <template #extra><a-button size="small" type="primary" @click="editAcct = { type: 'staging' }; acctOpen = true">添加账户</a-button></template>
-            <a-table :data-source="accounts" :columns="acctCols" size="small" row-key="id" :pagination="false">
+            <a-table :data-source="accounts" :columns="acctCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 420 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'action'">
                   <a-popconfirm title="删除该账户？" @confirm="delAcct(record)"><a-button size="small" danger>删除</a-button></a-popconfirm>
@@ -114,7 +114,7 @@
           </a-card>
           <a-card title="DNS 提供商凭证" size="small">
             <template #extra><a-button size="small" type="primary" @click="openCred()">添加凭证</a-button></template>
-            <a-table :data-source="credentials" :columns="credCols" size="small" row-key="id" :pagination="false">
+            <a-table :data-source="credentials" :columns="credCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 380 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'action'">
                   <a-popconfirm title="删除该凭证？" @confirm="delCred(record)"><a-button size="small" danger>删除</a-button></a-popconfirm>
@@ -128,7 +128,7 @@
 
     <!-- ============ 申请证书向导（certd 式三步） ============ -->
     <a-modal v-model:open="wizOpen" title="申请证书" :width="800" :mask-closable="false" :footer="null">
-      <a-steps :current="step" size="small" style="margin: 8px 0 20px"
+      <a-steps :current="step" size="small" :responsive="false" style="margin: 8px 0 20px"
         :items="[{ title: '申请信息' }, { title: '验证方式' }, { title: '部署配置' }]" />
       <a-form layout="vertical" style="max-height: 52vh; overflow: auto; padding: 0 4px">
         <!-- Step 1 申请信息 -->
@@ -318,7 +318,7 @@
 
     <!-- 任务运行日志（certd 式抽屉：历史 + 节点日志） -->
     <a-drawer v-model:open="runsOpen" :title="'执行记录 · ' + (runsTask?.name || '')" :width="760">
-      <a-table :data-source="taskRuns" :columns="drawerRunCols" size="small" row-key="id" :pagination="false">
+      <a-table :data-source="taskRuns" :columns="drawerRunCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 480 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
             <a-tag :color="runColor(record.status)">{{ record.status }}</a-tag>
@@ -347,6 +347,8 @@ import FileBrowserModal from '../components/FileBrowserModal.vue'
 
 const router = useRouter()
 
+// 窄屏：宽表锁定最小宽度触发横向滚动，避免列被压扁换行；桌面保持自适应
+const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 const tab = ref('tasks')
 const step = ref(0)
 const wizOpen = ref(false)
@@ -782,4 +784,19 @@ onUnmounted(() => { stopRunWs?.(); stopRunPoll() })
 .host-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: 12px; line-height: 1.6; color: var(--color-slate); }
 .host-empty span { flex: 1 1 100%; }
 .runlog { max-height: 420px; overflow: auto; background: var(--surface-canvas); color: var(--color-ink); padding: 12px; font-size: 12px; white-space: pre-wrap; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; }
+
+@media (max-width: 767px) {
+  /* 申请证书工具条：按钮独占一行，长说明换行显示 */
+  .toolbar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .toolbar > .ant-btn { width: 100%; }
+  /* 验证方式两张卡片改上下排列，说明可完整阅读 */
+  .mode-cards { flex-direction: column; }
+  .provider-grid { grid-template-columns: repeat(2, 1fr); }
+  .target-card { padding: 10px; }
+  .target-head { flex-wrap: wrap; gap: 8px; }
+  .target-head :deep(.ant-select) { width: 100% !important; }
+  .path-cell { max-width: 100%; }
+  .ssl-paths { font-size: 11.5px; }
+  .runlog { max-height: 280px; }
+}
 </style>

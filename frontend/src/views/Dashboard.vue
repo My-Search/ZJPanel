@@ -1,7 +1,7 @@
 <template>
   <div class="dash">
     <a-row :gutter="24">
-      <a-col :span="6">
+      <a-col :span="6" :xs="12" :sm="12" :md="6">
         <a-card size="small" class="stat-card">
           <!-- 骨架按真实排版占位：竖条 + 标签条 + 大数值条 + 副行条（通用骨架与实际内容形状差太远） -->
           <div v-if="!metricsLoaded" class="stat-sk">
@@ -20,7 +20,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :span="6" :xs="12" :sm="12" :md="6">
         <a-card size="small" class="stat-card">
           <div v-if="!metricsLoaded" class="stat-sk">
             <div class="stat-top"><div class="vbar"></div><div><div class="sk sk-label"></div><div class="sk sk-val"></div></div></div>
@@ -38,7 +38,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :span="6" :xs="12" :sm="12" :md="6">
         <a-card size="small" class="stat-card">
           <div v-if="!metricsLoaded" class="stat-sk">
             <div class="stat-top"><div class="vbar"></div><div><div class="sk sk-label"></div><div class="sk sk-val"></div></div></div>
@@ -56,7 +56,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="6">
+      <a-col :span="6" :xs="12" :sm="12" :md="6">
         <a-card size="small" class="stat-card">
           <div v-if="!metricsLoaded" class="stat-sk">
             <div class="stat-top"><div class="vbar"></div><div><div class="sk sk-label"></div><div class="sk sk-val"></div></div></div>
@@ -86,7 +86,7 @@
     </a-row>
 
     <a-row :gutter="24" class="bottom-row">
-      <a-col :span="14">
+      <a-col :span="14" :xs="24" :lg="14">
         <a-card title="站点状态" size="small">
           <template #extra>
             <!-- 骨架期 extra 同步占位：本体是骨架时 header 不闪「检测中」橙标；几何对齐真实 tag（88×22 圆角4） -->
@@ -112,7 +112,7 @@
           </div>
           <template v-else>
             <a-alert v-if="sitesErr" type="error" :message="sitesErr" show-icon banner style="margin-bottom: 8px" />
-            <a-table :data-source="sortedSites" :columns="siteCols" size="small" :pagination="false" row-key="domain">
+            <a-table :data-source="sortedSites" :columns="siteCols" size="small" :pagination="false" row-key="domain" :scroll="{ x: 560 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'status'">
                   <a-tag v-if="record.disabled" color="default" title="所属应用已标记停用：掉线不告警">停用</a-tag>
@@ -135,7 +135,7 @@
           </template>
         </a-card>
       </a-col>
-      <a-col :span="10">
+      <a-col :span="10" :xs="24" :lg="10">
         <a-card title="系统信息" size="small" class="sys-card">
           <!-- 骨架按真实描述列表占位：标签条 + 值条 -->
           <div v-if="!metricsLoaded" class="desc-sk">
@@ -325,4 +325,18 @@ html[data-theme='dark'] .stat-sub { color: #9ca3af; }
 .tbl-sk-row .grow { flex: 0 1 auto; min-width: 72px; }
 /* 系统信息骨架：标签条 + 值条，行距对齐描述列表 */
 .desc-sk-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+
+@media (max-width: 767px) {
+  /* 单屏布局在窄屏改为自然高度：内容区整体滚动，地图不再强占 55vh */
+  .dash { height: auto; gap: 12px; }
+  .map-row { min-height: 0; }
+  .stat-card :deep(.ant-card-body) { padding: 10px 12px; }
+  .stat-label { font-size: 12.5px; }
+  .stat-value { font-size: 24px; }
+  .stat-sub { font-size: 11.5px; }
+  .sys-card { margin-bottom: 12px; }
+  /* 快捷入口在窄屏堆叠，长文案允许换行 */
+  .quick-card :deep(.ant-space) { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+  .quick-card a { font-size: 13px; overflow-wrap: anywhere; }
+}
 </style>

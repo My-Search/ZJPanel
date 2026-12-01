@@ -13,7 +13,7 @@
 
     <a-spin :spinning="loading">
     <a-row :gutter="[12, 12]">
-      <a-col v-for="p in plugins" :key="p.id" :span="8" style="margin-bottom: 12px">
+      <a-col v-for="p in plugins" :key="p.id" :span="8" :xs="24" :sm="12" :lg="8" style="margin-bottom: 12px">
         <a-card size="small" :title="p.name">
           <template #extra>
             <a-tag :color="p.running ? 'green' : p.enabled ? 'orange' : 'default'">{{ p.running ? '运行中' : p.enabled ? '待重启' : '已停用' }}</a-tag>

@@ -329,7 +329,8 @@ func (s *Service) GetSession(id uint) (*model.OpsAgentSession, error) {
 	return &sess, nil
 }
 
-// Messages afterID 之后的消息（前端增量补帧）。
+// Messages 会话消息：afterID>0 时返回其后的增量（前端补帧）；afterID=0 时返回最近 limit 条
+// （按 id 升序），避免长会话只拿到最早的一页、新消息在刷新后被挤出可视范围。
 func (s *Service) Messages(sessionID, afterID uint, limit int) []model.OpsAgentMessage {
 	if limit <= 0 || limit > 500 {
 		limit = 200
@@ -338,8 +339,14 @@ func (s *Service) Messages(sessionID, afterID uint, limit int) []model.OpsAgentM
 	q := s.db.Where("session_id = ?", sessionID)
 	if afterID > 0 {
 		q = q.Where("id > ?", afterID)
+		q.Order("id asc").Limit(limit).Find(&rows)
+		return rows
 	}
-	q.Order("id asc").Limit(limit).Find(&rows)
+	// 全量（首屏/重连回补）：取最新一页后反转成时间正序。
+	q.Order("id desc").Limit(limit).Find(&rows)
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
 	return rows
 }
 

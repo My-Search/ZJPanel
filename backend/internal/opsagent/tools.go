@@ -156,7 +156,7 @@ func (s *Service) dispatchRich(sess *model.OpsAgentSession, call llm.ToolCall) t
 		return toolOutcome{Text: observeBlocked}
 	}
 	// 会话已绑定主机时，文件工具默认操作这台机器（显式传 hostId:0 可强制读面板本机）。
-	if (call.Name == "read_file" || call.Name == "write_file") && sess.HostID != nil {
+	if (call.Name == "read_file" || call.Name == "write_file" || call.Name == "edit_file") && sess.HostID != nil {
 		if _, ok := args["hostId"]; !ok {
 			args["hostId"] = float64(*sess.HostID)
 		}
