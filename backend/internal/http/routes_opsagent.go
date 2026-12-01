@@ -412,7 +412,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	// ---- 外部 MCP（第三方 Server，仅运维 Agent 可见；不进 /mcp 对外端点） ----
 	ext := s.OpsAgent.ExtMCP()
 	g.GET("/extmcp", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"servers": ext.View(), "globalMax": extmcp.GlobalMaxTools, "allowStdio": ext.AllowStdio()})
+		c.JSON(http.StatusOK, gin.H{"servers": ext.View(), "allowStdio": ext.AllowStdio()})
 	})
 	g.PUT("/extmcp", func(c *gin.Context) {
 		var cfg extmcp.Config

@@ -159,7 +159,6 @@ type Server struct {
 	EnabledTools        []string `json:"enabledTools"`        // 空=全部（ToolMode=all 时生效）
 	ReadOnlyTools       []string `json:"readOnlyTools"`       // 人工确认的只读工具清单
 	AllowBackgroundAuto bool     `json:"allowBackgroundAuto"` // 默认 false：定时巡检/事件自动会话即便为 auto 模式，也仅允许调用 ReadOnlyTools
-	MaxTools            int      `json:"maxTools"`            // 单 Server 注入上限，默认 20
 }
 ```
 
@@ -208,8 +207,7 @@ type Server struct {
         "get_issue",
         "list_pull_requests"
       ],
-      "allowBackgroundAuto": false,
-      "maxTools": 20
+      "allowBackgroundAuto": false
     }
   ]
 }
@@ -356,10 +354,10 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 
 第三方工具最大的隐性成本是**工具定义占上下文**（GitHub 默认工具集约 40+ 个，schema 合计几十 KB，每轮都要发给模型）。控制手段：
 
-1. **数量上限与截断规则**：
-   - `MaxTools` 默认 20/Server，全局外部工具硬上限 40。
+1. **不做数量截断（v1.1.1 起）**：
+   - 同步到的工具全部注入 Agent，不再有单 Server 上限与全局外部工具上限；管理员通过启用/停用 Server、`ToolMode` 与工具勾选控制上下文规模。
    - **确定性排序**：所有候选工具先按 `remoteToolName` 字典序升序排列，再按优先级筛选（① `ReadOnlyTools` 优先 → ② `EnabledTools` 显式指定优先 → ③ 其余工具），确保每次构建的工具列表顺序 100% 稳定，不破坏大模型的 Prompt Cache 命中率。
-   - 超出上限截断时，在工具面板顶部展示截断提示（如"已展示 20/42 个工具，可在设置中精简"）。
+   - 前端不再展示“已注入 x/y（超出单 Server 上限）”提示。
 2. **`ToolMode=readonly` 作为新建 Server 推荐默认**：前端新建 Server 表单默认选中 `readonly`，引导用户按需勾选只读工具，直接砍掉多余写工具的 Schema 开销。
 3. **描述截断**：单工具 `description` 超过 600 字符（按 rune 截断）截断并加 `…`；`inputSchema` 经 6.2 节归一化后保留完整结构。
 4. **总工具数预警**：工具表构建时若外部工具导致总工具数 > 96，记录告警日志并在会话首轮提示用户精简（部分模型网关对单次请求 `tools` 数组长度有 128 或 96 的硬上限）。
@@ -466,7 +464,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 |---|---|---|
 | 第三方工具标注不可信 | 误把写操作当只读 | 只认人工清单；默认 `unknown = Mutating`；`annotations` 仅作前端勾选预填提示 |
 | 无人值守巡检触发外部写操作 | 定时巡检读到恶意 issue 后自动修改外部资源 | 新增 `AllowBackgroundAuto`（默认 `false`），后台任务即使开 `auto` 也强制降级为仅允许只读外部工具 |
-| 工具定义挤占上下文 | 模型推理质量下降、Token 成本激增 | `MaxTools`（默认 20）+ `readonly` 默认模式 + 字典序确定性截断（保 Prompt Cache）+ 全局 96 总工具预警 |
+| 工具定义挤占上下文 | 模型推理质量下降、Token 成本激增 | 不做数量截断（v1.1.1）；用 Server 启停、`readonly` 默认模式与工具勾选控制规模；保留字典序确定性排序（保 Prompt Cache）与总工具数预警 |
 | 境内访问 GitHub 远端不稳定 | 工具超时拖慢会话 | 单 Server 独立 `Proxy`；`404` 自动重建会话；连续失败熔断冷却；本地快照缓存 |
 | 凭据外泄或 AAD 失配 | PAT/密钥泄露或编辑后无法解密 | `SecretBox` v2 AAD 绑定、`ID` 创建后不可变、接口仅回显布尔/键名、日志严格脱敏 |
 | SSRF / DNS Rebinding | host 网络下面板被当跳板探测宿主机与内网 | 无代理时 `DialContext` 原子解析校验；有代理时校验目标 host 字面量并放行代理本身；禁跨主机重定向 |
@@ -494,7 +492,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 | `backend/internal/extmcp/ssrf.go` | ✅ | 自定义 `DialContext` 全 IP 校验、有/无代理双路径、禁跨主机重定向 |
 | `backend/internal/extmcp/client.go` | ✅ | JSON + SSE 解析、`Mcp-Session-Id`、404 自动重建、4MB 限流、`ErrToolNotFound` |
 | `backend/internal/extmcp/naming.go` | ✅ | 前缀、清洗、64 长度截断 + fnv32 短哈希 |
-| `backend/internal/extmcp/provider.go` | ✅ | 快照文件、确定性排序、上限截断、熔断、后台策略、审计所需元信息 |
+| `backend/internal/extmcp/provider.go` | ✅ | 快照文件、确定性排序、全量工具注入（v1.1.1 起不再截断）、熔断、后台策略、审计所需元信息 |
 | `backend/internal/extmcp/extmcp_test.go` | ✅ | 假 MCP Server（JSON/SSE/404）、过滤矩阵、重启预热、取消、ID 不可变 |
 | `backend/internal/opsagent/tools.go` | ✅ | `buildToolset(mode, allowSSH, background)`、`dispatchRich(ctx, …)`、ext 分支、图片/截断复用 |
 | `backend/internal/opsagent/service.go` | ✅ | Service 注入 Provider、`Start()` 预热、`execCall` 透传 ctx |
@@ -502,7 +500,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 | `backend/internal/http/routes_opsagent.go` | ✅ | GET/PUT/test/sync/DELETE 5 个路由 + 审计 |
 | `backend/internal/pkg/util.go` | ✅ | `CtxExtMCPSecret(serverID, field)` |
 | `frontend/src/views/SettingsPage.vue` | ✅ | 「外部 MCP」二级菜单 |
-| `frontend/src/components/SettingsAiTab.vue` | ✅ | 列表/状态点/编辑弹窗/拉取工具/只读勾选/安全提示/单 Server 截断提示 |
+| `frontend/src/components/SettingsAiTab.vue` | ✅ | 列表/状态点/编辑弹窗/拉取工具/只读勾选/安全提示；v1.1.1 移除工具上限字段与截断提示 |
 | `frontend/src/store/opsagent.ts` | ✅ | `extmcp` 状态、5 个方法与完整 TS 类型 |
 | `frontend/src/components/OpsAgentWorkbench.vue` | ✅ | 工具面板「外部 MCP」分组、server 标签、未同步提示 |
 
@@ -515,7 +513,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 5. **ID 不可变校验**：前端编辑时携带 `prevId`，后端强制 `prevId == id` 且原 Server 必须存在；另加「同名同 URL 新 ID」兜底拦截，覆盖绕过 `prevId` 的调用。密文 AAD 仍与 ID 强绑定。
 6. **快照路径**：实际为 `<dataDir>/extmcp-cache.json`（`dataDir` 即面板数据目录），与设计稿 `data/...` 表述一致。
 7. **AAD 构造器命名**：实际为 `pkg.CtxExtMCPSecret(serverID, field)`（同时覆盖 token 与敏感 Header，命名更准确）。
-8. **截断提示范围**：设置列表按单 Server 上限显示「已注入 x/y」；跨 Server 的全局 40 上限仅在超出时写后端告警日志，工作台不做全局截断明细展示。
+8. **工具数量**：v1.1.1 起单 Server 与全局均不再限制注入数量；设置列表只展示同步到的工具数与只读数，不展示截断比例。
 9. **总工具数预警**：>96 时仅写 `slog.Warn`，未在会话首轮追加用户可见提示（避免污染模型上下文）；需要时可后续在工作台做提示条。
 
 ### 17.3 手工验收路径（GitHub）
@@ -576,7 +574,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 
 | 工具 | 类型 | 参数 | 行为 |
 |---|---|---|---|
-| `extmcp_list` | 只读 | 无 | 返回 `allowStdio/globalMax/servers`（含传输、状态、工具数、只读、错误；密钥只回显是否设置） |
+| `extmcp_list` | 只读 | 无 | 返回 `allowStdio/servers`（含传输、状态、工具数、只读、错误；密钥只回显是否设置） |
 | `extmcp_import` | 处置 | `json`、`overwrite`、`allowPrivate` | 解析常见 JSON，重复 ID 跳过/覆盖；返回 added/updated/skipped |
 | `extmcp_remove` | 处置 | `id` | 删除配置、快照、客户端，关闭 stdio 进程 |
 | `extmcp_sync` | 处置 | `id?` | 刷新单 Server 或全部已启用 Server 的工具清单 |
@@ -601,7 +599,7 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 }
 ```
 
-支持的别名/变体：`servers`、`mcp`、顶层数组、单对象；`type/transport`（含 `streamable-http`、`http+sse`、`stdio/process`）；`serverUrl/endpoint`；`command` 字符串或数组；`args` 字符串（按换行拆）或数组；`bearerToken/apiKey/authHeaderValue`；`allowPrivate/allowBackgroundAuto/toolMode/enabledTools/readOnlyTools/timeoutSec/maxTools`。ID 会小写化、非法字符转 `_`、折叠重复下划线、截 24 字符，同次导入重复自动加 `_2` 后缀。
+支持的别名/变体：`servers`、`mcp`、顶层数组、单对象；`type/transport`（含 `streamable-http`、`http+sse`、`stdio/process`）；`serverUrl/endpoint`；`command` 字符串或数组；`args` 字符串（按换行拆）或数组；`bearerToken/apiKey/authHeaderValue`；`allowPrivate/allowBackgroundAuto/toolMode/enabledTools/readOnlyTools/timeoutSec`。ID 会小写化、非法字符转 `_`、折叠重复下划线、截 24 字符，同次导入重复自动加 `_2` 后缀。
 
 ### 18.6 本轮新增/修改文件
 
@@ -635,3 +633,23 @@ DELETE <url> （可选）                  → 释放会话（进程退出/禁�
 3. JSON 导入不解析 OAuth 授权码流程与 `envFile`；OAuth 仍走手工 Token。
 4. 敏感 Header/Env 的「删除全部行」会因空 map 被解释为沿用旧值；需保留至少一行 `__DELETE__` 或改用单项 `__DELETE__`（后续可补显式清空开关）。
 5. 导出 JSON 暂未提供（避免密钥回显）；可通过 `extmcp_list` 查看脱敏配置。
+
+---
+
+## 19. v1.1.1 增量：移除工具数量上限（2026-12-01）
+
+### 19.1 变更
+
+- 删除 `DefaultMaxTools=20` / `GlobalMaxTools=40` 与 `Server.MaxTools` 字段；
+- `rebuildLocked` 不再按数量截断，启用 Server 同步到的工具全部注入（仅保留同名冲突跳过）；
+- `GET /api/opsagent/extmcp` 与 `extmcp_list` 不再返回 `globalMax`；JSON 导入不再读取 `maxTools`；
+- 设置页移除「单 Server 工具上限」输入框与「已注入 x/y（超出单 Server 上限）」提示，列表只显示同步工具数与只读数。
+
+### 19.2 验证
+
+- 新增 `TestProviderNoToolCap`：假 MCP 返回 80 个工具，断言 `AllTools()` 全量 80 个，验证单 Server 与全局均不再截断；
+- `go build ./...`、`go test ./...`、`npm run build` 通过。
+
+### 19.3 风险提示
+
+工具定义全部进入模型上下文，工具很多的 Server 会显著增加 Token 消耗；建议通过 Server 启停、`ToolMode=readonly` 与工具勾选控制规模，而非依赖数量上限。

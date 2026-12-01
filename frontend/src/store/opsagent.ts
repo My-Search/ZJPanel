@@ -116,10 +116,9 @@ export interface ExtMCPServerView {
   enabledTools: string[]
   readOnlyTools: string[]
   allowBackgroundAuto: boolean
-  maxTools: number
   status: ExtMCPStatus
 }
-export interface ExtMCPView { servers: ExtMCPServerView[]; globalMax: number; allowStdio: boolean }
+export interface ExtMCPView { servers: ExtMCPServerView[]; allowStdio: boolean }
 export interface ExtMCPImportResult { added: string[]; updated: string[]; skipped: string[] }
 export interface ExtMCPToolOption {
   name: string
@@ -162,7 +161,6 @@ export interface ExtMCPServerDraft {
   enabledTools: string[]
   readOnlyTools: string[]
   allowBackgroundAuto: boolean
-  maxTools: number
 }
 
 export interface OpsAgentSettings {
@@ -472,11 +470,11 @@ export const api: OpsAgentAPI = reactive({
   },
   async saveExtMCP(servers: ExtMCPServerDraft[], allowStdio?: boolean) {
     const r = await put<any>('/api/opsagent/extmcp', { version: 1, servers, allowStdio: allowStdio ?? api.extmcp?.allowStdio ?? false })
-    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40, allowStdio: !!r.allowStdio }
+    api.extmcp = { servers: r.servers || [], allowStdio: !!r.allowStdio }
   },
   async importExtMCP(json: string, overwrite = false, allowPrivate = false) {
     const r = await post<any>('/api/opsagent/extmcp/import', { json, overwrite, allowPrivate }, { timeout: 60000 })
-    api.extmcp = { servers: r.servers || [], globalMax: api.extmcp?.globalMax ?? 40, allowStdio: !!r.allowStdio }
+    api.extmcp = { servers: r.servers || [], allowStdio: !!r.allowStdio }
     return r.result as ExtMCPImportResult
   },
   async testExtMCP(draft: ExtMCPServerDraft) {

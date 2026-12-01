@@ -97,7 +97,6 @@ type ServerView struct {
 	EnabledTools        []string `json:"enabledTools"`
 	ReadOnlyTools       []string `json:"readOnlyTools"`
 	AllowBackgroundAuto bool     `json:"allowBackgroundAuto"`
-	MaxTools            int      `json:"maxTools"`
 
 	Status StatusView `json:"status"`
 }
@@ -209,7 +208,7 @@ func (p *Provider) View() []ServerView {
 			TimeoutSec:       s.TimeoutSec, Proxy: s.Proxy, AllowPrivate: s.AllowPrivate,
 			ToolMode: s.ToolMode, EnabledTools: append([]string{}, s.EnabledTools...),
 			ReadOnlyTools:       append([]string{}, s.ReadOnlyTools...),
-			AllowBackgroundAuto: s.AllowBackgroundAuto, MaxTools: s.MaxTools,
+			AllowBackgroundAuto: s.AllowBackgroundAuto,
 		}
 		v.Status = p.statusLocked(s)
 		out = append(out, v)
@@ -818,7 +817,6 @@ func (p *Provider) syncEnabled() {
 func (p *Provider) rebuildLocked() {
 	p.tools = nil
 	p.mapping = map[string]int{}
-	globalCount := 0
 	for _, srv := range p.cfg.Servers {
 		if !srv.Enabled {
 			continue
@@ -839,15 +837,7 @@ func (p *Provider) rebuildLocked() {
 			}
 			return cands[i].Name < cands[j].Name
 		})
-		limit := srv.MaxTools
-		if limit <= 0 || limit > GlobalMaxTools {
-			limit = DefaultMaxTools
-		}
-		added := 0
 		for _, t := range cands {
-			if added >= limit || globalCount >= GlobalMaxTools {
-				break
-			}
 			exposed := ExposedName(srv.ID, t.Name)
 			if _, dup := p.mapping[exposed]; dup {
 				slog.Warn("外部 MCP 工具名冲突，已跳过", "server", srv.ID, "tool", t.Name, "exposed", exposed)
@@ -866,8 +856,6 @@ func (p *Provider) rebuildLocked() {
 				ReadOnly:            readOnly,
 				AllowBackgroundAuto: srv.AllowBackgroundAuto,
 			})
-			added++
-			globalCount++
 		}
 	}
 }

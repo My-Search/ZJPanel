@@ -178,7 +178,7 @@ func TestProviderSyncToolsFilterAndCall(t *testing.T) {
 	srv := Server{
 		ID: "fake", Name: "Fake", Enabled: true, Transport: TransportHTTP, URL: ts.URL,
 		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll,
-		ReadOnlyTools: []string{"safe_read"}, MaxTools: 20,
+		ReadOnlyTools: []string{"safe_read"},
 	}
 	if err := p.SaveConfig(Config{Version: 1, Servers: []Server{srv}}); err != nil {
 		t.Fatalf("保存配置失败: %v", err)
@@ -229,6 +229,25 @@ func TestProviderSyncToolsFilterAndCall(t *testing.T) {
 	}
 }
 
+func TestProviderNoToolCap(t *testing.T) {
+	f, ts := newFakeMCP(t)
+	f.mu.Lock()
+	f.tools = make([]ToolSpec, 0, 80)
+	for i := 0; i < 80; i++ {
+		f.tools = append(f.tools, ToolSpec{Name: fmt.Sprintf("tool_%02d", i), Description: "批量工具"})
+	}
+	f.mu.Unlock()
+	p, _, _, _ := newTestProvider(t)
+	srv := Server{ID: "many", Name: "Many", Enabled: true, Transport: TransportHTTP, URL: ts.URL,
+		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll}
+	if err := p.SaveConfig(Config{Version: 1, Servers: []Server{srv}}); err != nil {
+		t.Fatalf("保存配置失败: %v", err)
+	}
+	if got := len(p.AllTools()); got != 80 {
+		t.Fatalf("工具数量被截断: got=%d want=80", got)
+	}
+}
+
 func TestProviderBackgroundAllow(t *testing.T) {
 	f, ts := newFakeMCP(t)
 	p, _, _, _ := newTestProvider(t)
@@ -247,7 +266,7 @@ func TestProviderSessionExpiryReconnect(t *testing.T) {
 	f.expireFirst = true
 	p, _, _, _ := newTestProvider(t)
 	srv := Server{ID: "fake", Name: "Fake", Enabled: true, Transport: TransportHTTP, URL: ts.URL,
-		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll, MaxTools: 20}
+		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll}
 	if err := p.SaveConfig(Config{Version: 1, Servers: []Server{srv}}); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
@@ -307,7 +326,7 @@ func TestTestEndpointDraftReusesToken(t *testing.T) {
 	f, ts := newFakeMCP(t)
 	p, _, _, _ := newTestProvider(t)
 	srv := Server{ID: "fake", Name: "Fake", Enabled: true, Transport: TransportHTTP, URL: ts.URL,
-		AuthMode: AuthBearer, Token: "secret-token", AllowPrivate: true, MaxTools: 20}
+		AuthMode: AuthBearer, Token: "secret-token", AllowPrivate: true}
 	if err := p.SaveConfig(Config{Version: 1, Servers: []Server{srv}}); err != nil {
 		t.Fatal(err)
 	}

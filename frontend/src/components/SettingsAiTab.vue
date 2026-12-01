@@ -180,7 +180,7 @@
     <a-alert
       type="info"
       show-icon
-      message="接入第三方 MCP Server（GitHub、文件系统、数据库等），其工具只在运维 Agent 会话内可用，不会暴露到面板对外 /mcp 端点。支持 Streamable HTTP、旧版 HTTP+SSE 与本机 stdio 命令。外部工具默认按处置类处理：只有人工标记为「只读」的工具才允许在仅观察模式使用；巡检/事件等后台会话默认禁用外部处置类工具。"
+      message="接入第三方 MCP Server（GitHub、文件系统、数据库等），其工具只在运维 Agent 会话内可用，不会暴露到面板对外 /mcp 端点。支持 Streamable HTTP、旧版 HTTP+SSE 与本机 stdio 命令。工具数量不设上限，同步到的工具会全部注入 Agent；外部工具默认按处置类处理：只有人工标记为「只读」的工具才允许在仅观察模式使用；巡检/事件等后台会话默认禁用外部处置类工具。"
       style="margin-bottom: 12px"
     />
     <div class="ai-ext-global">
@@ -209,7 +209,6 @@
           <div class="ai-ext-url">{{ s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url }}</div>
           <div class="ai-ext-meta">
             工具 {{ s.status.toolCount }} 个 · 只读 {{ s.status.readOnlyCount }} 个 · 同步 {{ syncedText(s) }}
-            <span v-if="s.status.toolCount > s.maxTools" style="color: #d46b08"> · 已注入 {{ s.maxTools }}/{{ s.status.toolCount }}（超出单 Server 上限）</span>
             <span v-if="s.status.protocol"> · 协议 {{ s.status.protocol }}</span>
           </div>
           <div v-if="s.status.error" class="ai-ext-err">同步错误：{{ s.status.error }}</div>
@@ -350,9 +349,6 @@
           <div class="ai-ext-grid">
             <a-form-item label="单次调用超时（秒）">
               <a-input-number v-model:value="extForm.timeoutSec" :min="5" :max="120" style="width: 100%" />
-            </a-form-item>
-            <a-form-item label="单 Server 工具上限">
-              <a-input-number v-model:value="extForm.maxTools" :min="1" :max="extGlobalMax" style="width: 100%" />
             </a-form-item>
           </div>
           <template v-if="extForm.transport !== 'stdio'">
@@ -596,7 +592,6 @@ const loadHosts = async () => {
 
 // ---- 外部 MCP ----
 const extServers = ref<ExtMCPServerView[]>([])
-const extGlobalMax = ref(40)
 const extAllowStdio = ref(false)
 const extStdioSaving = ref(false)
 const extLoading = ref(false)
@@ -625,7 +620,7 @@ const blankExt = (): ExtMCPServerDraft => ({
   command: '', args: [], cwd: '', env: {}, secretEnv: {},
   authMode: 'bearer', authHeader: '', token: '', headers: {}, secretHeaders: {},
   timeoutSec: 30, proxy: '', allowPrivate: false,
-  toolMode: 'readonly', enabledTools: [], readOnlyTools: [], allowBackgroundAuto: false, maxTools: 20,
+  toolMode: 'readonly', enabledTools: [], readOnlyTools: [], allowBackgroundAuto: false,
 })
 const extForm = ref<ExtMCPServerDraft>(blankExt())
 const extHeadersText = ref('')
@@ -665,7 +660,7 @@ const viewToDraft = (s: ExtMCPServerView): ExtMCPServerDraft => ({
   authMode: s.authMode, authHeader: s.authHeader, token: '', headers: { ...(s.headers || {}) }, secretHeaders: {},
   timeoutSec: s.timeoutSec, proxy: s.proxy, allowPrivate: s.allowPrivate,
   toolMode: s.toolMode, enabledTools: [...(s.enabledTools || [])], readOnlyTools: [...(s.readOnlyTools || [])],
-  allowBackgroundAuto: s.allowBackgroundAuto, maxTools: s.maxTools,
+  allowBackgroundAuto: s.allowBackgroundAuto,
 })
 const setOf = (arr: string[] | undefined) => new Set<string>((arr || []).filter(Boolean))
 const setExtEnabled = (name: string, on: boolean) => {
@@ -735,7 +730,6 @@ const loadExt = async () => {
   try {
     await api.loadExtMCP()
     extServers.value = [...(extmcp.value?.servers || [])]
-    extGlobalMax.value = extmcp.value?.globalMax || 40
     extAllowStdio.value = !!extmcp.value?.allowStdio
   } catch (e: any) {
     message.error(e?.response?.data?.error || '加载外部 MCP 配置失败')

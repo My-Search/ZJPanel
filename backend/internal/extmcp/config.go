@@ -32,8 +32,6 @@ const (
 	ToolModeReadonly = "readonly"
 
 	DefaultTimeoutSec = 30
-	DefaultMaxTools   = 20
-	GlobalMaxTools    = 40
 )
 
 var serverIDPattern = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
@@ -83,7 +81,6 @@ type Server struct {
 	EnabledTools        []string `json:"enabledTools"`
 	ReadOnlyTools       []string `json:"readOnlyTools"`
 	AllowBackgroundAuto bool     `json:"allowBackgroundAuto"`
-	MaxTools            int      `json:"maxTools"`
 
 	// PrevID 仅 API 输入使用：编辑已有 Server 时携带原 ID，用于强制「ID 创建后不可修改」。
 	// 该字段不落库（保存前清空）。
@@ -136,12 +133,6 @@ func (s *Server) Normalize() {
 	}
 	if s.TimeoutSec > 120 {
 		s.TimeoutSec = 120
-	}
-	if s.MaxTools <= 0 {
-		s.MaxTools = DefaultMaxTools
-	}
-	if s.MaxTools > GlobalMaxTools {
-		s.MaxTools = GlobalMaxTools
 	}
 	if s.Headers == nil {
 		s.Headers = map[string]string{}

@@ -71,7 +71,6 @@ func (s *Service) toolExtMCPList(sess *model.OpsAgentSession) toolOutcome {
 	}
 	payload := map[string]any{
 		"allowStdio": s.ext.AllowStdio(),
-		"globalMax":  extmcp.GlobalMaxTools,
 		"servers":    s.ext.View(),
 	}
 	b, err := json.MarshalIndent(payload, "", "  ")

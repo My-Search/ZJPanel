@@ -193,7 +193,6 @@ func serverFromImport(id, name string, m map[string]any) (Server, error) {
 		Command:    "",
 		Cwd:        strings.TrimSpace(asString(m["cwd"])),
 		TimeoutSec: int(asFloat(m["timeoutSec"])),
-		MaxTools:   int(asFloat(m["maxTools"])),
 		ToolMode:   strings.ToLower(strings.TrimSpace(asString(m["toolMode"]))),
 	}
 	if v, ok := m["enabled"]; ok && v != nil {
