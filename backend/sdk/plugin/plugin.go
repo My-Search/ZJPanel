@@ -74,6 +74,24 @@ type DeployArgs struct {
 	Config   map[string]any
 }
 
+// MCPActionSpec 插件域工具的分动作风险（与面板内置域工具同构）。
+type MCPActionSpec struct {
+	Mutating    bool   `json:"mutating"`
+	Destructive bool   `json:"destructive"`
+	LongRunning bool   `json:"longRunning"`
+	Scope       string `json:"scope,omitempty"` // read | write | admin
+	Desc        string `json:"desc,omitempty"`
+}
+
+// MCPToolOptions 插件 MCP 工具的风险与分类元数据。
+type MCPToolOptions struct {
+	Mutating    bool                     `json:"mutating"`
+	Destructive bool                     `json:"destructive"`
+	LongRunning bool                     `json:"longRunning"`
+	Category    string                   `json:"category,omitempty"`
+	Actions     map[string]MCPActionSpec `json:"actions,omitempty"`
+}
+
 // Context 插件运行时上下文：全部扩展点从这里声明。
 type Context interface {
 	Logf(format string, args ...any)
@@ -90,7 +108,10 @@ type Context interface {
 	// RegisterCron 注册定时任务（标准 5 段 cron）。
 	RegisterCron(spec string, fn func())
 	// RegisterMCPTool 声明 MCP 工具（聚合到面板唯一 /mcp；名称自动加 <pluginId>_ 前缀）。
+	// 旧接口默认按处置类（Mutating=true）处理，避免未知插件工具绕过观察模式。
 	RegisterMCPTool(name, description string, inputSchema map[string]any, handler func(args map[string]any) (string, error))
+	// RegisterMCPToolWithOptions 声明带风险元数据的 MCP 工具；只读工具务必显式 Mutating=false。
+	RegisterMCPToolWithOptions(name, description string, inputSchema map[string]any, opts MCPToolOptions, handler func(args map[string]any) (string, error))
 	// SubscribeEvent 订阅面板事件（sitecheck.down / sitecheck.up / cert.issued / cert.expiring / cert.failed / site.created 等）。
 	SubscribeEvent(topic string, fn func(payload map[string]any))
 	// RegisterDNSProvider 注册证书 DNS 提供商（出现在申请向导中）。

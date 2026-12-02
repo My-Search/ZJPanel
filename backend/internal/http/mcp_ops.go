@@ -1,0 +1,152 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"zjpanel/backend/internal/mcp"
+)
+
+// ===================== MCP 域级运维工具（v1.2） =====================
+// 设计目标：把「一个动作一个工具」收敛为按域划分的 action 工具，让内置 Agent
+// 能在一次工具表内完成日常运维（应用上线、站点/证书变更、主机接入、防火墙、备份恢复等）。
+// 旧工具仍保留在 /mcp 供外部客户端兼容，但标记 Legacy 后不再注入内置 Agent。
+
+// mcpDomainAction 域工具的一个动作定义（同时用于注册 ActionSpec 与生成描述）。
+type mcpDomainAction struct {
+	Name  string
+	Desc  string
+	Mut   bool
+	Dest  bool
+	Long  bool
+	Scope string // 可选覆盖：read/write/admin（如证书私钥读取需 admin）
+}
+
+// mcpDomainTool 注册一个域级 action 工具。
+func (s *Server) regDomainTool(name, category, summary string, props map[string]any, acts []mcpDomainAction,
+	h func(action string, args map[string]any) (string, error)) {
+	actions := make(map[string]mcp.ActionSpec, len(acts))
+	names := make([]string, 0, len(acts))
+	var b strings.Builder
+	b.WriteString(summary)
+	b.WriteString("。动作（必须传 action）：")
+	for i, a := range acts {
+		if i > 0 {
+			b.WriteString("；")
+		}
+		b.WriteString(a.Name)
+		if a.Desc != "" {
+			b.WriteString("（")
+			b.WriteString(a.Desc)
+			b.WriteString("）")
+		}
+		names = append(names, a.Name)
+		spec := mcp.ActionSpec{Mutating: a.Mut, Destructive: a.Dest, LongRunning: a.Long, Desc: a.Desc}
+		switch {
+		case a.Dest:
+			spec.Scope = "admin"
+		case a.Scope != "":
+			spec.Scope = a.Scope
+		case a.Mut:
+			spec.Scope = "write"
+		default:
+			spec.Scope = "read"
+		}
+		actions[a.Name] = spec
+	}
+	if props == nil {
+		props = map[string]any{}
+	}
+	props["action"] = map[string]any{
+		"type":        "string",
+		"enum":        names,
+		"description": "动作名，见工具描述",
+	}
+	_ = s.MCPReg.Register(&mcp.Tool{
+		Name:        name,
+		Description: b.String(),
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": []string{"action"}},
+		Owner:       "core",
+		Category:    category,
+		Actions:     actions,
+		Handler: func(args map[string]any) (string, error) {
+			action, _ := args["action"].(string)
+			action = strings.TrimSpace(action)
+			if action == "" {
+				return "", fmt.Errorf("action 必填")
+			}
+			return h(action, args)
+		},
+	})
+}
+
+// markLegacyMCPTools 旧核心工具标记为 Legacy：/mcp 仍可用，内置 Agent 不再注入。
+// 保留少量无域替代或 Agent 基础能力所需的工具（文件、通知、面板概览、指标、更新检查）。
+func (s *Server) markLegacyMCPTools() {
+	keep := map[string]bool{
+		"read_file": true, "write_file": true, "edit_file": true,
+		"panel_info": true, "panel_notify": true, "get_metrics": true, "update_check": true,
+	}
+	for _, t := range s.MCPReg.List() {
+		if t.Owner != "core" || keep[t.Name] {
+			continue
+		}
+		t.Legacy = true
+	}
+}
+
+// mcpJSON 域工具统一返回紧凑 JSON。
+func mcpJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// mcpDecode 把工具参数按 JSON 标签解码到目标结构（忽略未知字段）。
+func mcpDecode(args map[string]any, dst any) error {
+	b, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
+}
+
+func mcpStr(args map[string]any, key string) string {
+	v, _ := args[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func mcpUint(args map[string]any, key string) uint {
+	return uint(numOf(args[key]))
+}
+
+func mcpInt(args map[string]any, key string) int {
+	return int(numOf(args[key]))
+}
+
+// mcpStrings 兼容数组或逗号/空白分隔字符串。
+func mcpStrings(args map[string]any, key string) []string {
+	switch v := args[key].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, x := range v {
+			if str, ok := x.(string); ok && strings.TrimSpace(str) != "" {
+				out = append(out, strings.TrimSpace(str))
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		return strings.FieldsFunc(v, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+		})
+	}
+	return nil
+}

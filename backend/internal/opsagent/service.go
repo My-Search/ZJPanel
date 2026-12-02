@@ -142,6 +142,9 @@ type AgentConfig struct {
 	EventEnabled bool            `json:"eventEnabled"`
 	Events       map[string]bool `json:"events"`
 	AllowSSHExec bool            `json:"allowSSHExec"`
+	// AllowDestructive 自动处置模式是否允许 destructive 动作（默认关闭）。
+	// 关闭时 restore/delete/apply/panic 等危险动作仍可在 confirm 模式经人工确认执行。
+	AllowDestructive bool `json:"allowDestructive"`
 	// SessionRetentionDays 会话保留天数：到期会话由全局定时清理任务删除（含消息），0=永久（默认）。
 	SessionRetentionDays int `json:"sessionRetentionDays"`
 }
@@ -922,8 +925,8 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		s.addMessage(id, "tool", "工具不存在: "+call.Name, metaToolJSON(call.ID), call.Name, call.Arguments)
 		return false
 	}
-	// confirm 模式：处置类操作挂起等待确认
-	if needsConfirm(sess.DefenseMode, *t) {
+	// confirm 模式：处置类操作挂起等待确认（域工具按具体 action 的风险判断）
+	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
 		row := s.addMessage(id, "tool", "等待用户确认该操作…", metaPendingJSON(call.ID), call.Name, call.Arguments)
 		s.setStatus(id, "waiting_confirm", "")
 		run.mu.Lock()

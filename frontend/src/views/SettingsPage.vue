@@ -134,17 +134,12 @@
                         <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">自动上传到远程存储</a-checkbox>
                         <span v-if="!remoteReady" class="dim">需先在下方配置并连接远程存储</span>
                       </a-space>
+                      <div class="dim" style="margin-top: 6px">云端保留份数跟随远程存储配置，见下方「远程存储」卡片</div>
                     </a-form-item>
                     <a-form-item label="本地保留份数">
                       <a-space>
                         <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
                         <span class="dim">0 = 上传成功后立即删除本地（需开启自动上传）；超出自动删最旧</span>
-                      </a-space>
-                    </a-form-item>
-                    <a-form-item label="云端保留份数">
-                      <a-space>
-                        <a-input-number v-model:value="schedule.remoteKeep" :min="0" :max="999" style="width: 100px" />
-                        <span class="dim">0 = 不清理云端；超出自动删除云端最旧备份</span>
                       </a-space>
                     </a-form-item>
                   </template>
@@ -260,6 +255,12 @@
                       <div v-if="authorizing" class="dim" style="margin-top: 6px">已打开授权窗口，完成授权后会自动回填状态…</div>
                     </a-form-item>
                   </template>
+                  <a-form-item v-if="remote.kind !== 'local'" label="云端保留份数">
+                    <a-space>
+                      <a-input-number v-model:value="remote.remoteKeep" :min="0" :max="999" style="width: 100px" />
+                      <span class="dim">默认 2 份；0 = 不清理。每次上传成功后自动删除更旧的 zjpanel-backup-*</span>
+                    </a-space>
+                  </a-form-item>
                   <a-space>
                     <a-button @click="testRemote">测试连接</a-button>
                     <a-button type="primary" @click="saveRemote">保存远程配置</a-button>
@@ -357,7 +358,7 @@ const onTabChange = (k: string | number) => {
 // ---- 运维Agent 二级菜单：tab 本身即下拉触发器，选中子页后 tab 显示子页名 ----
 const aiPages = [
   { key: 'llm', label: '模型' },
-  { key: 'agent', label: 'Agent 配置' },
+  { key: 'agent', label: '事件与防御' },
   { key: 'session', label: '会话配置' },
   { key: 'kb', label: '知识库' },
   { key: 'memory', label: '长期记忆' },
@@ -435,7 +436,7 @@ const backupItemMetas = ref<any[]>([])
 const backupList = ref<any[]>([])
 const remote = ref<any>({
   enabled: false, kind: 'local', url: '', username: '', password: '', passwordSet: false, remoteDir: '',
-  clientId: '', clientSecret: '', clientSecretSet: false, refreshToken: '', account: '', authorized: false,
+  clientId: '', clientSecret: '', clientSecretSet: false, refreshToken: '', account: '', authorized: false, remoteKeep: 2,
 })
 const remoteKindOptions = [
   { value: 'local', label: '仅本地' },
@@ -617,7 +618,7 @@ const uploadRemote = async (record: any) => {
 
 // ---- 定时备份 ----
 const schedule = ref<any>({
-  enabled: false, cron: '0 3 * * *', items: [], uploadRemote: false, keep: 10, remoteKeep: 0, lastRun: null, nextRun: '',
+  enabled: false, cron: '0 3 * * *', items: [], uploadRemote: false, keep: 10, lastRun: null, nextRun: '',
 })
 const schedSaving = ref(false)
 const cronPresets = [

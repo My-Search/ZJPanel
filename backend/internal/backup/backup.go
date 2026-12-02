@@ -95,6 +95,9 @@ type RemoteConfig struct {
 	RefreshToken string `json:"refreshToken"` // SecretBox 加密
 	Account      string `json:"account"`      // 已授权账号（邮箱/显示名），仅展示用
 	RemoteDir    string `json:"remoteDir"`
+	// RemoteKeep 云端保留份数：nil = 未设置（默认 2），0 = 不清理。
+	// 用指针区分「没配过」与「显式关闭」，老版本 schedule.remoteKeep 迁移后即可显式落库。
+	RemoteKeep *int `json:"remoteKeep,omitempty"`
 }
 
 // IsOAuth 是否为 OAuth 云盘通道。

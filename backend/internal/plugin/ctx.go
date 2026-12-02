@@ -89,9 +89,21 @@ func (c *ctxImpl) RegisterCron(spec string, fn func()) {
 }
 
 func (c *ctxImpl) RegisterMCPTool(name, description string, inputSchema map[string]any, handler func(args map[string]any) (string, error)) {
+	// 旧接口无法声明风险：默认按处置类处理，避免未知插件工具在观察模式绕过。
+	c.RegisterMCPToolWithOptions(name, description, inputSchema, sdk.MCPToolOptions{Mutating: true}, handler)
+}
+
+func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSchema map[string]any, opts sdk.MCPToolOptions, handler func(args map[string]any) (string, error)) {
 	full := c.id + "_" + name
+	actions := map[string]mcp.ActionSpec{}
+	for k, v := range opts.Actions {
+		actions[k] = mcp.ActionSpec{
+			Mutating: v.Mutating, Destructive: v.Destructive, LongRunning: v.LongRunning, Scope: v.Scope, Desc: v.Desc,
+		}
+	}
 	if err := c.mgr.mcp.Register(&mcp.Tool{
 		Name: full, Description: description, InputSchema: inputSchema, Handler: handler, Owner: c.id,
+		Mutating: opts.Mutating, Category: opts.Category, Actions: actions,
 	}); err != nil {
 		c.Logf("MCP 工具注册失败: %v", err)
 		return

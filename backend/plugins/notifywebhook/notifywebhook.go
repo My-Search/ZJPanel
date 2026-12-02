@@ -62,7 +62,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	}
 
 	// MCP 工具（聚合到面板 /mcp，外部客户端可经 API Key 调用 send_notification）
-	ctx.RegisterMCPTool("send_notification", "发送一条通知（经 notify-webhook 插件推送到配置的 Webhook）",
+	ctx.RegisterMCPToolWithOptions("send_notification", "发送一条通知（经 notify-webhook 插件推送到配置的 Webhook）",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -71,6 +71,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 			},
 			"required": []string{"title", "message"},
 		},
+		sdk.MCPToolOptions{Category: "notify", Mutating: true},
 		func(args map[string]any) (string, error) {
 			title, _ := args["title"].(string)
 			message, _ := args["message"].(string)

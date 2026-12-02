@@ -126,13 +126,15 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	// 公网接收端点（免面板登录，GitHub X-Hub-Signature 校验）
 	ctx.RegisterPublicRoute("POST", "/hook/*", p.apiReceive)
 
-	ctx.RegisterMCPTool("list_webhooks", "列出 Webhooks 插件中的全部 Hook（id/项目路径/启停）",
+	ctx.RegisterMCPToolWithOptions("list_webhooks", "列出 Webhooks 插件中的全部 Hook（id/项目路径/启停）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
+		sdk.MCPToolOptions{Category: "webhook", Mutating: false},
 		func(args map[string]any) (string, error) { return p.mcpList() })
 
 	// 邮件通知走系统 curl smtps（与旧 webhook-manager.sh 同链路，容器自带 curl）
-	ctx.RegisterMCPTool("trigger_webhook", "手动触发一次 Hook 部署",
+	ctx.RegisterMCPToolWithOptions("trigger_webhook", "手动触发一次 Hook 部署",
 		map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "Hook ID"}}},
+		sdk.MCPToolOptions{Category: "webhook", Mutating: true},
 		func(args map[string]any) (string, error) {
 			id, _ := args["id"].(string)
 			return p.runHook(id)

@@ -15,10 +15,10 @@ import (
 )
 
 // 备份收尾策略：以云端为主存储——打包成功后（可选）自动上传远程，随后按
-// 「本地保留 keep 份 / 云端保留 remoteKeep 份」清理旧包；keep=0 表示上传成功后
-// 立即删除本地（必须开启上传，否则面板将没有任何副本）。配置存 Setting 表
-// （backup.schedule），调度走 boot 注入的共享 cron；结果经 bus.Publish("backup.done")
-// 通知（notify 订阅后站内信/webhook 联动）。
+// 「本地保留 keep 份」清理旧包；keep=0 表示上传成功后立即删除本地（必须开启上传，
+// 否则面板将没有任何副本）。云端保留份数属于远程存储配置（backup.remote），
+// 每次上传成功后按该值清理。配置存 Setting 表（backup.schedule），调度走 boot
+// 注入的共享 cron；结果经 bus.Publish("backup.done") 通知（notify 订阅后站内信/webhook 联动）。
 
 const (
 	settingScheduleKey  = "backup.schedule"
@@ -35,13 +35,13 @@ type ScheduleLastRun struct {
 }
 
 // ScheduleConfig 定时备份配置（持久化为 Setting 行，无敏感字段）。
+// 云端保留份数不在这里：它跟远程存储通道走（见 RemoteConfig.RemoteKeep）。
 type ScheduleConfig struct {
 	Enabled      bool             `json:"enabled"`
 	Cron         string           `json:"cron"`
 	Items        []string         `json:"items"`
 	UploadRemote bool             `json:"uploadRemote"` // 打包成功后自动上传到已授权的远程存储
 	Keep         int              `json:"keep"`         // 本地保留份数：0 = 上传成功后立即删除本地（需开启上传）
-	RemoteKeep   int              `json:"remoteKeep"`   // 云端保留份数：0 = 不清理云端
 	LastRun      *ScheduleLastRun `json:"lastRun,omitempty"`
 }
 
@@ -74,7 +74,6 @@ func (s *Service) loadSchedule() ScheduleConfig {
 	sc.Cron = strings.TrimSpace(sc.Cron)
 	sc.Items = NormalizeItems(sc.Items)
 	sc.Keep = clampKeep(sc.Keep)
-	sc.RemoteKeep = clampKeep(sc.RemoteKeep)
 	return sc
 }
 
@@ -120,7 +119,6 @@ func (s *Service) SaveSchedule(sc ScheduleConfig) (*ScheduleView, error) {
 	}
 	sc.Items = NormalizeItems(sc.Items)
 	sc.Keep = clampKeep(sc.Keep)
-	sc.RemoteKeep = clampKeep(sc.RemoteKeep)
 	// 本地保留 0 份 = 同步完立即删本地，必须配合自动上传，否则面板将没有任何副本。
 	if sc.Keep == 0 && !sc.UploadRemote {
 		return nil, errors.New("本地保留 0 份必须开启「自动上传到远程存储」，否则面板将没有任何本地备份")
@@ -132,7 +130,7 @@ func (s *Service) SaveSchedule(sc ScheduleConfig) (*ScheduleView, error) {
 	}
 	s.reschedule(sc)
 	slog.Info("备份收尾策略已保存", "enabled", sc.Enabled, "cron", sc.Cron,
-		"keep", sc.Keep, "remoteKeep", sc.RemoteKeep, "uploadRemote", sc.UploadRemote)
+		"keep", sc.Keep, "uploadRemote", sc.UploadRemote)
 	return s.ScheduleView(), nil
 }
 
@@ -172,17 +170,20 @@ func (s *Service) runScheduled() {
 	}
 }
 
-// afterBuild 打包收尾（手动与定时统一流程）：自动上传 → 双保留清理 → 记录定时结果。
-// 打包本身已成功；上传失败时本轮跳过所有清理（本地包兜底保留），仅作为任务错误上报。
+// afterBuild 打包收尾（手动与定时统一流程）：自动上传 → 本地保留清理 → 云端保留清理
+// → 记录定时结果。打包本身已成功；上传失败时本轮跳过所有清理（本地包兜底保留），
+// 仅作为任务错误上报。云端清理只在真正上传成功后执行，避免没有新副本时误删旧备份。
 func (s *Service) afterBuild(j *BackupJob, rec *BackupRecord, trigger string) error {
 	cfg := s.loadSchedule()
 	var uploadErr error
+	uploaded := false
 	if cfg.UploadRemote {
 		j.push(s, "自动上传到远程存储")
 		if err := s.UploadToRemote(rec.Name, j.step(s)); err != nil {
 			uploadErr = err
 			j.push(s, "自动上传失败（本轮跳过清理，本地包保留兜底）: "+err.Error())
 		} else {
+			uploaded = true
 			j.push(s, "自动上传完成")
 		}
 	}
@@ -190,15 +191,15 @@ func (s *Service) afterBuild(j *BackupJob, rec *BackupRecord, trigger string) er
 		// 本地保留：keep=0 表示上传成功后立即删除本地（含刚生成的这份）。
 		if n := s.pruneKeep(cfg.Keep); n > 0 {
 			if cfg.Keep == 0 {
-				j.push(s, fmt.Sprintf("本地保留 0 份：已删除本地备份包"))
+				j.push(s, "本地保留 0 份：已删除本地备份包")
 			} else {
 				j.push(s, fmt.Sprintf("本地保留 %d 份：已清理 %d 个旧备份", cfg.Keep, n))
 			}
 		}
-		if cfg.RemoteKeep > 0 {
-			if n := s.pruneRemote(cfg.RemoteKeep); n > 0 {
-				j.push(s, fmt.Sprintf("云端保留 %d 份：已清理 %d 个远程备份", cfg.RemoteKeep, n))
-			}
+	}
+	if uploaded {
+		if n := s.pruneRemote(); n > 0 {
+			j.push(s, fmt.Sprintf("云端保留 %d 份：已清理 %d 个远程备份", s.RemoteKeep(), n))
 		}
 	}
 	if trigger == TriggerSchedule {
@@ -246,9 +247,13 @@ func (s *Service) pruneKeep(keep int) int {
 	return removed
 }
 
-// pruneRemote 按云端保留份数清理最旧的远程备份（0 = 不清理）。
-func (s *Service) pruneRemote(keep int) int {
+// pruneRemote 按远程配置中的云端保留份数清理最旧的远程备份（0 = 不清理）。
+func (s *Service) pruneRemote() int {
 	rc := s.loadRemote()
+	keep := s.effectiveRemoteKeep(rc)
+	if keep <= 0 {
+		return 0
+	}
 	if !rc.Enabled || rc.Kind == StorageLocal || rc.Kind == "" {
 		return 0
 	}

@@ -1,0 +1,42 @@
+package httpapi
+
+import (
+	"testing"
+
+	"zjpanel/backend/internal/mcp"
+)
+
+func TestMCPDomainToolsRegistered(t *testing.T) {
+	s := &Server{MCPReg: mcp.NewRegistry()}
+	s.registerMCPTools()
+
+	for _, name := range []string{
+		"app_admin", "site_admin", "cert_admin", "host_admin",
+		"firewall_admin", "backup_admin", "portforward_admin",
+	} {
+		tool := s.MCPReg.Get(name)
+		if tool == nil {
+			t.Fatalf("域工具未注册: %s", name)
+		}
+		if len(tool.Actions) == 0 {
+			t.Fatalf("域工具没有 action: %s", name)
+		}
+		if tool.Legacy {
+			t.Fatalf("新域工具不应标记 Legacy: %s", name)
+		}
+	}
+
+	// 旧工具保留 /mcp 兼容，但内置 Agent 不再注入。
+	for _, name := range []string{"list_sites", "host_list", "list_cert_tasks", "backup_list"} {
+		tool := s.MCPReg.Get(name)
+		if tool == nil {
+			t.Fatalf("旧工具丢失: %s", name)
+		}
+		if !tool.Legacy {
+			t.Fatalf("旧工具应标记 Legacy: %s", name)
+		}
+	}
+	if tool := s.MCPReg.Get("read_file"); tool == nil || tool.Legacy {
+		t.Fatalf("read_file 应保留为非 Legacy")
+	}
+}

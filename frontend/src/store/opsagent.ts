@@ -165,7 +165,7 @@ export interface ExtMCPServerDraft {
 
 export interface OpsAgentSettings {
   llm: { baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number }
-  agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; sessionRetentionDays: number }
+  agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }
   events: OpsEventDesc[]
 }
 

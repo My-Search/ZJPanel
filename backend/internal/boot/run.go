@@ -239,7 +239,8 @@ func Run() {
 	srv.Plugins = pluginMgr
 	srv.Notify = notifySvc
 	backupSvc := backup.New(cfg, db, box, hub, eventBus)
-	backupSvc.StartScheduler(cronSvc) // 定时备份挂共享 cron，设置页可改频率并即时重排
+	backupSvc.MigrateLegacyRemoteKeep() // 旧 schedule.remoteKeep 一次性迁移到远程存储配置
+	backupSvc.StartScheduler(cronSvc)   // 定时备份挂共享 cron，设置页可改频率并即时重排
 	// 备份恢复可能回滚数据库 revision：恢复完成后让所有主机端口映射重新对账。
 	backupSvc.SetOnRestoreComplete(func() {
 		go func() {

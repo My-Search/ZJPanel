@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
+
+// defaultRemoteKeep 云端默认保留最近 2 份；0 表示不清理。
+const defaultRemoteKeep = 2
 
 // loadRemoteRaw 读取远程存储配置原样（敏感字段仍是密文），用于保存时沿用旧值。
 func (s *Service) loadRemoteRaw() RemoteConfig {
@@ -22,6 +26,67 @@ func (s *Service) loadRemoteRaw() RemoteConfig {
 		return RemoteConfig{Kind: StorageLocal}
 	}
 	return rc
+}
+
+// legacyScheduleRemoteKeep 读取旧版本 schedule.remoteKeep（已废弃字段，仅升级迁移用）。
+// 旧版该字段默认 0 且无法区分「显式不清理」与「没配过」，因此 0 一律按未配置处理。
+func (s *Service) legacyScheduleRemoteKeep() int {
+	if s.db == nil {
+		return 0
+	}
+	var v model.Setting
+	if err := s.db.Where("key = ?", settingScheduleKey).First(&v).Error; err != nil {
+		return 0
+	}
+	var aux struct {
+		RemoteKeep int `json:"remoteKeep"`
+	}
+	if json.Unmarshal([]byte(v.Value), &aux) != nil {
+		return 0
+	}
+	return clampKeep(aux.RemoteKeep)
+}
+
+// effectiveRemoteKeep 当前生效的云端保留份数：远程配置优先，兼容旧 schedule 字段，最后默认 2。
+func (s *Service) effectiveRemoteKeep(rc RemoteConfig) int {
+	if rc.RemoteKeep != nil {
+		return clampKeep(*rc.RemoteKeep)
+	}
+	if n := s.legacyScheduleRemoteKeep(); n > 0 {
+		return n
+	}
+	return defaultRemoteKeep
+}
+
+// RemoteKeep 读取当前生效的云端保留份数（展示与任务日志用）。
+func (s *Service) RemoteKeep() int { return s.effectiveRemoteKeep(s.loadRemoteRaw()) }
+
+// MigrateLegacyRemoteKeep 启动时把旧版本 schedule.remoteKeep 一次性迁移到远程存储配置。
+// 旧字段默认 0 无法区分「显式不清理」，因此只迁移 >0 的值；0 交给默认 2 接管。
+func (s *Service) MigrateLegacyRemoteKeep() {
+	if s.db == nil {
+		return
+	}
+	var v model.Setting
+	if err := s.db.Where("key = ?", settingRemoteKey).First(&v).Error; err != nil {
+		return // 从未配置远程存储：读取时按默认 2
+	}
+	var rc RemoteConfig
+	if err := json.Unmarshal([]byte(v.Value), &rc); err != nil || rc.RemoteKeep != nil {
+		return // 脏数据或已显式配置，不覆盖
+	}
+	n := s.legacyScheduleRemoteKeep()
+	if n <= 0 {
+		return
+	}
+	rc.RemoteKeep = &n
+	b, err := json.Marshal(rc) // 敏感字段保持密文原样回写
+	if err != nil {
+		return
+	}
+	if err := s.db.Save(&model.Setting{Key: settingRemoteKey, Value: string(b)}).Error; err != nil {
+		slog.Warn("云端保留份数迁移失败", "err", err)
+	}
 }
 
 // openCtx 解密单个敏感字段；解密失败（旧密钥/脏数据）按未设置处理，避免把密文当明文用。
@@ -57,6 +122,9 @@ func (s *Service) seal(ctx, v string) (string, error) {
 func (s *Service) saveRemote(rc RemoteConfig) error {
 	prev := s.loadRemoteRaw()
 	store := rc
+	// 请求未带云端保留份数时按当前生效值落库，避免被零值覆盖。
+	k := s.effectiveRemoteKeep(rc)
+	store.RemoteKeep = &k
 	// 选了远程通道就等于启用（前端无独立开关，避免上传时报「未启用远程存储」）
 	store.Enabled = store.Kind != "" && store.Kind != StorageLocal
 
@@ -108,12 +176,15 @@ type RemoteView struct {
 
 func (s *Service) RemoteConfigView() RemoteView {
 	rc := s.loadRemote()
+	keep := s.effectiveRemoteKeep(rc)
 	view := RemoteView{
 		RemoteConfig:    rc,
 		PasswordSet:     rc.Password != "",
 		ClientSecretSet: rc.ClientSecret != "",
 		Authorized:      rc.RefreshToken != "",
 	}
+	// 保留份数回传生效值（老配置未设置时前端也能看到默认 2）。
+	view.RemoteKeep = &keep
 	// 不把明文/令牌带回前端。
 	view.Password = ""
 	view.ClientSecret = ""

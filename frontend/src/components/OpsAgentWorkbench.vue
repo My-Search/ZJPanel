@@ -23,7 +23,16 @@
           :title="sideOpen ? '收起会话列表' : '展开会话列表'"
           @click="toggleSide"
         >
-          <RobotOutlined class="owm-logo-mark" />
+          <!-- 标识：中性单色方脸，不用品牌渐变 -->
+          <span class="owm-logo-mark">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="3.8" y="2.4" width="16.4" height="15.6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="8.2" cy="7.45" r="1.5" fill="currentColor" />
+              <circle cx="15.8" cy="7.45" r="1.5" fill="currentColor" />
+              <rect x="8.7" y="11.9" width="6.6" height="1.6" rx="0.4" fill="currentColor" />
+              <rect x="3" y="21.2" width="18" height="1.8" rx="0.4" fill="currentColor" />
+            </svg>
+          </span>
           <MenuFoldOutlined v-if="sideOpen" class="owm-logo-fold" />
           <MenuUnfoldOutlined v-else class="owm-logo-fold" />
         </button>
@@ -1209,27 +1218,29 @@ html[data-theme='dark'] .om-now { color: #fbbf24; background: rgba(245,158,11,.1
 }
 .ops-workbench .ant-modal-close { top: 14px; right: 16px; }
 .owm-title { display: flex; align-items: center; gap: 11px; padding-right: 34px; }
-/* 折叠开关与 Logo 合并为一个按钮：默认是品牌 Logo，悬停时整体切换为折叠按钮的观感 */
+/* 折叠开关与 Logo 合并为一个按钮：默认显示中性标识，悬停时整体切换为折叠按钮的观感 */
 .owm-logo {
   flex-shrink: 0; position: relative; overflow: hidden;
-  width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; cursor: pointer;
+  width: 36px; height: 36px; padding: 0; cursor: pointer;
   display: inline-grid; place-items: center;
-  font-size: 18px; color: #fff; background: linear-gradient(135deg, #1677ff, #6a5cff);
-  box-shadow: 0 6px 16px rgba(22,119,255,.3);
-  transition: background .18s ease, color .18s ease, box-shadow .18s ease;
+  border: 1px solid rgba(255, 255, 255, .08); border-radius: 10px;
+  color: #f7f8fa; background: #17181c;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 4px 12px rgba(0, 0, 0, .26);
+  transition: background .18s ease, color .18s ease, border-color .18s ease;
 }
 .owm-logo-btn:hover,
 .owm-logo-btn:focus-visible {
-  color: var(--color-slate, #999);
-  background: rgba(128,128,128,.14);
-  box-shadow: none;
+  color: #dfe3ea;
+  background: #23252c;
+  border-color: rgba(255, 255, 255, .22);
 }
-.owm-logo-btn:focus-visible { outline: 2px solid rgba(22,119,255,.5); outline-offset: 2px; }
+.owm-logo-btn:focus-visible { outline: 2px solid rgba(148, 163, 184, .6); outline-offset: 2px; }
 .owm-logo-mark,
 .owm-logo-fold {
   position: absolute; inset: 0; display: grid; place-items: center;
   transition: opacity .16s ease, transform .16s ease;
 }
+.owm-logo-mark svg { width: 26px; height: 26px; display: block; }
 .owm-logo-fold { opacity: 0; transform: scale(.82); font-size: 16px; }
 .owm-logo-btn:hover .owm-logo-mark,
 .owm-logo-btn:focus-visible .owm-logo-mark { opacity: 0; transform: scale(.8); }

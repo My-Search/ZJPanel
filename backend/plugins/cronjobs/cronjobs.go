@@ -137,11 +137,13 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	api("GET", "/runs/*/stream", p.apiRunStream)
 	api("GET", "/runs/*", p.apiRunGet)
 
-	ctx.RegisterMCPTool("cronjobs_list", "列出定时任务插件中的全部任务（名称/表达式/启停/下次执行时间）",
+	ctx.RegisterMCPToolWithOptions("cronjobs_list", "列出定时任务插件中的全部任务（名称/表达式/启停/下次执行时间）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
+		sdk.MCPToolOptions{Category: "cron", Mutating: false},
 		func(args map[string]any) (string, error) { return p.mcpList() })
-	ctx.RegisterMCPTool("cronjobs_run", "手动触发一次定时任务",
+	ctx.RegisterMCPToolWithOptions("cronjobs_run", "手动触发一次定时任务",
 		map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "任务 ID"}}},
+		sdk.MCPToolOptions{Category: "cron", Mutating: true},
 		func(args map[string]any) (string, error) {
 			id, _ := args["id"].(string)
 			return p.runTask(id)

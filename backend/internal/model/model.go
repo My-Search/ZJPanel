@@ -24,6 +24,7 @@ type ApiKey struct {
 	Name       string     `gorm:"size:64" json:"name"`
 	Prefix     string     `gorm:"size:16;index" json:"prefix"`
 	Hash       string     `gorm:"size:64;uniqueIndex" json:"-"`
+	Scope      string     `gorm:"size:16" json:"scope"` // read | write | admin；空按 admin 兼容旧 Key
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }

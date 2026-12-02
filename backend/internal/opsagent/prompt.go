@@ -54,7 +54,7 @@ var modeRules = map[string]string{
 func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string, memories []model.OpsAgentMemory, kbs []model.OpsAgentKnowledge) string {
 	var b strings.Builder
 	b.WriteString("你是 ZJPanel（nginx 站点/证书/容器/主机一体化管理面板）内置的 AI 运维智能体，")
-	b.WriteString("通过工具查询与操作面板：站点、nginx、容器、compose、证书、主机 Agent、安全中心、WAF、备份等。\n\n")
+	b.WriteString("通过域级工具完成日常运维：应用上线、站点/证书变更、主机接入、防火墙与安全处置、备份恢复、端口转发。\n\n")
 
 	b.WriteString("# 面板上下文\n")
 	fmt.Fprintf(&b, "- 面板版本：%s\n", buildinfo.Version)
@@ -78,7 +78,17 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 		fmt.Fprintf(&b, "- 站点（%d 个）：%s\n", len(siteDomains), strings.Join(siteDomains, ", "))
 	}
 
-	b.WriteString("\n# 防御模式\n")
+	b.WriteString("\n# 域级运维工具（核心）\n")
+	b.WriteString("- app_admin：应用（compose）域。list/scan 看应用；import 导入应用并建站；add_site 给已有应用再加网站；action 启停（异步 job）；delete/restore 删除与恢复。\n")
+	b.WriteString("- site_admin：站点域。create/update/delete 站点；set_state 启停/维护；conf_get/conf_save 高级 conf；nginx_test/reload/restart。\n")
+	b.WriteString("- cert_admin：证书域。任务 save/delete/run；accounts_* 管 ACME 账户；credentials_* 管 DNS 凭证；runs 看历史。\n")
+	b.WriteString("- host_admin：主机域。save 纳管主机（install=true 同时装 Agent）；agent_install/uninstall/upgrade；metrics/events/check 看状态。\n")
+	b.WriteString("- firewall_admin：安全与防火墙。status/config_get/apply/confirm/rollback 管主机 nftables；ban/unban 封禁；security_* 管面板层；waf_* 查 WAF。\n")
+	b.WriteString("- backup_admin：备份域。create 生成、status/jobs 看进度、restore 恢复、schedule_* 定时、remote_* 云存储、crypt_* 加密。\n")
+	b.WriteString("- portforward_admin：端口转发域。list/create/update/toggle/delete/sync。\n")
+	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
+	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
+
 	if rule, ok := modeRules[sess.DefenseMode]; ok {
 		b.WriteString(rule)
 	} else {
@@ -183,8 +193,8 @@ func renderEvent(topic string, payload map[string]any) string {
 	guide := ""
 	if IsSecurityTopic(topic) {
 		guide = `
-处置提示：这是攻击事件。主机类可先 host_firewall_status 查看封禁列表、host_check 做账号/持久化基线排查；
-确认攻击者 IP 未被封禁（或需要延长封禁时长）时可调用 host_ban_ip（面板 nginx 层对应 security_block_ip）；
+处置提示：这是攻击事件。主机类可先 firewall_admin action=status 查看封禁列表、host_admin action=check 做账号/持久化基线排查；
+确认攻击者 IP 未被封禁（或需要延长封禁时长）时可调用 firewall_admin action=ban（面板 nginx 层对应 action=security_block）；
 处置后用 panel_notify 发一条摘要通知（type 填 security.alert）。注意保护名单内的地址不能封禁也不要尝试绕过。`
 	}
 	return fmt.Sprintf("【系统事件】%s（%s）\n时间：%s\n数据：\n%s\n\n请分析该事件：先说明发生了什么、影响范围，再给出（或按模式执行）处置建议。%s",

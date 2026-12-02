@@ -631,15 +631,23 @@ const uptimeText = computed(() => {
 })
 
 const load = async () => {
-  const list = await get<any[]>('/api/hosts')
+  const raw = await get<any[]>('/api/hosts')
+  // 后端内置的「本机」伪主机不在主机列表展示：面板容器内的 Shell 走「终端 → 本地终端」，
+  // 本机端口转发/防火墙随该条目一并从主机页隐藏，记录本身保留（插件/AI 仍可用）。
+  const list = (raw || []).filter((h: any) => !h.local)
   hosts.value = list
-  if (!current.value && list.length) {
+  if (!current.value || current.value.local) {
     const savedId = Number(localStorage.getItem(HOST_KEY))
     const saved = list.find((x: any) => x.id === savedId)
-    select(saved || list[0])
-    const savedTab = localStorage.getItem(TAB_KEY) || ''
-    if (saved && TABS.includes(savedTab)) tab.value = savedTab
-  } else if (current.value) {
+    if (saved || list.length) {
+      select(saved || list[0])
+      const savedTab = localStorage.getItem(TAB_KEY) || ''
+      if (saved && TABS.includes(savedTab)) tab.value = savedTab
+    } else {
+      current.value = null
+      localStorage.removeItem(HOST_KEY)
+    }
+  } else {
     const h = list.find(x => x.id === current.value.id)
     if (h) current.value = h
   }

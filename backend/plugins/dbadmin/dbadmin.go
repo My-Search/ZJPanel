@@ -122,8 +122,9 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	api("DELETE", "/redis/key", p.apiRedisKeyDel)
 	api("POST", "/redis/key/ttl", p.apiRedisKeyTTL)
 
-	ctx.RegisterMCPTool("list_connections", "列出数据库管理插件中的全部连接（类型/名称/主机/库，不含密码）",
+	ctx.RegisterMCPToolWithOptions("list_connections", "列出数据库管理插件中的全部连接（类型/名称/主机/库，不含密码）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
+		sdk.MCPToolOptions{Category: "db", Mutating: false},
 		func(args map[string]any) (string, error) { return p.mcpListConns() })
 	ctx.Logf("数据库管理插件已启动，共 %d 个连接", len(p.conns))
 	return nil

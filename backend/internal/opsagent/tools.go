@@ -23,6 +23,9 @@ type agentTool struct {
 	Desc     string
 	Schema   map[string]any
 	Mutating bool
+	Actions  map[string]mcp.ActionSpec
+	Category string
+	Legacy   bool
 	Builtin  bool   // memory_* / host_exec
 	Source   string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
 	Server   string // 外部工具所属 Server（Source=ext）
@@ -40,10 +43,21 @@ const backgroundBlocked = "（后台任务（巡检/事件）默认禁止外部 
 func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
-		if t.Mutating && mode == ModeObserve {
-			continue
+		if t.Legacy {
+			continue // 旧工具仅保留 /mcp 兼容入口，不再注入 Agent，避免工具表膨胀
 		}
-		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema), Mutating: t.Mutating, Source: "panel"})
+		if mode == ModeObserve {
+			if len(t.Actions) == 0 && t.Mutating {
+				continue
+			}
+			if len(t.Actions) > 0 && !hasReadAction(t.Actions) {
+				continue
+			}
+		}
+		out = append(out, agentTool{
+			Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema),
+			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Source: "panel",
+		})
 	}
 	if s.ext != nil {
 		for _, t := range s.ext.Tools(mode, background) {
@@ -118,13 +132,32 @@ func normalizeSchema(in map[string]any) map[string]any {
 	return out
 }
 
+// hasReadAction 域工具是否至少有一个只读动作（observe 模式保留该工具用于查询）。
+func hasReadAction(actions map[string]mcp.ActionSpec) bool {
+	for _, a := range actions {
+		if !a.Mutating && !a.Destructive && (a.Scope == "" || a.Scope == "read") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMutatingAction(actions map[string]mcp.ActionSpec) bool {
+	for _, a := range actions {
+		if a.Mutating || a.Destructive || a.Scope == "write" || a.Scope == "admin" {
+			return true
+		}
+	}
+	return false
+}
+
 // toLLMTools 转为 OpenAI function calling 定义。
 func toLLMTools(tools []agentTool) []llm.Tool {
 	out := make([]llm.Tool, 0, len(tools))
 	for _, t := range tools {
 		desc := t.Desc
-		if t.Mutating {
-			desc += "【处置类操作】"
+		if t.Mutating || hasMutatingAction(t.Actions) {
+			desc += "【含处置动作】"
 		}
 		out = append(out, llm.Tool{Name: t.Name, Description: desc, Schema: t.Schema})
 	}
@@ -221,8 +254,24 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if tool == nil {
 		return toolOutcome{Text: "工具不存在: " + call.Name}
 	}
-	if tool.Mutating && sess.DefenseMode == ModeObserve {
+	if tool.Legacy {
+		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
+	}
+	action := ""
+	if len(tool.Actions) > 0 {
+		action, _ = args["action"].(string)
+	}
+	spec, ok := mcp.ResolveActionSpec(tool.Actions, tool.Mutating, action)
+	if !ok {
+		return toolOutcome{Text: "错误: 未知 action " + action + "；可用动作见工具描述"}
+	}
+	if (spec.Mutating || spec.Destructive) && sess.DefenseMode == ModeObserve {
 		return toolOutcome{Text: observeBlocked}
+	}
+	// 自动处置模式默认不放行 destructive：删除/恢复/防火墙 apply 等失败代价高，
+	// 必须在「执行前确认」模式由人工确认（或管理员显式开启 allowDestructive）。
+	if spec.Destructive && sess.DefenseMode == ModeAuto && !s.AgentConfig().AllowDestructive {
+		return toolOutcome{Text: "（「自动处置」模式默认禁止危险动作（删除/恢复/防火墙应用等）。请切换到「执行前确认」模式由人工确认，或在 AI 设置中显式开启「允许自动执行危险动作」。）"}
 	}
 	// 会话已绑定主机时，文件工具默认操作这台机器（显式传 hostId:0 可强制读面板本机）。
 	if (call.Name == "read_file" || call.Name == "write_file" || call.Name == "edit_file") && sess.HostID != nil {
@@ -230,7 +279,11 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 			args["hostId"] = float64(*sess.HostID)
 		}
 	}
+	started := time.Now()
 	res, err := tool.Call(args)
+	detail := fmt.Sprintf("session=%d tool=%s action=%s ms=%d isError=%t args=%s",
+		sess.ID, call.Name, action, time.Since(started).Milliseconds(), err != nil || (res != nil && res.IsError), auditArgSummary(args))
+	s.audit("opsagent.tool.call", detail)
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
@@ -281,8 +334,15 @@ func isBackgroundSession(sess *model.OpsAgentSession) bool {
 }
 
 // needsConfirm 该调用是否需要走「执行前确认」。
-func needsConfirm(mode string, t agentTool) bool {
-	return t.Mutating && mode == ModeConfirm
+func needsConfirm(mode string, t agentTool, action string) bool {
+	if mode != ModeConfirm {
+		return false
+	}
+	spec, ok := mcp.ResolveActionSpec(t.Actions, t.Mutating, action)
+	if !ok {
+		return true // 未知动作先挂起，避免直接执行
+	}
+	return spec.Mutating || spec.Destructive
 }
 
 func lookupTool(s *Service, name string) *agentTool {
@@ -294,11 +354,27 @@ func lookupTool(s *Service, name string) *agentTool {
 	return nil
 }
 
+// callAction 从工具调用 JSON 参数中取 action（域工具门控用）。
+func callAction(arguments string) string {
+	if strings.TrimSpace(arguments) == "" {
+		return ""
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+		return ""
+	}
+	v, _ := args["action"].(string)
+	return strings.TrimSpace(v)
+}
+
 // buildToolsetUnfiltered 全量工具（含 observe 会过滤掉的处置工具），供确认门控查表。
 func (s *Service) buildToolsetUnfiltered() []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
-		out = append(out, agentTool{Name: t.Name, Desc: t.Description, Schema: t.InputSchema, Mutating: t.Mutating, Source: "panel"})
+		out = append(out, agentTool{
+			Name: t.Name, Desc: t.Description, Schema: t.InputSchema,
+			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
+		})
 	}
 	if s.ext != nil {
 		// 外部工具全量（含 dispose 类），否则 confirm 模式查表会报「工具不存在」
@@ -324,12 +400,15 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 
 // ToolInfo UI 工具清单展示项（按当前会话防御模式过滤后的真实可用工具）。
 type ToolInfo struct {
-	Name     string `json:"name"`
-	Desc     string `json:"desc"`
-	Mutating bool   `json:"mutating"`
-	Builtin  bool   `json:"builtin"`
-	Source   string `json:"source"` // builtin | panel | ext
-	Server   string `json:"server,omitempty"`
+	Name     string                    `json:"name"`
+	Desc     string                    `json:"desc"`
+	Mutating bool                      `json:"mutating"`
+	Builtin  bool                      `json:"builtin"`
+	Source   string                    `json:"source"` // builtin | panel | ext
+	Server   string                    `json:"server,omitempty"`
+	Category string                    `json:"category,omitempty"`
+	Actions  map[string]mcp.ActionSpec `json:"actions,omitempty"`
+	Legacy   bool                      `json:"legacy,omitempty"`
 }
 
 // ToolList 返回某会话（或某防御模式草稿）当前可用的工具清单。
@@ -356,7 +435,10 @@ func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
 		if src == "" {
 			src = "panel"
 		}
-		out = append(out, ToolInfo{Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin, Source: src, Server: t.Server})
+		out = append(out, ToolInfo{
+			Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin,
+			Source: src, Server: t.Server, Category: t.Category, Actions: t.Actions, Legacy: t.Legacy,
+		})
 	}
 	return out, nil
 }
@@ -482,6 +564,42 @@ func (s *Service) toolHostExec(args map[string]any) string {
 	}
 	s.audit("opsagent.host_exec", fmt.Sprintf("host=%d cmd=%s", hostID, trunc(command, 200)))
 	return trunc(strings.TrimSpace(out), 8000)
+}
+
+// auditArgSummary 工具参数审计摘要：敏感字段脱敏，字符串截断，避免日志泄密/膨胀。
+func auditArgSummary(args map[string]any) string {
+	out := map[string]any{}
+	for k, v := range args {
+		lk := strings.ToLower(k)
+		switch {
+		case strings.Contains(lk, "password") || strings.Contains(lk, "passphrase") ||
+			strings.Contains(lk, "privatekey") || strings.Contains(lk, "private_key") ||
+			strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
+			strings.Contains(lk, "apikey") || strings.Contains(lk, "api_key") ||
+			strings.Contains(lk, "authorization") || strings.Contains(lk, "keypem") || strings.Contains(lk, "key_pem"):
+			out[k] = "***"
+		case lk == "content" || lk == "body" || lk == "conf":
+			if str, ok := v.(string); ok {
+				out[k] = fmt.Sprintf("<%d bytes>", len(str))
+			} else {
+				out[k] = "…"
+			}
+		case strings.Contains(lk, "config"):
+			out[k] = "…"
+		default:
+			if str, ok := v.(string); ok && len(str) > 120 {
+				out[k] = str[:120] + "…"
+			} else {
+				out[k] = v
+			}
+		}
+	}
+	b, _ := json.Marshal(out)
+	s := string(b)
+	if len(s) > 800 {
+		s = s[:800] + "…"
+	}
+	return s
 }
 
 // audit 智能体动作留痕（无 HTTP 上下文，IP 记为 opsagent）。

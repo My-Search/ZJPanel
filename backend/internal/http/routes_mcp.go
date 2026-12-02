@@ -39,28 +39,35 @@ func (s *Server) registerMCPRoutes() {
 	// /mcp：唯一对外 MCP 端点（API Key 鉴权；核心工具 + 插件工具聚合）
 	// API Key 校验缓存：agent 客户端高频轮询时避免每请求全表扫；
 	// last_used_at 至多每分钟同步一次。TTL 60 秒，删除 Key 时主动清空缓存保证即时吊销。
-	type keyEntry struct{ validUntil, lastSync time.Time }
+	type keyEntry struct {
+		validUntil, lastSync time.Time
+		id                   uint
+		name, scope          string
+	}
 	var keyMu sync.Mutex
 	keyCache := map[string]*keyEntry{}
-	keyCacheCheck := func(hash string) (valid, needSync bool) {
+	keyCacheCheck := func(hash string) (*keyEntry, bool, bool) {
 		keyMu.Lock()
 		defer keyMu.Unlock()
 		now := pkg.Now()
 		e, ok := keyCache[hash]
 		if !ok || now.After(e.validUntil) {
 			delete(keyCache, hash)
-			return false, false
+			return nil, false, false
 		}
 		if now.Sub(e.lastSync) >= time.Minute {
 			e.lastSync = now
-			return true, true
+			return e, true, true
 		}
-		return true, false
+		return e, true, false
 	}
-	keyCachePut := func(hash string) {
+	keyCachePut := func(hash string, rec *model.ApiKey) {
 		keyMu.Lock()
 		defer keyMu.Unlock()
-		keyCache[hash] = &keyEntry{validUntil: pkg.Now().Add(time.Minute), lastSync: pkg.Now()}
+		keyCache[hash] = &keyEntry{
+			validUntil: pkg.Now().Add(time.Minute), lastSync: pkg.Now(),
+			id: rec.ID, name: rec.Name, scope: normalizeKeyScope(rec.Scope),
+		}
 	}
 	keyCacheClear := func() {
 		keyMu.Lock()
@@ -81,16 +88,20 @@ func (s *Server) registerMCPRoutes() {
 			return
 		}
 		keyHash := pkg.SHA256Hex(key)
+		var caller mcp.Caller
 		needSync := false
-		if valid, sync := keyCacheCheck(keyHash); valid {
+		if entry, valid, sync := keyCacheCheck(keyHash); valid {
+			caller = mcp.Caller{KeyID: entry.id, KeyName: entry.name, Scope: entry.scope}
 			needSync = sync
 		} else {
 			var keys []model.ApiKey
 			s.db.Find(&keys)
 			hit := false
-			for _, k := range keys {
-				if subtle.ConstantTimeCompare([]byte(keyHash), []byte(k.Hash)) == 1 {
+			for i := range keys {
+				if subtle.ConstantTimeCompare([]byte(keyHash), []byte(keys[i].Hash)) == 1 {
 					hit = true
+					caller = mcp.Caller{KeyID: keys[i].ID, KeyName: keys[i].Name, Scope: normalizeKeyScope(keys[i].Scope)}
+					keyCachePut(keyHash, &keys[i])
 					break
 				}
 			}
@@ -100,15 +111,29 @@ func (s *Server) registerMCPRoutes() {
 				c.Abort()
 				return
 			}
-			keyCachePut(keyHash)
 			needSync = true
 		}
 		if needSync {
 			now := pkg.Now()
 			s.db.Model(&model.ApiKey{}).Where("hash = ?", keyHash).Update("last_used_at", &now)
 		}
+		c.Request = c.Request.WithContext(mcp.WithCaller(c.Request.Context(), caller))
 		c.Next()
 	}
+	// 所有 /mcp tools/call 统一审计（含拒绝），参数脱敏后落库。
+	s.MCPSrv.SetAudit(func(ev mcp.AuditEvent) {
+		action := "mcp.tool.call"
+		if ev.Denied {
+			action = "mcp.tool.denied"
+		}
+		detail := fmt.Sprintf("key=%d/%s scope=%s tool=%s action=%s ms=%d isError=%t denied=%t reason=%s args=%s",
+			ev.Caller.KeyID, ev.Caller.KeyName, ev.Caller.Scope, ev.Tool, ev.Action,
+			ev.Duration.Milliseconds(), ev.IsError, ev.Denied, ev.Reason, redactMCPArgs(ev.Args))
+		if len(detail) > 4000 {
+			detail = detail[:4000] + "…"
+		}
+		s.db.Create(&model.AuditLog{Time: timeNow(), Action: action, Detail: detail, IP: "mcp"})
+	})
 	s.r.POST("/mcp", mcpAuth, gin.WrapH(s.MCPSrv.Handler()))
 	s.r.GET("/mcp", mcpAuth, func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "仅支持 POST（streamable http）"})
@@ -121,19 +146,30 @@ func (s *Server) registerMCPRoutes() {
 		c.JSON(http.StatusOK, keys)
 	})
 	g.POST("/keys", func(c *gin.Context) {
-		var req struct{ Name string }
+		var req struct {
+			Name  string `json:"name"`
+			Scope string `json:"scope"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "名称必填"})
 			return
 		}
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		if scope == "" {
+			scope = "read"
+		}
+		if scope != "read" && scope != "write" && scope != "admin" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "scope 只能是 read | write | admin"})
+			return
+		}
 		plain := "zjp_" + pkg.RandomHex(24)
-		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), CreatedAt: pkg.Now()}
+		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, CreatedAt: pkg.Now()}
 		if err := s.db.Create(&rec).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		s.audit(c, "mcp.key.create", req.Name)
-		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "key": plain, "note": "请立即保存，明文不再展示"})
+		s.audit(c, "mcp.key.create", req.Name+" scope="+scope)
+		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "key": plain, "note": "请立即保存，明文不再展示"})
 	})
 	g.DELETE("/keys/:id", func(c *gin.Context) {
 		s.db.Delete(&model.ApiKey{}, idParam(c))
@@ -146,6 +182,9 @@ func (s *Server) registerMCPRoutes() {
 		for _, t := range s.MCPReg.List() {
 			tools = append(tools, map[string]any{
 				"name": t.Name, "description": t.Description, "owner": t.Owner,
+				"category": t.Category, "legacy": t.Legacy,
+				"mutating": t.Mutating, "readOnly": t.IsReadOnly(), "destructive": t.HasDestructive(),
+				"actions": t.Actions,
 			})
 		}
 		c.JSON(http.StatusOK, tools)
@@ -1059,6 +1098,10 @@ func (s *Server) registerMCPTools() {
 			}
 			return jstr(res), nil
 		})
+
+	// v1.2：旧工具保留 /mcp 兼容入口，内置 Agent 切换到 7 个域级 action 工具。
+	s.markLegacyMCPTools()
+	s.registerMCPOpsTools()
 }
 
 // pfStringList 兼容 MCP 客户端把 CIDR 列表传成数组或逗号/空白分隔字符串。
@@ -1098,4 +1141,80 @@ func pfBool(v any) bool {
 // auditMCP MCP 工具的写操作留痕（无 HTTP 上下文，IP 记为 mcp 以区分来源）。
 func (s *Server) auditMCP(action, detail string) {
 	s.db.Create(&model.AuditLog{Time: timeNow(), Action: action, Detail: detail, IP: "mcp"})
+}
+
+// normalizeKeyScope 存量 Key 空 scope 按 admin 兼容；非法值按 read 降级。
+func normalizeKeyScope(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "read", "write", "admin":
+		return strings.ToLower(strings.TrimSpace(s))
+	case "":
+		return "admin"
+	default:
+		return "read"
+	}
+}
+
+// redactMCPArgs 工具参数脱敏：密码/私钥/Token 一律 ***；文件内容只记长度与哈希。
+func redactMCPArgs(args map[string]any) string {
+	b, err := json.Marshal(sanitizeMCPValue(args, 0))
+	if err != nil {
+		return "{}"
+	}
+	s := string(b)
+	if len(s) > 2000 {
+		s = s[:2000] + "…"
+	}
+	return s
+}
+
+func sanitizeMCPValue(v any, depth int) any {
+	if depth > 4 {
+		return "…"
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, val := range x {
+			lk := strings.ToLower(k)
+			switch {
+			case isSecretKey(lk):
+				out[k] = "***"
+			case lk == "content" || lk == "body" || lk == "conf":
+				if str, ok := val.(string); ok {
+					out[k] = fmt.Sprintf("<%d bytes sha256:%s>", len(str), pkg.SHA256Hex(str)[:8])
+				} else {
+					out[k] = sanitizeMCPValue(val, depth+1)
+				}
+			default:
+				out[k] = sanitizeMCPValue(val, depth+1)
+			}
+		}
+		return out
+	case []any:
+		if len(x) > 20 {
+			x = x[:20]
+		}
+		out := make([]any, 0, len(x))
+		for _, item := range x {
+			out = append(out, sanitizeMCPValue(item, depth+1))
+		}
+		return out
+	case string:
+		if len(x) > 200 {
+			return x[:200] + "…"
+		}
+		return x
+	default:
+		return x
+	}
+}
+
+func isSecretKey(k string) bool {
+	for _, s := range []string{"password", "passphrase", "privatekey", "private_key", "token", "secret", "apikey", "api_key", "authorization", "keypem", "key_pem"} {
+		if strings.Contains(k, s) {
+			return true
+		}
+	}
+	return false
 }

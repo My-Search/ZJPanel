@@ -67,7 +67,11 @@
         <a-switch v-model:checked="agent.allowSSHExec" />
         <span class="ai-switch-hint">允许 Agent 通过 SSH 在主机上执行任意命令（高危总开关，默认关闭；仍受会话防御模式约束：仅观察不提供该工具，执行前确认需人工放行）</span>
       </a-form-item>
-      <a-button type="primary" :loading="savingAgent" @click="saveAgent">保存 Agent 配置</a-button>
+      <a-form-item>
+        <a-switch v-model:checked="agent.allowDestructive" />
+        <span class="ai-switch-hint">允许「自动处置」模式执行危险动作（删除/恢复/防火墙 apply/panic 等，默认关闭；关闭时这些动作只能在「执行前确认」模式由人工确认）</span>
+      </a-form-item>
+      <a-button type="primary" :loading="savingAgent" @click="saveAgent">保存事件与防御配置</a-button>
     </a-form>
   </a-card>
 
@@ -494,8 +498,8 @@ const removeKnowledge = (id: number) => api.deleteKnowledge(id)
 
 const llm = ref<{ baseURL: string; model: string; apiKeySet: boolean; contextTokens: number }>({ baseURL: '', model: '', apiKeySet: false, contextTokens: 300000 })
 const llmApiKey = ref('')
-const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; sessionRetentionDays: number }>({
-  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, sessionRetentionDays: 0,
+const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }>({
+  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 0,
 })
 const savingLLM = ref(false)
 const savingAgent = ref(false)
@@ -850,6 +854,7 @@ const load = async () => {
       eventEnabled: !!settings.value.agent.eventEnabled,
       events: { ...(settings.value.agent.events || {}) },
       allowSSHExec: !!settings.value.agent.allowSSHExec,
+      allowDestructive: !!settings.value.agent.allowDestructive,
       sessionRetentionDays: settings.value.agent.sessionRetentionDays || 0,
     }
     api.loadMemories()
@@ -876,7 +881,7 @@ const saveAgent = async () => {
   savingAgent.value = true
   try {
     await api.saveSettings({ agent: agent.value })
-    message.success('Agent 配置已保存')
+    message.success('事件与防御配置已保存')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
   } finally { savingAgent.value = false }

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,12 +101,15 @@ func TestSaveScheduleValidationAndReschedule(t *testing.T) {
 	}
 }
 
-// TestScheduleDefaults 默认配置：未保存过时每天 03:00 + 全选 + 保留 10。
+// TestScheduleDefaults 默认配置：未保存过时每天 03:00 + 全选 + 本地保留 10 + 云端保留 2。
 func TestScheduleDefaults(t *testing.T) {
 	s := New(testConfig(t.TempDir()), testScheduleDB(t), nil, nil, nil)
 	v := s.loadSchedule()
 	if v.Cron != defaultScheduleCron || v.Keep != defaultScheduleKeep || len(v.Items) != len(AllItems) {
 		t.Fatalf("默认配置异常: %+v", v)
+	}
+	if got := s.RemoteKeep(); got != defaultRemoteKeep {
+		t.Fatalf("云端保留默认值异常: %d", got)
 	}
 }
 
@@ -115,11 +119,86 @@ func TestSaveScheduleRejectsLocalZeroWithoutUpload(t *testing.T) {
 	if _, err := s.SaveSchedule(ScheduleConfig{Enabled: true, Cron: "0 3 * * *", Keep: 0, UploadRemote: false}); err == nil {
 		t.Fatal("keep=0 且未开启自动上传应被拒绝")
 	}
-	if _, err := s.SaveSchedule(ScheduleConfig{Enabled: true, Cron: "0 3 * * *", Keep: 0, UploadRemote: true, RemoteKeep: 5}); err != nil {
+	if _, err := s.SaveSchedule(ScheduleConfig{Enabled: true, Cron: "0 3 * * *", Keep: 0, UploadRemote: true}); err != nil {
 		t.Fatalf("keep=0 且开启自动上传应放行: %v", err)
 	}
-	if got := s.loadSchedule(); got.RemoteKeep != 5 {
-		t.Fatalf("remoteKeep 未按保存值回读: %+v", got)
+}
+
+// TestRemoteKeepDefaultAndMigration 云端保留份数：默认 2；旧 schedule.remoteKeep>0 自动迁移；
+// 远程配置显式 0 表示不清理，且远程配置优先于旧字段。
+func TestRemoteKeepDefaultAndMigration(t *testing.T) {
+	db := testScheduleDB(t)
+	s := New(testConfig(t.TempDir()), db, nil, nil, nil)
+	// testScheduleDB 的名字是共享内存库，先清掉其它用例可能留下的配置。
+	db.Where("key IN ?", []string{settingScheduleKey, settingRemoteKey}).Delete(&model.Setting{})
+
+	if got := s.RemoteKeep(); got != defaultRemoteKeep {
+		t.Fatalf("默认云端保留份数应为 %d，实际 %d", defaultRemoteKeep, got)
+	}
+	if v := s.RemoteConfigView(); v.RemoteKeep == nil || *v.RemoteKeep != defaultRemoteKeep {
+		t.Fatalf("前端视图未回传生效值: %+v", v.RemoteKeep)
+	}
+
+	// 旧版本只把值存在 schedule.remoteKeep：读取时兼容为 5。
+	legacy := `{"cron":"0 3 * * *","keep":10,"remoteKeep":5}`
+	if err := db.Save(&model.Setting{Key: settingScheduleKey, Value: legacy}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RemoteKeep(); got != 5 {
+		t.Fatalf("旧 schedule.remoteKeep 未生效: %d", got)
+	}
+
+	// 启动迁移把 >0 的旧值写入远程配置，后续 schedule 重写不再丢值。
+	raw := `{"kind":"webdav","url":"https://dav.example.com","remoteDir":"backup"}`
+	if err := db.Save(&model.Setting{Key: settingRemoteKey, Value: raw}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.MigrateLegacyRemoteKeep()
+	var v model.Setting
+	if err := db.Where("key = ?", settingRemoteKey).First(&v).Error; err != nil {
+		t.Fatal(err)
+	}
+	var rc RemoteConfig
+	if err := json.Unmarshal([]byte(v.Value), &rc); err != nil || rc.RemoteKeep == nil || *rc.RemoteKeep != 5 {
+		t.Fatalf("迁移未写入 remoteKeep: %+v err=%v", rc, err)
+	}
+	if err := db.Save(&model.Setting{Key: settingScheduleKey, Value: `{"cron":"0 4 * * *","keep":10}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RemoteKeep(); got != 5 {
+		t.Fatalf("迁移后旧字段丢失: %d", got)
+	}
+
+	// 远程配置显式 0 = 不清理，优先于旧字段。
+	zero := 0
+	rc.RemoteKeep = &zero
+	b, err := json.Marshal(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(&model.Setting{Key: settingRemoteKey, Value: string(b)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RemoteKeep(); got != 0 {
+		t.Fatalf("显式 0 未生效: %d", got)
+	}
+
+	// 保存远程配置但请求没带份数时，按默认 2 落库，避免零值覆盖。
+	if err := s.SaveRemote(RemoteConfig{Kind: StorageWebDAV, URL: "https://dav.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var saved model.Setting
+	if err := db.Where("key = ?", settingRemoteKey).First(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(saved.Value), &rc); err != nil {
+		t.Fatal(err)
+	}
+	if rc.RemoteKeep == nil || *rc.RemoteKeep != defaultRemoteKeep {
+		t.Fatalf("保存远程配置未回填默认份数: %+v", rc.RemoteKeep)
+	}
+	if got := s.RemoteKeep(); got != defaultRemoteKeep {
+		t.Fatalf("保存后生效份数异常: %d", got)
 	}
 }
 

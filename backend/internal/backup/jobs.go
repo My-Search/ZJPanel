@@ -226,13 +226,20 @@ func (s *Service) StartBuild(items []string, trigger string) (*BackupJob, error)
 	})
 }
 
-// StartUpload 异步上传备份包到远程存储。
+// StartUpload 异步上传备份包到远程存储；上传成功后按远程配置的保留份数清理更旧的云端备份。
 func (s *Service) StartUpload(name string, trigger string) (*BackupJob, error) {
 	if _, err := s.OpenPath(name); err != nil {
 		return nil, err
 	}
 	return s.startJob(JobUpload, name, trigger, func(j *BackupJob) error {
-		return s.UploadToRemote(name, j.step(s))
+		if err := s.UploadToRemote(name, j.step(s)); err != nil {
+			return err
+		}
+		j.push(s, "上传完成")
+		if n := s.pruneRemote(); n > 0 {
+			j.push(s, fmt.Sprintf("云端保留 %d 份：已清理 %d 个远程备份", s.RemoteKeep(), n))
+		}
+		return nil
 	})
 }
 
