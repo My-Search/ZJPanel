@@ -77,14 +77,14 @@
                     <a-descriptions-item label="入向带宽">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
                     <a-descriptions-item label="accept 队列溢出">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
                   </a-descriptions>
-                  <div class="hint">日志只能看见 HTTP 攻击；SYN Flood / 连接打满这类攻击靠这一层兜底。</div>
+                  <div class="hint">日志只能看见 HTTP 层；SYN Flood、连接堆积这类流量异常靠这一层兜底。</div>
                 </a-card>
               </a-col>
             </a-row>
 
             <a-row :gutter="12">
               <a-col :xs="24" :lg="14">
-                <a-card size="small" title="攻击事件（实时）" :body-style="{ padding: '0 8px 8px' }">
+                <a-card size="small" title="安全事件（实时）" :body-style="{ padding: '0 8px 8px' }">
                   <a-table
                     :data-source="snap.events || []" :columns="eventCols" row-key="id"
                     size="small" :pagination="false" :scroll="{ x: 560, y: 260 }"

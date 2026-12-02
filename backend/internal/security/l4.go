@@ -21,7 +21,7 @@ type l4Prev struct {
 // 非 Linux（本地开发 Windows）返回 Supported=false，前端隐藏该卡片。
 //
 // 为什么必须有这一层：SYN Flood / UDP 反射 / 连接数打满，nginx access log 一条都不记，
-// 只看日志的安全面板会在站点已经被打挂时显示"一切正常"。
+// 只看日志的安全面板会在站点已经大面积报错时显示"一切正常"。
 func readL4(prev *l4Prev) L4Stat {
 	st := L4Stat{}
 	if runtime.GOOS != "linux" {

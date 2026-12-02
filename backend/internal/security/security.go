@@ -590,7 +590,7 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 			p = top[0].Name
 		}
 		// 失血定位到具体站点：取 5xx 次数最多的非停用站点，来源列直接显示域名，
-		// 不再只写「全站」让用户自己猜是哪个站被打挂。
+		// 不再只写「全站」让用户自己猜是哪个站出问题。
 		siteName := "全站"
 		var worst *siteTick
 		for name, st := range w.sites {
@@ -601,9 +601,11 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 				worst, siteName = st, name
 			}
 		}
-		detail := fmt.Sprintf("60s 内 5xx 占 %.1f%%（%d 次），站点可能已被打挂", rate, w.s5)
+		// 只陈述观测到的 5xx 事实并给出排查方向：5xx 也可能来自业务错误或后端故障，
+		// 不在告警文案里断言「站点被打挂」。
+		detail := fmt.Sprintf("60s 内 5xx 占 %.1f%%（%d 次），请排查业务错误、后端异常或流量突增", rate, w.s5)
 		if worst != nil && worst.total > 0 {
-			detail = fmt.Sprintf("60s 内全站 5xx 占 %.1f%%（%d 次），该站 %d 次（%.1f%%），站点可能已被打挂",
+			detail = fmt.Sprintf("60s 内全站 5xx 占 %.1f%%（%d 次），该站 %d 次（%.1f%%），请排查业务错误、后端异常或流量突增",
 				rate, w.s5, worst.e5, float64(worst.e5)*100/float64(worst.total))
 		}
 		s.emit("站点失血", "critical", siteName, "", "", p, "", detail, int(w.s5), now)
@@ -617,18 +619,18 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		base := s.ewCtry[c]
 		if share >= 0.25 && base > 0 && share >= base*3 {
 			s.emit("地区突变", "warn", "全站", "", c, "", "",
-				fmt.Sprintf("该地区请求占比 %.0f%%（基线 %.0f%%），疑似僵尸网络", share*100, base*100), int(n), now)
+				fmt.Sprintf("该地区请求占比 %.0f%%（基线 %.0f%%），明显高于基线，请确认是否为正常业务增长或异常流量", share*100, base*100), int(n), now)
 		}
 	}
 
 	if l4.Supported {
 		if l4.SynRecv > 1000 {
 			s.emit("L4 攻击", "critical", "主机", "", "", "", "",
-				fmt.Sprintf("SYN_RECV 半连接堆积 %d 个，疑似 SYN Flood", l4.SynRecv), l4.SynRecv, now)
+				fmt.Sprintf("SYN_RECV 半连接堆积 %d 个，请排查 SYN Flood、上游超时或连接积压", l4.SynRecv), l4.SynRecv, now)
 		}
 		if l4.Overflows > 0 {
 			s.emit("L4 攻击", "critical", "主机", "", "", "", "",
-				fmt.Sprintf("accept 队列溢出 %d 次，新建连接被打满", l4.Overflows), int(l4.Overflows), now)
+				fmt.Sprintf("accept 队列溢出 %d 次，新建连接排队溢出，请排查突发流量或服务处理能力", l4.Overflows), int(l4.Overflows), now)
 		}
 	}
 	return dedupBans(bans)

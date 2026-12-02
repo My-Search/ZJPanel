@@ -34,4 +34,8 @@ func TestBleedingEventNamesWorstSite(t *testing.T) {
 	if !strings.Contains(e.Detail, "该站 18 次（45.0%）") {
 		t.Fatalf("detail = %q", e.Detail)
 	}
+	// 5xx 也可能来自业务错误或后端故障，文案只陈述事实并给排查方向，不下「被打挂」结论。
+	if strings.Contains(e.Detail, "打挂") || !strings.Contains(e.Detail, "请排查业务错误") {
+		t.Fatalf("detail = %q, want neutral wording", e.Detail)
+	}
 }
