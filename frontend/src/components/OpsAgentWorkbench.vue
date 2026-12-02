@@ -1104,7 +1104,7 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .om-attach-uploading { display: grid; place-items: center; color: #1677ff; font-size: 14px; gap: 2px; }
 .om-attach-uploading span { font-size: 10px; color: var(--color-slate); }
 .om-file-input { display: none; }
-.om-attach-btn { font-size: 14px; }
+.om-attach-btn { font-size: 13px; }
 .om-queue-thumb { flex-shrink: 0; width: 18px; height: 18px; border-radius: 4px; object-fit: cover; cursor: zoom-in; }
 .om-queue-attach { color: var(--color-slate); font-size: 11px; }
 /* 任务清单：折叠头 + 细进度条 + 展开列表；无未完成项时整块不渲染 */
@@ -1197,20 +1197,20 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 /* 上下文占用环形指示：弧长 = 已用占比，颜色分级（<50% 蓝 / 50-75% 琥珀 / ≥75% 红）；
    右侧百分比可直读，悬停 tooltip 展示精确 tokens；始终占位，数据未就绪时只显示空环 */
 .om-ctx {
-  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 3px;
   margin-left: auto; cursor: default;
   color: var(--color-action-blue, #3b82f6); transition: color .2s;
 }
 .om-ctx.lv-mid { color: #f59e0b; }
 .om-ctx.lv-high { color: #ef4444; }
-.om-ctx-ring { width: 20px; height: 20px; display: block; flex-shrink: 0; }
-.om-ctx-track { fill: none; stroke: rgba(128, 128, 128, .28); stroke-width: 3; }
+.om-ctx-ring { width: 12px; height: 12px; display: block; flex-shrink: 0; }
+.om-ctx-track { fill: none; stroke: rgba(128, 128, 128, .28); stroke-width: 3.2; }
 .om-ctx-arc {
-  fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round;
+  fill: none; stroke: currentColor; stroke-width: 3.2; stroke-linecap: round;
   transition: stroke-dasharray .35s ease;
 }
 .om-ctx-label {
-  font-size: 11px; font-weight: 600; line-height: 1; color: currentColor;
+  font-size: 10px; font-weight: 600; line-height: 1; color: currentColor;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .om-ctx-tip { line-height: 1.55; }
