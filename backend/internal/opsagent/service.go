@@ -965,6 +965,11 @@ func (s *Service) finish(id uint, status, errMsg string) {
 	s.db.Model(&model.OpsAgentSession{}).Where("id = ?", id).
 		Updates(map[string]any{"status": status, "error": errMsg})
 	s.broadcast(map[string]any{"type": "status", "sessionId": id, "status": status, "error": errMsg})
+	// 终态校准上下文用量：本轮助手回复（若有）已经落库，按实际会话上下文重算一次再推送，
+	// 避免 composer 的占用环停在「本轮请求发出前」的旧值，也与重新打开会话时的详情报文一致。
+	if tokens, lim := s.SessionContext(id); tokens > 0 && lim > 0 {
+		s.broadcast(map[string]any{"type": "context", "sessionId": id, "tokens": tokens, "limit": lim})
+	}
 }
 
 func (s *Service) setStatus(id uint, status, errMsg string) {

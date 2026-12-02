@@ -391,9 +391,22 @@
                 <span class="om-pill-label">工具</span>
               </button>
             </a-popover>
-            <span class="om-kbd om-ctx" :class="{ warn: ctxRatio > 0.75 }" v-if="curSession?.contextLimit" :title="'估算值，超过窗口 75% 时自动压缩上下文'">
-              ≈ {{ fmtTokens(curSession.contextTokens) }} / {{ fmtTokens(curSession.contextLimit) }}
-            </span>
+            <a-tooltip placement="top">
+              <template #title>
+                <div class="om-ctx-tip">
+                  <div class="om-ctx-tip-title">上下文用量（估算）</div>
+                  <div class="om-ctx-tip-value">{{ ctxTipValue }}</div>
+                  <div class="om-ctx-tip-sub">{{ ctxTipSub }}</div>
+                </div>
+              </template>
+              <span class="om-ctx" :class="'lv-' + ctxLevel" role="img" :aria-label="ctxAria">
+                <svg class="om-ctx-ring" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle class="om-ctx-track" cx="12" cy="12" r="10" />
+                  <circle class="om-ctx-arc" cx="12" cy="12" r="10" transform="rotate(-90 12 12)" :stroke-dasharray="ctxDash" />
+                </svg>
+                <span class="om-ctx-label" v-if="ctxReady">{{ ctxPercent }}%</span>
+              </span>
+            </a-tooltip>
             <span class="om-kbd om-hint">{{ busySession ? 'Enter 排队发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}</span>
             <a-popconfirm
               v-if="curSession && curSession.status === 'running'"
@@ -691,11 +704,32 @@ const dotClass = (s: OpsSession) => {
   return ''
 }
 
+// ---- 上下文占用环形指示：实时展示「当前会话上下文 / 模型窗口」占用比 ----
+// 数据来自 store 的 context map（WS context 帧每轮更新 + 会话详情回填），不挂在会话对象上，
+// 避免列表防抖刷新整表替换 sessions 后把用量字段抹掉（回复完成后上下文不再显示）。
+const ctx = computed(() => (curSession.value ? ops.context[curSession.value.id] : undefined))
+const ctxReady = computed(() => !!(ctx.value && ctx.value.limit > 0))
 const ctxRatio = computed(() => {
-  const s = curSession.value
-  if (!s?.contextLimit || !s.contextTokens) return 0
-  return s.contextTokens / s.contextLimit
+  const c = ctx.value
+  if (!c || !c.limit) return 0
+  return c.tokens / c.limit
 })
+const ctxPercent = computed(() => Math.round(ctxRatio.value * 100))
+const ctxLevel = computed(() => (ctxRatio.value >= 0.75 ? 'high' : ctxRatio.value >= 0.5 ? 'mid' : 'low'))
+const RING_CIRC = 2 * Math.PI * 10 // 与模板中 r=10 对应
+const ctxDash = computed(() => {
+  const filled = Math.min(1, Math.max(0, ctxRatio.value)) * RING_CIRC
+  return `${filled.toFixed(2)} ${RING_CIRC.toFixed(2)}`
+})
+const ctxTipValue = computed(() =>
+  ctxReady.value ? `${fmtTokens(ctx.value!.tokens)} / ${fmtTokens(ctx.value!.limit)} tokens（${ctxPercent.value}%）` : '等待本轮模型返回',
+)
+const ctxTipSub = computed(() =>
+  ctxReady.value ? '估算值 · 超过窗口 75% 时自动压缩早期上下文' : '发送消息后开始统计，每轮模型调用后实时更新',
+)
+const ctxAria = computed(() =>
+  ctxReady.value ? `上下文占用 ${ctxPercent.value}%（${ctx.value!.tokens} / ${ctx.value!.limit} tokens）` : '上下文用量统计中',
+)
 const fmtTokens = (n?: number) => {
   if (!n || n <= 0) return '0'
   return n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + 'k' : String(n)
@@ -1159,10 +1193,30 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .om-pill-mode { font-weight: 600; }
 .om-pill-host { color: var(--color-slate); }
 .om-pill-host.is-empty .om-pill-label { opacity: .78; }
-.om-kbd { margin-left: auto; font-size: 11px; color: var(--color-slate); }
-.om-ctx { margin-left: auto; font-family: ui-monospace, Consolas, monospace; }
-.om-ctx + .om-kbd { margin-left: 0; padding-left: 8px; }
-.om-ctx.warn { color: #f59e0b; font-weight: 600; }
+.om-kbd { margin-left: 0; padding-left: 8px; font-size: 11px; color: var(--color-slate); }
+/* 上下文占用环形指示：弧长 = 已用占比，颜色分级（<50% 蓝 / 50-75% 琥珀 / ≥75% 红）；
+   右侧百分比可直读，悬停 tooltip 展示精确 tokens；始终占位，数据未就绪时只显示空环 */
+.om-ctx {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  margin-left: auto; cursor: default;
+  color: var(--color-action-blue, #3b82f6); transition: color .2s;
+}
+.om-ctx.lv-mid { color: #f59e0b; }
+.om-ctx.lv-high { color: #ef4444; }
+.om-ctx-ring { width: 20px; height: 20px; display: block; flex-shrink: 0; }
+.om-ctx-track { fill: none; stroke: rgba(128, 128, 128, .28); stroke-width: 3; }
+.om-ctx-arc {
+  fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round;
+  transition: stroke-dasharray .35s ease;
+}
+.om-ctx-label {
+  font-size: 11px; font-weight: 600; line-height: 1; color: currentColor;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.om-ctx-tip { line-height: 1.55; }
+.om-ctx-tip-title { font-size: 12px; opacity: .8; }
+.om-ctx-tip-value { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600; }
+.om-ctx-tip-sub { font-size: 11px; opacity: .7; }
 .om-send { border-radius: 8px; font-weight: 600; margin-left: 6px; }
 /* 立即发送（打断当前任务）：琥珀色描边的图标按钮，与排队主按钮区分 */
 .om-now {

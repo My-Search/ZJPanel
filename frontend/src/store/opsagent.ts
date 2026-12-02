@@ -12,9 +12,12 @@ export interface OpsSession {
   createdAt: string
   updatedAt: string
   viewedAt: string | null // 最后打开会话的时间；为空或早于 updatedAt = 完成后未查看（列表分组依据）
-  contextTokens?: number // 上下文用量估算（WS context 帧 / 会话详情回填）
-  contextLimit?: number  // 模型上下文窗口配置
 }
+
+// 上下文用量（估算 tokens / 模型窗口配置）。
+// 单独存放而不是挂在会话对象上：会话列表刷新会用接口返回的新对象整表替换 sessions，
+// 挂在上面的字段会被抹掉（表现为回复完成后上下文条消失）。
+export interface OpsContextUsage { tokens: number; limit: number }
 
 // 防御模式是会话级授权级别（工作台创建/切换；巡检任务各自指定；事件会话用全局默认）。
 export type OpsMode = 'observe' | 'confirm' | 'auto'
@@ -199,6 +202,7 @@ export interface OpsAgentAPI {
   messages: Record<number, OpsMessage[]>
   queues: Record<number, OpsQueueItem[]> // 各会话的服务端排队消息（刷新/后台不丢）
   todos: Record<number, OpsTodo[]>
+  context: Record<number, OpsContextUsage> // 各会话上下文用量（WS context 帧 / 会话详情回填）
   running: number // 运行中/待确认会话数（顶栏角标）
   settings: OpsAgentSettings | null
   memories: OpsMemory[]
@@ -257,6 +261,7 @@ export const api: OpsAgentAPI = reactive({
   messages: {} as Record<number, OpsMessage[]>,
   queues: {} as Record<number, OpsQueueItem[]>,
   todos: {} as Record<number, OpsTodo[]>,
+  context: {} as Record<number, OpsContextUsage>,
   running: 0,
   settings: null as OpsAgentSettings | null,
   memories: [] as OpsMemory[],
@@ -349,10 +354,9 @@ export const api: OpsAgentAPI = reactive({
   async fetchSessionDetail(id: number) {
     try {
       const d = await get<any>(`/api/opsagent/sessions/${id}`)
-      const s = api.sessions.find(x => x.id === id)
-      if (s && d) {
-        s.contextTokens = d.contextTokens
-        s.contextLimit = d.contextLimit
+      // 上下文用量单独存 map：列表刷新整表替换 sessions 时不会被抹掉
+      if (d && d.contextLimit > 0) {
+        api.context[id] = { tokens: d.contextTokens || 0, limit: d.contextLimit }
       }
       if (Array.isArray(d?.todos)) api.todos[id] = d.todos
     } catch { /* ignore */ }
@@ -416,6 +420,7 @@ export const api: OpsAgentAPI = reactive({
     delete api.messages[id]
     delete api.todos[id]
     delete api.queues[id]
+    delete api.context[id]
     delete msgFetchSeq[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
@@ -541,9 +546,10 @@ export const api: OpsAgentAPI = reactive({
       const s = api.sessions.find(x => x.id === frame.sessionId)
       if (s && frame.defenseMode) s.defenseMode = frame.defenseMode
     } else if (frame.type === 'context' && frame.sessionId != null) {
-      // 每轮 LLM 调用后的上下文用量（估算 tokens / 配置窗口）
-      const s = api.sessions.find(x => x.id === frame.sessionId)
-      if (s) { s.contextTokens = frame.tokens; s.contextLimit = frame.limit }
+      // 每轮 LLM 调用后的上下文用量（估算 tokens / 配置窗口）。
+      // 不能要求会话已在列表里：新会话首个 context 帧可能先于列表刷新到达，按 sessionId 存入 map 即可。
+      const limit = Number(frame.limit) || 0
+      if (limit > 0) api.context[frame.sessionId] = { tokens: Number(frame.tokens) || 0, limit }
     } else if (frame.type === 'session' && frame.session) {
       if (!api.sessionQuery && !api.sessions.some(x => x.id === frame.session.id)) {
         api.sessions = [frame.session, ...api.sessions] // 先头部插入保证即时可见，防抖刷新再校正分组
