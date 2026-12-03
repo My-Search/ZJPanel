@@ -384,7 +384,7 @@
         </a-tab-pane>
 
         <!-- ============ 攻击日志：规则命中证据与快速封禁 ============ -->
-        <a-tab-pane key="hits" :tab="`攻击日志（${hits.length}）`">
+        <a-tab-pane key="hits" :tab="`攻击日志（${fmtCount(stats.hits)}）`">
           <div class="tab-body">
             <a-card size="small" :body-style="{ padding: '8px 8px 8px' }">
               <div class="hits-bar">
@@ -392,6 +392,9 @@
                 <a-input v-model:value="filter.ip" placeholder="按 IP 过滤" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
                 <a-button @click="loadHits(true)">查询</a-button>
                 <span class="dim">命中证据含解码后的攻击载荷片段，可直接用于回溯；日志落盘 data/waf/hits.jsonl</span>
+                <span v-if="stats.hits > HITS_LIMIT" class="dim cap-hint">
+                  共 {{ fmtCount(stats.hits) }} 条命中记录，表格按时间倒序展示最近 {{ HITS_LIMIT }} 条；查看更早的记录请用类别 / IP 筛选
+                </span>
               </div>
               <a-table
                 :data-source="hits" :columns="hitCols" row-key="_k"
@@ -528,13 +531,15 @@ const cfg = reactive<{ settings: Settings; rules: Rule[] }>({
   settings: { enabled: true, blockMode: 'observe', banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] },
   rules: [],
 })
-const stats = reactive<any>({ lastHour: 0, byAction: {}, topIps: [] })
+const stats = reactive<any>({ hits: 0, lastHour: 0, byAction: {}, topIps: [] })
 const form = reactive<Settings>({ enabled: true, blockMode: 'observe', banLadder: [10, 60, 1440], banResetHours: 24, exempt: [] })
 const ladderText = ref('10,60,1440')
 const exemptText = ref('')
 const savingWaf = ref(false)
 const hits = ref<any[]>([])
 const hitsLoading = ref(false)
+// 攻击日志单次拉取上限：标签上的数量取库表总数（stats.hits），与列表窗口解耦
+const HITS_LIMIT = 200
 const filter = reactive<{ category?: string; ip: string }>({ category: undefined, ip: '' })
 
 // ---- 页面状态 ----
@@ -657,6 +662,8 @@ const blockedRows = computed(() => {
 const catText = (c: string) => catOptions.find(o => o.value === c)?.label || c
 const catColor = (c: string) => ({ sqli: 'red', xss: 'volcano', rce: 'magenta', lfi: 'orange', webshell: 'red', scanner: 'blue', sensitive: 'gold', custom: 'purple' } as any)[c] || 'default'
 const fmtNum = (v: any) => (v === undefined || v === null ? 0 : Number(v) >= 1000 ? (Number(v) / 1000).toFixed(1) + 'k' : Number(v))
+// 计数类数字不做 k 压缩：标签上的日志条数要能精确对账
+const fmtCount = (v: any) => Number(v || 0).toLocaleString('zh-CN')
 const fmtBps = (v: any) => fmtBytes(Math.round(Number(v) || 0)) + '/s'
 const fmtClock = (t: any) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false }) : '-')
 const fmtTime = (t: any) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '-')
@@ -749,7 +756,7 @@ const loadWaf = async (withDraft = false) => {
 
 const loadHits = async (showSpin = false) => {
   if (showSpin) hitsLoading.value = true
-  const q: any = { limit: 200 }
+  const q: any = { limit: HITS_LIMIT }
   if (filter.category) q.category = filter.category
   if (filter.ip.trim()) q.ip = filter.ip.trim()
   try {
@@ -1025,6 +1032,7 @@ const runTest = async () => {
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hits-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .hits-bar .dim { opacity: 0.75; }
+.hits-bar .cap-hint { flex-basis: 100%; }
 .test-result { margin-top: 16px; }
 .test-hit { margin-top: 6px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
 
