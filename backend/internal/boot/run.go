@@ -2,10 +2,14 @@ package boot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	nethttp "net/http"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -254,13 +258,15 @@ func Run() {
 	srv.MCPSrv = mcpSrv
 	// AI 运维智能体：依赖 MCP 注册表（工具层）与统一通知（事件限流提醒），最后装配并启动
 	opsAgentSvc := opsagent.New(db, box, hub, eventBus, mcpReg, notifySvc, sftpMgr, cfg.DataDir)
+	defer opsAgentSvc.Close()
 	opsAgentSvc.Start()
 	opsAgentSvc.StartInspectScheduler(cronSvc) // 定时巡检挂共享 cron，设置页可改频率并即时重排
 	srv.OpsAgent = opsAgentSvc
 	// 全局定时清理：每日低峰跑一轮 + 启动补跑一次（各模块把过期数据清理实现为 Cleaner 注册进来，见 internal/cleanup）
 	cleanupMgr := cleanup.New()
-	cleanupMgr.Register(opsAgentSvc.SessionCleaner()) // 运维会话按保留天数清理（设置页可配，默认永久）
-	cleanupMgr.Register(wafSvc.HitCleaner())          // WAF 命中记录保留 90 天（攻击高发期防库无限增长）
+	cleanupMgr.Register(opsAgentSvc.SessionCleaner())   // 运维会话按保留天数清理（默认 30 天，设置页可改）
+	cleanupMgr.Register(cleanup.NewAuditCleaner(db, 0)) // 审计日志保留 90 天
+	cleanupMgr.Register(wafSvc.HitCleaner())            // WAF 命中记录保留 90 天（攻击高发期防库无限增长）
 	cleanupMgr.Start(cronSvc, "30 3 * * *")
 	srv.RegisterStatic(srv.Engine())
 	srv.RegisterRoutes()
@@ -278,7 +284,20 @@ func Run() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	if err := httpSrv.ListenAndServe(); err != nil {
-		slog.Error("HTTP 服务退出", "err", err)
+	errCh := make(chan error, 1)
+	go func() { errCh <- httpSrv.ListenAndServe() }()
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, nethttp.ErrServerClosed) {
+			slog.Error("HTTP 服务退出", "err", err)
+		}
+	case <-sigCtx.Done():
+		slog.Info("收到退出信号，正在关闭面板")
 	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+	cronSvc.Stop()
 }

@@ -280,7 +280,7 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		}
 	}
 	started := time.Now()
-	res, err := tool.Call(args)
+	res, err := s.callTool(ctx, tool, args)
 	detail := fmt.Sprintf("session=%d tool=%s action=%s ms=%d isError=%t args=%s",
 		sess.ID, call.Name, action, time.Since(started).Milliseconds(), err != nil || (res != nil && res.IsError), auditArgSummary(args))
 	s.audit("opsagent.tool.call", detail)
@@ -288,6 +288,39 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
 	return s.outcomeFromResult(sess, call.Name, res)
+}
+
+// callTool 带超时与 panic 隔离地执行面板 MCP 工具。
+// Handler 没有 context 参数，无法真正取消；超时/停止后会话继续收尾，后台 goroutine 自行结束。
+func (s *Service) callTool(ctx context.Context, tool *mcp.Tool, args map[string]any) (*mcp.ToolResult, error) {
+	type outcome struct {
+		res *mcp.ToolResult
+		err error
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- outcome{err: fmt.Errorf("工具执行异常: %v", r)}
+			}
+		}()
+		res, err := tool.Call(args)
+		ch <- outcome{res: res, err: err}
+	}()
+	var timeoutC <-chan time.Time
+	if toolCallTimeout > 0 {
+		timer := time.NewTimer(toolCallTimeout)
+		defer timer.Stop()
+		timeoutC = timer.C
+	}
+	select {
+	case out := <-ch:
+		return out.res, out.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("工具执行已停止: %w", ctx.Err())
+	case <-timeoutC:
+		return nil, fmt.Errorf("工具执行超时（%s），已放弃本次调用", toolCallTimeout)
+	}
 }
 
 // outcomeFromResult 把 MCP ToolResult 归一为 tool 消息文本 + 图片附件。
@@ -446,6 +479,8 @@ func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
 // ---- 内建工具实现 ----
 
 func (s *Service) toolMemorySave(sess *model.OpsAgentSession, args map[string]any) string {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
 	key, _ := args["key"].(string)
 	content, _ := args["content"].(string)
 	if strings.TrimSpace(key) == "" || strings.TrimSpace(content) == "" {
@@ -507,6 +542,8 @@ func (s *Service) toolMemorySearch(args map[string]any) string {
 }
 
 func (s *Service) toolMemoryForget(args map[string]any) string {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
 	key, _ := args["key"].(string)
 	if strings.TrimSpace(key) == "" {
 		return "错误: key 必填"
@@ -566,17 +603,48 @@ func (s *Service) toolHostExec(args map[string]any) string {
 	return trunc(strings.TrimSpace(out), 8000)
 }
 
+// sensitiveArgKey 判断参数字段是否属于凭据类，落库/回传前必须脱敏。
+func sensitiveArgKey(lk string) bool {
+	return strings.Contains(lk, "password") || strings.Contains(lk, "passphrase") ||
+		strings.Contains(lk, "privatekey") || strings.Contains(lk, "private_key") ||
+		strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
+		strings.Contains(lk, "apikey") || strings.Contains(lk, "api_key") ||
+		strings.Contains(lk, "authorization") || strings.Contains(lk, "keypem") || strings.Contains(lk, "key_pem")
+}
+
+// sanitizeToolArgs 持久化/回传前脱敏工具参数：凭据字段替换为 ***，超长普通字符串截断；
+// 不做 audit 的 content/config 概括，避免模型下一轮看不到自己实际写入的参数结构。
+func sanitizeToolArgs(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(raw), &args) != nil {
+		return raw
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		if sensitiveArgKey(strings.ToLower(k)) {
+			out[k] = "***"
+			continue
+		}
+		if str, ok := v.(string); ok {
+			out[k] = trunc(str, 4000)
+			continue
+		}
+		out[k] = v
+	}
+	b, _ := json.Marshal(out)
+	return trunc(string(b), 12000)
+}
+
 // auditArgSummary 工具参数审计摘要：敏感字段脱敏，字符串截断，避免日志泄密/膨胀。
 func auditArgSummary(args map[string]any) string {
 	out := map[string]any{}
 	for k, v := range args {
 		lk := strings.ToLower(k)
 		switch {
-		case strings.Contains(lk, "password") || strings.Contains(lk, "passphrase") ||
-			strings.Contains(lk, "privatekey") || strings.Contains(lk, "private_key") ||
-			strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
-			strings.Contains(lk, "apikey") || strings.Contains(lk, "api_key") ||
-			strings.Contains(lk, "authorization") || strings.Contains(lk, "keypem") || strings.Contains(lk, "key_pem"):
+		case sensitiveArgKey(lk):
 			out[k] = "***"
 		case lk == "content" || lk == "body" || lk == "conf":
 			if str, ok := v.(string); ok {
@@ -587,19 +655,15 @@ func auditArgSummary(args map[string]any) string {
 		case strings.Contains(lk, "config"):
 			out[k] = "…"
 		default:
-			if str, ok := v.(string); ok && len(str) > 120 {
-				out[k] = str[:120] + "…"
+			if str, ok := v.(string); ok {
+				out[k] = trunc(str, 120)
 			} else {
 				out[k] = v
 			}
 		}
 	}
 	b, _ := json.Marshal(out)
-	s := string(b)
-	if len(s) > 800 {
-		s = s[:800] + "…"
-	}
-	return s
+	return trunc(string(b), 800)
 }
 
 // audit 智能体动作留痕（无 HTTP 上下文，IP 记为 opsagent）。
@@ -608,10 +672,14 @@ func (s *Service) audit(action, detail string) {
 }
 
 func trunc(s string, n int) string {
-	if len(s) <= n {
+	if n <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return s[:n] + "\n…（截断）"
+	return string(runes[:n]) + "\n…（截断）"
 }
 
 // numOf 兼容 LLM 可能给出的 float64 / json.Number 参数值。

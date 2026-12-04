@@ -296,7 +296,7 @@ type MetricSample struct {
 
 type AuditLog struct {
 	ID     uint      `gorm:"primaryKey" json:"id"`
-	Time   time.Time `json:"time"`
+	Time   time.Time `gorm:"index" json:"time"`
 	Action string    `gorm:"size:128" json:"action"`
 	Detail string    `gorm:"type:text" json:"detail"`
 	IP     string    `gorm:"size:64" json:"ip"`
@@ -320,6 +320,7 @@ type OpsAgentSession struct {
 	ID          uint   `gorm:"primaryKey" json:"id"`
 	Title       string `gorm:"size:255" json:"title"`
 	Source      string `gorm:"size:64" json:"source"`       // manual | event:<topic> | inspect
+	SourceKey   string `gorm:"size:255;index" json:"-"`     // 事件/巡检去重键（source 内唯一），手动会话为空
 	Status      string `gorm:"size:16;index" json:"status"` // running|waiting_confirm|idle|interrupted|error
 	DefenseMode string `gorm:"size:16" json:"defenseMode"`  // 会话级防御模式（创建时快照，空闲可切换）：observe|confirm|auto
 	HostID      *uint  `json:"hostId"`                      // 可选：会话绑定的主机上下文
@@ -388,8 +389,8 @@ type OpsAgentAttachment struct {
 // Meta 存 JSON（confirm 模式下待确认动作的完整信息，前端据此渲染确认卡片）；
 // Reasoning 仅 assistant 行使用（思考模型的推理过程，仅前端展示，不回流模型上下文）。
 type OpsAgentMessage struct {
-	ID          uint                    `gorm:"primaryKey" json:"id"`
-	SessionID   uint                    `gorm:"index:idx_ops_msg_session" json:"sessionId"`
+	ID          uint                    `gorm:"primaryKey;index:idx_ops_msg_session_id,priority:2" json:"id"`
+	SessionID   uint                    `gorm:"index:idx_ops_msg_session;index:idx_ops_msg_session_id,priority:1" json:"sessionId"`
 	Role        string                  `gorm:"size:16;index:idx_ops_msg_session" json:"role"`
 	Content     string                  `gorm:"type:text" json:"content"`
 	Reasoning   string                  `gorm:"type:text" json:"reasoning,omitempty"`

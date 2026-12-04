@@ -61,7 +61,7 @@ func TestRunLoopSelfHealOnStreamIdle(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan bool)}
+	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply)}
 	go s.runLoop(sess.ID, ctx, run)
 
 	// 轮询到终态（自愈 ≈ 300ms 看门狗 + 立即重试，给 10s 余量）

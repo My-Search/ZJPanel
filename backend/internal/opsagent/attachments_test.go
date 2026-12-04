@@ -266,7 +266,10 @@ func TestQueueItemKeepsAttachments(t *testing.T) {
 	if err := db.Create(&model.OpsAgentQueueItem{SessionID: sess.ID, Content: "看图", Attachments: refs}).Error; err != nil {
 		t.Fatalf("排队写入失败: %v", err)
 	}
-	item, ok := s.takeQueueItem(sess.ID)
+	item, ok, err := s.takeQueueItem(sess.ID)
+	if err != nil {
+		t.Fatalf("出队失败: %v", err)
+	}
 	if !ok || len(item.Attachments) != 1 || item.Attachments[0].ID != 9 {
 		t.Fatalf("排队附件丢失: %+v", item)
 	}

@@ -37,15 +37,30 @@ import (
 // 另有内建工具：长期记忆（跨会话）与 host_exec（SSH 执行，设置显式开启）。
 
 const (
-	wsTopic              = "opsagent"
-	settingLLMKey        = "opsagent.llm"
-	settingAgentKey      = "opsagent.config"
-	maxConcurrent        = 5      // 并发 runner 上限
-	maxCtxMessages       = 400    // 送入模型的最大消息条数（安全兜底；常规控制靠上下文压缩）
-	defaultContextTokens = 300000 // 模型上下文窗口默认值（设置页可改）
-	eventDedupeEvery     = 10 * time.Minute
-	streamFlushWindow    = 100 * time.Millisecond // 流式增量合并窗口（delta 帧节流）
-	streamPersistEvery   = 2 * time.Second        // 流式中途落库间隔（断线/重启后可恢复已生成部分）
+	wsTopic               = "opsagent"
+	settingLLMKey         = "opsagent.llm"
+	settingAgentKey       = "opsagent.config"
+	maxConcurrent         = 5      // 并发 runner 上限
+	manualReserveSlots    = 2      // 预留给交互式会话的槽位（后台巡检/事件最多用 maxConcurrent-manualReserveSlots）
+	maxCtxMessages        = 400    // 送入模型的最大消息条数（安全兜底；常规控制靠上下文压缩）
+	maxToolCallsPerTurn   = 20     // 单轮模型响应最多执行的工具调用数（防止一次响应展开成海量工具调用）
+	compactionTriggerRows = 300    // 消息行数达到该值也触发压缩（避免短消息长会话被 400 行硬截断后丢失早期上下文）
+	defaultContextTokens  = 300000 // 模型上下文窗口默认值（设置页可改）
+	eventDedupeEvery      = 10 * time.Minute
+	streamFlushWindow     = 100 * time.Millisecond // 流式增量合并窗口（delta 帧节流）
+	streamPersistEvery    = 2 * time.Second        // 流式中途落库间隔（断线/重启后可恢复已生成部分）
+)
+
+// 后台会话最多占用的并发槽位：给手动会话留出人工干预通道。
+const maxBackgroundConcurrent = maxConcurrent - manualReserveSlots
+
+// 单次运行的止损预算（测试可临时调小）。超过即置 interrupted，用户可发消息继续。
+var (
+	runWallClockLimit  = 45 * time.Minute
+	runMaxSteps        = 200
+	runMaxTokens       = 2_000_000
+	toolCallTimeout    = 10 * time.Minute
+	confirmWaitTimeout = 30 * time.Minute
 )
 
 type Service struct {
@@ -71,15 +86,38 @@ type Service struct {
 
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入
 	inspectMu      sync.Mutex
+	inspectCfgMu   sync.Mutex     // 巡检任务的读-改-写与重排串行化（防丢更新）
 	inspectEntries map[string]any // 巡检任务 ID -> cron entry
+
+	// 事件处理异步化：bus 是同步分发，事件处理里的多次 DB 查询/建会话不能反向拖慢发布方。
+	eventOnce  sync.Once
+	eventCh    chan eventJob
+	stopCh     chan struct{}
+	eventMu    sync.Mutex
+	eventSwept time.Time
+
+	memoryMu sync.Mutex // 记忆 upsert 串行化，避免多会话并发写出重复键
+}
+
+type eventJob struct {
+	topic   string
+	payload map[string]any
 }
 
 // sessionRun 一个运行中的会话执行器：cancel 用于手动停止，confirmCh 用于确认门控。
+// confirmReply 携带 callID：迟到的确认（双击/多标签页）不会误放行下一个处置动作。
 type sessionRun struct {
-	cancel    context.CancelFunc
-	confirmCh chan bool
-	mu        sync.Mutex
-	pending   *pendingAction
+	cancel     context.CancelFunc
+	confirmCh  chan confirmReply
+	background bool   // 后台会话（巡检/事件），受预留槽位限制
+	sourceKey  string // 去重键（事件/巡检），空表示手动会话
+	mu         sync.Mutex
+	pending    *pendingAction
+}
+
+type confirmReply struct {
+	CallID  string
+	Approve bool
 }
 
 type pendingAction struct {
@@ -93,6 +131,8 @@ func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *m
 		sftp: sftpMgr, dataDir: dataDir,
 		llm: llm.NewClient(), runs: map[uint]*sessionRun{},
 		inspectEntries: map[string]any{},
+		eventCh:        make(chan eventJob, 256),
+		stopCh:         make(chan struct{}),
 	}
 	s.ext = extmcp.New(db, box, dataDir)
 	return s
@@ -110,9 +150,82 @@ func (s *Service) Start() {
 		Updates(map[string]any{"status": "interrupted", "error": "面板重启，会话中断；发送消息可继续"}).Error; err != nil {
 		slog.Warn("智能体会话中断标记失败", "err", err)
 	}
+	// 重启残留：待确认工具行标记未执行（否则 UI 一直转圈，模型上下文靠 buildContext 兜底），
+	// 半截流式行清掉 streaming 标记（否则前端把最后一条回答永久当成"正在输出"）。
+	var pending []model.OpsAgentMessage
+	s.db.Where("role = ? AND meta LIKE ?", "tool", `%"pending":true%`).Find(&pending)
+	for i := range pending {
+		r := &pending[i]
+		s.db.Model(&model.OpsAgentMessage{}).Where("id = ?", r.ID).
+			Updates(map[string]any{"content": "（面板重启，该操作未执行）", "meta": metaToolJSON(metaString(r.Meta, "callId"))})
+	}
+	s.db.Model(&model.OpsAgentMessage{}).Where("role = ? AND meta = ?", "assistant", metaStreamingJSON()).
+		Update("meta", "")
+	s.ensureEventRuntime()
 	for _, e := range EventCatalog {
 		topic := e.Topic
-		s.bus.Subscribe(topic, func(payload map[string]any) { s.handleEvent(topic, payload) })
+		s.bus.Subscribe(topic, func(payload map[string]any) { s.enqueueEvent(topic, payload) })
+	}
+}
+
+// ensureEventRuntime 启动事件消费协程（New 已初始化通道；测试直接构造 Service 时也能懒初始化）。
+func (s *Service) ensureEventRuntime() {
+	s.eventOnce.Do(func() {
+		if s.eventCh == nil {
+			s.eventCh = make(chan eventJob, 256)
+		}
+		if s.stopCh == nil {
+			s.stopCh = make(chan struct{})
+		}
+		go s.eventWorker()
+	})
+}
+
+func (s *Service) enqueueEvent(topic string, payload map[string]any) {
+	s.ensureEventRuntime()
+	// 复制载荷：发布方可能在 Publish 返回后继续复用自己的 map。
+	cp := make(map[string]any, len(payload))
+	for k, v := range payload {
+		cp[k] = v
+	}
+	select {
+	case s.eventCh <- eventJob{topic: topic, payload: cp}:
+	case <-s.stopCh:
+	default:
+		s.notifyThrottled("event-overflow", "事件处理队列已满",
+			"运维智能体的事件处理队列已满，部分事件被丢弃；请检查是否发生事件风暴。", 30*time.Minute)
+	}
+}
+
+func (s *Service) eventWorker() {
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case job := <-s.eventCh:
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("事件处理异常", "topic", job.topic, "panic", r)
+					}
+				}()
+				s.handleEvent(job.topic, job.payload)
+			}()
+		}
+	}
+}
+
+// Close 释放外部 MCP 会话/子进程并停止事件协程（进程退出时调用）。
+func (s *Service) Close() {
+	if s.ext != nil {
+		s.ext.CloseAll()
+	}
+	if s.stopCh != nil {
+		select {
+		case <-s.stopCh:
+		default:
+			close(s.stopCh)
+		}
 	}
 }
 
@@ -145,9 +258,14 @@ type AgentConfig struct {
 	// AllowDestructive 自动处置模式是否允许 destructive 动作（默认关闭）。
 	// 关闭时 restore/delete/apply/panic 等危险动作仍可在 confirm 模式经人工确认执行。
 	AllowDestructive bool `json:"allowDestructive"`
-	// SessionRetentionDays 会话保留天数：到期会话由全局定时清理任务删除（含消息），0=永久（默认）。
+	// SessionRetentionDays 会话保留天数：到期会话由全局定时清理任务删除（含消息），0=永久。
+	// 新安装/旧配置未带该字段时默认保留 30 天，避免默认永久把库撑大。
 	SessionRetentionDays int `json:"sessionRetentionDays"`
+	// SessionRetentionSet 请求体是否显式携带了 sessionRetentionDays（json 标记为 -，仅服务端局部保存用）。
+	SessionRetentionSet bool `json:"-"`
 }
+
+const defaultSessionRetentionDays = 30
 
 // 防御模式取值。
 const (
@@ -249,9 +367,11 @@ func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens 
 
 // AgentConfig 载入智能体配置（带默认值：事件会话仅观察 + 攻击事件自动处置 + 事件全关 + SSH 执行关闭）。
 func (s *Service) AgentConfig() AgentConfig {
-	cfg := AgentConfig{DefenseMode: ModeObserve, AttackMode: ModeAuto, Events: map[string]bool{}}
+	cfg := AgentConfig{DefenseMode: ModeObserve, AttackMode: ModeAuto, Events: map[string]bool{},
+		SessionRetentionDays: defaultSessionRetentionDays}
 	var rec model.Setting
 	if err := s.db.Where("key = ?", settingAgentKey).First(&rec).Error; err == nil {
+		// 反序列化不会覆盖缺失字段：旧配置没有 sessionRetentionDays 时保留默认 30 天。
 		_ = json.Unmarshal([]byte(rec.Value), &cfg)
 	}
 	if !validMode(cfg.DefenseMode) {
@@ -279,6 +399,11 @@ func (s *Service) SaveAgentConfig(cfg AgentConfig) error {
 	if cfg.Events == nil {
 		cfg.Events = map[string]bool{}
 	}
+	// 局部保存：未显式携带保留天数字段时沿用现值（0 只有在 SessionRetentionSet=true 时才表示"永久"）。
+	if cfg.SessionRetentionDays == 0 && !cfg.SessionRetentionSet {
+		cfg.SessionRetentionDays = s.AgentConfig().SessionRetentionDays
+	}
+	cfg.SessionRetentionSet = false
 	b, _ := json.Marshal(cfg)
 	return s.db.Save(&model.Setting{Key: settingAgentKey, Value: string(b)}).Error
 }
@@ -344,9 +469,9 @@ func (s *Service) GetSession(id uint) (*model.OpsAgentSession, error) {
 	return &sess, nil
 }
 
-// Messages 会话消息：afterID>0 时返回其后的增量（前端补帧）；afterID=0 时返回最近 limit 条
-// （按 id 升序），避免长会话只拿到最早的一页、新消息在刷新后被挤出可视范围。
-func (s *Service) Messages(sessionID, afterID uint, limit int) []model.OpsAgentMessage {
+// Messages 会话消息：afterID>0 时返回其后的增量（前端补帧）；beforeID>0 时返回其前的更早一页；
+// 都为 0 时返回最近 limit 条（按 id 升序），避免长会话只拿到最早的一页、新消息在刷新后被挤出可视范围。
+func (s *Service) Messages(sessionID, afterID, beforeID uint, limit int) []model.OpsAgentMessage {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
@@ -355,6 +480,14 @@ func (s *Service) Messages(sessionID, afterID uint, limit int) []model.OpsAgentM
 	if afterID > 0 {
 		q = q.Where("id > ?", afterID)
 		q.Order("id asc").Limit(limit).Find(&rows)
+		return rows
+	}
+	if beforeID > 0 {
+		q = q.Where("id < ?", beforeID)
+		q.Order("id desc").Limit(limit).Find(&rows)
+		for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+			rows[i], rows[j] = rows[j], rows[i]
+		}
 		return rows
 	}
 	// 全量（首屏/重连回补）：取最新一页后反转成时间正序。
@@ -390,7 +523,11 @@ func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uin
 		refs = attachmentRefs(list)
 	}
 	if firstContent != "" || len(refs) > 0 {
-		s.addMessageWithAttachments(sess.ID, firstRole, firstContent, "", "", "", "", refs)
+		row := s.addMessageWithAttachments(sess.ID, firstRole, firstContent, "", "", "", "", refs)
+		if row.ID == 0 {
+			_ = s.db.Delete(&model.OpsAgentSession{}, sess.ID).Error
+			return nil, fmt.Errorf("首条消息落库失败")
+		}
 	}
 	return &sess, nil
 }
@@ -443,31 +580,67 @@ func (s *Service) SendMessageWithAttachments(sessionID uint, content string, att
 	if err != nil {
 		return err
 	}
-	s.addMessageWithAttachments(sessionID, "user", content, "", "", "", "", attachmentRefs(list))
+	row := s.addMessageWithAttachments(sessionID, "user", content, "", "", "", "", attachmentRefs(list))
+	if row.ID == 0 {
+		return fmt.Errorf("消息落库失败，请重试")
+	}
 	if sess.Status == "interrupted" || sess.Status == "error" {
 		s.db.Model(sess).Updates(map[string]any{"error": ""})
 	}
-	return s.StartRunner(sess)
+	if err := s.StartRunner(sess); err != nil {
+		s.finish(sessionID, "error", err.Error())
+		return err
+	}
+	return nil
 }
 
-// StartRunner 启动会话执行器（并发上限保护）。
+// StartRunner 启动交互式会话（不占用后台预留槽位）。
 func (s *Service) StartRunner(sess *model.OpsAgentSession) error {
+	return s.startRunner(sess, false)
+}
+
+// startRunner 启动会话执行器（并发上限保护 + 后台槽位预留）。
+func (s *Service) startRunner(sess *model.OpsAgentSession, background bool) error {
 	s.mu.Lock()
 	if _, ok := s.runs[sess.ID]; ok {
 		s.mu.Unlock()
 		return fmt.Errorf("会话正在运行中")
 	}
-	if len(s.runs) >= maxConcurrent {
+	if background {
+		n := 0
+		for _, r := range s.runs {
+			if r.background {
+				n++
+			}
+		}
+		if n >= maxBackgroundConcurrent {
+			s.mu.Unlock()
+			return fmt.Errorf("后台会话已达上限（%d），请稍后再试", maxBackgroundConcurrent)
+		}
+	} else if len(s.runs) >= maxConcurrent {
 		s.mu.Unlock()
 		return fmt.Errorf("并发会话已达上限（%d），请稍后再试", maxConcurrent)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan bool, 1)}
+	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1), background: background, sourceKey: sess.SourceKey}
 	s.runs[sess.ID] = run
 	s.mu.Unlock()
 	s.setStatus(sess.ID, "running", "")
 	go s.runLoop(sess.ID, ctx, run)
 	return nil
+}
+
+// backgroundRunCount 当前后台 runner 数（事件/巡检限流用，与 StartRunner 的预留槽位口径一致）。
+func (s *Service) backgroundRunCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.runs {
+		if r.background {
+			n++
+		}
+	}
+	return n
 }
 
 // ===================== 排队消息 =====================
@@ -586,21 +759,30 @@ func (s *Service) PromoteQueued(sessionID, itemID uint) (bool, error) {
 	s.mu.Unlock()
 	if run != nil {
 		// 重新插入为优先项（id 递增 + 优先排序 ⇒ 排在所有同级项之前）
-		if err := s.db.Delete(&model.OpsAgentQueueItem{}, item.ID).Error; err != nil {
-			return false, err
-		}
-		if err := s.db.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: item.Content, Priority: true, Attachments: item.Attachments}).Error; err != nil {
+		if err := s.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Delete(&model.OpsAgentQueueItem{}, item.ID).Error; err != nil {
+				return err
+			}
+			return tx.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: item.Content, Priority: true, Attachments: item.Attachments}).Error
+		}); err != nil {
 			return false, err
 		}
 		s.broadcastQueue(sessionID)
 		run.cancel()
 		return true, nil
 	}
-	if err := s.db.Delete(&model.OpsAgentQueueItem{}, item.ID).Error; err != nil {
-		return false, err
+	var row model.OpsAgentMessage
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		row = model.OpsAgentMessage{SessionID: sessionID, Role: "user", Content: item.Content, Attachments: item.Attachments}
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.OpsAgentQueueItem{}, item.ID).Error
+	}); err != nil {
+		return false, fmt.Errorf("排队消息落库失败: %w", err)
 	}
+	s.broadcastMessage(&row)
 	s.broadcastQueue(sessionID)
-	s.addMessageWithAttachments(sessionID, "user", item.Content, "", "", "", "", item.Attachments)
 	sess, err := s.GetSession(sessionID)
 	if err != nil {
 		return false, err
@@ -627,28 +809,39 @@ func (s *Service) RemoveQueued(sessionID, itemID uint) error {
 	return nil
 }
 
-// takeQueueHead 轮次间取队首一条（runner 自身调用，此时 s.runs 仍含自己，不能复用 drainQueue）。
-func (s *Service) takeQueueHead(sessionID uint) (string, bool) {
-	item, ok := s.takeQueueItem(sessionID)
-	if !ok {
-		return "", false
-	}
-	return item.Content, true
-}
-
-// takeQueueItem 取队首完整行（含附件引用），供 runLoop 转为用户消息。
-func (s *Service) takeQueueItem(sessionID uint) (*model.OpsAgentQueueItem, bool) {
+// takeQueueItem 取队首完整行并把内容转成用户消息（同一事务：消息落库 + 出队）。
+// 事务失败时排队项保留，避免"删了队列却没写成消息"的静默丢失。
+func (s *Service) takeQueueItem(sessionID uint) (*model.OpsAgentQueueItem, bool, error) {
 	s.queueMu.Lock()
 	defer s.queueMu.Unlock()
+	return s.takeQueueItemLocked(sessionID)
+}
+
+// takeQueueItemLocked 调用方必须持 queueMu。
+func (s *Service) takeQueueItemLocked(sessionID uint) (*model.OpsAgentQueueItem, bool, error) {
 	var head model.OpsAgentQueueItem
-	if err := s.db.Where("session_id = ?", sessionID).Order(queueOrder).First(&head).Error; err != nil {
-		return nil, false
+	var msg model.OpsAgentMessage
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("session_id = ?", sessionID).Order(queueOrder).First(&head).Error; err != nil {
+			return err
+		}
+		msg = model.OpsAgentMessage{
+			SessionID: sessionID, Role: "user", Content: head.Content, Attachments: head.Attachments,
+		}
+		if err := tx.Create(&msg).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.OpsAgentQueueItem{}, head.ID).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
 	}
-	if err := s.db.Delete(&model.OpsAgentQueueItem{}, head.ID).Error; err != nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
+	s.broadcastMessage(&msg)
 	s.broadcastQueue(sessionID)
-	return &head, true
+	return &head, true, nil
 }
 
 // drainQueue 无 runner 时取出队首一条转为用户消息并启动新一轮；已有 runner 则由它轮次间消费。
@@ -674,17 +867,19 @@ func (s *Service) drainQueue(sessionID uint, allowPaused bool) {
 	if (sess.Status == "interrupted" || sess.Status == "error") && !(allowPaused && head.Priority) {
 		return
 	}
-	if err := s.db.Delete(&model.OpsAgentQueueItem{}, head.ID).Error; err != nil {
+	if _, ok, err := s.takeQueueItemLocked(sessionID); err != nil {
+		s.finish(sessionID, "error", "排队消息落库失败: "+err.Error())
+		return
+	} else if !ok {
 		return
 	}
-	s.broadcastQueue(sessionID)
-	s.addMessageWithAttachments(sessionID, "user", head.Content, "", "", "", "", head.Attachments)
 	if err := s.StartRunner(sess); err != nil {
 		s.finish(sessionID, "error", err.Error())
 	}
 }
 
 // Confirm 确认/拒绝待执行操作（confirm 模式挂起的会话）。
+// 只传当前 pending 的 callID：迟到的（上一个动作的）确认不会误放行新动作。
 func (s *Service) Confirm(sessionID uint, approve bool) error {
 	s.mu.Lock()
 	run := s.runs[sessionID]
@@ -697,16 +892,33 @@ func (s *Service) Confirm(sessionID uint, approve bool) error {
 		return fmt.Errorf("会话不在等待确认状态")
 	}
 	if run == nil {
-		// 无 runner（面板重启残留）：把待确认行标为未执行，会话转中断
+		// 无 runner（异常残留）：把待确认行标为未执行，会话转中断。
 		s.finalizePendingBySession(sessionID, "（面板重启，该操作未执行）")
 		s.setStatus(sessionID, "interrupted", "面板重启，会话中断；发送消息可继续")
 		return nil
 	}
+	run.mu.Lock()
+	pending := run.pending
+	run.mu.Unlock()
+	if pending == nil {
+		return fmt.Errorf("当前没有待确认操作")
+	}
 	select {
-	case run.confirmCh <- approve:
+	case run.confirmCh <- confirmReply{CallID: pending.CallID, Approve: approve}:
 		return nil
 	case <-time.After(10 * time.Second):
 		return fmt.Errorf("确认通道异常，请重试或停止会话")
+	}
+}
+
+// drainConfirm 清空确认通道中的迟到消息（等待下一个动作前调用）。
+func drainConfirm(ch chan confirmReply) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
 	}
 }
 
@@ -758,6 +970,13 @@ func (s *Service) SessionContext(id uint) (int, int) {
 
 // runLoop agentic 主循环：模型 ↔ 工具，逐轮落库推送；confirm 模式下处置调用挂起等待确认。
 func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
+	started := time.Now()
+	steps := 0
+	usageTotal := 0
+	defer func() {
+		slog.Info("智能体会话结束", "session", id, "status", "loop-exit",
+			"elapsed", time.Since(started).Round(time.Second), "steps", steps, "tokens", usageTotal)
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("智能体会话异常退出", "session", id, "panic", r)
@@ -778,11 +997,19 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		// 出队兜底：正常完成后的竞态入队由这里补发；手动停止/出错只发优先项（其余保持排队）
 		s.drainQueue(id, true)
 	}()
-	// 不设轮数上限：循环由自然条件终止（模型不再调用工具 / 手动停止 / 出错），
-	// 上下文增长靠阈值压缩 + maxCtxMessages 兜底。
+	// 单次运行的止损预算：步数/时长上限保证模型异常循环不会长期占用并发槽位。
+	// 超限置 interrupted（不置 error），用户发消息可继续。
 	for {
 		if ctx.Err() != nil {
 			s.finish(id, "interrupted", "已手动停止")
+			return
+		}
+		if steps >= runMaxSteps {
+			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d 步上限，已中断；发送消息可继续", runMaxSteps))
+			return
+		}
+		if runWallClockLimit > 0 && time.Since(started) > runWallClockLimit {
+			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %s 上限，已中断；发送消息可继续", runWallClockLimit))
 			return
 		}
 		sess, err := s.GetSession(id)
@@ -798,9 +1025,14 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		messages := s.buildContext(sess, hosts, siteDomains)
 		limit := s.contextLimit()
 
-		// 阈值压缩：估算占用超过窗口 75% 时先把早期上下文压成摘要（失败安全，不丢数据）
+		// 阈值压缩：估算占用超过窗口 75%，或消息行数达到压缩行阈值时，先把早期上下文压成摘要（失败安全，不丢数据）。
+		rows := s.sessionRows(id)
+		needCompact := len(rows) > compactionTriggerRows
 		if est := estimateMessagesTokens(messages); limit > 0 && est*100 > limit*compactionTriggerPct {
-			if ok, cerr := s.compactContext(sess, ctx, cfg, s.sessionRows(id)); ok {
+			needCompact = true
+		}
+		if needCompact {
+			if ok, cerr := s.compactContext(sess, ctx, cfg, rows); ok {
 				messages = s.buildContext(sess, hosts, siteDomains)
 			} else if cerr != nil {
 				slog.Warn("上下文压缩失败，保持原上下文继续", "session", id, "err", cerr)
@@ -833,6 +1065,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			if errors.Is(err, llm.ErrStreamIdle) {
 				sink.finish("") // 半截内容定稿保留；重试走新行重新生成，不会向前端重复推送
 				slog.Warn("模型流式响应空闲超时，定稿半截内容后自动重试", "session", id, "attempt", attempt+1)
+				callErr = err // 三次都空闲时不能让 callErr 保持 nil（fail 需要明确错误）
 				continue
 			}
 			if errors.Is(err, llm.ErrContextLength) {
@@ -864,13 +1097,23 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		// 广播当前上下文用量（composer 实时显示）
 		s.broadcast(map[string]any{"type": "context", "sessionId": id,
 			"tokens": estimateMessagesTokens(messages), "limit": limit})
+		steps++ // 一次成功的模型调用算一步
+		usageTotal += resp.Usage.TotalTokens
 
 		// 助手消息（可能带工具调用请求）定稿推送：流式行整行替换；纯工具调用（无正文增量）时补建行
+		if len(resp.ToolCalls) > maxToolCallsPerTurn {
+			slog.Warn("单轮工具调用过多，已截断", "session", id, "calls", len(resp.ToolCalls), "limit", maxToolCallsPerTurn)
+			resp.ToolCalls = resp.ToolCalls[:maxToolCallsPerTurn]
+		}
 		meta := ""
 		if len(resp.ToolCalls) > 0 {
 			meta = metaToolCallsJSON(resp.ToolCalls)
 		}
 		sink.finish(meta)
+		if runMaxTokens > 0 && usageTotal > runMaxTokens {
+			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d token 预算，已中断；发送消息可继续", runMaxTokens))
+			return
+		}
 
 		if len(resp.ToolCalls) == 0 {
 			// 本轮正常完成：若还有排队消息，只取队首一条转成用户消息继续下一轮
@@ -879,17 +1122,30 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 				s.finish(id, "interrupted", "已手动停止")
 				return
 			}
-			if item, ok := s.takeQueueItem(id); ok {
-				s.addMessageWithAttachments(id, "user", item.Content, "", "", "", "", item.Attachments)
+			if _, ok, err := s.takeQueueItem(id); err != nil {
+				s.fail(id, fmt.Errorf("排队消息落库失败: %w", err))
+				return
+			} else if ok {
 				continue
 			}
 			s.finish(id, "idle", "")
 			return
 		}
+		budgetHit := false
 		for _, call := range resp.ToolCalls {
+			steps++
+			if steps > runMaxSteps {
+				s.addMessage(id, "tool", "未执行：单次运行步数预算已用完", metaToolJSON(call.ID), call.Name, call.Arguments)
+				budgetHit = true
+				continue
+			}
 			if stop := s.execCall(id, sess, ctx, run, call); stop {
 				return
 			}
+		}
+		if budgetHit {
+			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d 步上限，已中断；发送消息可继续", runMaxSteps))
+			return
 		}
 	}
 }
@@ -915,41 +1171,71 @@ func (s *Service) contextLimit() int {
 
 // execCall 执行一次工具调用（含 confirm 门控）。返回 true 表示会话已终止（停止/异常）。
 func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Context, run *sessionRun, call llm.ToolCall) bool {
-	// 同一批工具调用之间响应停止/立即发送：已开始的工具会跑完，后续工具不再继续执行
 	if ctx.Err() != nil {
 		s.finish(id, "interrupted", "已手动停止")
 		return true
 	}
 	t := lookupTool(s, call.Name)
 	if t == nil {
-		s.addMessage(id, "tool", "工具不存在: "+call.Name, metaToolJSON(call.ID), call.Name, call.Arguments)
+		if row := s.addMessage(id, "tool", "工具不存在: "+call.Name, metaToolJSON(call.ID), call.Name, call.Arguments); row.ID == 0 {
+			s.finish(id, "error", "工具结果落库失败，已停止会话")
+			return true
+		}
 		return false
 	}
-	// confirm 模式：处置类操作挂起等待确认（域工具按具体 action 的风险判断）
+	// confirm 模式：处置类操作挂起等待确认（域工具按具体 action 的风险判断）。
 	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
+		// 进入等待前清空迟到确认：上一个动作的批准/拒绝绝不能落到这个动作上。
+		drainConfirm(run.confirmCh)
 		row := s.addMessage(id, "tool", "等待用户确认该操作…", metaPendingJSON(call.ID), call.Name, call.Arguments)
+		if row.ID == 0 {
+			s.finish(id, "error", "待确认操作落库失败，已停止会话")
+			return true
+		}
 		s.setStatus(id, "waiting_confirm", "")
 		run.mu.Lock()
 		run.pending = &pendingAction{CallID: call.ID, RowID: row.ID}
 		run.mu.Unlock()
-		select {
-		case approve := <-run.confirmCh:
-			run.mu.Lock()
-			run.pending = nil
-			run.mu.Unlock()
-			if !approve {
-				s.updateMessage(row.ID, "用户拒绝了该操作，未执行。", metaToolJSON(call.ID))
+		timer := time.NewTimer(confirmWaitTimeout)
+		defer timer.Stop()
+	waitConfirm:
+		for {
+			select {
+			case reply := <-run.confirmCh:
+				if reply.CallID != call.ID {
+					continue // 旧动作的确认：丢弃，继续等当前动作
+				}
+				run.mu.Lock()
+				run.pending = nil
+				run.mu.Unlock()
+				s.setStatus(id, "running", "")
+				if !reply.Approve {
+					s.updateMessage(row.ID, "用户拒绝了该操作，未执行。", metaToolJSON(call.ID))
+					return false
+				}
+				break waitConfirm
+			case <-timer.C:
+				run.mu.Lock()
+				run.pending = nil
+				run.mu.Unlock()
+				s.updateMessage(row.ID, "等待确认超时，该操作未执行。", metaToolJSON(call.ID))
+				s.setStatus(id, "running", "")
 				return false
+			case <-ctx.Done():
+				run.mu.Lock()
+				run.pending = nil
+				run.mu.Unlock()
+				s.updateMessage(row.ID, "（会话已停止，该操作未执行）", metaToolJSON(call.ID))
+				s.finish(id, "interrupted", "已手动停止")
+				return true
 			}
-		case <-ctx.Done():
-			s.updateMessage(row.ID, "（会话已停止，该操作未执行）", metaToolJSON(call.ID))
-			s.finish(id, "interrupted", "已手动停止")
-			return true
 		}
-		s.setStatus(id, "running", "")
 	}
 	result := s.dispatchRich(ctx, sess, call)
-	s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments)
+	if row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments); row.ID == 0 {
+		s.finish(id, "error", "工具结果落库失败，已停止会话")
+		return true
+	}
 	return false
 }
 
@@ -996,15 +1282,36 @@ func (s *Service) addMessageFull(sessionID uint, role, content, reasoning, meta,
 func (s *Service) addMessageWithAttachments(sessionID uint, role, content, reasoning, meta, toolName, toolArgs string, attachments []model.OpsAgentAttachmentRef) *model.OpsAgentMessage {
 	row := model.OpsAgentMessage{
 		SessionID: sessionID, Role: role, Content: content, Reasoning: reasoning, Meta: meta,
-		ToolName: trunc(toolName, 128), ToolArgs: trunc(toolArgs, 2000),
+		ToolName: trunc(toolName, 128), ToolArgs: trunc(sanitizeToolArgs(toolArgs), 2000),
 		Attachments: attachments,
 	}
-	if err := s.db.Create(&row).Error; err != nil {
+	if err := s.createMessageWithRetry(&row); err != nil {
 		slog.Error("智能体会话消息写入失败", "session", sessionID, "err", err)
 		return &row
 	}
-	s.broadcast(map[string]any{"type": "message", "sessionId": sessionID, "message": row})
+	s.broadcastMessage(&row)
 	return &row
+}
+
+// createMessageWithRetry 消息落库带短暂重试：SQLite busy/lock 等瞬时错误不应直接把消息丢掉。
+func (s *Service) createMessageWithRetry(row *model.OpsAgentMessage) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = s.db.Create(row).Error; err == nil {
+			return nil
+		}
+		if attempt < 2 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return err
+}
+
+func (s *Service) broadcastMessage(row *model.OpsAgentMessage) {
+	if row == nil || row.ID == 0 {
+		return
+	}
+	s.broadcast(map[string]any{"type": "message", "sessionId": row.SessionID, "message": row})
 }
 
 func (s *Service) updateMessage(id uint, content, meta string) {
@@ -1147,7 +1454,11 @@ func (s *Service) finalizePendingBySession(sessionID uint, note string) {
 }
 
 func metaToolCallsJSON(calls []llm.ToolCall) string {
-	b, _ := json.Marshal(map[string]any{"toolCalls": calls})
+	safe := make([]llm.ToolCall, len(calls))
+	for i, c := range calls {
+		safe[i] = llm.ToolCall{ID: c.ID, Name: c.Name, Arguments: sanitizeToolArgs(c.Arguments)}
+	}
+	b, _ := json.Marshal(map[string]any{"toolCalls": safe})
 	return string(b)
 }
 
@@ -1326,19 +1637,25 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 		return // 未配置模型：静默跳过（通知体系照常工作）
 	}
 	key := topic + "|" + eventKey(payload)
+	sourceKey := "event:" + key
+	// 同一来源已有活跃会话则不再新建（长跑中的分析不会每 10 分钟被重复触发）。
+	if s.hasActiveSource(sourceKey) {
+		return
+	}
+	s.sweepEvents()
 	if v, ok := s.lastEvent.Load(key); ok {
 		if time.Since(v.(time.Time)) < eventDedupeEvery {
 			return
 		}
 	}
-	s.lastEvent.Store(key, time.Now())
-	if s.RunningCount() >= int64(maxConcurrent) {
+	if s.backgroundRunCount() >= maxBackgroundConcurrent {
 		if s.notify != nil {
 			s.notify.Send("opsagent", notify.Input{Type: "opsagent", Level: "warn",
-				Title: "事件触发被限流", Body: fmt.Sprintf("事件 %s 触发时并发会话已达上限（%d），未创建分析会话。", topic, maxConcurrent)})
+				Title: "事件触发被限流", Body: fmt.Sprintf("事件 %s 触发时后台会话已达上限（%d），未创建分析会话。", topic, maxBackgroundConcurrent)})
 		}
 		return
 	}
+	s.lastEvent.Store(key, time.Now())
 	// 攻击类事件时效性强，防御模式单独取 AttackMode（默认 auto）；其余事件沿用 DefenseMode
 	mode := cfg.DefenseMode
 	if IsSecurityTopic(topic) {
@@ -1355,10 +1672,44 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 		slog.Error("事件触发会话创建失败", "topic", topic, "err", err)
 		return
 	}
+	sess.SourceKey = sourceKey
+	if err := s.db.Model(&model.OpsAgentSession{}).Where("id = ?", sess.ID).UpdateColumn("source_key", sourceKey).Error; err != nil {
+		slog.Warn("事件会话去重键落库失败", "session", sess.ID, "err", err)
+	}
 	s.broadcast(map[string]any{"type": "session", "session": *sess})
-	if err := s.StartRunner(sess); err != nil {
+	if err := s.startRunner(sess, true); err != nil {
 		s.finish(sess.ID, "error", err.Error())
 	}
+}
+
+// hasActiveSource 是否存在同源活跃会话（事件/巡检跨进程重启也有效，因为落库）。
+func (s *Service) hasActiveSource(sourceKey string) bool {
+	if sourceKey == "" {
+		return false
+	}
+	var n int64
+	s.db.Model(&model.OpsAgentSession{}).
+		Where("source_key = ? AND status IN ?", sourceKey, []string{"running", "waiting_confirm"}).
+		Count(&n)
+	return n > 0
+}
+
+// sweepEvents 定期清掉过期的 lastEvent 去重键，避免攻击 IP 多样时 sync.Map 无限增长。
+func (s *Service) sweepEvents() {
+	s.eventMu.Lock()
+	if time.Since(s.eventSwept) < eventDedupeEvery {
+		s.eventMu.Unlock()
+		return
+	}
+	s.eventSwept = time.Now()
+	s.eventMu.Unlock()
+	cutoff := time.Now().Add(-eventDedupeEvery)
+	s.lastEvent.Range(func(k, v any) bool {
+		if t, ok := v.(time.Time); ok && t.Before(cutoff) {
+			s.lastEvent.Delete(k)
+		}
+		return true
+	})
 }
 
 // MarkError 无 runner 可启动时的错误落库（如并发上限），供 HTTP 层调用。

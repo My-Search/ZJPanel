@@ -9,7 +9,7 @@ import (
 
 func saveRetentionDays(t *testing.T, s *Service, days int) {
 	t.Helper()
-	cfg := AgentConfig{DefenseMode: ModeObserve, Events: map[string]bool{}, SessionRetentionDays: days}
+	cfg := AgentConfig{DefenseMode: ModeObserve, Events: map[string]bool{}, SessionRetentionDays: days, SessionRetentionSet: true}
 	if err := s.SaveAgentConfig(cfg); err != nil {
 		t.Fatalf("保存配置失败: %v", err)
 	}

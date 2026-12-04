@@ -65,11 +65,11 @@ func TestChatRequestAssemblyAndToolCalls(t *testing.T) {
 
 func TestEndpointNormalization(t *testing.T) {
 	cases := map[string]string{
-		"https://api.deepseek.com":              "https://api.deepseek.com/v1/chat/completions",
-		"https://api.deepseek.com/":             "https://api.deepseek.com/v1/chat/completions",
-		"https://api.deepseek.com/v1":           "https://api.deepseek.com/v1/chat/completions",
-		"http://127.0.0.1:11434/v1":             "http://127.0.0.1:11434/v1/chat/completions",
-		"https://open.bigmodel.cn/api/paas/v4":  "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+		"https://api.deepseek.com":                  "https://api.deepseek.com/v1/chat/completions",
+		"https://api.deepseek.com/":                 "https://api.deepseek.com/v1/chat/completions",
+		"https://api.deepseek.com/v1":               "https://api.deepseek.com/v1/chat/completions",
+		"http://127.0.0.1:11434/v1":                 "http://127.0.0.1:11434/v1/chat/completions",
+		"https://open.bigmodel.cn/api/paas/v4":      "https://open.bigmodel.cn/api/paas/v4/chat/completions",
 		"https://x.example/api/v1/chat/completions": "https://x.example/api/v1/chat/completions",
 	}
 	for in, want := range cases {
@@ -182,6 +182,9 @@ func TestChatStreamIdleTimeoutBeforeHeaders(t *testing.T) {
 	old := streamIdleTimeout
 	streamIdleTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { streamIdleTimeout = old })
+	oldFirst := streamFirstByteTimeout
+	streamFirstByteTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { streamFirstByteTimeout = oldFirst })
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 连响应头都不写，直接挂死；硬超时兜底，保证 srv.Close() 不被 handler 卡死

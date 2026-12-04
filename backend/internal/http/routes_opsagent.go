@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,6 +82,7 @@ func (s *Server) registerOpsAgentRoutes() {
 
 	// ---- 会话 ----
 	g.POST("/sessions", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req struct {
 			Message       string `json:"message"`
 			HostID        uint   `json:"hostId"`
@@ -96,8 +98,8 @@ func (s *Server) registerOpsAgentRoutes() {
 			msg = "（图片）"
 		}
 		title := msg
-		if len(title) > 60 {
-			title = title[:60]
+		if r := []rune(title); len(r) > 60 {
+			title = string(r[:60])
 		}
 		var hostID *uint
 		if req.HostID > 0 {
@@ -147,8 +149,9 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.GET("/sessions/:id/messages", func(c *gin.Context) {
 		after, _ := strconv.Atoi(c.Query("afterId"))
+		before, _ := strconv.Atoi(c.Query("beforeId"))
 		limit, _ := strconv.Atoi(c.Query("limit"))
-		c.JSON(http.StatusOK, s.OpsAgent.Messages(idParam(c), uint(after), limit))
+		c.JSON(http.StatusOK, s.OpsAgent.Messages(idParam(c), uint(after), uint(before), limit))
 	})
 	g.GET("/sessions/:id/todos", func(c *gin.Context) {
 		items, err := s.OpsAgent.TodoItems(idParam(c))
@@ -169,6 +172,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		c.JSON(http.StatusOK, gin.H{"items": items})
 	})
 	g.POST("/sessions/:id/messages", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req struct {
 			Message       string `json:"message"`
 			Mode          string `json:"mode"`
@@ -292,10 +296,17 @@ func (s *Server) registerOpsAgentRoutes() {
 			} `json:"llm"`
 			Agent opsagent.AgentConfig `json:"agent"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil {
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+		if err != nil || json.Unmarshal(body, &req) != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 			return
 		}
+		var probe struct {
+			Agent map[string]json.RawMessage `json:"agent"`
+		}
+		_ = json.Unmarshal(body, &probe)
+		_, retentionSet := probe.Agent["sessionRetentionDays"]
+		req.Agent.SessionRetentionSet = retentionSet
 		if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 {
 			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -303,7 +314,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			}
 		}
 		// 局部保存：前端可能只传 llm（改模型）或只传 agent（改防御配置），未提供的一侧不动
-		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 || req.Agent.AllowSSHExec {
+		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 || req.Agent.AllowSSHExec || retentionSet {
 			if err := s.OpsAgent.SaveAgentConfig(req.Agent); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return

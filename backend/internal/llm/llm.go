@@ -69,6 +69,14 @@ type Message struct {
 	Parts      []Part     `json:"parts,omitempty"`
 	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`
 	ToolCallID string     `json:"toolCallId,omitempty"`
+	Usage      Usage      `json:"usage,omitempty"`
+}
+
+// Usage 模型返回的 token 用量（部分网关不返回，缺失时为 0）。
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
 }
 
 // ---- wire 格式（OpenAI 协议字段） ----
@@ -153,6 +161,7 @@ type chatResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *Usage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
@@ -177,6 +186,7 @@ type streamChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *Usage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
@@ -203,15 +213,25 @@ var ErrContextLength = errors.New("上下文超限")
 // 不在本层重试/降级，原样返回给调用方——调用方可定稿已流出的半截内容后立即重试（runner 自愈）。
 var ErrStreamIdle = errors.New("流式响应空闲超时")
 
-// streamIdleTimeout 流式请求的空闲上限：超过该时长没有任何字节（含响应头等待期）即判定连接挂死，
+// streamIdleTimeout 流式请求的"已开始输出后"空闲上限：超过该时长没有任何字节（含响应头等待期）即判定连接挂死，
 // 主动断开。流式客户端不带整体超时（长思考/长工具生成合法），只能靠空闲判活；
 // 没有它，半开连接会让 sc.Scan() 永久阻塞，而会话 ctx 只在手动停止时才取消 → 运行卡死。
-var streamIdleTimeout = 180 * time.Second
+var (
+	streamIdleTimeout      = 180 * time.Second
+	streamFirstByteTimeout = 10 * time.Minute // 大上下文慢模型的首字节等待，远长于流中停顿
+)
 
 // SetStreamIdleTimeout 调整流式空闲上限（<=0 忽略）。供测试缩短周期用，正常运行用默认 180s。
 func SetStreamIdleTimeout(d time.Duration) {
 	if d > 0 {
 		streamIdleTimeout = d
+	}
+}
+
+// SetStreamFirstByteTimeout 调整首字节等待上限（<=0 忽略）。供测试缩短周期用。
+func SetStreamFirstByteTimeout(d time.Duration) {
+	if d > 0 {
+		streamFirstByteTimeout = d
 	}
 }
 
@@ -274,10 +294,15 @@ func (c *Client) Chat(ctx context.Context, cfg Config, msgs []Message, tools []T
 	}
 
 	const maxRetries = 10
+	retryWindow := 10 * time.Minute
+	started := time.Now()
 	backoff := 2 * time.Second
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
+			if time.Since(started) > retryWindow {
+				return Message{}, lastErr
+			}
 			// 指数退避 + 抖动：不连续重试，且随时响应停止/取消
 			delay := backoff + time.Duration(rand.Int63n(int64(backoff/4+time.Second)))
 			if backoff < 30*time.Second {
@@ -354,6 +379,9 @@ func (c *Client) callOnce(ctx context.Context, cfg Config, req chatRequest) (Mes
 	}
 	m := cr.Choices[0].Message
 	out := Message{Role: "assistant", Content: m.Content}
+	if cr.Usage != nil {
+		out.Usage = *cr.Usage
+	}
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
 	}
@@ -405,10 +433,15 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 	}
 
 	const maxRetries = 10
+	retryWindow := 10 * time.Minute
+	started := time.Now()
 	backoff := 2 * time.Second
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
+			if time.Since(started) > retryWindow {
+				return Message{}, lastErr
+			}
 			delay := backoff + time.Duration(rand.Int63n(int64(backoff/4+time.Second)))
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -471,10 +504,21 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 	if cfg.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	}
-	// 空闲看门狗：最近一次收到字节的时间戳，静默超过上限即取消请求（覆盖连接/响应头/SSE 全程）
+	// 空闲看门狗：最近一次收到字节的时间戳，静默超过上限即取消请求（覆盖连接/响应头/SSE 全程）。
+	// 首字节前用更长的等待窗（大上下文预填充可能很慢），收到首字节后按流中空闲上限判活。
 	var lastActive int64 = time.Now().UnixNano()
 	var idleFired atomic.Bool
-	touch := func() { atomic.StoreInt64(&lastActive, time.Now().UnixNano()) }
+	var gotFirstByte atomic.Bool
+	touch := func() {
+		gotFirstByte.Store(true)
+		atomic.StoreInt64(&lastActive, time.Now().UnixNano())
+	}
+	idleLimit := func() time.Duration {
+		if gotFirstByte.Load() {
+			return streamIdleTimeout
+		}
+		return streamFirstByteTimeout
+	}
 	go func() {
 		// 检查间隔 = 上限的 1/4（下限 50ms，方便测试把上限调小）
 		interval := streamIdleTimeout / 4
@@ -489,7 +533,7 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 				return
 			case <-ticker.C:
 				last := time.Unix(0, atomic.LoadInt64(&lastActive))
-				if time.Since(last) > streamIdleTimeout {
+				if time.Since(last) > idleLimit() {
 					idleFired.Store(true)
 					cancelReq()
 					return
@@ -500,7 +544,7 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 	resp, err := c.streamHTTP.Do(httpReq)
 	if err != nil {
 		if idleFired.Load() {
-			return Message{}, false, false, fmt.Errorf("%w（等待响应头超过 %v）", ErrStreamIdle, streamIdleTimeout)
+			return Message{}, false, false, fmt.Errorf("%w（等待首字节超过 %v）", ErrStreamIdle, streamFirstByteTimeout)
 		}
 		return Message{}, false, true, fmt.Errorf("请求模型服务失败: %w", err)
 	}
@@ -563,6 +607,9 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 		if chunk.Error != nil {
 			return streamErr("模型服务错误: %s", chunk.Error.Message)
 		}
+		if chunk.Usage != nil {
+			out.Usage = *chunk.Usage
+		}
 		for _, ch := range chunk.Choices {
 			d := ch.Delta
 			if d.Reasoning != "" {
@@ -595,7 +642,7 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 	if err := sc.Err(); err != nil {
 		if idleFired.Load() {
 			// 看门狗触发：连接静默挂死被主动断开。已累积内容随错误返回（emitted 由调用方定稿），不重试
-			return out, emitted, false, fmt.Errorf("%w（超过 %v 没有收到任何数据）", ErrStreamIdle, streamIdleTimeout)
+			return out, emitted, false, fmt.Errorf("%w（超过 %v 没有收到任何数据）", ErrStreamIdle, idleLimit())
 		}
 		// 网络中断/ctx 取消：已累积内容随结果返回（emitted 决定是否可重试）
 		return out, emitted, true, fmt.Errorf("读取模型流式响应失败: %w", err)

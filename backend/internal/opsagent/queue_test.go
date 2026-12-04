@@ -152,7 +152,7 @@ func TestInterruptSendQueuesPriorityAndCancels(t *testing.T) {
 	}
 	s.db.Model(sess).Update("status", "running")
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan bool, 1)}
+	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1)}
 	s.runs[sess.ID] = run
 	defer func() {
 		cancel()
@@ -190,9 +190,12 @@ func TestQueuePriorityOrder(t *testing.T) {
 	if len(items) != 3 || items[0].Content != "优先" || items[1].Content != "普通1" || items[2].Content != "普通2" {
 		t.Fatalf("队列顺序错误: %+v", items)
 	}
-	content, ok := s.takeQueueHead(sess.ID)
-	if !ok || content != "优先" {
-		t.Fatalf("出队应取优先项，得到 %q ok=%v", content, ok)
+	item, ok, err := s.takeQueueItem(sess.ID)
+	if err != nil {
+		t.Fatalf("出队失败: %v", err)
+	}
+	if !ok || item.Content != "优先" {
+		t.Fatalf("出队应取优先项，得到 %+v ok=%v", item, ok)
 	}
 	items = s.ListQueue(sess.ID)
 	if len(items) != 2 || items[0].Content != "普通1" {

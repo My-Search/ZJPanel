@@ -3,6 +3,7 @@ package opsagent
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -79,11 +80,17 @@ func (s *Service) loadInspects() []InspectTask {
 }
 
 func (s *Service) saveInspects(list []InspectTask) error {
+	s.inspectCfgMu.Lock()
+	defer s.inspectCfgMu.Unlock()
+	return s.saveInspectsLocked(list)
+}
+
+func (s *Service) saveInspectsLocked(list []InspectTask) error {
 	b, _ := json.Marshal(list)
 	if err := s.db.Save(&model.Setting{Key: settingInspectKey, Value: string(b)}).Error; err != nil {
 		return err
 	}
-	s.rescheduleInspects()
+	s.rescheduleInspectsLocked()
 	return nil
 }
 
@@ -94,7 +101,10 @@ func (s *Service) InspectViews() []InspectView {
 	for _, t := range list {
 		v := InspectView{InspectTask: t}
 		if s.sched != nil {
-			v.Next = s.sched.NextByID(s.inspectEntries[t.ID])
+			s.inspectMu.Lock()
+			entry := s.inspectEntries[t.ID]
+			s.inspectMu.Unlock()
+			v.Next = s.sched.NextByID(entry)
 		}
 		out = append(out, v)
 	}
@@ -135,6 +145,8 @@ func (s *Service) SaveInspect(t InspectTask) error {
 	if !validMode(t.DefenseMode) {
 		return fmt.Errorf("未知防御模式: %s", t.DefenseMode)
 	}
+	s.inspectCfgMu.Lock()
+	defer s.inspectCfgMu.Unlock()
 	list := s.loadInspects()
 	if t.ID == "" {
 		t.ID = "in" + pkg.RandomHex(4)
@@ -152,11 +164,13 @@ func (s *Service) SaveInspect(t InspectTask) error {
 			return fmt.Errorf("任务不存在")
 		}
 	}
-	return s.saveInspects(list)
+	return s.saveInspectsLocked(list)
 }
 
 // DeleteInspect 删除任务并摘除调度。
 func (s *Service) DeleteInspect(id string) error {
+	s.inspectCfgMu.Lock()
+	defer s.inspectCfgMu.Unlock()
 	list := s.loadInspects()
 	kept := list[:0]
 	found := false
@@ -170,7 +184,7 @@ func (s *Service) DeleteInspect(id string) error {
 	if !found {
 		return fmt.Errorf("任务不存在")
 	}
-	return s.saveInspects(kept)
+	return s.saveInspectsLocked(kept)
 }
 
 // RunInspectNow 立即执行一次巡检（手动触发，不改动调度）。
@@ -185,13 +199,24 @@ func (s *Service) RunInspectNow(id string) error {
 
 // StartInspectScheduler 注入共享 cron 并按当前配置排布（boot 调用一次）。
 func (s *Service) StartInspectScheduler(sched CronScheduler) {
+	s.inspectCfgMu.Lock()
+	defer s.inspectCfgMu.Unlock()
 	s.sched = sched
+	s.inspectMu.Lock()
 	s.inspectEntries = map[string]any{}
-	s.rescheduleInspects()
+	s.inspectMu.Unlock()
+	s.rescheduleInspectsLocked()
 }
 
-// rescheduleInspects 全量重排：先摘除本域全部 entry，再为启用任务重新注册。
+// rescheduleInspects 全量重排（外部入口；内部写入已持锁时用 rescheduleInspectsLocked）。
 func (s *Service) rescheduleInspects() {
+	s.inspectCfgMu.Lock()
+	defer s.inspectCfgMu.Unlock()
+	s.rescheduleInspectsLocked()
+}
+
+// rescheduleInspectsLocked 调用方必须持 inspectCfgMu。
+func (s *Service) rescheduleInspectsLocked() {
 	if s.sched == nil {
 		return
 	}
@@ -213,6 +238,11 @@ func (s *Service) rescheduleInspects() {
 
 // cronInspect cron 到点触发：失败/跳过走节流通知（不返回错误造成静默）。
 func (s *Service) cronInspect(task InspectTask) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("定时巡检异常", "task", task.ID, "panic", r)
+		}
+	}()
 	if err := s.runInspect(task); err != nil {
 		s.notifyThrottled("inspect:"+task.ID, "定时巡检未能执行",
 			fmt.Sprintf("巡检任务「%s」触发失败：%s", task.Name, err.Error()), 30*time.Minute)
@@ -224,19 +254,27 @@ func (s *Service) runInspect(task InspectTask) error {
 	if _, err := s.LLMDetail(); err != nil {
 		return err
 	}
-	if s.RunningCount() >= int64(maxConcurrent) {
-		return fmt.Errorf("并发会话已达上限（%d）", maxConcurrent)
+	if s.backgroundRunCount() >= maxBackgroundConcurrent {
+		return fmt.Errorf("后台会话已达上限（%d）", maxBackgroundConcurrent)
 	}
 	var hostID *uint
 	if task.HostID != nil && *task.HostID > 0 {
 		hostID = task.HostID
 	}
+	sourceKey := "inspect:" + task.ID
+	if s.hasActiveSource(sourceKey) {
+		return fmt.Errorf("巡检任务「%s」上一次仍在运行", task.Name)
+	}
 	sess, err := s.CreateSession("巡检: "+task.Name, "inspect", hostID, "event", renderInspect(task), task.DefenseMode)
 	if err != nil {
 		return err
 	}
+	sess.SourceKey = sourceKey
+	if err := s.db.Model(&model.OpsAgentSession{}).Where("id = ?", sess.ID).UpdateColumn("source_key", sourceKey).Error; err != nil {
+		slog.Warn("巡检会话去重键落库失败", "session", sess.ID, "err", err)
+	}
 	s.broadcast(map[string]any{"type": "session", "session": *sess})
-	if err := s.StartRunner(sess); err != nil {
+	if err := s.startRunner(sess, true); err != nil {
 		s.finish(sess.ID, "error", err.Error())
 		return err
 	}

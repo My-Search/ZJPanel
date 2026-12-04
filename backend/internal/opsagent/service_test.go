@@ -44,7 +44,7 @@ func TestMessagesFullFetchReturnsLatest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows := s.Messages(sess.ID, 0, 200)
+	rows := s.Messages(sess.ID, 0, 0, 200)
 	if len(rows) != 200 {
 		t.Fatalf("全量首屏应取最近 200 条，实际 %d", len(rows))
 	}
@@ -56,7 +56,7 @@ func TestMessagesFullFetchReturnsLatest(t *testing.T) {
 	}
 
 	// afterID 增量仍按时间正序，取该 id 之后的一页。
-	more := s.Messages(sess.ID, rows[len(rows)-1].ID, 10)
+	more := s.Messages(sess.ID, rows[len(rows)-1].ID, 0, 10)
 	if len(more) != 0 {
 		t.Fatalf("最新消息之后不应再有增量，实际 %d 条", len(more))
 	}
