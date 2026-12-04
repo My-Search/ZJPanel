@@ -61,7 +61,46 @@ func TestPickCompactBoundary(t *testing.T) {
 	}
 }
 
-// 压缩后的 buildContext：summary 行替代标记范围内的原始行，范围外照常。
+func TestPickCompactBoundaryToolBatchCut(t *testing.T) {
+	mk := func(role, content string) model.OpsAgentMessage {
+		return model.OpsAgentMessage{Role: role, Content: content}
+	}
+	rows := []model.OpsAgentMessage{
+		mk("summary", "旧摘要（内容很长但不计入新增收益）"),
+		mk("assistant", "调用工具"),
+		mk("tool", strings.Repeat("a", 400)),
+		mk("tool", strings.Repeat("b", 400)),
+		mk("assistant", "再调用工具"),
+		mk("tool", strings.Repeat("c", 8000)),
+		mk("assistant", "最终回答"),
+		mk("tool", "尾部工具"),
+		mk("assistant", "收尾"),
+	}
+	b := pickCompactBoundary(rows)
+	if b != 6 {
+		t.Fatalf("应在工具批次前的 assistant 行切分，得到 %d 期望 6", b)
+	}
+	if rows[b].Role != "assistant" {
+		t.Fatalf("切点后应是 assistant 行，实际 %s", rows[b].Role)
+	}
+}
+
+func TestPickCompactBoundarySummaryAloneDoesNotTrigger(t *testing.T) {
+	mk := func(role, content string) model.OpsAgentMessage {
+		return model.OpsAgentMessage{Role: role, Content: content}
+	}
+	rows := []model.OpsAgentMessage{
+		mk("summary", strings.Repeat("旧", 3000)),
+		mk("assistant", "短回复"),
+		mk("tool", "小结果"),
+		mk("assistant", "短回复"),
+		mk("tool", "小结果"),
+		mk("assistant", "最终回答"),
+	}
+	if b := pickCompactBoundary(rows); b != 0 {
+		t.Fatalf("只有摘要自身价值时不应再次压缩，得到切点 %d", b)
+	}
+}
 func TestBuildContextSkipsSummarizedRange(t *testing.T) {
 	db := testDB(t)
 	s := &Service{db: db}

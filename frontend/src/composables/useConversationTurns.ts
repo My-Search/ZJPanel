@@ -6,7 +6,8 @@ import { isErrText, isStreaming, toolCallsOf } from '../components/opsagent/meta
 //
 // 一个回合（turn）= 一条输入行（用户消息或事件横幅）+ 工作段（中间助手文本/工具调用）
 // + 最终回答（最后一条无工具调用的助手行）。
-// 压缩分隔条（summary）是全局标记，独立渲染并终止当前回合。
+// 压缩分隔条只渲染最新一条：更早的摘要已被后续摘要覆盖，不再参与模型上下文
+// （原始记录仍在库中），全部渲染会在时间线上堆出多条重复的「早期上下文已压缩」。
 
 export interface OpsTurn {
   key: string
@@ -47,8 +48,11 @@ export function buildTimeline(messages: OpsMessage[], sessionStatus?: string): T
     if (cur && (cur.input || cur.work.length || cur.final)) units.push({ type: 'turn', turn: cur })
     cur = null
   }
-  for (const m of messages) {
+  const lastSummaryIndex = messages.reduce((acc, m, i) => (m.role === 'summary' ? i : acc), -1)
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]
     if (m.role === 'summary') {
+      if (i !== lastSummaryIndex) continue
       pushCur()
       units.push({ type: 'summary', msg: m })
       continue

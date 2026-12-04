@@ -18,7 +18,7 @@ import (
 //   - 摘要生成走与主对话相同的 llm.Chat（自带 ≤10 次指数退避重试）；
 //   - 摘要最终失败则放弃本次压缩，保持原上下文原样（宁可失败不可丢失）。
 //
-// 切点安全：压缩边界只落在 user/event 消息上，保证 assistant(tool_calls)+tool
+// 切点安全：压缩边界只落在 user/event/assistant 行之前，保证 assistant(tool_calls)+tool
 // 配对完整，不会切出悬空的工具结果。
 
 // compactionTriggerPct 估算占用超过窗口该百分比时主动压缩（为回复与摘要留余量）。
@@ -92,9 +92,11 @@ func estimateMessagesTokens(msgs []llm.Message) int {
 }
 
 // pickCompactBoundary 在 rows 中找最大的可安全压缩前缀长度：
-//   - 切点必须落在 user/event 行上（保证 assistant(tool_calls)+tool 配对完整）；
-//   - 前缀 token 估算 ≥ minWorthTokens（值得一次摘要调用）；
-//   - 前缀序列化体积 ≤ maxSummaryChars（摘要调用自身的输入预算）；
+//   - 切点位于 user/event/assistant 行之前（tail 从一条完整的模型输入/输出开始）；
+//     不切在 tool 行前，避免 tail 出现没有对应 assistant(tool_calls) 的悬空工具结果；
+//   - 只有非摘要行累计达到 minWorthTokens 才值得摘要（摘要行本身不计收益，
+//     否则一条长摘要会让每轮都只把摘要重新摘要一遍）；
+//   - 前缀序列化体积 ≤ maxSummaryChars；
 //   - 尾部至少留 3 行不压缩。
 //
 // 巨长单条消息不成障碍：序列化按行截断，预算按序列化后体积计。
@@ -108,16 +110,21 @@ func pickCompactBoundary(rows []model.OpsAgentMessage) int {
 		maxSummaryChars = 100_000
 	)
 	worth, chars, boundary := 0, 0, 0
-	for i := range rows {
+	safeCut := func(role string) bool {
+		return role == "user" || role == "event" || role == "assistant"
+	}
+	for i := 0; i < len(rows)-3; i++ {
 		line := serializeRow(&rows[i])
 		chars += len(line)
-		worth += estimateRowTokens(&rows[i])
+		if rows[i].Role != "summary" {
+			worth += estimateRowTokens(&rows[i])
+		}
 		if chars > maxSummaryChars {
 			break
 		}
-		role := rows[i].Role
-		if (role == "user" || role == "event") && worth >= minWorthTokens && len(rows)-i >= 3 {
-			boundary = i + 1
+		cut := i + 1
+		if safeCut(rows[cut].Role) && worth >= minWorthTokens {
+			boundary = cut
 		}
 	}
 	return boundary
@@ -176,7 +183,7 @@ func serializeRows(rows []model.OpsAgentMessage, upto int) string {
 func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage) (bool, error) {
 	boundary := pickCompactBoundary(rows)
 	if boundary <= 0 {
-		return false, fmt.Errorf("没有可安全压缩的对话段（切点必须落在用户/事件消息边界）")
+		return false, fmt.Errorf("没有可安全压缩的对话段（切点必须落在 user/event/assistant 行之前）")
 	}
 	text := serializeRows(rows, boundary)
 	if strings.TrimSpace(text) == "" {
@@ -199,6 +206,9 @@ func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Contex
 	}
 	lastID := rows[boundary-1].ID
 	meta, _ := json.Marshal(map[string]any{"toId": lastID, "count": boundary})
-	s.addMessage(sess.ID, "summary", trunc(summary, 4000), string(meta), "", "")
+	row := s.addMessage(sess.ID, "summary", trunc(summary, 4000), string(meta), "", "")
+	if row.ID == 0 {
+		return false, fmt.Errorf("摘要落库失败")
+	}
 	return true, nil
 }

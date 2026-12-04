@@ -1150,14 +1150,28 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 	}
 }
 
-// sessionRows 会话的消息行（时间正序，尾部安全截断；压缩与估算共用）。
+// sessionRows 会话的有效上下文行：最新摘要 + 该摘要行之后的消息（时间正序，尾部安全截断）。
+// 摘要之前的原始行已归档，不能再参与压缩/估算，否则会反复压缩同一区间。
 func (s *Service) sessionRows(id uint) []model.OpsAgentMessage {
+	var last model.OpsAgentMessage
+	hasSummary := s.db.Where("session_id = ? AND role = ?", id, "summary").
+		Order("id desc").First(&last).Error == nil
 	var rows []model.OpsAgentMessage
-	s.db.Where("session_id = ?", id).Order("id desc").Limit(maxCtxMessages).Find(&rows)
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
-		rows[i], rows[j] = rows[j], rows[i]
+	limit := maxCtxMessages
+	if hasSummary {
+		rows = append(rows, last)
+		limit--
 	}
-	return rows
+	var tail []model.OpsAgentMessage
+	q := s.db.Where("session_id = ?", id)
+	if hasSummary {
+		q = q.Where("id > ?", last.ID)
+	}
+	q.Order("id desc").Limit(limit).Find(&tail)
+	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
+		tail[i], tail[j] = tail[j], tail[i]
+	}
+	return append(rows, tail...)
 }
 
 // contextLimit 模型上下文窗口（tokens），未配置时默认 300k。
@@ -1505,24 +1519,10 @@ func metaString(meta, key string) string {
 }
 
 // buildContext 从 DB 行重建模型对话上下文。
-// 压缩是前缀语义：最新一条 summary 行覆盖其之前的全部消息（含更早的摘要），
-// 原始行保留在库中不删除，仅不进上下文；pending 工具行补「未执行」答案保证协议完整。
+// 最新 summary 行覆盖其之前的全部消息（含更早的摘要），原始行保留在库中不删除；
+// 有效行只由 sessionRows 统一构造，pending 工具行补「未执行」答案保证协议完整。
 func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string) []llm.Message {
-	var rows []model.OpsAgentMessage
-	s.db.Where("session_id = ?", sess.ID).Order("id desc").Limit(maxCtxMessages).Find(&rows)
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 { // 反转为时间正序
-		rows[i], rows[j] = rows[j], rows[i]
-	}
-	// 预扫描：最新摘要的覆盖上界（prefix 压缩 ⇒ 覆盖其之前的全部行）
-	lastSummaryIdx, maxToId := -1, uint(0)
-	for i := range rows {
-		if rows[i].Role == "summary" {
-			if to := metaInt(rows[i].Meta, "toId"); to > maxToId {
-				maxToId = to
-			}
-			lastSummaryIdx = i
-		}
-	}
+	rows := s.sessionRows(sess.ID)
 	memories := s.relatedMemories(sess)
 	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge())}}
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
@@ -1537,9 +1537,6 @@ func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHos
 	}
 	for i := range rows {
 		r := &rows[i]
-		if r.ID <= maxToId && i != lastSummaryIdx {
-			continue // 被最新摘要覆盖的原始行（含被吸收的更早摘要）
-		}
 		if r.Role != "tool" {
 			flushToolImages()
 		}

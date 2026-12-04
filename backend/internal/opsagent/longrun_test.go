@@ -137,6 +137,62 @@ func TestRunLoopThreeIdleTimeoutsFailWithReason(t *testing.T) {
 	}
 }
 
+func TestSessionRowsUsesLatestSummaryWindow(t *testing.T) {
+	s := &Service{db: testDB(t)}
+	sess := model.OpsAgentSession{Title: "long", Status: "idle", Source: "manual", DefenseMode: ModeObserve}
+	if err := s.db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	mkUsers := func(from, to int) {
+		rows := make([]model.OpsAgentMessage, 0, to-from+1)
+		for i := from; i <= to; i++ {
+			rows = append(rows, model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: fmt.Sprintf("m%d", i)})
+		}
+		if err := s.db.CreateInBatches(rows, 100).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkSummary := func(toID int, content string) {
+		meta := fmt.Sprintf(`{"toId":%d,"count":%d}`, toID, toID)
+		if err := s.db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "summary", Content: content, Meta: meta}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mkUsers(1, 450)
+	mkSummary(450, "旧摘要")
+	mkUsers(451, 470)
+	mkSummary(470, "新摘要")
+	mkUsers(471, 475)
+
+	rows := s.sessionRows(sess.ID)
+	if len(rows) != 6 {
+		t.Fatalf("有效上下文应=最新摘要+5条新消息，实际 %d: %+v", len(rows), rows)
+	}
+	if rows[0].Role != "summary" || rows[0].Content != "新摘要" {
+		t.Fatalf("首行应为最新摘要，实际 %+v", rows[0])
+	}
+	if rows[len(rows)-1].Content != "m475" {
+		t.Fatalf("末行应为最新消息，实际 %+v", rows[len(rows)-1])
+	}
+	if len(rows) > compactionTriggerRows {
+		t.Fatalf("已压缩会话不应再次触发行数压缩：有效行 %d > %d", len(rows), compactionTriggerRows)
+	}
+
+	msgs := s.buildContext(&sess, nil, nil)
+	if len(msgs) != 7 { // system + summary + 5 user
+		t.Fatalf("上下文消息数=%d，期望 7: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "system" || !strings.Contains(msgs[1].Content, "新摘要") {
+		t.Fatalf("最新摘要未注入上下文: %+v", msgs[1])
+	}
+	for _, m := range msgs[2:] {
+		if strings.Contains(m.Content, "m1") || strings.Contains(m.Content, "旧摘要") {
+			t.Fatalf("已归档内容不应再次进入上下文: %+v", m)
+		}
+	}
+}
+
 func TestMessagesBeforeIDPagination(t *testing.T) {
 	s := &Service{db: testDB(t)}
 	sess := model.OpsAgentSession{Title: "t", Status: "idle", Source: "manual", DefenseMode: ModeObserve}
