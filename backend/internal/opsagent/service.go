@@ -54,11 +54,12 @@ const (
 // 后台会话最多占用的并发槽位：给手动会话留出人工干预通道。
 const maxBackgroundConcurrent = maxConcurrent - manualReserveSlots
 
-// 单次运行的止损预算（测试可临时调小）。超过即置 interrupted，用户可发消息继续。
+// 单次运行的止损预算：默认全部为 0（不限制，可一直运行）。
+// 需要临时限制时可在测试/调试中显式赋值；0 表示跳过对应检查。
 var (
-	runWallClockLimit  = 45 * time.Minute
-	runMaxSteps        = 200
-	runMaxTokens       = 2_000_000
+	runWallClockLimit  = time.Duration(0)
+	runMaxSteps        = 0
+	runMaxTokens       = 0
 	toolCallTimeout    = 10 * time.Minute
 	confirmWaitTimeout = 30 * time.Minute
 )
@@ -997,14 +998,13 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		// 出队兜底：正常完成后的竞态入队由这里补发；手动停止/出错只发优先项（其余保持排队）
 		s.drainQueue(id, true)
 	}()
-	// 单次运行的止损预算：步数/时长上限保证模型异常循环不会长期占用并发槽位。
-	// 超限置 interrupted（不置 error），用户发消息可继续。
+	// 运行级预算默认关闭；显式设置后才生效。
 	for {
 		if ctx.Err() != nil {
 			s.finish(id, "interrupted", "已手动停止")
 			return
 		}
-		if steps >= runMaxSteps {
+		if runMaxSteps > 0 && steps >= runMaxSteps {
 			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d 步上限，已中断；发送消息可继续", runMaxSteps))
 			return
 		}
@@ -1134,7 +1134,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		budgetHit := false
 		for _, call := range resp.ToolCalls {
 			steps++
-			if steps > runMaxSteps {
+			if runMaxSteps > 0 && steps > runMaxSteps {
 				s.addMessage(id, "tool", "未执行：单次运行步数预算已用完", metaToolJSON(call.ID), call.Name, call.Arguments)
 				budgetHit = true
 				continue
