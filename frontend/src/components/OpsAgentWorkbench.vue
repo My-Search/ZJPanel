@@ -147,6 +147,9 @@
 
           <template v-else>
             <div class="om-col">
+              <div v-if="ops.currentId != null && ops.msgHasOlder[ops.currentId]" class="om-load-older">
+                <a-button size="small" type="link" :loading="loadingOlder" @click="loadOlder">加载更早消息</a-button>
+              </div>
               <template v-for="u in projection.units" :key="u.type === 'turn' ? u.turn.key : 's' + u.msg.id">
                 <!-- 压缩分隔条：早期上下文已压成摘要（原始记录保留在库） -->
                 <div v-if="u.type === 'summary'" class="om-compact">
@@ -625,6 +628,20 @@ const onHostMenu = (info: { key: string | number }) => {
   hostId.value = k === 'none' ? undefined : Number(k)
 }
 const curMessages = computed(() => (ops.currentId != null ? ops.messages[ops.currentId] || [] : []))
+const loadingOlder = ref(false)
+async function loadOlder() {
+  const id = ops.currentId
+  if (id == null || loadingOlder.value) return
+  loadingOlder.value = true
+  try {
+    const n = await ops.fetchOlderMessages(id)
+    if (!n) message.info('已经到最早消息了')
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '加载更早消息失败')
+  } finally {
+    loadingOlder.value = false
+  }
+}
 const curError = computed(() => curSession.value?.error || '')
 const projection = useConversationTurns(
   () => curMessages.value,
@@ -868,8 +885,12 @@ async function loadHosts() {
 watch(() => ops.currentId, () => resetToBottom())
 // 新消息/流式增量：行集与内容长度指纹变化 → 贴底裁决（跟随中贴底，离底不拉回）
 watch(
-  () => curMessages.value.map(m => `${m.id}:${m.content.length}:${(m.reasoning || '').length}`).join(',') +
-    '|' + (curSession.value?.status || ''),
+  () => {
+    const arr = curMessages.value
+    const last = arr[arr.length - 1]
+    // O(1) 指纹：流式增量只会影响最后一行；长会话不再每帧对全部消息做字符串拼接。
+    return `${arr.length}|${last?.id ?? 0}:${last?.content.length ?? 0}:${last?.reasoning?.length ?? 0}|${curSession.value?.status || ''}`
+  },
   () => onContentChanged(),
 )
 
@@ -882,6 +903,12 @@ const stopWs = wsTopic('opsagent', (frame: any) => {
   onOpen: (reconnected) => { if (reconnected && ops.open) void resyncToLatest() },
 })
 usePolling(() => ops.fetchRunning(), 60000, { immediate: false })
+// WS 静默断连兜底：当前会话仍在运行/待确认时，定期回读详情，发现终态即刷新消息。
+usePolling(() => {
+  const s = curSession.value
+  if (ops.open && s && (s.status === 'running' || s.status === 'waiting_confirm')) return ops.fetchSessionDetail(s.id)
+  return undefined
+}, 30000, { immediate: false })
 
 // 后台往返重同步：会话在服务端持续运行，页面隐藏期间 WS 可能断连丢帧（回来时间线缺内容/卡在旧位置）。
 // 回前台且工作台开着时全量回补当前会话消息，再强制贴底到最新。
@@ -1028,6 +1055,7 @@ onUnmounted(() => {
   width: 100%; max-width: 860px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 18px; padding: 4px 2px 16px;
 }
+.om-load-older { display: flex; justify-content: center; margin: -6px 0 -4px; }
 .om-compact {
   text-align: center; font-size: 11px; color: var(--color-slate); margin: 2px 0;
   display: flex; align-items: center; justify-content: center; gap: 6px;

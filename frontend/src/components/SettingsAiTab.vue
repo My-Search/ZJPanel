@@ -499,7 +499,7 @@ const removeKnowledge = (id: number) => api.deleteKnowledge(id)
 const llm = ref<{ baseURL: string; model: string; apiKeySet: boolean; contextTokens: number }>({ baseURL: '', model: '', apiKeySet: false, contextTokens: 300000 })
 const llmApiKey = ref('')
 const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }>({
-  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 0,
+  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 30,
 })
 const savingLLM = ref(false)
 const savingAgent = ref(false)

@@ -200,6 +200,7 @@ export interface OpsAgentAPI {
   sessionQuery: string  // 当前会话搜索关键词（侧栏搜索框）
   currentId: number | null
   messages: Record<number, OpsMessage[]>
+  msgHasOlder: Record<number, boolean> // 该会话是否还有更早消息可翻
   queues: Record<number, OpsQueueItem[]> // 各会话的服务端排队消息（刷新/后台不丢）
   todos: Record<number, OpsTodo[]>
   context: Record<number, OpsContextUsage> // 各会话上下文用量（WS context 帧 / 会话详情回填）
@@ -216,6 +217,7 @@ export interface OpsAgentAPI {
   loadMoreSessions(): Promise<void>
   markViewed(id: number): Promise<void>
   fetchMessages(id: number, afterId?: number): Promise<OpsMessage[]>
+  fetchOlderMessages(id: number): Promise<number>
   fetchQueue(id: number): Promise<void>
   fetchTodos(id: number): Promise<void>
   selectSession(id: number | null): void
@@ -259,6 +261,7 @@ export const api: OpsAgentAPI = reactive({
   sessionQuery: '',
   currentId: null as number | null,
   messages: {} as Record<number, OpsMessage[]>,
+  msgHasOlder: {} as Record<number, boolean>,
   queues: {} as Record<number, OpsQueueItem[]>,
   todos: {} as Record<number, OpsTodo[]>,
   context: {} as Record<number, OpsContextUsage>,
@@ -328,8 +331,23 @@ export const api: OpsAgentAPI = reactive({
     const cur = api.messages[id] || []
     const map = new Map(cur.map(m => [m.id, m]))
     for (const r of rows) map.set(r.id, r)
-    api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
+    const merged = [...map.values()].sort((a, b) => a.id - b.id)
+    api.messages[id] = merged.length > maxMessagesInMemory ? merged.slice(merged.length - maxMessagesInMemory) : merged
+    if (afterId === 0) api.msgHasOlder[id] = rows.length >= 200
     return rows
+  },
+  /** 往前加载更早一页（beforeId 游标），返回本页条数；空页表示已到最早。 */
+  async fetchOlderMessages(id: number): Promise<number> {
+    const cur = api.messages[id] || []
+    if (!cur.length) return 0
+    const limit = 200
+    const rows = await get<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?beforeId=${cur[0].id}&limit=${limit}`)
+    const map = new Map(cur.map(m => [m.id, m]))
+    for (const r of rows) map.set(r.id, r)
+    const merged = [...map.values()].sort((a, b) => a.id - b.id)
+    api.messages[id] = merged.length > maxMessagesInMemory ? merged.slice(merged.length - maxMessagesInMemory) : merged
+    api.msgHasOlder[id] = rows.length >= limit
+    return rows.length
   },
   async fetchQueue(id: number) {
     try {
@@ -359,6 +377,19 @@ export const api: OpsAgentAPI = reactive({
         api.context[id] = { tokens: d.contextTokens || 0, limit: d.contextLimit }
       }
       if (Array.isArray(d?.todos)) api.todos[id] = d.todos
+      const s = api.sessions.find(x => x.id === id)
+      if (s && d?.status) {
+        const terminal = ['idle', 'interrupted', 'error'].includes(d.status)
+        const changed = s.status !== d.status
+        s.status = d.status
+        s.error = d.error || ''
+        if (d.updatedAt) s.updatedAt = d.updatedAt
+        // 轮询兜底：WS 静默断连时靠详情接口发现终态，并回补可能漏掉的消息。
+        if (changed && terminal) {
+          scheduleSessionsRefresh()
+          void api.fetchMessages(id)
+        }
+      }
     } catch { /* ignore */ }
   },
   async uploadAttachment(file: File): Promise<OpsAttachment> {
@@ -418,6 +449,7 @@ export const api: OpsAgentAPI = reactive({
   async removeSession(id: number) {
     await del(`/api/opsagent/sessions/${id}`)
     delete api.messages[id]
+    delete api.msgHasOlder[id]
     delete api.todos[id]
     delete api.queues[id]
     delete api.context[id]
@@ -564,6 +596,9 @@ export const api: OpsAgentAPI = reactive({
 export function useOpsAgent(): OpsAgentAPI {
   return api
 }
+
+// 单会话在内存中保留的消息上限（安全兜底；DB 保留完整历史，可继续往前翻）。
+const maxMessagesInMemory = 5000
 
 // 「加载更多」进行中标记（模块级并发守卫：触底滚动会连发多次调用）
 let loadingMore = false
