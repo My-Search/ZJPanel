@@ -42,6 +42,9 @@ type Entry struct {
 	UA      string    `json:"ua,omitempty"`
 	Referer string    `json:"referer,omitempty"`
 	Time    time.Time `json:"time"`
+	// Masked 命中展示屏蔽规则（mask.go）：仅在 SSE 实时流里置位，前端据此画红色流线。
+	// 摘要聚合中被屏蔽请求单独计入 Masked*，不进常规统计。
+	Masked bool `json:"masked,omitempty"`
 }
 
 type CountryAgg struct {
@@ -65,6 +68,11 @@ type Summary struct {
 	ServerLoc       *[2]float64      `json:"serverLoc,omitempty"`     // 服务器位置 [经度, 纬度]（出口 IP 反查；City 库/在线反查，见 serverloc.go）
 	ServerLocSource string           `json:"serverLocSource"`         // 位置来源：manual/online/geoip；空 = 未探测到（前端据此清缓存隐藏红点）
 	ServerLocCity   string           `json:"serverLocCity,omitempty"` // 城市名（geoip/在线反查带出时）
+	// 展示屏蔽（mask.go）：命中规则的请求不计入上述常规统计，只汇总到这里，
+	// 前端展示「已屏蔽 N 条」并据此区分口径。
+	Mask        MaskRule `json:"mask"`
+	MaskedTotal int64    `json:"maskedTotal"`
+	MaskedBytes uint64   `json:"maskedBytes"`
 }
 
 type SiteAgg struct {
@@ -116,6 +124,10 @@ type Service struct {
 	// 服务器位置状态（serverloc.go：手动指定/在线反查缓存，落盘 geoip/serverloc.json）
 	locMu    sync.Mutex
 	locState *serverLocState
+	// 展示屏蔽规则（mask.go：国家 + 经纬度矩形，落盘 logmap/mask.json）。
+	// 只影响地图展示与统计口径，不拦截请求；nil = 未配置，热路径零判断。
+	maskMu sync.RWMutex
+	mask   *MaskRule
 }
 
 // fileStat 用于判断日志文件是否发生变化（append 必然改变 size；轮转必然改变 size/mtime 之一）。
@@ -143,6 +155,7 @@ func New(cfg *pkg.Config) *Service {
 	// 后台预热服务器位置（出口 IP 反查并落盘缓存）：首次打开地图页即有准确红点，
 	// 不必等第一次 Summary 同步等在线接口
 	go s.resolveServerLoc()
+	s.loadMask() // 展示屏蔽规则（不存在则保持无屏蔽）
 	return s
 }
 
@@ -422,6 +435,12 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 		Minutes: minutes, Countries: []CountryAgg{}, Cities: []CityAgg{}, Sites: []SiteAgg{},
 		Statuses: map[string]int64{}, Recent: []Entry{}, GeoLoaded: s.geo.Loaded(),
 	}
+	// 展示屏蔽规则：nil/空时 match 恒为 false，下面的判断退化为一次指针判空，无额外开销。
+	mask := s.maskSnapshot()
+	sum.Mask = MaskRule{}
+	if mask != nil {
+		sum.Mask = *mask
+	}
 	// 服务器位置：手动指定 > GeoIP 城市级 > 在线反查（出口 IP，落盘缓存）> GeoIP 原始坐标
 	// （可能是国家质心，仅大致位置）。数组按 [经度, 纬度] 输出（GeoJSON/echarts 惯例，
 	// 前端 serverPoint 直接消费）；source 随之下发，前端据此标注红点精度
@@ -435,6 +454,13 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	sitePaths := map[string]map[string]*PathAgg{} // 站点 → 路径 → 聚合（withPaths 时填充明细）
 	cities := map[string]*CityAgg{}
 	for _, e := range entries {
+		// 展示屏蔽：命中规则的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
+		// 只汇总到 Masked*。地图上这些来源以红色流线单独呈现（SSE 侧标记 Masked）。
+		if mask.match(e) {
+			sum.MaskedTotal++
+			sum.MaskedBytes += e.Bytes
+			continue
+		}
 		sum.Total++
 		sum.Bytes += e.Bytes
 		if e.Status >= 400 {

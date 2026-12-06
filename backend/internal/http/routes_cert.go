@@ -72,6 +72,9 @@ func (s *Server) registerLogmapRoutes() {
 				if !ok {
 					return
 				}
+				// 命中展示屏蔽规则的请求照常推送，但打上 masked 标记：前端画红色流线，
+				// 表示「来自屏蔽区域」。摘要聚合里这些请求已单独计数，不进常规统计。
+				e.Masked = s.Logmap.Masked(e)
 				writeSSE(w, "entry", e)
 				flusher.Flush()
 			case <-summary.C:
@@ -85,6 +88,32 @@ func (s *Server) registerLogmapRoutes() {
 	})
 	g.GET("/geoip", func(c *gin.Context) {
 		c.JSON(http.StatusOK, s.Logmap.GeoIPInfo())
+	})
+	// 展示屏蔽规则（国家 + 经纬度矩形）：只影响地图显示与统计口径，不拦截请求。
+	// GET 读当前规则；POST 保存（空规则等同清除）；DELETE 清除全部。
+	g.GET("/mask", func(c *gin.Context) {
+		c.JSON(http.StatusOK, s.Logmap.Mask())
+	})
+	g.POST("/mask", func(c *gin.Context) {
+		var req logmap.MaskRule
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		if err := s.Logmap.SetMask(req); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "logmap.mask.set", "")
+		c.JSON(http.StatusOK, s.Logmap.Mask())
+	})
+	g.DELETE("/mask", func(c *gin.Context) {
+		if err := s.Logmap.ClearMask(); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "logmap.mask.clear", "")
+		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 	// 服务器位置：GET 当前生效值，POST 手动指定/清除（body: {lat,lon} 设置，{clear:true} 恢复自动）
 	g.GET("/serverloc", func(c *gin.Context) {

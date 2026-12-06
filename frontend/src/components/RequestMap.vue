@@ -28,12 +28,65 @@
             </div>
           </template>
         </a-popover>
+        <!-- 展示屏蔽：按国家/经纬度矩形隐藏某地区的请求（只影响地图显示与统计口径，不拦截请求） -->
+        <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
+          <a-button size="small" :type="maskActive ? 'primary' : 'default'" :danger="maskActive">
+            地区屏蔽<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
+          </a-button>
+          <template #content>
+            <div class="mask-pop">
+              <div class="dim">
+                命中的请求不会出现在地图统计里，但仍在实时流中以<span class="mask-red">红色</span>标出（表示来自屏蔽区域）。只影响显示，不拦截访问。
+              </div>
+              <div class="mask-section">
+                <div class="mask-label">按国家屏蔽</div>
+                <a-select
+                  v-model:value="maskCountries"
+                  mode="multiple"
+                  allow-clear
+                  style="width: 100%"
+                  placeholder="选择要在地图上隐藏的国家"
+                  :options="countryOptions"
+                  :filter-option="filterCountry"
+                />
+              </div>
+              <div class="mask-section">
+                <div class="mask-label">按经纬度矩形屏蔽</div>
+                <div v-for="(r, i) in maskRects" :key="i" class="mask-rect-row">
+                  <a-input-number v-model:value="r.west" placeholder="西经" :min="-180" :max="180" :step="1" size="small" />
+                  <a-input-number v-model:value="r.south" placeholder="南纬" :min="-90" :max="90" :step="1" size="small" />
+                  <a-input-number v-model:value="r.east" placeholder="东经" :min="-180" :max="180" :step="1" size="small" />
+                  <a-input-number v-model:value="r.north" placeholder="北纬" :min="-90" :max="90" :step="1" size="small" />
+                  <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">删除</a-button>
+                </div>
+                <a-button size="small" block @click="addMaskRect">+ 添加矩形（西/南/东/北）</a-button>
+                <div class="dim" style="margin-top: 4px">
+                  或点「地图框选」后在地图上拖出一个矩形，自动填入经纬度。
+                </div>
+              </div>
+              <a-space style="margin-top: 10px" wrap>
+                <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">保存</a-button>
+                <a-button size="small" :type="boxSelecting ? 'primary' : 'default'" @click="toggleBoxSelect">
+                  {{ boxSelecting ? '框选中…点击结束' : '地图框选' }}
+                </a-button>
+                <a-button size="small" :disabled="!maskActive" @click="clearMask">取消全部屏蔽</a-button>
+              </a-space>
+            </div>
+          </template>
+        </a-popover>
         <span class="dim">日志由 nginx access log 增量解析（SSE 逐条实时推送，一次请求一条流星）</span>
       </template>
     </a-space>
 
     <div class="map-wrap" @mouseleave="onMapLeave">
-      <div ref="mapBox" class="map-box" :style="{ '--map-height': height + 'px' }"></div>
+      <div
+        ref="mapBox"
+        class="map-box"
+        :class="{ 'box-selecting': boxSelecting }"
+        :style="{ '--map-height': height + 'px' }"
+        @mousedown="onBoxDown"
+        @mousemove="onBoxMove"
+      ></div>
       <!-- 底图未就绪提示：只兜底 echarts/底图数据本身的加载窗口（摘要数据未到底图也会先画出来） -->
       <div v-if="!mapReady && !geoFailed" class="map-hint"><a-spin size="small" /><span>地图加载中…</span></div>
       <div v-else-if="geoFailed" class="map-hint"><span>地图底图加载失败，稍后自动重试</span></div>
@@ -146,6 +199,10 @@
                 <a-descriptions-item label="总请求">{{ summary.total }}</a-descriptions-item>
                 <a-descriptions-item label="错误(4xx/5xx)">{{ summary.errors }}</a-descriptions-item>
                 <a-descriptions-item label="总流量">{{ fmtBytes(summary.bytes) }}</a-descriptions-item>
+                <a-descriptions-item v-if="summary.maskedTotal" label="已屏蔽">
+                  <span class="mask-red">{{ summary.maskedTotal }}</span>
+                  <span class="dim"> · {{ fmtBytes(summary.maskedBytes) }}（不计入上方统计）</span>
+                </a-descriptions-item>
               </a-descriptions>
             </a-card>
           </a-col>
@@ -160,6 +217,7 @@
           <a-tag :color="statusColor(Math.floor(detailEntry.status / 100) + 'xx')">{{ detailEntry.status }}</a-tag>
           <span class="det-method">{{ detailEntry.method || '-' }}</span>
           <span class="det-path">{{ detailEntry.path || '-' }}</span>
+          <a-tag v-if="detailEntry.masked" color="red">屏蔽区域</a-tag>
         </div>
         <a-descriptions :column="1" size="small" bordered class="det-desc">
           <a-descriptions-item label="时间">{{ fmtTime(detailEntry.time) }}</a-descriptions-item>
@@ -192,7 +250,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { get, post, sseTopic, fmtBytes, fmtTime, upload } from '../api'
+import { get, post, del, sseTopic, fmtBytes, fmtTime, upload } from '../api'
 import { useTheme } from '../store/theme'
 
 /** 请求地图（地图 + 流向 + 详细统计）。仪表盘与「请求地图」页共用，避免两套逻辑。 */
@@ -281,6 +339,125 @@ const centroids: Record<string, [number, number]> = {
   NL: [5.29, 52.13], ID: [113.92, -0.79], TH: [100.99, 15.87], VN: [108.27, 14.05], MY: [101.97, 4.21],
   PH: [121.77, 12.87], IT: [12.56, 41.87], ES: [-3.74, 40.46], TR: [35.24, 38.96], UA: [31.16, 48.37],
 }
+
+// ---- 地区屏蔽（展示层）：命中规则的请求不进地图统计，实时流里以红色标出 ----
+// 与「安全中心按国家封禁」不同：这里不拦截请求，只影响地图显示与统计口径。
+type MaskRectForm = { west: number | null; south: number | null; east: number | null; north: number | null }
+const maskPopOpen = ref(false)
+const maskSaving = ref(false)
+const maskCountries = ref<string[]>([])
+const maskRects = ref<MaskRectForm[]>([])
+const boxSelecting = ref(false)
+// 生效中的规则（来自 summary.mask），用于按钮状态与地图渲染
+const activeMask = computed(() => summary.value.mask || { countries: [], rects: [] })
+const maskActive = computed(() => (activeMask.value.countries?.length || 0) + (activeMask.value.rects?.length || 0) > 0)
+const maskCount = computed(() => (activeMask.value.countries?.length || 0) + (activeMask.value.rects?.length || 0))
+// 国家下拉选项：内置常见国家 + 当前统计里出现过的国家，去重后按中文名排序
+const countryOptions = computed(() => {
+  const set = new Set<string>(Object.keys(names).filter((c) => c !== 'unknown'))
+  for (const c of summary.value.countries || []) if (c.country && c.country !== 'unknown') set.add(c.country)
+  for (const c of activeMask.value.countries || []) set.add(c)
+  return [...set]
+    .map((code) => ({ value: code, label: `${countryName(code)} (${code})` }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+})
+const filterCountry = (input: string, option: any) => {
+  const q = (input || '').toLowerCase()
+  return String(option?.label || '').toLowerCase().includes(q) || String(option?.value || '').toLowerCase().includes(q)
+}
+const addMaskRect = () => maskRects.value.push({ west: null, south: null, east: null, north: null })
+// 弹窗打开时用当前生效规则回填表单
+watch(maskPopOpen, (v) => {
+  if (!v) { boxSelecting.value = false; return }
+  maskCountries.value = [...(activeMask.value.countries || [])]
+  maskRects.value = (activeMask.value.rects || []).map((r: any) => ({ west: r.west, south: r.south, east: r.east, north: r.north }))
+})
+const saveMask = async () => {
+  maskSaving.value = true
+  try {
+    const rects = maskRects.value
+      .filter((r) => r.west != null && r.south != null && r.east != null && r.north != null)
+      .map((r) => ({ west: r.west!, south: r.south!, east: r.east!, north: r.north! }))
+    await post('/api/logmap/mask', { countries: maskCountries.value, rects })
+    message.success('已保存屏蔽规则')
+    await load()
+  } catch { /* 拦截器提示 */ } finally {
+    maskSaving.value = false
+  }
+}
+const clearMask = async () => {
+  try {
+    await del('/api/logmap/mask')
+    message.success('已取消全部屏蔽')
+    maskCountries.value = []
+    maskRects.value = []
+    await load()
+  } catch { /* 拦截器提示 */ }
+}
+// 地图框选：切换后在图上拖出矩形，松手即把经纬度范围填入表单（不自动保存，需点「保存」）
+const toggleBoxSelect = () => {
+  boxSelecting.value = !boxSelecting.value
+  if (boxSelecting.value) message.info('在地图上按住拖出一个矩形即可框选屏蔽区域')
+}
+// 框选模式下临时关闭拖拽平移（roam='scale' 只保留缩放），否则拖拽会被 geo 当成平移而吞掉；
+// 退出框选后恢复完整 roam。mouseup 绑到 window，避免拖到容器外松开时框选残留。
+watch(boxSelecting, (v) => {
+  if (v) window.addEventListener('mouseup', onBoxUp)
+  else { window.removeEventListener('mouseup', onBoxUp); cleanupBox() }
+  if (!chart || !chartReady.value) return
+  chart.setOption({ geo: { roam: v ? 'scale' : true } })
+})
+let boxStartPx: [number, number] | null = null
+let boxRectEl: HTMLDivElement | null = null
+// 鼠标事件坐标 → ECharts 容器内像素坐标（offsetX 相对事件目标，canvas 内层会偏，必须用 rect 换算）
+const localPx = (ev: MouseEvent): [number, number] | null => {
+  const host = mapBox.value
+  if (!host) return null
+  const r = host.getBoundingClientRect()
+  return [ev.clientX - r.left, ev.clientY - r.top]
+}
+const onBoxDown = (ev: MouseEvent) => {
+  if (!boxSelecting.value || !chart || !mapBox.value) return
+  const p = localPx(ev)
+  if (!p) return
+  boxStartPx = p
+  boxRectEl = document.createElement('div')
+  boxRectEl.className = 'box-select-rect'
+  boxRectEl.style.left = p[0] + 'px'
+  boxRectEl.style.top = p[1] + 'px'
+  mapBox.value.appendChild(boxRectEl)
+}
+const onBoxMove = (ev: MouseEvent) => {
+  if (!boxStartPx || !boxRectEl) return
+  const p = localPx(ev)
+  if (!p) return
+  const [sx, sy] = boxStartPx
+  boxRectEl.style.left = Math.min(p[0], sx) + 'px'
+  boxRectEl.style.top = Math.min(p[1], sy) + 'px'
+  boxRectEl.style.width = Math.abs(p[0] - sx) + 'px'
+  boxRectEl.style.height = Math.abs(p[1] - sy) + 'px'
+}
+const onBoxUp = (ev: MouseEvent) => {
+  const start = boxStartPx
+  cleanupBox()
+  if (!start || !chart) return
+  const p = localPx(ev)
+  if (!p) return
+  const toGeo = (px: number, py: number) => chart.convertFromPixel({ geoIndex: 0 }, [px, py]) as [number, number]
+  const a = toGeo(start[0], start[1])
+  const b = toGeo(p[0], p[1])
+  if (!a || !b) return
+  const west = Math.min(a[0], b[0]), east = Math.max(a[0], b[0])
+  const south = Math.min(a[1], b[1]), north = Math.max(a[1], b[1])
+  if (east - west < 0.5 || north - south < 0.5) return // 误触/太小忽略
+  maskRects.value.push({ west: +west.toFixed(2), south: +south.toFixed(2), east: +east.toFixed(2), north: +north.toFixed(2) })
+  boxSelecting.value = false
+  message.success('已框选，点击「保存」生效')
+}
+const cleanupBox = () => {
+  boxStartPx = null
+  if (boxRectEl) { boxRectEl.remove(); boxRectEl = null }
+}
 // 服务器位置：后端探测的出口 IP 坐标优先（[lon,lat]），回退本地缓存；从未探测到则不渲染红点
 // （兜底画一个假位置会被误读成访客/首都标记，探测失败时宁可不显示）
 const cachedServerLoc: [number, number] | null = JSON.parse(localStorage.getItem('zjp_server_loc') || 'null')
@@ -322,6 +499,7 @@ type LiveEntry = {
   key: string
   point: [number, number] | null
   dedupe: string
+  masked: boolean
 }
 
 type LiveFlow = {
@@ -330,6 +508,7 @@ type LiveFlow = {
   label: string
   coords: [number, number][]
   ts: number
+  masked: boolean
 }
 
 type InspectNode = {
@@ -378,6 +557,7 @@ const normalizeEntry = (raw: any, live: boolean): LiveEntry => {
     key: routeKeyOf(raw, pt),
     point: pt,
     dedupe: `${raw.ip}|${raw.time}|${raw.status}|${raw.method}|${raw.path}|${raw.bytes}`,
+    masked: !!raw.masked,
   }
 }
 
@@ -424,7 +604,7 @@ let inspectPending: LiveEntry[] = []
 const expandedSeen = new Set<string>()
 
 const flowFromEntry = (e: LiveEntry, ts = Date.now()): LiveFlow | null =>
-  e.point ? { id: e.id, key: e.key, label: labelOf(e), coords: [e.point, serverPoint.value], ts } : null
+  e.point ? { id: e.id, key: e.key, label: labelOf(e), coords: [e.point, serverPoint.value], ts, masked: e.masked } : null
 
 const inspectTree = computed<InspectNode[]>(() => {
   const sites = new Map<string, { count: number; paths: Map<string, { method: string; path: string; count: number; reqs: LiveEntry[] }> }>()
@@ -681,37 +861,45 @@ const renderMap = async (force = false, reset = false) => {
   const colorFor = (n: number) => shades[Math.min(shades.length - 1, Math.floor((n / maxCount) * shades.length))]
   // 实时流向：统一线宽/亮度，频率感来自「流星出现的密集程度」本身（一次请求一条流星）。
   // 悬停冻结时切到静态快照：目标流速高亮、其余压暗，effect 关掉 = 画面真正停住。
+  // 屏蔽区域（命中 mask 规则）的请求单独成一条红色流线系列：表示「来自屏蔽区域」。
   const paused = !!inspectRoute.value
   const flowSrc = paused ? frozenFlows.value : liveFlows.value
   const flowKey = inspectRoute.value?.key
-  const flows = flowSrc.map(f => paused
-    ? {
-        name: f.label,
-        coords: f.coords,
-        lineStyle: f.key === flowKey
-          ? { color: '#fbbf24', width: 2.6, opacity: 1, shadowBlur: 10, shadowColor: 'rgba(251,191,36,.5)' }
-          : { color: '#3b82f6', width: 1, opacity: 0.07 },
-      }
-    : { name: f.label, coords: f.coords })
-  // 来源点按「国家|城市|坐标桶」聚合：同一来源城市的一批请求只留一个黄点/一圈涟漪。
+  const mkFlowLine = (f: LiveFlow) =>
+    f.key === flowKey
+      ? { name: f.label, coords: f.coords, lineStyle: { color: '#fbbf24', width: 2.6, opacity: 1, shadowBlur: 10, shadowColor: 'rgba(251,191,36,.5)' } }
+      : { name: f.label, coords: f.coords }
+  const normalFlows = flowSrc.filter((f: LiveFlow) => !f.masked)
+  const maskedFlows = flowSrc.filter((f: LiveFlow) => f.masked)
+  const flows = normalFlows.map(mkFlowLine)
+  const maskedFlowData = maskedFlows.map(mkFlowLine)
+  // 来源点按「国家|城市|坐标桶」聚合：同一来源城市的一批请求只留一个点/一圈涟漪。
   // 之前一次请求一个 effectScatter 点，同城几十条请求的涟漪叠在一起就成了黄色光斑。
-  const srcMap = new Map<string, { value: [number, number]; name: string; flowCount: number; focus: boolean }>()
-  for (const f of flowSrc) {
-    let p = srcMap.get(f.key)
-    if (!p) {
-      p = { value: f.coords[0], name: f.label, flowCount: 0, focus: false }
-      srcMap.set(f.key, p)
+  // 屏蔽区域的来源点用红色，与正常黄色来源点区分。
+  const mkSrcMap = (flows: LiveFlow[]) => {
+    const map = new Map<string, { value: [number, number]; name: string; flowCount: number; focus: boolean }>()
+    for (const f of flows) {
+      let p = map.get(f.key)
+      if (!p) {
+        p = { value: f.coords[0], name: f.label, flowCount: 0, focus: false }
+        map.set(f.key, p)
+      }
+      p.flowCount++
+      if (f.key === flowKey) p.focus = true
     }
-    p.flowCount++
-    if (f.key === flowKey) p.focus = true
+    return [...map.values()]
   }
-  const srcPoints = [...srcMap.values()].map(p => ({
+  const srcNormal = mkSrcMap(normalFlows)
+  const srcMasked = mkSrcMap(maskedFlows)
+  const mkSrcPoint = (p: { value: [number, number]; name: string; flowCount: number; focus: boolean }, color: string, focusColor: string) => ({
     value: p.value,
     name: p.name,
     flowCount: p.flowCount,
     symbolSize: p.focus ? 8 : 6,
-    itemStyle: { color: p.focus ? '#fbbf24' : '#ffd54d' },
-  }))
+    itemStyle: { color: p.focus ? focusColor : color },
+  })
+  const srcPoints = srcNormal.map((p) => mkSrcPoint(p, '#ffd54d', '#fbbf24'))
+  const srcMaskedPoints = srcMasked.map((p) => mkSrcPoint(p, '#ef4444', '#dc2626'))
   // 城市级聚合点（统计窗口内）：统一尺寸的标记点（数量信息放 tooltip，不用大小表达）
   const cities = (summary.value.cities || []).filter((c: any) => (c.lat || c.lon))
   const cityLabel = (c: any) => c.city ? `${c.city}, ${countryName(c.country)}` : countryName(c.country)
@@ -740,8 +928,18 @@ const renderMap = async (force = false, reset = false) => {
     map: 'world', roam: true,
     itemStyle: { areaColor: ui.isDark ? '#26303f' : '#eef2f7', borderColor: ui.isDark ? '#3b4757' : '#c0cdd8' },
     emphasis: { label: { show: false }, itemStyle: { areaColor: ui.isDark ? '#3d5680' : '#7c9cff' } },
-    regions: countries.map((c: any) => ({ name: mapName(c.country), itemStyle: { areaColor: colorFor(c.count) } })),
+    regions: [
+      ...countries.map((c: any) => ({ name: mapName(c.country), itemStyle: { areaColor: colorFor(c.count) } })),
+      // 命中屏蔽规则的国家区域：红色着色，与正常热度色区分
+      ...(summary.value.mask?.countries || []).filter((c: string) => c !== 'unknown').map((c: string) => ({
+        name: mapName(c),
+        itemStyle: { areaColor: ui.isDark ? 'rgba(153,35,35,.55)' : 'rgba(239,68,68,.4)', borderColor: '#dc2626', borderWidth: 1 },
+      })),
+    ],
   }
+  // 屏蔽矩形覆盖层（红色半透明矩形框）：用 custom series 画在 geo 坐标系上，
+  // markArea 在 geo 下会调不存在的 getAxis 而失效，故不用。
+  const rectData = (summary.value.mask?.rects || []).map((r: any) => ({ value: [r.west, r.south, r.east, r.north] }))
   const series = [
     {
       id: 'flows',
@@ -753,6 +951,16 @@ const renderMap = async (force = false, reset = false) => {
       lineStyle: { color: '#3b82f6', width: 1.2, opacity: 0.35, curveness: 0.35 },
       emphasis: { disabled: true }, // 高亮由数据项 lineStyle 控制，避免 hover 过渡与冻结渲染互相打架
       data: flows,
+    },
+    {
+      id: 'flowsMasked',
+      // 屏蔽区域请求的红色流线：与正常蓝色流线分开成系列，用红色粒子与红色线
+      type: 'lines', coordinateSystem: 'geo', zlevel: 3, silent: paused,
+      animationDurationUpdate: 0,
+      effect: { show: !paused, period: 3.5, trailLength: 0.15, symbol: 'circle', symbolSize: 5, color: '#ff7875' },
+      lineStyle: { color: '#dc2626', width: 1.2, opacity: 0.55, curveness: 0.35 },
+      emphasis: { disabled: true },
+      data: maskedFlowData,
     },
     {
       id: 'cities',
@@ -769,6 +977,35 @@ const renderMap = async (force = false, reset = false) => {
       data: srcPoints,
     },
     {
+      id: 'sourcesMasked',
+      // 屏蔽区域来源点：红色
+      type: paused ? 'scatter' : 'effectScatter', coordinateSystem: 'geo', zlevel: 3,
+      ...(paused ? {} : { rippleEffect: { scale: 1.5, brushType: 'stroke', number: 2 } }),
+      itemStyle: { color: '#ef4444' },
+      data: srcMaskedPoints,
+    },
+    {
+      id: 'maskRects',
+      // 屏蔽矩形：在 geo 上按四角画矩形框（半透明红填充 + 红色虚线边）。
+      // 用 z 而非 zlevel，避免多开一张 canvas 图层（zlevel 会强制独立层）。
+      type: 'custom', coordinateSystem: 'geo', z: 1, silent: true, clip: false,
+      renderItem: (params: any, api: any) => {
+        const [w, s, e, n] = params.data.value as [number, number, number, number]
+        const lt = api.coord([w, n])
+        const rb = api.coord([e, s])
+        return {
+          type: 'rect',
+          shape: {
+            x: Math.min(lt[0], rb[0]), y: Math.min(lt[1], rb[1]),
+            width: Math.abs(rb[0] - lt[0]), height: Math.abs(rb[1] - lt[1]),
+          },
+          style: { fill: 'rgba(239,68,68,.08)', stroke: '#ef4444', lineWidth: 1, lineDash: [4, 4] },
+        }
+      },
+      // data 直接放矩形坐标（而非下标）：矩形增删/移动时数据变化才能触发 custom 重绘
+      data: rectData,
+    },
+    {
       id: 'server',
       // 服务器位置：红色小点（缩小，避免喧宾夺主）；探测不到位置时不渲染
       type: paused ? 'scatter' : 'effectScatter', coordinateSystem: 'geo', zlevel: 3,
@@ -778,7 +1015,7 @@ const renderMap = async (force = false, reset = false) => {
       data: serverLocKnown.value ? [{ value: serverPoint.value, name: serverLabel.value }] : [],
     },
   ]
-  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}`
+  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}|m:${(summary.value.mask?.countries || []).join(',')}`
   if (!chartReady.value || reset) {
     // 首次/手动复位：整图替换（不带 center/zoom）回到默认全球视角
     chart.setOption({ tooltip, geo, series }, { notMerge: true })
@@ -990,7 +1227,7 @@ const stop = () => {
 onMounted(start)
 onActivated(start)
 onDeactivated(stop)
-onUnmounted(() => { stop(); resizeObserver?.disconnect(); resizeObserver = null; chart?.dispose(); chart = null; chartReady.value = false; mapReady.value = false; geoReady = false })
+onUnmounted(() => { stop(); window.removeEventListener('mouseup', onBoxUp); resizeObserver?.disconnect(); resizeObserver = null; chart?.dispose(); chart = null; chartReady.value = false; mapReady.value = false; geoReady = false })
 </script>
 
 <style scoped>
@@ -1069,4 +1306,20 @@ onUnmounted(() => { stop(); resizeObserver?.disconnect(); resizeObserver = null;
 .loc-pop { width: 264px; }
 .loc-inputs { display: flex; gap: 8px; margin-top: 8px; }
 .loc-inputs .ant-input-number { flex: 1; min-width: 0; }
+
+/* 地区屏蔽弹窗 */
+.mask-pop { width: 360px; }
+.mask-red { color: #ef4444; font-weight: 600; }
+.mask-count { font-weight: 600; }
+.mask-section { margin-top: 12px; }
+.mask-label { font-size: 12px; font-weight: 600; color: var(--color-ink); margin-bottom: 6px; }
+.mask-rect-row { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
+.mask-rect-row .ant-input-number { flex: 1; min-width: 0; }
+/* 地图框选：光标变十字，拖拽时的选择框 */
+.map-box.box-selecting { cursor: crosshair; }
+.map-box.box-selecting :deep(canvas) { cursor: crosshair !important; }
+.box-select-rect {
+  position: absolute; z-index: 8; pointer-events: none;
+  border: 1px dashed #ef4444; background: rgba(239, 68, 68, .12);
+}
 </style>
