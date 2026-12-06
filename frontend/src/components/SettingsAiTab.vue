@@ -166,18 +166,28 @@
     </div>
   </a-card>
 
-  <a-card v-else-if="page === 'memory'" size="small" title="长期记忆" class="ai-card">
+  <a-card v-else-if="page === 'memory'" size="small" title="长期记忆" class="ai-card ai-card-fill">
     <div class="ai-mem-bar">
       <a-input-search v-model:value="memQuery" placeholder="搜索记忆" size="small" @search="loadMemories(memQuery)" />
     </div>
     <div class="ai-mem-list">
-      <div v-for="m in memories" :key="m.id" class="ai-mem-row">
+      <div
+        v-for="m in memories"
+        :key="m.id"
+        class="ai-mem-row ai-mem-row-click"
+        role="button"
+        tabindex="0"
+        title="点击预览完整记忆"
+        @click="openMemory(m)"
+        @keydown.enter="openMemory(m)"
+      >
         <div class="ai-mem-main">
           <div class="ai-mem-key">{{ m.key }} <a-tag v-if="m.scope === 'host'" style="margin-right: 0">主机#{{ m.refId }}</a-tag></div>
           <div class="ai-mem-content">{{ m.content }}</div>
         </div>
+        <!-- 删除按钮独立命中，避免点它时同时打开预览 -->
         <a-popconfirm title="删除这条记忆？" @confirm="deleteMemory(m.id)">
-          <a class="ai-mem-del"><DeleteOutlined /></a>
+          <a class="ai-mem-del" @click.stop><DeleteOutlined /></a>
         </a-popconfirm>
       </div>
       <div v-if="!memories.length" class="ai-mem-empty">暂无记忆（Agent 会话中会自动积累）</div>
@@ -514,6 +524,21 @@
       </a-form-item>
     </a-form>
   </a-modal>
+
+  <!-- 记忆预览：列表行只做摘要，完整内容在这里看（长文本弹窗内滚动）。
+       必须放在 v-if/v-else-if 链之外，否则会打断上面的条件链。 -->
+  <a-modal v-model:open="memOpen" :width="760" :footer="null" :title="memPreview?.key || '记忆详情'">
+    <div v-if="memPreview" class="ai-mem-detail">
+      <div class="ai-mem-detail-bar">
+        <a-tag :color="memPreview.scope === 'host' ? 'blue' : undefined" style="margin-right: 0">
+          {{ memPreview.scope === 'host' ? `主机#${memPreview.refId}` : '全局' }}
+        </a-tag>
+        <span class="ai-mem-detail-time">更新：{{ fmtTime(memPreview.updatedAt) }} · {{ memPreview.content.length }} 字符</span>
+        <a-button size="small" @click="copyMemory">复制内容</a-button>
+      </div>
+      <div class="ai-mem-detail-body">{{ memPreview.content }}</div>
+    </div>
+  </a-modal>
 </template>
 
 <script setup lang="ts">
@@ -524,7 +549,7 @@ import { get, fmtTime } from '../api'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
   DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, effortLabel, resolveEffort,
-  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge,
+  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge, type OpsMemory,
 } from '../store/opsagent'
 
 // page：当前渲染的子页（llm | agent | session | kb | memory | inspect | extmcp），由 SettingsPage 的下拉二级菜单切换
@@ -573,6 +598,23 @@ const savingLLM = ref(false)
 const savingAgent = ref(false)
 const testing = ref(false)
 const memQuery = ref('')
+// 记忆预览：列表行只显示摘要，点击后在弹窗里看全文（长文本在弹窗内滚动）
+const memOpen = ref(false)
+const memPreview = ref<OpsMemory | null>(null)
+const openMemory = (m: OpsMemory) => {
+  memPreview.value = m
+  memOpen.value = true
+}
+const copyMemory = async () => {
+  const text = memPreview.value?.content || ''
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制记忆内容')
+  } catch {
+    message.warning('复制失败，请手动选择复制')
+  }
+}
 
 // ---- 知识库 ----
 const kbQuery = ref('')
@@ -988,20 +1030,34 @@ onMounted(load)
 <style scoped>
 .ai-card { margin-bottom: 16px; }
 .ai-card-narrow { max-width: 760px; }
+/* 长期记忆：卡片占满设置页剩余高度，列表内部滚动（不再固定 260px 留一大片空白） */
+.ai-card-fill { flex: 1 1 auto; min-height: 0; margin-bottom: 0; display: flex; flex-direction: column; }
+.ai-card-fill :deep(.ant-card-body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .ai-hint { font-size: 12px; color: var(--color-slate); margin: 10px 0 0; }
 .ai-switch-hint { font-size: 12px; color: var(--color-slate); margin-left: 8px; }
 .ai-ev-list { display: flex; flex-direction: column; gap: 6px; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 8px 12px; max-height: 220px; overflow: auto; }
 .ai-ev-topic { font-size: 11px; color: var(--color-slate); font-family: ui-monospace, Consolas, monospace; margin-left: 6px; }
-.ai-mem-bar { margin-bottom: 8px; }
-.ai-mem-list { max-height: 260px; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }
+.ai-mem-bar { margin-bottom: 8px; flex: none; }
+.ai-mem-list { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }
 .ai-mem-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px solid rgba(128,128,128,.12); }
 .ai-mem-row:last-child { border-bottom: none; }
+.ai-mem-row-click { cursor: pointer; border-radius: 6px; transition: background .15s; }
+.ai-mem-row-click:hover { background: rgba(128,128,128,.07); }
+.ai-mem-row-click:focus-visible { outline: 2px solid var(--color-action-blue, #3b82f6); outline-offset: -2px; }
 .ai-mem-main { flex: 1; min-width: 0; }
 .ai-mem-key { font-size: 12.5px; font-weight: 600; font-family: ui-monospace, Consolas, monospace; }
-.ai-mem-content { font-size: 12px; color: var(--color-slate); word-break: break-all; margin-top: 2px; }
+.ai-mem-content { font-size: 12px; color: var(--color-slate); word-break: break-all; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ai-mem-del { font-size: 12px; color: var(--color-slate); }
 .ai-mem-del:hover { color: #ef4444; }
 .ai-mem-empty { text-align: center; color: var(--color-slate); font-size: 12px; padding: 20px 0; }
+/* 记忆预览弹窗 */
+.ai-mem-detail-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ai-mem-detail-time { font-size: 12px; color: var(--color-slate); flex: 1; min-width: 0; }
+.ai-mem-detail-body {
+  max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font-size: 13px; line-height: 1.75; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid rgba(128,128,128,.2); background: rgba(128,128,128,.04);
+}
 /* 知识库 */
 .ai-kb-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ai-kb-list { max-height: 480px; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }

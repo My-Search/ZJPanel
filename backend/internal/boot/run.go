@@ -115,6 +115,20 @@ func Run() {
 	// 终端 / Docker
 	termMgr := terminal.NewManager(db, box)
 	dockerSvc := docker.New()
+	// 关联已有网站时按「运行中容器发布端口」判疑似（Docker 不可用则降级为只按 compose 文件判定）
+	composeSvc.SetContainerPortProvider(func() ([]compose.ContainerPort, error) {
+		list, err := dockerSvc.ComposePortBindings()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]compose.ContainerPort, 0, len(list))
+		for _, p := range list {
+			out = append(out, compose.ContainerPort{
+				Project: p.Project, Dir: p.Dir, Name: p.Name, Public: p.Public, Private: p.Private,
+			})
+		}
+		return out, nil
+	})
 	// SSH 文件管理（按主机缓存的 SFTP 连接）
 	sftpMgr := sftp.NewManager(db, box)
 	defer sftpMgr.Close()

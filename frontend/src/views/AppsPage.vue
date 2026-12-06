@@ -97,7 +97,12 @@
               <!-- 关联网站 -->
               <a-card size="small" :title="projFiles.length > 1 ? `网站 · ${curFile}` : '网站'" style="margin-bottom: 12px">
                 <template #extra>
-                  <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> 添加网站</a-button>
+                  <a-space :size="6">
+                    <a-tooltip v-if="adoptHint" title="面板里有疑似属于本应用、但还没有归属的网站，可一键关联">
+                      <a-tag color="orange" style="cursor: default">疑似可关联 {{ adoptHint }}</a-tag>
+                    </a-tooltip>
+                    <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> 添加网站</a-button>
+                  </a-space>
                 </template>
                 <a-alert v-if="orphanList.length" type="warning" show-icon style="margin-bottom: 8px"
                   :message="`面板存在但声明文件未包含：${orphanList.join('、')}（点击「按声明同步」或「立即写出声明文件」可修复）`" />
@@ -280,21 +285,71 @@
       </template>
     </a-modal>
 
-    <!-- 添加网站 -->
-    <a-modal v-model:open="addOpen" :title="'添加网站 · ' + (selected?.name || '')" @ok="doAddSite">
-      <a-form layout="vertical">
-        <a-form-item v-if="projFiles.length > 1" label="compose 文件">
-          <a-select v-model:value="addForm.file" :options="fileOpts" @change="onAddFileChange" />
-        </a-form-item>
-        <a-form-item label="服务">
-          <a-select v-model:value="addForm.service" :options="serviceOpts" @change="addForm.port = firstPort" />
-        </a-form-item>
-        <a-form-item label="反代端口（服务发布到宿主机的端口）">
-          <a-select v-model:value="addForm.port" :options="portOpts" />
-        </a-form-item>
-        <a-form-item label="域名"><a-input v-model:value="addForm.domain" placeholder="app.example.com" /></a-form-item>
-        <a-form-item label="HTTPS"><a-switch v-model:checked="addForm.ssl" /></a-form-item>
-      </a-form>
+    <!-- 添加网站：新建 / 关联面板里已有的网站 -->
+    <a-modal v-model:open="addOpen" :title="'添加网站 · ' + (selected?.name || '')" :width="addMode === 'adopt' ? 780 : 520"
+      :ok-text="addMode === 'adopt' ? `关联所选（${adoptSelected.length}）` : '添加'"
+      :ok-button-props="{ disabled: addMode === 'adopt' && !adoptSelected.length }"
+      @ok="addMode === 'adopt' ? doAdopt() : doAddSite()">
+      <a-tabs v-model:activeKey="addMode" size="small">
+        <a-tab-pane key="new" tab="新建网站">
+          <!-- 端口建议：本项目已发布到宿主机但还没有网站指向的端口，点一下自动填入表单 -->
+          <div v-if="uncoveredPorts.length" class="port-hints">
+            <div class="dim" style="margin-bottom: 4px">尚未绑定网站的发布端口（点选自动填入服务/端口）</div>
+            <a-space wrap :size="[6, 6]">
+              <a-tag v-for="p in uncoveredPorts" :key="p.hostPort + (p.file || '')" color="blue"
+                style="cursor: pointer; margin: 0" :title="p.container ? `容器 ${p.container} → ${p.containerPort}` : ''"
+                @click="pickPort(p)">
+                {{ p.hostPort }}{{ p.service ? ' · ' + p.service : '' }}{{ p.running ? ' · 运行中' : '' }}
+              </a-tag>
+            </a-space>
+          </div>
+          <a-form layout="vertical">
+            <a-form-item v-if="projFiles.length > 1" label="compose 文件">
+              <a-select v-model:value="addForm.file" :options="fileOpts" @change="onAddFileChange" />
+            </a-form-item>
+            <a-form-item label="服务">
+              <a-select v-model:value="addForm.service" :options="serviceOpts" @change="addForm.port = firstPort" />
+            </a-form-item>
+            <a-form-item label="反代端口（服务发布到宿主机的端口）">
+              <a-select v-model:value="addForm.port" :options="portOpts" />
+            </a-form-item>
+            <a-form-item label="域名"><a-input v-model:value="addForm.domain" placeholder="app.example.com" /></a-form-item>
+            <a-form-item label="HTTPS"><a-switch v-model:checked="addForm.ssl" /></a-form-item>
+          </a-form>
+        </a-tab-pane>
+        <a-tab-pane key="adopt" :tab="adoptTabTitle">
+          <a-alert type="info" show-icon style="margin-bottom: 10px"
+            message="把面板里还没有应用归属的网站直接挂到本项目：只补归属并写回 zjpanel.json，不改反代目标 / SSL / 维护状态"
+            description="按反代端口（compose 发布端口 / 运行中容器端口）与静态目录自动判断疑似项，疑似网站排在最前并带「疑似」标记" />
+          <a-spin :spinning="adoptLoading" size="small">
+            <a-table :data-source="adoptList" :columns="adoptCols" size="small" row-key="siteId" :pagination="false"
+              :scroll="{ x: 680 }"
+              :row-selection="{ selectedRowKeys: adoptSelected, onChange: onAdoptSelect }">
+              <template #emptyText>
+                <a-empty description="面板里没有未归属任何应用的网站（可在「全部网站」新建）" style="margin: 20px 0" />
+              </template>
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'domain'">
+                  <a-tag v-if="record.suspected" color="orange" style="margin-right: 6px">疑似</a-tag>
+                  <span>{{ record.domain }}</span>
+                  <div v-if="record.reasons?.length" class="dim adopt-reason">{{ record.reasons.join('；') }}</div>
+                </template>
+                <template v-else-if="column.key === 'target'">
+                  <span v-if="record.type === 'static'" class="dim">{{ record.root || '-' }}</span>
+                  <span v-else>{{ record.upstream }}</span>
+                </template>
+                <template v-else-if="column.key === 'ssl'">
+                  <a-tag v-if="record.ssl" color="green">HTTPS</a-tag><a-tag v-else>HTTP</a-tag>
+                </template>
+              </template>
+            </a-table>
+          </a-spin>
+          <div v-if="projFiles.length > 1" class="adopt-file">
+            <span class="dim">归属到 compose 文件</span>
+            <a-select v-model:value="adoptFile" size="small" :options="fileOpts" style="width: 240px" />
+          </div>
+        </a-tab-pane>
+      </a-tabs>
     </a-modal>
 
     <!-- zjpanel.json 查看 -->
@@ -355,6 +410,7 @@
     <!-- 容器终端 -->
     <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @cancel="closeExec" @after-close="closeExec">
       <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
+      <StatusStrip :stats="execStats" :unavailable="execStatsUnavailable" container />
     </a-modal>
   </a-card>
 </template>
@@ -369,6 +425,7 @@ import { dockerPortLabels } from '../utils/dockerPorts'
 import Sites from './Sites.vue'
 import SiteActions from '../components/SiteActions.vue'
 import DockerPage from './DockerPage.vue'
+import StatusStrip from '../components/StatusStrip.vue'
 import { PlusOutlined, SyncOutlined, DownOutlined, FolderOutlined, CaretRightOutlined, LoadingOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
@@ -540,9 +597,12 @@ let logsWs: WebSocket | null = null
 const execOpen = ref(false)
 const execName = ref('')
 const execBox = ref<HTMLElement | null>(null)
+const execStats = ref<any>(null)
+const execStatsUnavailable = ref(false)
 let execWs: WebSocket | null = null
 let execTerm: any = null
 let execFit: any = null
+let execStatsTimer: any = null
 
 const siteCols = [
   { title: '域名', dataIndex: 'domain', key: 'domain' },
@@ -743,6 +803,8 @@ const select = async (p: any, file?: string) => {
   }
   // 该项目当前文件有仍在执行的操作任务（如刚刷新过页面）则自动恢复实时视图
   if (p.id) resumeOutJob(p.id, p.name, activeFile.value)
+  // 疑似可关联网站数（角标提示）：切换项目时刷新一次
+  if (p.id) void refreshAdoptHint(p.id)
 }
 
 const stopOutWatch = () => {
@@ -973,11 +1035,82 @@ const restoreProj = async (p: any) => {
   } catch { /* 失败提示已由 axios 拦截器输出 */ }
 }
 
+// ---- 添加网站：新建 / 关联已有网站 ----
+const addMode = ref<'new' | 'adopt'>('new')
+const adoptLoading = ref(false)
+const adoptList = ref<any[]>([])
+const adoptSelected = ref<number[]>([])
+const adoptFile = ref('')
+const adoptCols = [
+  { title: '域名', key: 'domain' },
+  { title: '目标', key: 'target', width: 200 },
+  { title: 'SSL', key: 'ssl', width: 80 },
+]
+// 端口建议（新建网站页签顶部）：还没有网站指向的发布端口
+const portSuggestions = ref<any[]>([])
+const uncoveredPorts = computed(() => portSuggestions.value.filter((p: any) => !p.siteCount))
+// 点选端口建议：带文件/服务/端口填入新建表单（切文件会重置服务与端口，故最后再设）
+const pickPort = (p: any) => {
+  if (p.file && projFiles.value.some((f: any) => f.file === p.file) && addForm.value.file !== p.file) {
+    addForm.value.file = p.file
+    onAddFileChange()
+  }
+  if (p.service && serviceOpts.value.some((o: any) => o.value === p.service)) {
+    addForm.value.service = p.service
+  }
+  if (portOpts.value.some((o: any) => o.value === p.hostPort)) addForm.value.port = p.hostPort
+}
+const adoptSuspectedCount = computed(() => adoptList.value.filter((s: any) => s.suspected).length)
+// 疑似可关联提示（项目卡片/网站区角标）：按项目缓存，选中项目时刷新，Docker 不可用等失败静默
+const adoptHintMap = ref<Record<number, number>>({})
+const adoptHint = computed(() => {
+  const n = selected.value?.id ? adoptHintMap.value[selected.value.id] : 0
+  return n ? String(n) : ''
+})
+const refreshAdoptHint = async (projectId: number) => {
+  try {
+    const r = await getQuiet<any>(`/api/compose/${projectId}/adoptable`)
+    const n = (r?.sites || []).filter((s: any) => s.suspected).length
+    adoptHintMap.value = { ...adoptHintMap.value, [projectId]: n }
+  } catch { /* 静默：只是提示，不影响主流程 */ }
+}
+const adoptTabTitle = computed(() => `关联已有网站${adoptSuspectedCount.value ? `（疑似 ${adoptSuspectedCount.value}）` : ''}`)
+const loadAdoptable = async () => {
+  if (!selected.value?.id) return
+  adoptLoading.value = true
+  try {
+    const r = await get<any>(`/api/compose/${selected.value.id}/adoptable`)
+    adoptList.value = r?.sites || []
+    portSuggestions.value = r?.ports || []
+    // 默认勾选疑似项，用户可直接点「关联所选」
+    adoptSelected.value = adoptList.value.filter((s: any) => s.suspected).map((s: any) => s.siteId)
+  } catch { /* 拦截器提示 */ } finally {
+    adoptLoading.value = false
+  }
+}
+const onAdoptSelect = (keys: (string | number)[]) => { adoptSelected.value = keys.map(Number) }
+const doAdopt = async () => {
+  if (!adoptSelected.value.length) return
+  const r = await post<any>(`/api/compose/${selected.value.id}/adopt`, {
+    siteIds: adoptSelected.value, file: projFiles.value.length > 1 ? adoptFile.value : '',
+  })
+  message.success(r?.message || '已关联网站（zjpanel.json 已写出）')
+  if (r?.skipped?.length) message.warning(`已跳过归属其它应用的网站：${r.skipped.join('、')}`)
+  addOpen.value = false
+  scan()
+  if (selected.value?.id) void refreshAdoptHint(selected.value.id)
+}
+
 const openAddSite = () => {
   addForm.value = {
     file: curFile.value, service: serviceOpts.value[0]?.value, port: firstPort.value, domain: '', ssl: false,
   }
+  addMode.value = 'new'
+  adoptFile.value = curFile.value
+  adoptList.value = []
+  adoptSelected.value = []
   addOpen.value = true
+  if (selected.value?.id) void loadAdoptable() // 预取候选，切页签时不用等
 }
 // 添加网站弹窗里切换 compose 文件：服务/端口选项跟着换
 const onAddFileChange = () => {
@@ -985,6 +1118,9 @@ const onAddFileChange = () => {
   addForm.value.service = serviceOpts.value[0]?.value
   addForm.value.port = firstPort.value
 }
+// 切到「关联已有网站」时若候选为空（首次打开失败或已关联过）再拉一次
+watch(addMode, (m) => { if (m === 'adopt' && !adoptList.value.length && selected.value?.id) void loadAdoptable() })
+
 const doAddSite = async () => {
   await post('/api/compose/import', {
     dir: selected.value.dir, file: addForm.value.file, service: addForm.value.service,
@@ -993,6 +1129,7 @@ const doAddSite = async () => {
   message.success('已添加网站（nginx 已重载，zjpanel.json 已写出）')
   addOpen.value = false
   scan()
+  if (selected.value?.id) void refreshAdoptHint(selected.value.id)
 }
 
 // ---- 站点最近请求：完整地图页「站点请求树」的单站点行内展开视图。数据同源 /api/logmap/summary?paths=1，
@@ -1053,6 +1190,8 @@ const openLogs = (r: any) => {
 const openExec = async (r: any) => {
   execName.value = r.name || r.id
   execOpen.value = true
+  execStats.value = null
+  execStatsUnavailable.value = false
   await nextTick()
   const xterm = await import('@xterm/xterm')
   const fitAddon = await import('@xterm/addon-fit')
@@ -1063,12 +1202,43 @@ const openExec = async (r: any) => {
   execFit.fit()
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   execWs = new WebSocket(`${proto}://${location.host}/api/ws/docker/exec/${r.id}`)
-  execWs.onopen = () => execTerm.onData((d: string) => execWs?.send(new TextEncoder().encode(d)))
-  execWs.onmessage = (ev) => { wsMessageToText(ev.data).then(t => execTerm?.write(t)) }
-  execWs.onclose = () => { execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m') }
+  execWs.onopen = () => {
+    execTerm.onData((d: string) => execWs?.send(new TextEncoder().encode(d)))
+    // 资源条：连上后立即采一帧建立基线，之后每 3s 请求一次
+    pullExecStats()
+    execStatsTimer = setInterval(pullExecStats, 3000)
+  }
+  execWs.onmessage = (ev) => {
+    // 文本帧是控制消息（stats 等），二进制帧才是 PTY 输出
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'stats') {
+          execStatsUnavailable.value = !msg.ok
+          execStats.value = msg.ok ? msg.stats : null
+          return
+        }
+      } catch { /* 非 JSON 文本按终端输出处理 */ }
+      execTerm?.write(ev.data)
+      return
+    }
+    wsMessageToText(ev.data).then(t => execTerm?.write(t))
+  }
+  execWs.onclose = () => {
+    if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
+    execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m')
+  }
+}
+// pullExecStats 请求一帧容器资源占用（后端按需现采，无请求即不采样）；后台标签页不发，避免无意义采样
+const pullExecStats = () => {
+  if (document.hidden) return
+  if (execWs && execWs.readyState === 1) execWs.send(JSON.stringify({ type: 'stats' }))
 }
 watch(() => ui.isDark, () => { if (execTerm) execTerm.options.theme = termTheme() })
 const closeExec = () => {
+  if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
+  execStats.value = null
+  execStatsUnavailable.value = false
   execWs?.close(); execWs = null
   execTerm?.dispose(); execTerm = null
 }
@@ -1148,6 +1318,11 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 }
 .site-open svg { width: 1em; height: 1em; fill: currentColor; font-size: 12px; }
 .site-open:hover { color: var(--color-corporate-blue); background: rgba(59, 130, 246, .1); }
+/* 「关联已有网站」候选表：疑似判定理由小字 */
+.adopt-reason { margin-top: 2px; line-height: 16px; }
+.adopt-file { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+/* 新建网站页签的端口建议条 */
+.port-hints { margin-bottom: 12px; padding: 8px 10px; border: 1px dashed var(--border-card); border-radius: 8px; }
 .decl, .runlog { max-height: 440px; overflow: auto; background: var(--surface-card); color: var(--color-ink); padding: 12px; font-size: 12px; white-space: pre-wrap; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; }
 .dir-list { max-height: 300px; overflow: auto; border: 1px solid var(--border-card); border-radius: 8px; }
 .dir-item { display: flex; align-items: center; padding: 9px 14px; cursor: pointer; border-bottom: 1px solid var(--border-card); }

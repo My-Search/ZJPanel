@@ -33,6 +33,8 @@ type Service struct {
 	hub    *ws.Hub
 	jobsMu sync.Mutex
 	jobs   map[string]*ActionJob // 项目+文件最近一次操作任务（jobs.go）
+	// containerPorts 运行中容器的发布端口来源（boot 注入 docker 服务；关联已有网站时判疑似）。
+	containerPorts func() ([]ContainerPort, error)
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, siteSvc *site.Service, hub *ws.Hub) *Service {

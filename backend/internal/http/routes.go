@@ -360,6 +360,42 @@ func (s *Server) registerComposeRoutes() {
 			"message": fmt.Sprintf("已按 zjpanel.json 恢复：新建 %d 个站点，更新 %d 个", created, updated),
 		})
 	})
+	// 关联已有网站：列出面板中尚无 compose 归属的站点，按端口/静态目录判定疑似并置顶。
+	// 用于「先建了站点、后导入应用」的场景，避免删站重建。
+	g.GET("/:id/adoptable", func(c *gin.Context) {
+		list, err := s.Compose.AdoptCandidates(idParam(c))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		// 附带本项目端口建议（哪些发布端口还没有网站），新建网站时可直接点选
+		suggestions, _ := s.Compose.PortSuggestions(idParam(c))
+		if suggestions == nil {
+			suggestions = []compose.PortSuggestion{}
+		}
+		c.JSON(http.StatusOK, gin.H{"sites": list, "ports": suggestions})
+	})
+	// 关联已有网站：只补 compose 归属并写回 zjpanel.json，不改反代目标/SSL/维护状态。
+	g.POST("/:id/adopt", func(c *gin.Context) {
+		var req struct {
+			SiteIDs []uint `json:"siteIds"`
+			File    string `json:"file"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		adopted, skipped, err := s.Compose.Adopt(idParam(c), req.SiteIDs, req.File)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "adopted": adopted, "skipped": skipped})
+			return
+		}
+		s.audit(c, "compose.adopt", fmt.Sprintf("%s 关联 %d 个网站", c.Param("id"), adopted))
+		c.JSON(http.StatusOK, gin.H{
+			"ok": true, "adopted": adopted, "skipped": skipped,
+			"message": fmt.Sprintf("已关联 %d 个网站（zjpanel.json 已写出）", adopted),
+		})
+	})
 	// 应用运维状态：正常/停用。停用是声明（不碰容器），其站点掉线不告警、不计入安全中心。
 	g.POST("/:id/disabled", func(c *gin.Context) {
 		var req struct{ Value bool }

@@ -1,6 +1,8 @@
 <template>
-  <a-spin :spinning="loading">
-  <a-card size="small">
+  <!-- fill-page：长期记忆页需要列表占满剩余高度，只有这一页才把卡片/tabs 链拉满。
+       a-spin 的 inheritAttrs=false，普通 class 会被丢弃，必须用 wrapper-class-name。 -->
+  <a-spin :spinning="loading" :wrapper-class-name="isMemoryPage ? 'fill-page' : ''">
+  <a-card size="small" class="settings-card">
     <a-tabs :activeKey="activeTab" @update:activeKey="onTabChange">
       <a-tab-pane key="general" tab="常规">
         <a-card size="small" title="访问安全入口" style="margin-bottom: 16px">
@@ -368,6 +370,8 @@ const aiPages = [
 const aiSub = ref('')
 const aiDropdownOpen = ref(false)
 const aiSubLabel = computed(() => aiPages.find(p => p.key === aiSub.value)?.label || '')
+// 长期记忆页要撑满内容区（列表占满剩余高度）：只有这一页给卡片/tabs 链加 fill-page
+const isMemoryPage = computed(() => activeTab.value === 'ai' && aiSub.value === 'memory')
 // 下拉只列「可切换到的其它子页」，当前子页不出现；选中后收起菜单
 const aiMenuPages = computed(() => aiPages.filter(p => p.key !== aiSub.value))
 const onAiMenuClick = ({ key }: { key: string | number }) => {
@@ -894,6 +898,19 @@ onUnmounted(() => {
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; }
+/* 长期记忆页：把 卡片 → tabs → 面板 整条高度链拉满内容区，列表占满剩余空白、自身滚动。
+   根节点选择器带 .content 是为了压过布局层 `.content > *` 的 flex: 1 0 auto
+   （basis auto 会按内容撑高，长记忆列表会把整页顶出滚动条而不是在列表内滚动）。
+   全链用 flex 传递高度，不用 height:100%（父级是 flex 项时百分比高度会退化成 auto）。 */
+.content > div.fill-page { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.fill-page :deep(.ant-spin-container) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page .settings-card { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page .settings-card :deep(.ant-card-body) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page :deep(.ant-tabs) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page :deep(.ant-tabs-nav) { flex: none; }
+.fill-page :deep(.ant-tabs-content-holder) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.fill-page :deep(.ant-tabs-content) { flex: 1 1 0; min-height: 0; display: flex; }
+.fill-page :deep(.ant-tabs-tabpane) { flex: 1 1 auto; width: 100%; min-height: 0; display: flex; flex-direction: column; }
 /* 安全入口：输入框和保存按钮固定同一行，窄屏时输入框吃掉剩余宽度 */
 .entry-row { display: flex; align-items: center; gap: 8px; max-width: 100%; }
 /* 「Agent运维」下拉 tab：选中子页以 tag 形式跟在名称后 */

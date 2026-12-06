@@ -9,17 +9,21 @@
         <DatabaseOutlined class="ico" /><span class="val">{{ stats.mem.toFixed(0) }}%</span>
         <span class="bar"><span class="fill mem" :style="{ width: stats.mem + '%' }"></span></span>
       </span>
-      <span class="item" :title="`磁盘 ${stats.disk.toFixed(1)}% ${stats.diskTxt}`">
-        <HddOutlined class="ico" /><span class="val">{{ stats.disk.toFixed(0) }}%</span>
-        <span class="bar"><span class="fill disk" :style="{ width: stats.disk + '%' }"></span></span>
+      <span v-if="!container" class="item" :title="`磁盘 ${(stats.disk ?? 0).toFixed(1)}% ${stats.diskTxt || ''}`">
+        <HddOutlined class="ico" /><span class="val">{{ (stats.disk ?? 0).toFixed(0) }}%</span>
+        <span class="bar"><span class="fill disk" :style="{ width: (stats.disk ?? 0) + '%' }"></span></span>
       </span>
       <span class="item net" :title="`↓ ${fmtNet(stats.netIn)} / ↑ ${fmtNet(stats.netOut)}`">
         <GlobalOutlined class="ico" /><span class="val">↑ {{ fmtNet(stats.netOut) }} ↓ {{ fmtNet(stats.netIn) }}</span>
       </span>
-      <span v-if="stats.load1" class="item" :title="`1 分钟负载 ${stats.load1.toFixed(2)}`">
+      <span v-if="container && stats.pids" class="item" :title="`进程数 ${stats.pids}`">
+        <ClusterOutlined class="ico" /><span class="val">{{ stats.pids }}</span>
+      </span>
+      <span v-if="!container && stats.load1" class="item" :title="`1 分钟负载 ${stats.load1.toFixed(2)}`">
         <DashboardOutlined class="ico" /><span class="val">{{ stats.load1.toFixed(2) }}</span>
       </span>
     </template>
+    <span v-else-if="unavailable" class="waiting">资源不可用</span>
     <span v-else class="waiting">资源采集中…</span>
   </div>
 </template>
@@ -28,17 +32,23 @@
 /**
  * 终端底部资源状态栏：显示当前会话所连机器的 CPU/内存/磁盘/网络。
  * 数据由终端 WS 的 stats 消息推送（父组件转发），5s 刷新；采集未就绪时显示等待态。
+ * container=true 用于容器 exec 终端：容器没有磁盘/负载概念，改为显示进程数（PIDs）。
  */
-import { ThunderboltOutlined, DatabaseOutlined, HddOutlined, GlobalOutlined, DashboardOutlined } from '@ant-design/icons-vue'
+import { ThunderboltOutlined, DatabaseOutlined, HddOutlined, GlobalOutlined, DashboardOutlined, ClusterOutlined } from '@ant-design/icons-vue'
 
-defineProps<{
+withDefaults(defineProps<{
   /** 最近一次机器资源采样；null=尚未采到 */
   stats: {
     cpu: number; mem: number; memTxt: string
-    disk: number; diskTxt: string
-    netIn: number; netOut: number; load1: number
+    disk?: number; diskTxt?: string
+    netIn: number; netOut: number; load1?: number
+    pids?: number
   } | null
-}>()
+  /** 容器场景：隐藏磁盘/负载，显示进程数 */
+  container?: boolean
+  /** 采集失败（如容器已停止）：stats 为空时区分「采集中」与「不可用」 */
+  unavailable?: boolean
+}>(), { container: false, unavailable: false })
 
 const fmtNet = (v: number) => {
   if (!v || v <= 0) return '0KB/s'

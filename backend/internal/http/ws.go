@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/gin-gonic/gin"
 
+	"zjpanel/backend/internal/docker"
 	"zjpanel/backend/internal/terminal"
 )
 
@@ -296,6 +298,15 @@ func (w *wsWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// WriteText 发送文本帧（与二进制终端流分开：前端据此区分控制消息与 PTY 输出）。
+func (w *wsWriter) WriteText(s string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return w.conn.Write(ctx, websocket.MessageText, []byte(s))
+}
+
 // ===================== Docker exec 终端 =====================
 
 func (s *Server) wsDockerExec(c *gin.Context) {
@@ -311,6 +322,7 @@ func (s *Server) wsDockerExec(c *gin.Context) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	wc := &wsWriter{conn: conn}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -318,7 +330,7 @@ func (s *Server) wsDockerExec(c *gin.Context) {
 		for {
 			n, err := reader.Read(buf)
 			if n > 0 {
-				if _, werr := (&wsWriter{conn: conn}).Write(buf[:n]); werr != nil {
+				if _, werr := wc.Write(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -327,6 +339,10 @@ func (s *Server) wsDockerExec(c *gin.Context) {
 			}
 		}
 	}()
+	// 容器资源采样器：客户端每 3s 发一条 {"type":"stats"} 才现采一帧，
+	// 终端关掉即无采样，不给 daemon 留后台负担。
+	sampler := docker.NewContainerSampler()
+	var statsBusy atomic.Bool // 上一帧还在采（daemon 慢）时跳过本次，避免 goroutine 堆积
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 		mt, data, rerr := conn.Read(ctx)
@@ -339,8 +355,31 @@ func (s *Server) wsDockerExec(c *gin.Context) {
 			continue
 		}
 		var msg map[string]any
-		if json.Unmarshal(data, &msg) == nil && msg["type"] == "resize" && resizeFn != nil {
-			_ = resizeFn(int(numOf(msg["cols"])), int(numOf(msg["rows"])))
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch msg["type"] {
+		case "resize":
+			if resizeFn != nil {
+				_ = resizeFn(int(numOf(msg["cols"])), int(numOf(msg["rows"])))
+			}
+		case "stats":
+			if !statsBusy.CompareAndSwap(false, true) {
+				continue
+			}
+			// 采样可能阻塞（daemon 慢 / 容器刚停）：放 goroutine 回推，不卡终端输入循环。
+			go func() {
+				defer statsBusy.Store(false)
+				payload := map[string]any{"type": "stats"}
+				if st, serr := s.Docker.Sample(id, sampler); serr != nil {
+					payload["ok"] = false
+				} else {
+					payload["ok"] = true
+					payload["stats"] = st
+				}
+				b, _ := json.Marshal(payload)
+				_ = wc.WriteText(string(b))
+			}()
 		}
 	}
 }

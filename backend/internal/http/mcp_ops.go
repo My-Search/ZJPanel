@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"zjpanel/backend/internal/mcp"
@@ -125,6 +126,41 @@ func mcpUint(args map[string]any, key string) uint {
 
 func mcpInt(args map[string]any, key string) int {
 	return int(numOf(args[key]))
+}
+
+// mcpUints 读取数字 ID 数组（兼容 []any / []float64 / []int 与逗号分隔字符串）。
+func mcpUints(args map[string]any, key string) []uint {
+	var out []uint
+	add := func(n float64) {
+		if n > 0 {
+			out = append(out, uint(n))
+		}
+	}
+	switch v := args[key].(type) {
+	case []any:
+		for _, x := range v {
+			add(numOf(x))
+		}
+	case []float64:
+		for _, x := range v {
+			add(x)
+		}
+	case []int:
+		for _, x := range v {
+			if x > 0 {
+				out = append(out, uint(x))
+			}
+		}
+	case float64:
+		add(v)
+	case string:
+		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
+				add(float64(n))
+			}
+		}
+	}
+	return out
 }
 
 // mcpStrings 兼容数组或逗号/空白分隔字符串。

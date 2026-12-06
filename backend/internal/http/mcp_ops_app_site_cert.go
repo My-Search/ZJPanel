@@ -41,6 +41,7 @@ func (s *Server) regAppAdmin() {
 		"since":       map[string]any{"type": "integer", "description": "job：从第几行开始取日志，默认 0"},
 		"containerId": map[string]any{"type": "string", "description": "容器 ID 或名称"},
 		"tail":        map[string]any{"type": "integer", "description": "container_logs 行数，默认 100"},
+		"siteIds":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "adopt：要关联到应用的已有网站 ID 列表"},
 	}
 	s.regDomainTool("app_admin", "app", "应用运维：扫描/导入 compose 应用、给应用加网站、声明同步、启停、查看任务日志、删除/恢复、容器操作", props, []mcpDomainAction{
 		{Name: "list", Desc: "列出已导入应用（含服务、关联网站、停用状态）"},
@@ -49,6 +50,8 @@ func (s *Server) regAppAdmin() {
 		{Name: "hidden", Desc: "列出已从面板删除、可恢复的应用"},
 		{Name: "import", Desc: "按目录导入应用并绑定一个反代站点", Mut: true},
 		{Name: "add_site", Desc: "给已有应用再绑定一个网站（projectId+domain+port/service）", Mut: true},
+		{Name: "adoptable", Desc: "列出尚无应用归属的已有网站，疑似属于本应用的置顶（按端口/静态目录判定）"},
+		{Name: "adopt", Desc: "把已有网站关联到应用（projectId+siteIds；只补归属，不新建站点）", Mut: true},
 		{Name: "import_decl", Desc: "按目录下 zjpanel.json 恢复应用与站点", Mut: true},
 		{Name: "sync_decl", Desc: "按当前应用元数据重建声明并同步站点", Mut: true},
 		{Name: "write_decl", Desc: "把当前应用站点写入目录声明文件", Mut: true},
@@ -115,6 +118,30 @@ func (s *Server) regAppAdmin() {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "site": st, "projectId": pid})
+		case "adoptable":
+			pid := mcpUint(args, "projectId")
+			if pid == 0 {
+				return "", fmt.Errorf("adoptable 需要 projectId")
+			}
+			list, err := s.Compose.AdoptCandidates(pid)
+			if err != nil {
+				return "", err
+			}
+			return mcpJSON(map[string]any{"sites": list})
+		case "adopt":
+			pid := mcpUint(args, "projectId")
+			if pid == 0 {
+				return "", fmt.Errorf("adopt 需要 projectId")
+			}
+			ids := mcpUints(args, "siteIds")
+			if len(ids) == 0 {
+				return "", fmt.Errorf("adopt 需要 siteIds（网站 ID 数组）")
+			}
+			adopted, skipped, err := s.Compose.Adopt(pid, ids, mcpStr(args, "file"))
+			if err != nil {
+				return "", err
+			}
+			return mcpJSON(map[string]any{"ok": true, "adopted": adopted, "skipped": skipped})
 		case "import_decl":
 			dir := mcpStr(args, "dir")
 			if dir == "" {

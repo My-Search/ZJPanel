@@ -65,6 +65,7 @@
     <!-- exec 终端 -->
     <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @after-close="closeExec" @cancel="closeExec">
       <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
+      <StatusStrip :stats="execStats" :unavailable="execStatsUnavailable" container />
     </a-modal>
 
     <!-- 拉取进度 -->
@@ -82,6 +83,7 @@ import { usePolling } from '../composables/usePolling'
 import { useTermTheme } from '../utils/termTheme'
 import { wsMessageToText } from '../utils/wsMessage'
 import { dockerPortLabels as portLabels } from '../utils/dockerPorts'
+import StatusStrip from '../components/StatusStrip.vue'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
 const available = ref(true)
@@ -102,9 +104,12 @@ let logsWs: WebSocket | null = null
 const execOpen = ref(false)
 const execName = ref('')
 const execBox = ref<HTMLElement | null>(null)
+const execStats = ref<any>(null)
+const execStatsUnavailable = ref(false)
 let execWs: WebSocket | null = null
 let execTerm: any = null
 let execFit: any = null
+let execStatsTimer: any = null
 
 const containerCols = [
   { title: '名称', key: 'name', width: 180 },
@@ -180,6 +185,8 @@ const openLogs = (r: any) => {
 const openExec = async (r: any) => {
   execName.value = r.name || r.id
   execOpen.value = true
+  execStats.value = null
+  execStatsUnavailable.value = false
   await nextTick()
   const xterm = await import('@xterm/xterm')
   const fitAddon = await import('@xterm/addon-fit')
@@ -190,13 +197,44 @@ const openExec = async (r: any) => {
   execFit.fit()
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   execWs = new WebSocket(`${proto}://${location.host}/api/ws/docker/exec/${r.id}`)
-  execWs.onopen = () => execTerm.onData((d: string) => execWs?.send(new TextEncoder().encode(d)))
-  execWs.onmessage = (ev) => { wsMessageToText(ev.data).then(t => execTerm?.write(t)) }
-  execWs.onclose = () => { execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m') }
+  execWs.onopen = () => {
+    execTerm.onData((d: string) => execWs?.send(new TextEncoder().encode(d)))
+    // 资源条：连上后立即采一帧建立基线，之后每 3s 请求一次
+    pullExecStats()
+    execStatsTimer = setInterval(pullExecStats, 3000)
+  }
+  execWs.onmessage = (ev) => {
+    // 文本帧是控制消息（stats 等），二进制帧才是 PTY 输出
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'stats') {
+          execStatsUnavailable.value = !msg.ok
+          execStats.value = msg.ok ? msg.stats : null
+          return
+        }
+      } catch { /* 非 JSON 文本按终端输出处理 */ }
+      execTerm?.write(ev.data)
+      return
+    }
+    wsMessageToText(ev.data).then(t => execTerm?.write(t))
+  }
+  execWs.onclose = () => {
+    if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
+    execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m')
+  }
   setTimeout(() => execFit?.fit(), 200)
+}
+// pullExecStats 请求一帧容器资源占用（后端按需现采，无请求即不采样）；后台标签页不发，避免无意义采样
+const pullExecStats = () => {
+  if (document.hidden) return
+  if (execWs && execWs.readyState === 1) execWs.send(JSON.stringify({ type: 'stats' }))
 }
 watch(() => ui.isDark, () => { if (execTerm) execTerm.options.theme = termTheme() })
 const closeExec = () => {
+  if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
+  execStats.value = null
+  execStatsUnavailable.value = false
   execWs?.close(); execWs = null
   execTerm?.dispose(); execTerm = null
 }
