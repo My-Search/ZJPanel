@@ -28,31 +28,41 @@
             </div>
           </template>
         </a-popover>
-        <!-- 展示屏蔽：按国家/经纬度矩形隐藏某地区的请求（只影响地图显示与统计口径，不拦截请求） -->
+        <!-- 地区屏蔽/开放：按国家/矩形/多边形隐藏或放行某地区（只影响地图显示与统计口径，不拦截请求） -->
         <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
-          <a-button size="small" :type="maskActive ? 'primary' : 'default'" :danger="maskActive">
-            地区屏蔽<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
+          <a-button size="small" :type="maskActive ? 'primary' : 'default'" :danger="maskActive && maskMode === 'block'">
+            {{ maskMode === 'allow' ? '地区开放' : '地区屏蔽' }}<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
           </a-button>
           <template #content>
             <div class="mask-pop">
-              <div class="dim">
-                命中的请求不会出现在地图统计里，但仍在实时流中以<span class="mask-red">红色</span>标出（表示来自屏蔽区域）。只影响显示，不拦截访问。
+              <!-- 模式切换：两种模式各存一套规则，切换不丢数据 -->
+              <a-radio-group v-model:value="maskModeDraft" size="small" button-style="solid" class="mask-mode">
+                <a-radio-button value="block">屏蔽模式</a-radio-button>
+                <a-radio-button value="allow">开放模式</a-radio-button>
+              </a-radio-group>
+              <div class="dim mask-mode-tip">
+                <template v-if="maskModeDraft === 'block'">
+                  命中的请求不出现在地图统计里，实时流中以<span class="mask-red">红色</span>标出。只影响显示，不拦截访问。
+                </template>
+                <template v-else>
+                  只显示命中规则（<span class="mask-green">绿色高亮</span>）的地区，其余地区不显示；白名单为空时不生效。两套规则独立保存，切换模式不会丢失。
+                </template>
               </div>
               <div class="mask-section">
-                <div class="mask-label">按国家屏蔽</div>
+                <div class="mask-label">按国家</div>
                 <a-select
                   v-model:value="maskCountries"
                   mode="multiple"
                   allow-clear
                   style="width: 100%"
-                  placeholder="选择要在地图上隐藏的国家"
+                  :placeholder="maskModeDraft === 'allow' ? '选择要放行的国家' : '选择要隐藏的国家'"
                   :options="countryOptions"
                   :filter-option="filterCountry"
                 />
               </div>
               <div class="mask-section">
-                <div class="mask-label">按经纬度矩形屏蔽</div>
-                <div v-for="(r, i) in maskRects" :key="i" class="mask-rect-row">
+                <div class="mask-label">按经纬度矩形</div>
+                <div v-for="(r, i) in maskRects" :key="'r' + i" class="mask-rect-row">
                   <a-input-number v-model:value="r.west" placeholder="西经" :min="-180" :max="180" :step="1" size="small" />
                   <a-input-number v-model:value="r.south" placeholder="南纬" :min="-90" :max="90" :step="1" size="small" />
                   <a-input-number v-model:value="r.east" placeholder="东经" :min="-180" :max="180" :step="1" size="small" />
@@ -60,16 +70,26 @@
                   <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">删除</a-button>
                 </div>
                 <a-button size="small" block @click="addMaskRect">+ 添加矩形（西/南/东/北）</a-button>
-                <div class="dim" style="margin-top: 4px">
-                  或点「地图框选」后在地图上拖出一个矩形，自动填入经纬度。
+              </div>
+              <div class="mask-section">
+                <div class="mask-label">按多边形（多点成形）</div>
+                <div v-for="(p, i) in maskPolys" :key="'p' + i" class="mask-poly-row">
+                  <span class="mask-poly-text">多边形 {{ i + 1 }} · {{ p.points.length }} 个顶点</span>
+                  <a-button type="text" size="small" danger @click="maskPolys.splice(i, 1)">删除</a-button>
+                </div>
+                <a-button size="small" block :type="polyDrawing ? 'primary' : 'default'" @click="togglePolyDraw">
+                  {{ polyDrawing ? `绘制中…已 ${polyPoints.length} 点（双击闭合）` : '+ 在地图上绘制多边形' }}
+                </a-button>
+                <div v-if="polyDrawing" class="dim" style="margin-top: 4px">
+                  在地图上逐点单击添加顶点，双击或按回车闭合；Esc 取消当前多边形。
                 </div>
               </div>
               <a-space style="margin-top: 10px" wrap>
                 <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">保存</a-button>
                 <a-button size="small" :type="boxSelecting ? 'primary' : 'default'" @click="toggleBoxSelect">
-                  {{ boxSelecting ? '框选中…点击结束' : '地图框选' }}
+                  {{ boxSelecting ? '框选中…（Esc 取消）' : '地图框选矩形' }}
                 </a-button>
-                <a-button size="small" :disabled="!maskActive" @click="clearMask">取消全部屏蔽</a-button>
+                <a-button size="small" :disabled="!maskActive" @click="clearMask">清空当前模式</a-button>
               </a-space>
             </div>
           </template>
@@ -82,14 +102,37 @@
       <div
         ref="mapBox"
         class="map-box"
-        :class="{ 'box-selecting': boxSelecting }"
+        :class="{ 'box-selecting': boxSelecting || polyDrawing }"
         :style="{ '--map-height': height + 'px' }"
+      ></div>
+      <!-- 框选遮罩：框选模式下盖在画布之上独占鼠标事件，zrender 收不到拖动就不会平移地图，
+           拖动才能稳定用于框选（否则地图平移和框选抢同一组 mousedown/mousemove）。 -->
+      <div
+        v-if="boxSelecting"
+        class="box-select-mask"
         @mousedown="onBoxDown"
-        @mousemove="onBoxMove"
+      ></div>
+      <!-- 多边形绘制遮罩：单击加点，双击/回车闭合，独占鼠标事件避免地图平移 -->
+      <div
+        v-if="polyDrawing"
+        class="box-select-mask"
+        @click="onPolyClick"
+        @dblclick="onPolyDblClick"
       ></div>
       <!-- 底图未就绪提示：只兜底 echarts/底图数据本身的加载窗口（摘要数据未到底图也会先画出来） -->
       <div v-if="!mapReady && !geoFailed" class="map-hint"><a-spin size="small" /><span>地图加载中…</span></div>
       <div v-else-if="geoFailed" class="map-hint"><span>地图底图加载失败，稍后自动重试</span></div>
+      <!-- 框选模式提示：弹窗此时已收起，这里告诉用户当前状态与退出方式 -->
+      <div v-if="boxSelecting" class="box-select-hint">
+        <span class="bsh-dot"></span>
+        按住鼠标在地图上拖出一个矩形即可框选
+        <a-button type="link" size="small" @click="stopBoxSelect">取消（Esc）</a-button>
+      </div>
+      <div v-if="polyDrawing" class="box-select-hint">
+        <span class="bsh-dot"></span>
+        逐点单击添加顶点（已 {{ polyPoints.length }} 点），双击或回车闭合
+        <a-button type="link" size="small" @click="stopPolyDraw">取消（Esc）</a-button>
+      </div>
 
       <!-- 悬停流向 → 冻结画面 + 实时请求树。数据只来自本页 SSE 内存缓冲，不落库 -->
       <div v-if="inspectRoute" class="flow-inspect">
@@ -250,7 +293,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { get, post, del, sseTopic, fmtBytes, fmtTime, upload } from '../api'
+import { get, post, sseTopic, fmtBytes, fmtTime, upload } from '../api'
 import { useTheme } from '../store/theme'
 
 /** 请求地图（地图 + 流向 + 详细统计）。仪表盘与「请求地图」页共用，避免两套逻辑。 */
@@ -340,18 +383,26 @@ const centroids: Record<string, [number, number]> = {
   PH: [121.77, 12.87], IT: [12.56, 41.87], ES: [-3.74, 40.46], TR: [35.24, 38.96], UA: [31.16, 48.37],
 }
 
-// ---- 地区屏蔽（展示层）：命中规则的请求不进地图统计，实时流里以红色标出 ----
+// ---- 地区屏蔽/开放（展示层）：命中规则的请求不进地图统计，实时流里以红色标出 ----
 // 与「安全中心按国家封禁」不同：这里不拦截请求，只影响地图显示与统计口径。
+// 两种模式（block 屏蔽 / allow 开放）各存一套独立规则，切换模式不丢数据。
 type MaskRectForm = { west: number | null; south: number | null; east: number | null; north: number | null }
+type MaskPoly = { points: { lon: number; lat: number }[] }
 const maskPopOpen = ref(false)
 const maskSaving = ref(false)
+const maskModeDraft = ref<'block' | 'allow'>('block')
 const maskCountries = ref<string[]>([])
 const maskRects = ref<MaskRectForm[]>([])
+const maskPolys = ref<MaskPoly[]>([])
 const boxSelecting = ref(false)
-// 生效中的规则（来自 summary.mask），用于按钮状态与地图渲染
-const activeMask = computed(() => summary.value.mask || { countries: [], rects: [] })
-const maskActive = computed(() => (activeMask.value.countries?.length || 0) + (activeMask.value.rects?.length || 0) > 0)
-const maskCount = computed(() => (activeMask.value.countries?.length || 0) + (activeMask.value.rects?.length || 0))
+// 生效中的配置（来自 summary.mask）：{ mode, block:{...}, allow:{...} }
+const activeMaskCfg = computed(() => summary.value.mask || { mode: 'block', block: {}, allow: {} })
+const maskMode = computed<'block' | 'allow'>(() => (activeMaskCfg.value.mode === 'allow' ? 'allow' : 'block'))
+// 当前模式生效的规则（渲染用）
+const activeMask = computed<any>(() => (maskMode.value === 'allow' ? activeMaskCfg.value.allow : activeMaskCfg.value.block) || {})
+const maskRuleCount = (r: any) => (r?.countries?.length || 0) + (r?.rects?.length || 0) + (r?.polygons?.length || 0)
+const maskActive = computed(() => maskRuleCount(activeMask.value) > 0)
+const maskCount = computed(() => maskRuleCount(activeMask.value))
 // 国家下拉选项：内置常见国家 + 当前统计里出现过的国家，去重后按中文名排序
 const countryOptions = computed(() => {
   const set = new Set<string>(Object.keys(names).filter((c) => c !== 'unknown'))
@@ -366,11 +417,25 @@ const filterCountry = (input: string, option: any) => {
   return String(option?.label || '').toLowerCase().includes(q) || String(option?.value || '').toLowerCase().includes(q)
 }
 const addMaskRect = () => maskRects.value.push({ west: null, south: null, east: null, north: null })
-// 弹窗打开时用当前生效规则回填表单
+// 把某个模式的规则灌进表单
+const fillForm = (rule: any) => {
+  maskCountries.value = [...(rule?.countries || [])]
+  maskRects.value = (rule?.rects || []).map((r: any) => ({ west: r.west, south: r.south, east: r.east, north: r.north }))
+  maskPolys.value = (rule?.polygons || []).map((p: any[]) => ({ points: p.map((pt) => ({ lon: pt.lon, lat: pt.lat })) }))
+}
+// 弹窗打开时用当前模式规则回填表单（关闭时不重置框选状态：框选期间弹窗必须收起才能拖拽）。
+// keepFormOnOpen：框选/绘制完成后自动重开弹窗，此时必须保留表单里刚画的图形，不能被回填覆盖。
+let keepFormOnOpen = false
 watch(maskPopOpen, (v) => {
-  if (!v) { boxSelecting.value = false; return }
-  maskCountries.value = [...(activeMask.value.countries || [])]
-  maskRects.value = (activeMask.value.rects || []).map((r: any) => ({ west: r.west, south: r.south, east: r.east, north: r.north }))
+  if (!v) return
+  if (keepFormOnOpen) { keepFormOnOpen = false; return }
+  maskModeDraft.value = maskMode.value
+  fillForm(activeMask.value)
+})
+// 切换模式草稿：立即用该模式已存的规则回填表单（两套规则独立，切换不丢）
+watch(maskModeDraft, (m) => {
+  const rule = m === 'allow' ? activeMaskCfg.value.allow : activeMaskCfg.value.block
+  fillForm(rule || {})
 })
 const saveMask = async () => {
   maskSaving.value = true
@@ -378,35 +443,47 @@ const saveMask = async () => {
     const rects = maskRects.value
       .filter((r) => r.west != null && r.south != null && r.east != null && r.north != null)
       .map((r) => ({ west: r.west!, south: r.south!, east: r.east!, north: r.north! }))
-    await post('/api/logmap/mask', { countries: maskCountries.value, rects })
-    message.success('已保存屏蔽规则')
+    const polygons = maskPolys.value.map((p) => p.points).filter((p) => p.length >= 3)
+    const rule = { countries: maskCountries.value, rects, polygons }
+    // 只更新当前模式的规则，另一模式的规则原样保留
+    const cfg = {
+      mode: maskModeDraft.value,
+      block: maskModeDraft.value === 'block' ? rule : (activeMaskCfg.value.block || { countries: [], rects: [], polygons: [] }),
+      allow: maskModeDraft.value === 'allow' ? rule : (activeMaskCfg.value.allow || { countries: [], rects: [], polygons: [] }),
+    }
+    await post('/api/logmap/mask', cfg)
+    message.success(maskModeDraft.value === 'allow' ? '已保存开放规则' : '已保存屏蔽规则')
     await load()
   } catch { /* 拦截器提示 */ } finally {
     maskSaving.value = false
   }
 }
+// 清空「当前草稿模式」的规则（另一模式保留）
 const clearMask = async () => {
   try {
-    await del('/api/logmap/mask')
-    message.success('已取消全部屏蔽')
+    const empty = { countries: [], rects: [], polygons: [] }
+    const cfg = {
+      mode: maskModeDraft.value,
+      block: maskModeDraft.value === 'block' ? empty : (activeMaskCfg.value.block || empty),
+      allow: maskModeDraft.value === 'allow' ? empty : (activeMaskCfg.value.allow || empty),
+    }
+    await post('/api/logmap/mask', cfg)
+    message.success('已清空当前模式规则')
     maskCountries.value = []
     maskRects.value = []
+    maskPolys.value = []
     await load()
   } catch { /* 拦截器提示 */ }
 }
-// 地图框选：切换后在图上拖出矩形，松手即把经纬度范围填入表单（不自动保存，需点「保存」）
+// 地图框选：点按钮后主动收起弹窗（否则弹窗会在鼠标按到地图时「点击外部」自动关闭，
+// 且拖拽会被弹窗遮挡），然后在地图上拖出矩形，松手把经纬度填入表单并重新打开弹窗。
 const toggleBoxSelect = () => {
-  boxSelecting.value = !boxSelecting.value
-  if (boxSelecting.value) message.info('在地图上按住拖出一个矩形即可框选屏蔽区域')
+  if (boxSelecting.value) { stopBoxSelect(); return }
+  maskPopOpen.value = false // 收起弹窗，露出完整地图
+  boxSelecting.value = true
+  message.info('在地图上按住拖出一个矩形（Esc 取消）')
 }
-// 框选模式下临时关闭拖拽平移（roam='scale' 只保留缩放），否则拖拽会被 geo 当成平移而吞掉；
-// 退出框选后恢复完整 roam。mouseup 绑到 window，避免拖到容器外松开时框选残留。
-watch(boxSelecting, (v) => {
-  if (v) window.addEventListener('mouseup', onBoxUp)
-  else { window.removeEventListener('mouseup', onBoxUp); cleanupBox() }
-  if (!chart || !chartReady.value) return
-  chart.setOption({ geo: { roam: v ? 'scale' : true } })
-})
+const stopBoxSelect = () => { boxSelecting.value = false }
 let boxStartPx: [number, number] | null = null
 let boxRectEl: HTMLDivElement | null = null
 // 鼠标事件坐标 → ECharts 容器内像素坐标（offsetX 相对事件目标，canvas 内层会偏，必须用 rect 换算）
@@ -420,12 +497,15 @@ const onBoxDown = (ev: MouseEvent) => {
   if (!boxSelecting.value || !chart || !mapBox.value) return
   const p = localPx(ev)
   if (!p) return
+  ev.preventDefault() // 防止拖拽选中页面文字/触发画布默认行为
   boxStartPx = p
   boxRectEl = document.createElement('div')
   boxRectEl.className = 'box-select-rect'
   boxRectEl.style.left = p[0] + 'px'
   boxRectEl.style.top = p[1] + 'px'
-  mapBox.value.appendChild(boxRectEl)
+  // 选择框挂在 map-box 的定位父容器（.map-wrap）里，覆盖在画布之上
+  const host = mapBox.value.parentElement || mapBox.value
+  host.appendChild(boxRectEl)
 }
 const onBoxMove = (ev: MouseEvent) => {
   if (!boxStartPx || !boxRectEl) return
@@ -452,12 +532,87 @@ const onBoxUp = (ev: MouseEvent) => {
   if (east - west < 0.5 || north - south < 0.5) return // 误触/太小忽略
   maskRects.value.push({ west: +west.toFixed(2), south: +south.toFixed(2), east: +east.toFixed(2), north: +north.toFixed(2) })
   boxSelecting.value = false
+  keepFormOnOpen = true
+  maskPopOpen.value = true // 回到弹窗，可继续编辑并保存（保留刚框的矩形，不回填覆盖）
   message.success('已框选，点击「保存」生效')
 }
 const cleanupBox = () => {
   boxStartPx = null
   if (boxRectEl) { boxRectEl.remove(); boxRectEl = null }
 }
+// 框选期间：mousemove/mouseup 挂 window，保证鼠标移出地图容器也能正常完成框选；Esc 取消。
+// 不需要改 geo.roam——遮罩层已独占鼠标事件，zrender 收不到拖动，地图自然不会平移
+// （改 roam 还会被 renderMap 的 geo 配置覆盖，不可靠）。
+const onBoxEsc = (ev: KeyboardEvent) => { if (ev.key === 'Escape') stopBoxSelect() }
+watch(boxSelecting, (v) => {
+  if (v) {
+    window.addEventListener('mousemove', onBoxMove)
+    window.addEventListener('mouseup', onBoxUp)
+    window.addEventListener('keydown', onBoxEsc)
+  } else {
+    window.removeEventListener('mousemove', onBoxMove)
+    window.removeEventListener('mouseup', onBoxUp)
+    window.removeEventListener('keydown', onBoxEsc)
+    cleanupBox()
+  }
+})
+
+// ---- 多边形绘制（多点成形）：逐点单击加点，双击/回车闭合 ----
+const polyDrawing = ref(false)
+const polyPoints = ref<{ lon: number; lat: number }[]>([])
+const togglePolyDraw = () => {
+  if (polyDrawing.value) { stopPolyDraw(); return }
+  maskPopOpen.value = false // 收起弹窗，露出完整地图
+  polyPoints.value = []
+  polyDrawing.value = true
+  message.info('在地图上逐点单击添加顶点，双击或回车闭合（Esc 取消）')
+}
+const stopPolyDraw = () => {
+  polyDrawing.value = false
+  polyPoints.value = []
+}
+// 关闭绘制时清理：绘制中退出则丢弃当前未闭合的多边形
+watch(polyDrawing, (v) => {
+  if (v) {
+    window.addEventListener('keydown', onPolyKey)
+  } else {
+    window.removeEventListener('keydown', onPolyKey)
+    polyPoints.value = []
+    renderMap(true)
+  }
+})
+const onPolyKey = (ev: KeyboardEvent) => {
+  if (ev.key === 'Escape') stopPolyDraw()
+  else if (ev.key === 'Enter') closePolygon()
+}
+const onPolyClick = (ev: MouseEvent) => {
+  if (!polyDrawing.value || !chart) return
+  const p = localPx(ev)
+  if (!p) return
+  const g = chart.convertFromPixel({ geoIndex: 0 }, [p[0], p[1]]) as [number, number]
+  if (!g) return
+  polyPoints.value.push({ lon: +g[0].toFixed(2), lat: +g[1].toFixed(2) })
+  renderMap(true) // 实时画出已加的顶点与连线
+}
+const onPolyDblClick = (ev: MouseEvent) => {
+  if (!polyDrawing.value) return
+  ev.preventDefault()
+  closePolygon()
+}
+// 闭合多边形：顶点 ≥3 才收下，追加到表单并重新打开弹窗
+const closePolygon = () => {
+  if (polyPoints.value.length < 3) {
+    message.warning('至少需要 3 个顶点')
+    return
+  }
+  maskPolys.value.push({ points: polyPoints.value.slice() })
+  polyPoints.value = []
+  polyDrawing.value = false
+  keepFormOnOpen = true
+  maskPopOpen.value = true
+  message.success('已生成多边形，点击「保存」生效')
+}
+
 // 服务器位置：后端探测的出口 IP 坐标优先（[lon,lat]），回退本地缓存；从未探测到则不渲染红点
 // （兜底画一个假位置会被误读成访客/首都标记，探测失败时宁可不显示）
 const cachedServerLoc: [number, number] | null = JSON.parse(localStorage.getItem('zjp_server_loc') || 'null')
@@ -838,6 +993,10 @@ const ensureChart = async () => {
   initPromise = (async () => {
     const [echarts, geo] = await Promise.all([preloadEcharts, preloadGeo])
     if (!mapBox.value || !active) return // 初始化期间页面已被切走
+    // 容器宽度为 0 时 echarts.init 会创建退化坐标系（getWidth()=0），之后 setOption/resize
+    // 在 zrender 内部 copy 拿 null 矩阵抛错，画布永远出不来。等布局给出真实宽度再初始化，
+    // 由 ResizeObserver / 定时 load 再次触发 renderMap。
+    if (mapBox.value.clientWidth <= 0) return
     if (geo) { echarts.registerMap('world', geo as any); geoReady = true }
     geoFailed.value = !geo
     // 限制 devicePixelRatio≤2：4K/Retina 屏默认 DPR=3 会让 canvas 像素量翻 9 倍，
@@ -924,22 +1083,39 @@ const renderMap = async (force = false, reset = false) => {
       return p.name || ''
     },
   }
+  // 当前生效规则与模式：block=命中即屏蔽（红），allow=命中即放行（绿，其余不显示）
+  const curRule = activeMask.value || {}
+  const allowMode = maskMode.value === 'allow'
+  const markColor = allowMode ? '#22c55e' : '#ef4444'
+  const markAreaDark = allowMode ? 'rgba(22,101,52,.5)' : 'rgba(153,35,35,.55)'
+  const markAreaLight = allowMode ? 'rgba(34,197,94,.35)' : 'rgba(239,68,68,.4)'
   const geo = {
     map: 'world', roam: true,
     itemStyle: { areaColor: ui.isDark ? '#26303f' : '#eef2f7', borderColor: ui.isDark ? '#3b4757' : '#c0cdd8' },
     emphasis: { label: { show: false }, itemStyle: { areaColor: ui.isDark ? '#3d5680' : '#7c9cff' } },
     regions: [
-      ...countries.map((c: any) => ({ name: mapName(c.country), itemStyle: { areaColor: colorFor(c.count) } })),
-      // 命中屏蔽规则的国家区域：红色着色，与正常热度色区分
-      ...(summary.value.mask?.countries || []).filter((c: string) => c !== 'unknown').map((c: string) => ({
+      // 规则内的国家从热度着色里排除（ECharts regions 按 name 取首个匹配，不能靠后覆盖）
+      ...countries.filter((c: any) => !(curRule.countries || []).includes(c.country))
+        .map((c: any) => ({ name: mapName(c.country), itemStyle: { areaColor: colorFor(c.count) } })),
+      // 规则里的国家：屏蔽模式红色（不显示）、开放模式绿色（放行）
+      ...(curRule.countries || []).filter((c: string) => c !== 'unknown').map((c: string) => ({
         name: mapName(c),
-        itemStyle: { areaColor: ui.isDark ? 'rgba(153,35,35,.55)' : 'rgba(239,68,68,.4)', borderColor: '#dc2626', borderWidth: 1 },
+        itemStyle: { areaColor: ui.isDark ? markAreaDark : markAreaLight, borderColor: markColor, borderWidth: 1 },
       })),
     ],
   }
-  // 屏蔽矩形覆盖层（红色半透明矩形框）：用 custom series 画在 geo 坐标系上，
-  // markArea 在 geo 下会调不存在的 getAxis 而失效，故不用。
-  const rectData = (summary.value.mask?.rects || []).map((r: any) => ({ value: [r.west, r.south, r.east, r.north] }))
+  // 矩形/多边形覆盖层：用 custom series 画在 geo 坐标系上（markArea 在 geo 下会调不存在的
+  // getAxis 而失效，故不用）。block 模式红、allow 模式绿。
+  const rectData = (curRule.rects || []).map((r: any) => ({ value: [r.west, r.south, r.east, r.north] }))
+  // 多边形渲染项：已保存的多边形 + 绘制中的未闭合多边形（虚线预览）。
+  // renderItem 通过 dataIndex 从 polyRenderItems 取原始顶点，数据项本身只放占位值。
+  const polyRenderItems: { points: [number, number][]; drawing: boolean }[] = [
+    ...(curRule.polygons || []).map((p: any[]) => ({ points: p.map((pt) => [pt.lon, pt.lat] as [number, number]), drawing: false })),
+  ]
+  if (polyDrawing.value && polyPoints.value.length >= 2) {
+    polyRenderItems.push({ points: polyPoints.value.map((pt) => [pt.lon, pt.lat] as [number, number]), drawing: true })
+  }
+  const polyData = polyRenderItems.map((_, i) => ({ value: [i] }))
   const series = [
     {
       id: 'flows',
@@ -986,24 +1162,51 @@ const renderMap = async (force = false, reset = false) => {
     },
     {
       id: 'maskRects',
-      // 屏蔽矩形：在 geo 上按四角画矩形框（半透明红填充 + 红色虚线边）。
-      // 用 z 而非 zlevel，避免多开一张 canvas 图层（zlevel 会强制独立层）。
+      // 矩形框：半透明填充 + 虚线边。用 z 而非 zlevel，避免多开一张 canvas 图层。
       type: 'custom', coordinateSystem: 'geo', z: 1, silent: true, clip: false,
-      renderItem: (params: any, api: any) => {
-        const [w, s, e, n] = params.data.value as [number, number, number, number]
+      renderItem: (_params: any, api: any) => {
+        const emptyGroup = { type: 'group', children: [] as any[] }
+        // value = [west, south, east, north]
+        const w = api.value(0), s = api.value(1), e = api.value(2), n = api.value(3)
+        if ([w, s, e, n].some((x) => typeof x !== 'number' || Number.isNaN(x))) return emptyGroup
+        // geo 尚未完成布局时 api.coord 可能返回 null：返回空组，避免抛错拖垮整帧 setOption
         const lt = api.coord([w, n])
         const rb = api.coord([e, s])
+        if (!lt || !rb) return emptyGroup
         return {
           type: 'rect',
           shape: {
             x: Math.min(lt[0], rb[0]), y: Math.min(lt[1], rb[1]),
             width: Math.abs(rb[0] - lt[0]), height: Math.abs(rb[1] - lt[1]),
           },
-          style: { fill: 'rgba(239,68,68,.08)', stroke: '#ef4444', lineWidth: 1, lineDash: [4, 4] },
+          style: { fill: allowMode ? 'rgba(34,197,94,.08)' : 'rgba(239,68,68,.08)', stroke: markColor, lineWidth: 1, lineDash: [4, 4] },
         }
       },
-      // data 直接放矩形坐标（而非下标）：矩形增删/移动时数据变化才能触发 custom 重绘
       data: rectData,
+    },
+    {
+      id: 'maskPolys',
+      // 多边形（含绘制中的未闭合多边形）：custom 画多边形路径。
+      // 数据项形如 { points: [[lon,lat],...], drawing: bool }，用 dataIndex 从闭包数组取原始项，
+      // 避免把嵌套数组塞进 value 导致维度解析不稳定。
+      type: 'custom', coordinateSystem: 'geo', z: 1, silent: true, clip: false,
+      renderItem: (params: any) => {
+        const item = polyRenderItems[params.dataIndex]
+        if (!item) return { type: 'group', children: [] }
+        const screen = item.points.map((pt) => chart.convertToPixel({ geoIndex: 0 }, pt)).filter((p: any) => p)
+        if (screen.length < 2) return { type: 'group', children: [] }
+        return {
+          type: 'polygon',
+          shape: { points: screen },
+          style: {
+            fill: item.drawing ? 'transparent' : (allowMode ? 'rgba(34,197,94,.10)' : 'rgba(239,68,68,.10)'),
+            stroke: markColor,
+            lineWidth: item.drawing ? 1.5 : 1.2,
+            lineDash: item.drawing ? [3, 3] : [5, 4],
+          },
+        }
+      },
+      data: polyData,
     },
     {
       id: 'server',
@@ -1015,7 +1218,7 @@ const renderMap = async (force = false, reset = false) => {
       data: serverLocKnown.value ? [{ value: serverPoint.value, name: serverLabel.value }] : [],
     },
   ]
-  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}|m:${(summary.value.mask?.countries || []).join(',')}`
+  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}|m:${maskMode.value}:${(curRule.countries || []).join(',')}`
   if (!chartReady.value || reset) {
     // 首次/手动复位：整图替换（不带 center/zoom）回到默认全球视角
     chart.setOption({ tooltip, geo, series }, { notMerge: true })
@@ -1045,6 +1248,7 @@ const resetView = () => {
 }
 const onMapLeave = () => {
   if (!chartReady.value) return
+  if (boxSelecting.value) return // 框选期间鼠标离开地图（拖到容器外）不能重置视角，否则框选基准错位
   if (isGeoRoamed()) resetView()
 }
 
@@ -1204,14 +1408,20 @@ const start = () => {
         // echarts 画布缩到 0×0，返回页面后画布保持空白（canvas width=0）。
         // 只在容器恢复真实尺寸后才 resize，0 尺寸一律忽略。
         const r = entries[entries.length - 1]?.contentRect
-        if (r && r.width > 0 && r.height > 0) chart?.resize()
+        if (r && r.width > 0 && r.height > 0) {
+          // chart 尚未创建（此前容器 0 宽导致 ensureChart 跳过初始化）：尺寸恢复后补建并渲染
+          if (!chart) renderMap()
+          else chart.resize()
+        }
       })
       resizeObserver.observe(mapBox.value)
     }
     // 返回 keep-alive 缓存页时 RO 可能不再触发（离开时已按 0 尺寸收缩），
-    // 双 rAF 等布局完成后再手动恢复一次画布尺寸
+    // 双 rAF 等布局完成后再手动恢复一次画布尺寸；chart 尚未建（首次在 0 宽容器上跳过）则补建渲染
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (active && mapBox.value && mapBox.value.clientWidth > 0 && mapBox.value.clientHeight > 0) chart?.resize()
+      if (!active || !mapBox.value || mapBox.value.clientWidth <= 0 || mapBox.value.clientHeight <= 0) return
+      if (!chart) renderMap()
+      else chart.resize()
     }))
   })
 }
@@ -1227,7 +1437,13 @@ const stop = () => {
 onMounted(start)
 onActivated(start)
 onDeactivated(stop)
-onUnmounted(() => { stop(); window.removeEventListener('mouseup', onBoxUp); resizeObserver?.disconnect(); resizeObserver = null; chart?.dispose(); chart = null; chartReady.value = false; mapReady.value = false; geoReady = false })
+onUnmounted(() => {
+  stop()
+  window.removeEventListener('mousemove', onBoxMove)
+  window.removeEventListener('mouseup', onBoxUp)
+  window.removeEventListener('keydown', onBoxEsc)
+  resizeObserver?.disconnect(); resizeObserver = null; chart?.dispose(); chart = null; chartReady.value = false; mapReady.value = false; geoReady = false
+})
 </script>
 
 <style scoped>
@@ -1308,18 +1524,47 @@ onUnmounted(() => { stop(); window.removeEventListener('mouseup', onBoxUp); resi
 .loc-inputs .ant-input-number { flex: 1; min-width: 0; }
 
 /* 地区屏蔽弹窗 */
-.mask-pop { width: 360px; }
+.mask-pop { width: 380px; }
 .mask-red { color: #ef4444; font-weight: 600; }
+.mask-green { color: #22c55e; font-weight: 600; }
 .mask-count { font-weight: 600; }
+.mask-mode { margin-bottom: 8px; }
+.mask-mode-tip { margin-bottom: 4px; }
 .mask-section { margin-top: 12px; }
 .mask-label { font-size: 12px; font-weight: 600; color: var(--color-ink); margin-bottom: 6px; }
 .mask-rect-row { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
 .mask-rect-row .ant-input-number { flex: 1; min-width: 0; }
+.mask-poly-row { display: flex; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.mask-poly-text { font-size: 12px; color: var(--color-slate); }
 /* 地图框选：光标变十字，拖拽时的选择框 */
 .map-box.box-selecting { cursor: crosshair; }
 .map-box.box-selecting :deep(canvas) { cursor: crosshair !important; }
+/* 框选遮罩：覆盖在地图区之上，独占鼠标事件（zrender 收不到拖动就不会平移地图） */
+.box-select-mask {
+  position: absolute; inset: 0; z-index: 7;
+  cursor: crosshair;
+  background: rgba(239, 68, 68, .04);
+}
 .box-select-rect {
   position: absolute; z-index: 8; pointer-events: none;
   border: 1px dashed #ef4444; background: rgba(239, 68, 68, .12);
+}
+/* 框选模式浮动提示：居中顶部，不挡操作（pointer-events 仅按钮可点） */
+.box-select-hint {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 9; display: flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 8px;
+  background: var(--surface-card); border: 1px solid #ef4444;
+  box-shadow: var(--shadow-hover); font-size: 12px; color: var(--color-ink);
+  white-space: nowrap;
+}
+.bsh-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: #ef4444;
+  animation: bsh-pulse 1.4s infinite;
+}
+@keyframes bsh-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, .6); }
+  70% { box-shadow: 0 0 0 7px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
 }
 </style>

@@ -95,7 +95,7 @@ func (s *Server) registerLogmapRoutes() {
 		c.JSON(http.StatusOK, s.Logmap.Mask())
 	})
 	g.POST("/mask", func(c *gin.Context) {
-		var req logmap.MaskRule
+		var req logmap.MaskConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 			return

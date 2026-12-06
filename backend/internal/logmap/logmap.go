@@ -69,10 +69,10 @@ type Summary struct {
 	ServerLocSource string           `json:"serverLocSource"`         // 位置来源：manual/online/geoip；空 = 未探测到（前端据此清缓存隐藏红点）
 	ServerLocCity   string           `json:"serverLocCity,omitempty"` // 城市名（geoip/在线反查带出时）
 	// 展示屏蔽（mask.go）：命中规则的请求不计入上述常规统计，只汇总到这里，
-	// 前端展示「已屏蔽 N 条」并据此区分口径。
-	Mask        MaskRule `json:"mask"`
-	MaskedTotal int64    `json:"maskedTotal"`
-	MaskedBytes uint64   `json:"maskedBytes"`
+	// 前端展示「已屏蔽 N 条」并据此区分口径。Mask 含模式与两套规则（前端据此渲染）。
+	Mask        MaskConfig `json:"mask"`
+	MaskedTotal int64      `json:"maskedTotal"`
+	MaskedBytes uint64     `json:"maskedBytes"`
 }
 
 type SiteAgg struct {
@@ -124,10 +124,10 @@ type Service struct {
 	// 服务器位置状态（serverloc.go：手动指定/在线反查缓存，落盘 geoip/serverloc.json）
 	locMu    sync.Mutex
 	locState *serverLocState
-	// 展示屏蔽规则（mask.go：国家 + 经纬度矩形，落盘 logmap/mask.json）。
+	// 展示屏蔽配置（mask.go：屏蔽/开放两种模式 + 国家/矩形/多边形，落盘 logmap/mask.json）。
 	// 只影响地图展示与统计口径，不拦截请求；nil = 未配置，热路径零判断。
 	maskMu sync.RWMutex
-	mask   *MaskRule
+	mask   *MaskConfig
 }
 
 // fileStat 用于判断日志文件是否发生变化（append 必然改变 size；轮转必然改变 size/mtime 之一）。
@@ -435,9 +435,9 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 		Minutes: minutes, Countries: []CountryAgg{}, Cities: []CityAgg{}, Sites: []SiteAgg{},
 		Statuses: map[string]int64{}, Recent: []Entry{}, GeoLoaded: s.geo.Loaded(),
 	}
-	// 展示屏蔽规则：nil/空时 match 恒为 false，下面的判断退化为一次指针判空，无额外开销。
+	// 展示屏蔽配置：nil 时 masked 恒为 false，下面的判断退化为一次指针判空，无额外开销。
 	mask := s.maskSnapshot()
-	sum.Mask = MaskRule{}
+	sum.Mask = MaskConfig{Mode: MaskModeBlock}
 	if mask != nil {
 		sum.Mask = *mask
 	}
@@ -454,9 +454,9 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	sitePaths := map[string]map[string]*PathAgg{} // 站点 → 路径 → 聚合（withPaths 时填充明细）
 	cities := map[string]*CityAgg{}
 	for _, e := range entries {
-		// 展示屏蔽：命中规则的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
+		// 展示屏蔽：被屏蔽的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
 		// 只汇总到 Masked*。地图上这些来源以红色流线单独呈现（SSE 侧标记 Masked）。
-		if mask.match(e) {
+		if mask.masked(e) {
 			sum.MaskedTotal++
 			sum.MaskedBytes += e.Bytes
 			continue
