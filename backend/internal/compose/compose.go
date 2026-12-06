@@ -32,11 +32,11 @@ type Service struct {
 	site   *site.Service
 	hub    *ws.Hub
 	jobsMu sync.Mutex
-	jobs   map[uint]*ActionJob // 项目最近一次操作任务（jobs.go）
+	jobs   map[string]*ActionJob // 项目+文件最近一次操作任务（jobs.go）
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, siteSvc *site.Service, hub *ws.Hub) *Service {
-	return &Service{cfg: cfg, db: db, site: siteSvc, hub: hub, jobs: map[uint]*ActionJob{}}
+	return &Service{cfg: cfg, db: db, site: siteSvc, hub: hub, jobs: map[string]*ActionJob{}}
 }
 
 type ServiceInfo struct {
@@ -67,14 +67,17 @@ type AllGoodResult struct {
 }
 
 type ProjectInfo struct {
-	Name     string        `json:"name"`
-	Dir      string        `json:"dir"`
-	Services []ServiceInfo `json:"services"`
-	Imported bool          `json:"imported"`
-	SiteID   *uint         `json:"siteId"`
-	ID       uint          `json:"id"`
-	HasDecl  bool          `json:"hasDecl"` // 存在 zjpanel.json（声明式导入）
-	Decl     *DeclFile     `json:"decl,omitempty"`
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
+	// Services 一级文件的服务（兼容旧前端与 MCP list）；Files 为全部文件明细。
+	Services    []ServiceInfo     `json:"services"`
+	Files       []ComposeFileInfo `json:"files"`
+	PrimaryFile string            `json:"primaryFile"`
+	Imported    bool              `json:"imported"`
+	SiteID      *uint             `json:"siteId"`
+	ID          uint              `json:"id"`
+	HasDecl     bool              `json:"hasDecl"` // 存在 zjpanel.json（声明式导入）
+	Decl        *DeclFile         `json:"decl,omitempty"`
 	// 应用运维状态：停用的应用视为人工关停，其站点掉线不告警、不计入安全中心。
 	Disabled   bool       `json:"disabled"`
 	DisabledAt *time.Time `json:"disabledAt,omitempty"`
@@ -91,32 +94,7 @@ type composeService struct {
 	Ports         []yaml.Node `yaml:"ports"`
 }
 
-var composeNames = []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
-
-func composeFileName(dir string) string {
-	for _, n := range composeNames {
-		if _, err := os.Stat(filepath.Join(dir, n)); err == nil {
-			return n
-		}
-	}
-	return "docker-compose.yml"
-}
-
-// parseCompose 最小化解析 compose 文件（项目名/服务/发布端口），不依赖完整 compose-go。
-func parseCompose(dir string) (*composeFile, error) {
-	for _, name := range composeNames {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			continue
-		}
-		var f composeFile
-		if err := yaml.Unmarshal(b, &f); err != nil {
-			return nil, fmt.Errorf("%s 解析失败: %w", name, err)
-		}
-		return &f, nil
-	}
-	return nil, fmt.Errorf("目录中未找到 docker-compose.yml")
-}
+// 文件发现（一级/二级、变体提升、按文件解析）在 files.go。
 
 // servicesOf 归一化端口条目（字符串 "8080:80" 或映射 {published,target}）。
 // 按服务名排序：compose 文件里 services 是 map，Go 遍历顺序随机；不排序会导致
@@ -182,11 +160,15 @@ func (s *Service) Scan() ([]ProjectInfo, error) {
 		if rec, ok := recs[dir]; ok && rec.Hidden {
 			continue
 		}
-		f, err := parseCompose(dir)
-		if err != nil {
+		files, ferr := discoverComposeFiles(dir)
+		if ferr != nil {
 			continue
 		}
-		pi := ProjectInfo{Name: firstNonEmpty(f.Name, e.Name()), Dir: dir, Services: servicesOf(f)}
+		primary := files[0]
+		pi := ProjectInfo{
+			Name: firstNonEmpty(primaryName(dir, files), e.Name()), Dir: dir,
+			Services: primary.Services, Files: files, PrimaryFile: primary.File,
+		}
 		if decl, derr := s.ReadDecl(dir); derr == nil && decl != nil {
 			pi.HasDecl, pi.Decl = true, decl
 		}
@@ -197,6 +179,17 @@ func (s *Service) Scan() ([]ProjectInfo, error) {
 		out = append(out, pi)
 	}
 	return out, nil
+}
+
+// primaryName 一级 compose 文件里的 name 字段（缺省用目录名）。
+func primaryName(dir string, files []ComposeFileInfo) string {
+	if len(files) == 0 {
+		return ""
+	}
+	if f, err := parseComposeFile(dir, files[0].File); err == nil {
+		return f.Name
+	}
+	return ""
 }
 
 // recordsByDir 一次查询全部 compose 项目记录，按目录建索引（避免扫描时 N+1 查询）。
@@ -222,16 +215,17 @@ func (s *Service) SyncDB() ([]ProjectInfo, error) {
 	recs := s.recordsByDir()
 	for _, p := range list {
 		services := mustJSON(p.Services)
+		files := mustJSON(p.Files)
 		if rec, ok := recs[p.Dir]; ok {
-			if rec.Name == p.Name && rec.Services == services {
+			if rec.Name == p.Name && rec.Services == services && rec.Files == files {
 				continue
 			}
-			if err := s.db.Model(rec).Updates(map[string]any{"services": services, "name": p.Name}).Error; err != nil {
+			if err := s.db.Model(rec).Updates(map[string]any{"services": services, "files": files, "name": p.Name}).Error; err != nil {
 				return nil, err
 			}
 			continue
 		}
-		rec := &model.ComposeProject{Name: p.Name, Dir: p.Dir, Services: services}
+		rec := &model.ComposeProject{Name: p.Name, Dir: p.Dir, Services: services, Files: files}
 		if err := s.db.Create(rec).Error; err != nil {
 			return nil, err
 		}
@@ -256,6 +250,12 @@ func (s *Service) ListProjects() ([]map[string]any, error) {
 					return "[]"
 				}
 				return r.Services
+			}()),
+			"files": json.RawMessage(func() string {
+				if r.Files == "" {
+					return "[]"
+				}
+				return r.Files
 			}()),
 			"exists": statErr == nil, "imported": r.Imported,
 			"siteId": r.SiteID, "disabled": r.Disabled, "disabledAt": r.DisabledAt,
@@ -397,18 +397,19 @@ func (s *Service) Restore(projectID uint) error {
 		return err
 	}
 	// 恢复后顺手按当前 compose 文件刷新服务解析（删除期间文件可能已改）
-	if f, err := parseCompose(rec.Dir); err == nil {
-		services := servicesOf(f)
+	if files, ferr := discoverComposeFiles(rec.Dir); ferr == nil && len(files) > 0 {
 		s.db.Model(&rec).Updates(map[string]any{
-			"services": mustJSON(services),
-			"name":     firstNonEmpty(f.Name, filepath.Base(rec.Dir)),
+			"services": mustJSON(files[0].Services),
+			"files":    mustJSON(files),
+			"name":     firstNonEmpty(primaryName(rec.Dir, files), filepath.Base(rec.Dir)),
 		})
 	}
 	return nil
 }
 
 // Import 导入 compose 项目的一个服务为反代站点（目录任意，只需已挂载进容器且含 compose 文件）。
-func (s *Service) Import(dir, serviceName, port, domain string, ssl bool) (*model.Site, error) {
+// file 为空表示一级文件；二级变体只用于校验服务/端口与站点归属，不改变项目身份（目录）。
+func (s *Service) Import(dir, file, serviceName, port, domain string, ssl bool) (*model.Site, error) {
 	clean := filepath.Clean(dir)
 	if !isAbsPath(clean) {
 		return nil, fmt.Errorf("需要绝对路径（宿主机目录经挂载映射进容器，默认 /opt:/opt）")
@@ -419,7 +420,15 @@ func (s *Service) Import(dir, serviceName, port, domain string, ssl bool) (*mode
 	if _, err := os.Stat(clean); err != nil {
 		return nil, fmt.Errorf("目录不存在（确认已挂载进容器）: %s", clean)
 	}
-	f, err := parseCompose(clean)
+	primary, err := primaryComposeFile(clean)
+	if err != nil {
+		return nil, err
+	}
+	file, err = resolveComposeFile(clean, file)
+	if err != nil {
+		return nil, err
+	}
+	f, err := parseComposeFile(clean, file)
 	if err != nil {
 		return nil, err
 	}
@@ -439,13 +448,25 @@ func (s *Service) Import(dir, serviceName, port, domain string, ssl bool) (*mode
 		}
 	}
 	if !okName && !okPort {
-		return nil, fmt.Errorf("服务 %q 或端口 %q 不在该 compose 项目中", serviceName, port)
+		return nil, fmt.Errorf("服务 %q 或端口 %q 不在 %s 中", serviceName, port, file)
 	}
 	upstream := "127.0.0.1:" + port
+	storedFile := composeFileValue(file, primary)
+	remark := "compose: " + serviceName
+	if storedFile != "" {
+		remark = "compose: " + storedFile + " / " + serviceName
+	}
 
 	var rec model.ComposeProject
 	if err := s.db.Where("dir = ?", clean).First(&rec).Error; err != nil {
-		rec = model.ComposeProject{Name: firstNonEmpty(f.Name, filepath.Base(clean)), Dir: clean, Services: mustJSON(services)}
+		files, _ := discoverComposeFiles(clean)
+		// Services 缓存始终表示一级文件的服务（所选文件可能是二级）
+		primaryServices := services
+		if len(files) > 0 {
+			primaryServices = files[0].Services
+		}
+		name := firstNonEmpty(primaryName(clean, files), f.Name, filepath.Base(clean))
+		rec = model.ComposeProject{Name: name, Dir: clean, Services: mustJSON(primaryServices), Files: mustJSON(files)}
 		if err := s.db.Create(&rec).Error; err != nil {
 			return nil, err
 		}
@@ -461,7 +482,8 @@ func (s *Service) Import(dir, serviceName, port, domain string, ssl bool) (*mode
 	}
 	siteRec, err := s.site.Create(site.SaveReq{
 		Domain: domain, Type: "proxy", Upstream: upstream, SSL: ssl,
-		ComposeProjectID: &rec.ID, Remark: "compose: " + serviceName,
+		ComposeProjectID: &rec.ID, ComposeFile: storedFile,
+		Remark: remark,
 	})
 	if err != nil {
 		return nil, err
@@ -470,6 +492,14 @@ func (s *Service) Import(dir, serviceName, port, domain string, ssl bool) (*mode
 	// 兼容导入：写出 zjpanel.json（下次导入/迁移直接读目录）
 	_ = s.WriteDecl(rec.ID)
 	return siteRec, nil
+}
+
+// composeFileValue 站点落库的 compose 文件：一级存空串（老数据同义），二级存文件名。
+func composeFileValue(file, primary string) string {
+	if file == primary {
+		return ""
+	}
+	return file
 }
 
 // ImportDecl 按目录下的 zjpanel.json 恢复站点（删除/迁移后重新导入用）。
@@ -492,13 +522,14 @@ func (s *Service) ImportDecl(dir string) (int, int, error) {
 	if decl == nil {
 		return 0, 0, fmt.Errorf("目录下没有 %s，无法按声明导入", DeclFileName)
 	}
-	f, err := parseCompose(clean)
+	// 声明恢复同样需要目录里有可运行的 compose 文件（一级/二级都算）。
+	files, err := discoverComposeFiles(clean)
 	if err != nil {
 		return 0, 0, err
 	}
 	var rec model.ComposeProject
 	if err := s.db.Where("dir = ?", clean).First(&rec).Error; err != nil {
-		rec = model.ComposeProject{Name: firstNonEmpty(f.Name, filepath.Base(clean)), Dir: clean, Services: mustJSON(servicesOf(f))}
+		rec = model.ComposeProject{Name: firstNonEmpty(decl.Project, primaryName(clean, files), filepath.Base(clean)), Dir: clean, Services: mustJSON(files[0].Services), Files: mustJSON(files)}
 		if err := s.db.Create(&rec).Error; err != nil {
 			return 0, 0, err
 		}
@@ -511,21 +542,26 @@ func (s *Service) ImportDecl(dir string) (int, int, error) {
 	return created, updated, err
 }
 
-// actionArgs 构建 compose 生命周期命令参数（同步 Action 与异步 StartAction 共用）
-func (s *Service) actionArgs(rec *model.ComposeProject, action string) ([]string, error) {
+// actionArgs 构建 compose 生命周期命令参数（同步 Action 与异步 StartAction 共用）。
+// file 为空取一级；二级变体只 -f 自身文件，不与一级叠加。
+func (s *Service) actionArgs(rec *model.ComposeProject, file, action string) ([]string, error) {
 	if _, err := os.Stat(rec.Dir); err != nil {
 		return nil, fmt.Errorf("项目目录不存在: %s", rec.Dir)
 	}
-	file := filepath.Join(rec.Dir, composeFileName(rec.Dir))
+	name, err := resolveComposeFile(rec.Dir, file)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(rec.Dir, name)
 	switch action {
 	case "up":
-		return []string{"compose", "-f", file, "up", "-d"}, nil
+		return []string{"compose", "-f", path, "up", "-d"}, nil
 	case "down":
-		return []string{"compose", "-f", file, "down"}, nil
+		return []string{"compose", "-f", path, "down"}, nil
 	case "restart":
-		return []string{"compose", "-f", file, "restart"}, nil
+		return []string{"compose", "-f", path, "restart"}, nil
 	case "logs":
-		return []string{"compose", "-f", file, "logs", "--tail", "100"}, nil
+		return []string{"compose", "-f", path, "logs", "--tail", "100"}, nil
 	default:
 		return nil, fmt.Errorf("未知操作: %s", action)
 	}
@@ -533,12 +569,12 @@ func (s *Service) actionArgs(rec *model.ComposeProject, action string) ([]string
 
 // Action 项目生命周期：up/down/restart/logs（docker compose CLI，同步执行；
 // MCP 等内部调用走此路径，面板 UI 走 StartAction 异步实时输出）
-func (s *Service) Action(id uint, action string) (string, error) {
+func (s *Service) Action(id uint, file, action string) (string, error) {
 	var rec model.ComposeProject
 	if err := s.db.First(&rec, id).Error; err != nil {
 		return "", fmt.Errorf("项目不存在")
 	}
-	args, err := s.actionArgs(&rec, action)
+	args, err := s.actionArgs(&rec, file, action)
 	if err != nil {
 		return "", err
 	}
@@ -550,66 +586,88 @@ func (s *Service) Action(id uint, action string) (string, error) {
 	return string(out), err
 }
 
-// Refresh 重解析项目服务；若已导入站点且原 upstream 端口失效，自动更新为第一个可用端口。
+// Refresh 重解析项目全部 compose 文件；若已导入站点的 upstream 端口在它所属文件里失效，
+// 自动改为该文件的第一个发布端口。一级与二级各自按自己的端口表校验。
 func (s *Service) Refresh(id uint) (string, error) {
 	var rec model.ComposeProject
 	if err := s.db.First(&rec, id).Error; err != nil {
 		return "", fmt.Errorf("项目不存在")
 	}
-	f, err := parseCompose(rec.Dir)
+	files, err := discoverComposeFiles(rec.Dir)
 	if err != nil {
 		return "", err
 	}
-	services := servicesOf(f)
-	s.db.Model(&rec).Updates(map[string]any{"services": mustJSON(services)})
-	if !rec.Imported || rec.SiteID == nil {
+	primary := files[0].File
+	byFile := make(map[string][]ServiceInfo, len(files))
+	for _, f := range files {
+		byFile[f.File] = f.Services
+	}
+	s.db.Model(&rec).Updates(map[string]any{"services": mustJSON(files[0].Services), "files": mustJSON(files)})
+	if !rec.Imported {
 		return "已刷新服务解析", nil
 	}
-	var siteRec model.Site
-	if err := s.db.First(&siteRec, *rec.SiteID).Error; err != nil {
-		return "已刷新服务解析（关联站点丢失）", nil
+	var sites []model.Site
+	if err := s.db.Where("compose_project_id = ?", rec.ID).Find(&sites).Error; err != nil {
+		return "", err
 	}
-	// upstream 端口是否仍可用
-	oldPort := strings.TrimPrefix(siteRec.Upstream, "127.0.0.1:")
-	still := false
-	for _, sv := range services {
-		for _, p := range sv.Ports {
-			if p == oldPort || strings.HasPrefix(p, oldPort+":") || strings.HasSuffix(p, ":"+oldPort) {
-				still = true
-			}
+	if len(sites) == 0 {
+		return "已刷新服务解析（无关联站点）", nil
+	}
+	var fixed []string
+	for i := range sites {
+		siteRec := &sites[i]
+		file := siteRec.ComposeFile
+		if file == "" {
+			file = primary
 		}
+		services, ok := byFile[file]
+		if !ok {
+			// 所属文件已被删除：保留原 upstream，交由人工处理（声明同步会报出来）
+			continue
+		}
+		newPort := portFix(siteRec.Upstream, services)
+		if newPort == "" {
+			continue
+		}
+		siteRec.Upstream = "127.0.0.1:" + newPort
+		if err := s.db.Save(siteRec).Error; err != nil {
+			return "", err
+		}
+		// 用 GenerateFor 而不是裸 GenerateProxyConf：必须保留安全策略 include，
+		// 否则 compose 应用端口变化重建 conf 后，WAF/CC 封禁对该站点会静默失效。
+		content := s.site.GenerateFor(*siteRec)
+		if err := os.WriteFile(s.cfg.NginxPrefix+"/sites-available/"+siteRec.Domain+".conf", []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		fixed = append(fixed, fmt.Sprintf("%s → %s", siteRec.Domain, siteRec.Upstream))
 	}
-	if still {
+	if len(fixed) == 0 {
 		return "已刷新服务解析", nil
-	}
-	newPort := ""
-	for _, sv := range services {
-		for _, p := range sv.Ports {
-			parts := strings.Split(p, ":")
-			if len(parts) == 2 && parts[0] != "" {
-				newPort = parts[0]
-				break
-			}
-		}
-		if newPort != "" {
-			break
-		}
-	}
-	if newPort == "" {
-		return "已刷新，但项目不再发布任何端口，站点 upstream 未变更", nil
-	}
-	siteRec.Upstream = "127.0.0.1:" + newPort
-	if err := s.db.Save(&siteRec).Error; err != nil {
-		return "", err
-	}
-	// 用 GenerateFor 而不是裸 GenerateProxyConf：必须保留安全策略 include，
-	// 否则 compose 应用端口变化重建 conf 后，WAF/CC 封禁对该站点会静默失效。
-	content := s.site.GenerateFor(siteRec)
-	if err := os.WriteFile(s.cfg.NginxPrefix+"/sites-available/"+siteRec.Domain+".conf", []byte(content), 0o644); err != nil {
-		return "", err
 	}
 	if _, err := s.site.ReloadNginx(); err != nil {
 		return "", fmt.Errorf("站点 conf 已更新，但 nginx 重载失败: %w", err)
 	}
-	return fmt.Sprintf("已刷新：upstream 变更为 %s，站点 conf 已重新生成", siteRec.Upstream), nil
+	return fmt.Sprintf("已刷新：%d 个站点 upstream 变更并重建 conf（%s）", len(fixed), strings.Join(fixed, "、")), nil
+}
+
+// portFix 站点 upstream 端口是否仍在该文件里发布；失效则返回该文件第一个发布端口。
+// 端口仍可用或该文件不再发布任何端口时返回空串（不改动）。
+func portFix(upstream string, services []ServiceInfo) string {
+	oldPort := strings.TrimPrefix(upstream, "127.0.0.1:")
+	for _, sv := range services {
+		for _, p := range sv.Ports {
+			if p == oldPort || strings.HasPrefix(p, oldPort+":") || strings.HasSuffix(p, ":"+oldPort) {
+				return ""
+			}
+		}
+	}
+	for _, sv := range services {
+		for _, p := range sv.Ports {
+			parts := strings.Split(p, ":")
+			if len(parts) == 2 && parts[0] != "" {
+				return parts[0]
+			}
+		}
+	}
+	return ""
 }

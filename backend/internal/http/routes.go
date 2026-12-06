@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
@@ -144,7 +145,7 @@ func (s *Server) registerSiteRoutes() {
 				"root": it.Root, "ssl": it.SSL, "advanced": it.Advanced,
 				"sslCertPath": it.SSLCertPath, "sslKeyPath": it.SSLKeyPath,
 				"maintenance": it.Maintenance, "remark": it.Remark,
-				"composeProjectId": it.ComposeProjectID, "certTaskId": it.CertTaskID,
+				"composeProjectId": it.ComposeProjectID, "composeFile": it.ComposeFile, "certTaskId": it.CertTaskID,
 				"disabled": isDisabled, "createdAt": it.CreatedAt,
 			}
 			if st, ok := states[it.Domain]; ok {
@@ -286,14 +287,23 @@ func (s *Server) registerComposeRoutes() {
 		}
 		c.JSON(http.StatusOK, res)
 	})
-	// 解析指定目录的 compose 服务（含 zjpanel.json 声明，供向导「按声明恢复」）
+	// 解析指定目录的 compose 文件（含 zjpanel.json 声明，供向导「按声明恢复」）。
+	// files = 全部文件明细（一级在前），services/primaryFile 保留给旧调用方。
 	g.GET("/parse", func(c *gin.Context) {
-		services, name, decl, err := s.Compose.ParseDirWithDecl(c.Query("dir"))
+		files, name, decl, err := s.Compose.ParseDirWithDecl(c.Query("dir"))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"services": services, "name": name, "decl": decl})
+		services := []compose.ServiceInfo{}
+		primaryFile := ""
+		if len(files) > 0 {
+			services, primaryFile = files[0].Services, files[0].File
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"services": services, "name": name, "decl": decl,
+			"files": files, "primaryFile": primaryFile,
+		})
 	})
 	g.GET("/scan", func(c *gin.Context) {
 		list, err := s.Compose.SyncDB()
@@ -313,19 +323,23 @@ func (s *Server) registerComposeRoutes() {
 	})
 	g.POST("/import", func(c *gin.Context) {
 		var req struct {
-			Dir, Service, Port, Domain string
-			SSL                        bool
+			Dir, File, Service, Port, Domain string
+			SSL                              bool
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		siteRec, err := s.Compose.Import(req.Dir, req.Service, req.Port, req.Domain, req.SSL)
+		siteRec, err := s.Compose.Import(req.Dir, req.File, req.Service, req.Port, req.Domain, req.SSL)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		s.audit(c, "compose.import", req.Domain+" ← "+req.Dir)
+		target := req.Dir
+		if req.File != "" {
+			target += " / " + req.File
+		}
+		s.audit(c, "compose.import", req.Domain+" ← "+target)
 		c.JSON(http.StatusOK, siteRec)
 	})
 	// 按目录下的 zjpanel.json 恢复站点（删除/迁移后重新导入；不覆盖声明）
@@ -405,23 +419,27 @@ func (s *Server) registerComposeRoutes() {
 		})
 	})
 	g.POST("/:id/action", func(c *gin.Context) {
-		var req struct{ Action string }
+		var req struct{ Action, File string }
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		// 异步启动：立即返回 jobId，实时输出走 WS 主题 compose-act-<id>，快照走 GET /:id/job
-		job, err := s.Compose.StartAction(idParam(c), req.Action)
+		// 异步启动：立即返回 jobId，实时输出走 WS 主题 compose-act-<id>-<file>，快照走 GET /:id/job?file=
+		job, err := s.Compose.StartAction(idParam(c), req.File, req.Action)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		s.audit(c, "compose.action", c.Param("id")+"→"+req.Action)
+		target := c.Param("id")
+		if req.File != "" {
+			target += " / " + req.File
+		}
+		s.audit(c, "compose.action", target+"→"+req.Action)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "jobId": job.ID, "status": "running"})
 	})
 	// 操作任务快照：返回自全局行号 since 起的输出行（WS 断连补齐 / 页面刷新恢复实时视图）
 	g.GET("/:id/job", func(c *gin.Context) {
-		job := s.Compose.LatestJob(idParam(c))
+		job := s.Compose.LatestJob(idParam(c), c.Query("file"))
 		if job == nil {
 			c.JSON(http.StatusOK, gin.H{"found": false})
 			return

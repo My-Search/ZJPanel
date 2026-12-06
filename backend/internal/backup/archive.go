@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/compose"
 )
 
 // collectedFile 待打包文件：宿主机绝对路径 + 归档内相对路径。
@@ -102,12 +103,6 @@ func (s *Service) collect(items []string) ([]collectedFile, error) {
 	return files, nil
 }
 
-// composeFileNames ComposeRoot 下一个目录顶层出现这些文件即视为「站点应用目录」。
-var composeFileNames = map[string]bool{
-	"docker-compose.yml": true, "docker-compose.yaml": true,
-	"compose.yml": true, "compose.yaml": true,
-}
-
 // collectCompose 扫描 ComposeRoot 一级目录：凡顶层含 compose 文件的，整个目录递归打包。
 // 整目录迁移意味着应用配置、挂载的本地文件与业务数据一并带走（Docker 命名数据卷除外）。
 func (s *Service) collectCompose(files *[]collectedFile) error {
@@ -139,14 +134,15 @@ func (s *Service) collectCompose(files *[]collectedFile) error {
 	return nil
 }
 
-// hasComposeFile 判断目录顶层是否存在 compose 文件。
+// hasComposeFile 判断目录顶层是否存在 compose 文件（一级名或 docker-compose.<name>.yml 变体）。
+// 只有变体、没有基础名的目录也是可运行应用，必须纳入备份。
 func hasComposeFile(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
 	for _, de := range entries {
-		if !de.IsDir() && composeFileNames[de.Name()] {
+		if !de.IsDir() && compose.IsComposeFile(de.Name()) {
 			return true
 		}
 	}

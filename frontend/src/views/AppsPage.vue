@@ -12,7 +12,7 @@
           </a-tooltip>
           <a-button v-if="hiddenList.length" type="link" size="small" @click="hiddenOpen = true">已删除 {{ hiddenList.length }}</a-button>
           <span class="dim">
-            宿主机目录经挂载映射进容器（默认 <code>/opt:/opt</code>），在向导中选择含 docker-compose.yml 的目录导入；
+            宿主机目录经挂载映射进容器（默认 <code>/opt:/opt</code>），在向导中选择含 compose 文件（<code>docker-compose.yml</code> 或 <code>docker-compose.&lt;name&gt;.yml</code>）的目录导入；
             每个项目一个/多个网站，站点声明写入目录下 <code>zjpanel.json</code>（导入时优先读取，面板变化自动写回，可迁移恢复）
           </span>
         </div>
@@ -28,9 +28,24 @@
                 <a-tag v-if="p.disabled" color="default">已停用</a-tag>
               </div>
               <div class="proj-sub" v-if="p.disabled">人工停用 · {{ siteCount(p) }} 网站（掉线不告警）{{ p.imported ? ' · 已导入' : '' }}</div>
-              <div class="proj-sub" v-else>{{ runningCount(p) }}/{{ p.services?.length || 0 }} 服务运行 · {{ siteCount(p) }} 网站 {{ p.imported ? '· 已导入' : '' }}</div>
+              <div class="proj-sub" v-else>{{ runningCount(p) }}/{{ serviceTotal(p) }} 服务运行 · {{ siteCount(p) }} 网站 {{ p.imported ? '· 已导入' : '' }}</div>
               <div class="proj-res" v-if="projCpu(p) !== null">CPU {{ projCpu(p) }}% · 内存 {{ projMem(p) }}</div>
               <div class="proj-res dim-res" v-else-if="runningCount(p) === 0 && !p.disabled">未运行 · 点「up」启动</div>
+              <!-- 同目录其它 compose 文件（二级）：默认收纳，点开逐个列出，点击切到该文件 -->
+              <div v-if="(p.files?.length || 0) > 1" class="proj-files">
+                <div class="proj-files-toggle" @click.stop="toggleFiles(p)">
+                  <CaretRightOutlined class="domain-caret" :class="{ open: filesOpen(p) }" />
+                  {{ p.files.length - 1 }} 个二级文件
+                </div>
+                <div v-if="filesOpen(p)" class="proj-file-list">
+                  <div v-for="f in p.files.slice(1)" :key="f.file" class="proj-file-item"
+                    :class="{ active: selected?.dir === p.dir && curFile === f.file }"
+                    @click.stop="select(p, f.file)">
+                    <span class="proj-file-name" :title="f.file">{{ f.file }}</span>
+                    <span class="proj-file-meta">{{ fileRunningCount(p, f.file) }}/{{ f.services?.length || 0 }}</span>
+                  </div>
+                </div>
+              </div>
               <div class="proj-dir">{{ p.dir }}</div>
             </div>
           </a-col>
@@ -57,21 +72,30 @@
                           <a-menu-item key="status" @click="toggleProjDisabled">
                             {{ selected.disabled ? '恢复正常（重新告警）' : '标记停用（站点掉线不告警）' }}
                           </a-menu-item>
-                          <a-menu-item key="delete" danger :disabled="projBusy" @click="removeProj">删除</a-menu-item>
+                          <a-menu-item key="delete" danger :disabled="projAnyBusy" @click="removeProj">删除</a-menu-item>
                         </a-menu>
                       </template>
                     </a-dropdown>
                   </a-space>
                 </template>
+                <!-- 一级/二级文件切换：同目录多份 compose 文件时出现，二级与一级共用下方站点/声明 -->
+                <div v-if="projFiles.length > 1" class="file-tabs">
+                  <span class="dim">compose 文件</span>
+                  <a-radio-group v-model:value="activeFile" size="small" button-style="solid">
+                    <a-radio-button v-for="f in projFiles" :key="f.file" :value="f.file">
+                      {{ f.file }}<span v-if="f.primary" class="file-role">一级</span>
+                    </a-radio-button>
+                  </a-radio-group>
+                </div>
                 <a-space wrap>
-                  <a-tag v-for="sv in selected.services" :key="sv.name" color="blue">
+                  <a-tag v-for="sv in curServices" :key="sv.name" color="blue">
                     {{ sv.name }}{{ sv.ports?.length ? ' · ' + sv.ports.join(', ') : '' }}
                   </a-tag>
                 </a-space>
               </a-card>
 
               <!-- 关联网站 -->
-              <a-card size="small" title="网站" style="margin-bottom: 12px">
+              <a-card size="small" :title="projFiles.length > 1 ? `网站 · ${curFile}` : '网站'" style="margin-bottom: 12px">
                 <template #extra>
                   <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> 添加网站</a-button>
                 </template>
@@ -80,7 +104,7 @@
                 <a-table :data-source="projSites" :columns="siteCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 930 }"
                   :expanded-row-keys="expandedKeys" :show-expand-column="false" :expand-icon="() => null" @expandedRowsChange="onExpandedRowsChange">
                   <template #emptyText>
-                    <a-empty :description="selected?.disabled ? '应用已停用：其站点掉线不告警、不计入安全中心（探测仍按常规进行）' : runningCount(selected) === 0 ? '项目未运行，暂无关联网站数据（点上方「up」启动）' : '该项目还没有关联网站'" style="margin: 24px 0" />
+                    <a-empty :description="selected?.disabled ? '应用已停用：其站点掉线不告警、不计入安全中心（探测仍按常规进行）' : runningCount(selected) === 0 ? '项目未运行，暂无关联网站数据（点上方「up」启动）' : projFiles.length > 1 ? `「${curFile}」还没有关联网站（上方可切换其它文件）` : '该项目还没有关联网站'" style="margin: 24px 0" />
                   </template>
                   <!-- 行内展开：该网站最近请求树（最近 24 小时，数据懒加载 + 30s 静默刷新） -->
                   <template #expandedRowRender="{ record }">
@@ -138,10 +162,10 @@
               </a-card>
 
               <!-- 项目容器 -->
-              <a-card size="small" title="容器">
+              <a-card size="small" :title="projFiles.length > 1 ? `容器 · ${curFile}` : '容器'">
                 <a-table :data-source="projContainers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1080 }">
                   <template #emptyText>
-                    <a-empty :description="runningCount(selected) === 0 ? '项目未启动（点上方「up」启动 compose 服务）' : '未找到带该项目标签的容器'" style="margin: 24px 0" />
+                    <a-empty :description="runningCount(selected) === 0 ? '项目未启动（点上方「up」启动 compose 服务）' : projFiles.length > 1 ? `「${curFile}」未找到对应容器（上方可切换其它文件）` : '未找到带该项目标签的容器'" style="margin: 24px 0" />
                   </template>
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'name'">{{ (record.name || '').replace('/', '') }}</template>
@@ -202,7 +226,7 @@
           <div v-for="d in browseDirs" :key="d.path" class="dir-item" @click="browseDir(d.path)">
             <FolderOutlined style="color: var(--color-corporate-blue)" />
             <span style="margin-left: 8px">{{ d.name }}</span>
-            <a-tag v-if="d.hasCompose" color="green" style="margin-left: auto">docker-compose.yml</a-tag>
+            <a-tag v-if="d.hasCompose" color="green" style="margin-left: auto">{{ d.primaryFile || 'compose' }}</a-tag>
           </div>
         </div>
         <div style="margin-top: 12px; display: flex; gap: 8px">
@@ -215,7 +239,7 @@
           </a-button>
         </div>
         <p class="dim" style="margin-top: 8px">
-          提示：进入含 docker-compose.yml 的目录后点击「导入此目录」。目录需已挂载进容器——宿主机 /opt 下放置的应用在容器内同为 /opt。
+          提示：进入含 compose 文件（docker-compose.yml 或 docker-compose.&lt;name&gt;.yml）的目录后点击「导入此目录」。目录需已挂载进容器——宿主机 /opt 下放置的应用在容器内同为 /opt。
         </p>
       </template>
 
@@ -225,8 +249,8 @@
         <a-alert v-if="declSites.length" type="info" show-icon style="margin-bottom: 14px">
           <template #message>检测到 zjpanel.json：{{ declSites.length }} 个站点声明</template>
           <template #description>
-            <div>{{ declSites.map(s => s.domain).join('、') }}</div>
-            <div style="margin-top: 6px">按声明恢复后，域名、反代端口、HTTPS 均以声明为准，无需重新填写。</div>
+            <div>{{ declSites.map(s => s.domain + (s.file ? `（${s.file}）` : '')).join('、') }}</div>
+            <div style="margin-top: 6px">按声明恢复后，域名、反代端口、HTTPS 均以声明为准，无需重新填写；二级文件站点按声明归属恢复。</div>
             <a-button size="small" type="primary" style="margin-top: 8px" :loading="declImporting" @click="doImportDecl">
               按声明恢复（{{ declSites.length }} 个站点）
             </a-button>
@@ -235,6 +259,9 @@
         <a-divider v-if="declSites.length" style="margin: 4px 0 14px">或新增一个站点</a-divider>
         <a-form layout="vertical">
           <a-form-item label="应用目录"><a-input :value="importForm.dir" disabled /></a-form-item>
+          <a-form-item v-if="(importForm.files?.length || 0) > 1" label="compose 文件">
+            <a-select v-model:value="importForm.file" :options="importFileOpts" @change="onImportFileChange" />
+          </a-form-item>
           <a-form-item label="服务">
             <a-select v-model:value="importForm.service" :options="importServiceOpts" @change="importForm.port = firstImportPort" />
           </a-form-item>
@@ -256,6 +283,9 @@
     <!-- 添加网站 -->
     <a-modal v-model:open="addOpen" :title="'添加网站 · ' + (selected?.name || '')" @ok="doAddSite">
       <a-form layout="vertical">
+        <a-form-item v-if="projFiles.length > 1" label="compose 文件">
+          <a-select v-model:value="addForm.file" :options="fileOpts" @change="onAddFileChange" />
+        </a-form-item>
         <a-form-item label="服务">
           <a-select v-model:value="addForm.service" :options="serviceOpts" @change="addForm.port = firstPort" />
         </a-form-item>
@@ -299,7 +329,7 @@
         </template>
       </a-table>
       <p class="dim" style="margin-top: 10px">
-        删除只解除面板关联：项目目录、docker-compose.yml、容器与 zjpanel.json 均保留。恢复后回到列表（未导入状态），可点「按声明同步站点」或用导入向导按声明恢复站点。
+        删除只解除面板关联：项目目录、compose 文件、容器与 zjpanel.json 均保留。恢复后回到列表（未导入状态），可点「按声明同步站点」或用导入向导按声明恢复站点。
       </p>
     </a-modal>
 
@@ -348,6 +378,10 @@ const projects = ref<any[]>([])
 const sites = ref<any[]>([])
 const containers = ref<any[]>([])
 const selected = ref<any>(null)
+// 当前查看的 compose 文件（一级/二级文件名）：空 = 一级。详情区各区块按它切分。
+const activeFile = ref('')
+// 左侧卡片「二级文件」展开状态：默认全部收纳，键为项目目录
+const filesOpenDirs = ref<Set<string>>(new Set())
 const isMobile = ref(window.matchMedia('(max-width: 767px)').matches)
 const scanning = ref(true)
 // 已从面板删除的项目（hidden）：列表不展示，工具栏「已删除 N」提供恢复入口
@@ -371,9 +405,21 @@ const browseDirs = ref<any[]>([])
 const browseError = ref('')
 const browseCurrent = ref<any>({})
 const manualPath = ref('')
-const importServiceOpts = ref<any[]>([])
-const importPortOpts = ref<any[]>([])
-const firstImportPort = ref('')
+// 导入向导：当前解析出的 compose 文件清单（一级在前），服务/端口选项随所选文件切换
+const importFileOpts = computed<any[]>(() =>
+  (importForm.value.files || []).map((f: any) => ({ label: f.file + (f.primary ? '（一级）' : ''), value: f.file }))
+)
+const importFileServices = computed<any[]>(() => {
+  const files = importForm.value.files || []
+  return (files.find((f: any) => f.file === importForm.value.file) || files[0])?.services || []
+})
+const importServiceOpts = computed<any[]>(() => importFileServices.value.map((s: any) => ({ label: s.name, value: s.name })))
+const importPortOpts = computed<any[]>(() => {
+  const ports: string[] = []
+  for (const s of importFileServices.value) for (const p of s.ports || []) ports.push(p)
+  return [...new Set(ports)].map(p => ({ label: p, value: p.split(':')[0] }))
+})
+const firstImportPort = computed(() => importPortOpts.value[0]?.value || '')
 
 const browseSegments = computed(() => {
   const segs: { name: string; path: string }[] = []
@@ -405,18 +451,23 @@ const browseDir = async (path: string) => {
 const pickDir = async (d: any) => {
   if (!d?.path) return
   const r = await get<any>('/api/compose/parse', { dir: d.path })
+  const files: any[] = r.files || []
+  const primaryFile = r.primaryFile || files[0]?.file || ''
+  const first = files.find((f: any) => f.file === primaryFile) || files[0]
   importForm.value = {
-    dir: d.path, parsed: true, name: r.name,
-    service: r.services?.[0]?.name,
-    port: r.services?.[0]?.ports?.[0]?.split(':')[0],
+    dir: d.path, parsed: true, name: r.name, files, file: primaryFile,
+    service: first?.services?.[0]?.name,
+    port: first?.services?.[0]?.ports?.[0]?.split(':')[0],
     domain: '', ssl: false, decl: r.decl || null,
   }
-  importServiceOpts.value = (r.services || []).map((s: any) => ({ label: s.name, value: s.name }))
-  const ports: string[] = []
-  for (const s of r.services || []) for (const p of s.ports || []) ports.push(p)
-  importPortOpts.value = [...new Set(ports)].map(p => ({ label: p, value: p.split(':')[0] }))
-  firstImportPort.value = importPortOpts.value[0]?.value || ''
   if (!importForm.value.port) importForm.value.port = firstImportPort.value
+}
+
+// 向导里切换 compose 文件：服务/端口选项跟着换，默认选该文件第一个服务
+const onImportFileChange = () => {
+  const first = importFileServices.value[0]
+  importForm.value.service = first?.name
+  importForm.value.port = first?.ports?.[0]?.split(':')[0] || firstImportPort.value
 }
 
 const openImport = async () => {
@@ -427,7 +478,7 @@ const openImport = async () => {
 
 const doImport = async () => {
   await post('/api/compose/import', {
-    dir: importForm.value.dir, service: importForm.value.service,
+    dir: importForm.value.dir, file: importForm.value.file, service: importForm.value.service,
     port: importForm.value.port, domain: importForm.value.domain, ssl: importForm.value.ssl,
   })
   message.success('已导入并创建网站（zjpanel.json 已写出）')
@@ -450,7 +501,7 @@ const declOpen = ref(false)
 const declContent = ref('')
 const orphanList = ref<string[]>([])
 
-// ---- Compose 项目操作实时输出：点击 up/down/restart 立即开窗，WS 主题 compose-act-<id>
+// ---- Compose 项目操作实时输出：点击 up/down/restart 立即开窗，WS 主题 compose-act-<id>-<file>
 //      逐行推送（含拉镜像 \r 进度帧），快照接口引导/补齐（订阅前已产生的行、WS 断连丢帧），
 //      3s 轮询兜底终帧丢失；结束后自动 scan() 刷新项目与容器状态 ----
 const outOpen = ref(false)
@@ -461,6 +512,7 @@ const outError = ref('')
 const outStartedAt = ref(0)
 const outEndedAt = ref(0)
 const outJobProjectId = ref<number | null>(null)
+const outJobFile = ref('') // 任务作用的 compose 文件（空 = 一级）
 const outBox = ref<HTMLElement | null>(null)
 let outNext = 0 // 已消费的全局行号（后端 \r/\n 切行的单调序号），WS 与快照据此去重
 let outStopWs: (() => void) | null = null
@@ -475,7 +527,10 @@ const outElapsed = computed(() => {
   const end = outStatus.value === 'running' ? Date.now() : (outEndedAt.value || Date.now())
   return Math.max(0, Math.round((end - outStartedAt.value) / 1000))
 })
-const projBusy = computed(() => outStatus.value === 'running' && outJobProjectId.value === selected.value?.id)
+const projAnyBusy = computed(() => outStatus.value === 'running' && outJobProjectId.value === selected.value?.id)
+const projBusy = computed(() =>
+  projAnyBusy.value && outJobFile.value === curActionFile.value
+)
 
 const logsOpen = ref(false)
 const logsName = ref('')
@@ -505,31 +560,82 @@ const containerCols = [
   { title: '操作', key: 'action', width: 320 },
 ]
 
-const serviceOpts = computed(() => (selected.value?.services || []).map((s: any) => ({ label: s.name, value: s.name })))
+// ---- compose 文件维度：一级（primaryFile）+ 二级变体，详情区按 activeFile 切换 ----
+const projFiles = computed<any[]>(() => selected.value?.files || [])
+const primaryFile = computed(() => selected.value?.primaryFile || projFiles.value[0]?.file || '')
+const curFile = computed(() => activeFile.value || primaryFile.value)
+// 任务/主题里的文件标识：一级统一用空串（与后端任务键一致），二级用文件名
+const curActionFile = computed(() => (curFile.value && curFile.value !== primaryFile.value ? curFile.value : ''))
+const curFileInfo = computed<any>(() =>
+  projFiles.value.find((f: any) => f.file === curFile.value) || projFiles.value[0] || null
+)
+const curServices = computed<any[]>(() => curFileInfo.value?.services || selected.value?.services || [])
+const fileOpts = computed<any[]>(() => projFiles.value.map((f: any) => ({ label: f.file + (f.primary ? '（一级）' : ''), value: f.file })))
+const filesOpen = (p: any) => filesOpenDirs.value.has(p.dir)
+const toggleFiles = (p: any) => {
+  const next = new Set(filesOpenDirs.value)
+  if (next.has(p.dir)) next.delete(p.dir)
+  else next.add(p.dir)
+  filesOpenDirs.value = next
+}
+
+const serviceOpts = computed(() => curServices.value.map((s: any) => ({ label: s.name, value: s.name })))
 const portOpts = computed(() => {
   const ports: string[] = []
-  for (const s of selected.value?.services || []) for (const p of s.ports || []) ports.push(p)
+  for (const s of curServices.value) for (const p of s.ports || []) ports.push(p)
   return [...new Set(ports)].map(p => ({ label: p, value: p.split(':')[0] }))
 })
 const firstPort = computed(() => portOpts.value[0]?.value || '')
 
-const projSites = computed(() => sites.value.filter(s => s.composeProjectId === selected.value?.id))
+// 全部站点用于计数/孤儿提示；表格按当前文件过滤
+const allProjSites = computed(() => sites.value.filter(s => s.composeProjectId === selected.value?.id))
+const projSites = computed(() => {
+  const primary = primaryFile.value
+  return allProjSites.value.filter((s: any) => (s.composeFile || primary) === curFile.value)
+})
 const siteCount = (p: any) => sites.value.filter(s => s.composeProjectId === p.id).length
 // compose 项目 label 一律为目录小写，而面板项目名可能含大写（如 AgentsWorkStudio），统一按小写比对
 const sameProject = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+// 同目录多文件：变体若自带 name: 会换项目 label，此时按 compose 的 working_dir 标签归回同一应用
+const normPath = (v?: string) => String(v || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+const sameDir = (a?: string, b?: string) => !!a && !!b && normPath(a) === normPath(b)
+const belongsToProject = (c: any, p: any) =>
+  sameProject(c.labels?.['com.docker.compose.project'], p?.name) ||
+  sameDir(c.labels?.['com.docker.compose.project.working_dir'], p?.dir)
+// 容器所属 compose 文件：docker compose 的 config_files 标签记录实际 -f 的绝对路径（单文件）。
+// 取最后一段路径的 basename；override 等非执行文件或标签缺失时归到一级。
+const containerFile = (c: any) => {
+  const raw = c.labels?.['com.docker.compose.project.config_files'] || ''
+  const parts = String(raw).split(',').map((s: string) => s.trim()).filter(Boolean)
+  if (!parts.length) return ''
+  return parts[parts.length - 1].split(/[\\/]/).pop() || ''
+}
+// 容器归属到项目里的哪个文件：只有落在项目已知文件集合里才算，否则回落一级
+const containerFileOf = (c: any, p: any) => {
+  const name = containerFile(c)
+  return (p?.files || []).some((f: any) => f.file === name) ? name : (p?.primaryFile || '')
+}
 const projContainers = computed(() => {
-  const name = selected.value?.name
-  if (!name) return []
-  return containers.value.filter(c => sameProject(c.labels?.['com.docker.compose.project'], name))
+  const p = selected.value
+  if (!p?.name) return []
+  return containers.value.filter(c => belongsToProject(c, p) && containerFileOf(c, p) === curFile.value)
 })
 
 // ---- 资源占用（compose 项目聚合，来自 /api/docker/containers/stats） ----
 const stats = ref<any[]>([])
-const projectStats = (p: any) => stats.value.filter(s => sameProject(s.project, p.name))
-const runningCount = (p: any) => {
-  const name = p.name
-  return containers.value.filter(c => sameProject(c.labels?.['com.docker.compose.project'], name) && c.state === 'running').length
+const projectStats = (p: any) => stats.value.filter(s => sameProject(s.project, p.name) || sameDir(s.projectDir, p.dir))
+const runningCount = (p: any) =>
+  containers.value.filter(c => belongsToProject(c, p) && c.state === 'running').length
+// 卡片分母：项目全部文件的服务名去重数（一级/二级同目录，覆盖同名列不重复计）
+const serviceTotal = (p: any) => {
+  const names = new Set<string>()
+  for (const f of p?.files || []) for (const s of f.services || []) names.add(s.name)
+  if (!names.size) for (const s of p?.services || []) names.add(s.name)
+  return names.size
 }
+// 单个文件（一级/二级）的运行容器数：容器能按 config_files 归属时按文件统计
+const fileRunningCount = (p: any, file: string) =>
+  containers.value.filter(c => belongsToProject(c, p) && containerFileOf(c, p) === file && c.state === 'running').length
 // 项目列表排序：运行中的排前面（组内保持原顺序），未运行的排后面（用户反馈）
 const sortedProjects = computed(() => {
   const running: any[] = [], stopped: any[] = []
@@ -598,7 +704,17 @@ const scan = () => {
       // 选中项依赖项目列表，必须等并发结果落地后再对齐
       if (projRes.status === 'fulfilled') {
         if (selected.value) {
-          selected.value = projects.value.find(p => p.dir === selected.value.dir) || null
+          const dir = selected.value.dir
+          const next = projects.value.find(p => p.dir === dir) || null
+          selected.value = next
+          // 刷新后保持当前文件；该文件已不存在则退回一级
+          if (next) {
+            const keep = activeFile.value
+            const exists = (next.files || []).some((f: any) => f.file === keep)
+            activeFile.value = exists ? keep : (next.primaryFile || '')
+          } else {
+            activeFile.value = ''
+          }
         }
         // 默认选中列表第一项（按展示排序：运行中优先），而非后端扫描顺序
         if (projects.value.length && !selected.value) select(sortedProjects.value[0] || projects.value[0])
@@ -611,20 +727,22 @@ const scan = () => {
   return scanPromise
 }
 
-const select = async (p: any) => {
+const select = async (p: any, file?: string) => {
   selected.value = p
+  // 点一级卡片 = 一级文件；点二级条目 = 该文件
+  activeFile.value = file || p.primaryFile || p.files?.[0]?.file || ''
   orphanList.value = []
-  // 已导入项目：检查声明文件与面板的差异（孤儿站点）
+  // 已导入项目：检查声明文件与面板的差异（孤儿站点，全项目口径）
   if (p.id && p.hasDecl) {
     try {
       const content = await get<any>(`/api/compose/${p.id}/decl`)
       const decl = JSON.parse(content.content)
       const declared = (decl.sites || []).map((s: any) => s.domain)
-      orphanList.value = siteCount(p) ? projSites.value.filter(s => !declared.includes(s.domain)).map(s => s.domain) : []
+      orphanList.value = siteCount(p) ? allProjSites.value.filter(s => !declared.includes(s.domain)).map(s => s.domain) : []
     } catch { /* ignore */ }
   }
-  // 该项目有仍在执行的操作任务（如刚刷新过页面）则自动恢复实时视图
-  if (p.id) resumeOutJob(p.id, p.name)
+  // 该项目当前文件有仍在执行的操作任务（如刚刷新过页面）则自动恢复实时视图
+  if (p.id) resumeOutJob(p.id, p.name, activeFile.value)
 }
 
 const stopOutWatch = () => {
@@ -655,7 +773,7 @@ const pollOnce = async () => {
   if (outPolling || outStatus.value !== 'running' || outJobProjectId.value == null) return
   outPolling = true
   try {
-    applySnapshot(await get(`/api/compose/${outJobProjectId.value}/job`, { since: outNext }))
+    applySnapshot(await get(`/api/compose/${outJobProjectId.value}/job`, { since: outNext, file: outJobFile.value }))
   } catch { /* 下轮重试 */ } finally { outPolling = false }
 }
 
@@ -671,9 +789,11 @@ const markFinished = (status: 'success' | 'error', error: string, endedAt: strin
 }
 
 // 订阅 WS 实时帧 + 引导快照 + 3s 轮询兜底（WS 断连丢帧/终帧丢失时由快照补齐）
-const trackRunningJob = (projectId: number) => {
+const trackRunningJob = (projectId: number, file: string) => {
   outJobProjectId.value = projectId
-  outStopWs = wsTopic(`compose-act-${projectId}`, (m: any) => {
+  outJobFile.value = file || ''
+  const topic = file ? `compose-act-${projectId}-${file}` : `compose-act-${projectId}`
+  outStopWs = wsTopic(topic, (m: any) => {
     if (outStatus.value !== 'running') return
     if (m.type === 'log') {
       if (m.idx === outNext) { outText.value += m.line + '\n'; outNext++ }
@@ -690,6 +810,8 @@ const trackRunningJob = (projectId: number) => {
 const projAction = async (action: string) => {
   if (!selected.value?.id) { message.warning('项目尚未导入（扫描后点击「按声明同步站点」或添加网站完成导入）'); return }
   if (projBusy.value) { outOpen.value = true; return }
+  const file = curActionFile.value
+  const fileLabel = curFile.value && curFile.value !== primaryFile.value ? ' · ' + curFile.value : ''
   // 乐观开窗：POST 立即返回 jobId，输出随后经 WS 实时推送
   stopOutWatch()
   outText.value = ''
@@ -698,24 +820,25 @@ const projAction = async (action: string) => {
   outEndedAt.value = 0
   outError.value = ''
   outStatus.value = 'running'
-  outTitle.value = `${selected.value.name} · ${action}`
+  outTitle.value = `${selected.value.name}${fileLabel} · ${action}`
   outOpen.value = true
   outAutoScroll = true
   try {
-    await post(`/api/compose/${selected.value.id}/action`, { action })
+    await post(`/api/compose/${selected.value.id}/action`, { action, file })
   } catch {
     outOpen.value = false // 启动失败（拦截器已提示），收起空窗
     outStatus.value = 'idle'
     return
   }
-  trackRunningJob(selected.value.id)
+  trackRunningJob(selected.value.id, file)
 }
 
 // 页面刷新/切换项目后恢复仍在执行的任务视图（快照发现 running 即接管）
-const resumeOutJob = async (projectId: number, projectName: string) => {
+const resumeOutJob = async (projectId: number, projectName: string, file: string) => {
   if (outStatus.value === 'running') return
+  const af = file && file !== primaryFile.value ? file : ''
   let r: any
-  try { r = await get(`/api/compose/${projectId}/job`, { since: 0 }) } catch { return }
+  try { r = await get(`/api/compose/${projectId}/job`, { since: 0, file: af }) } catch { return }
   if (!r?.found || r.job?.status !== 'running') return
   stopOutWatch()
   outText.value = ''
@@ -724,10 +847,10 @@ const resumeOutJob = async (projectId: number, projectName: string) => {
   outEndedAt.value = 0
   outError.value = ''
   outStatus.value = 'running'
-  outTitle.value = `${projectName || r.job.project} · ${r.job.action}`
+  outTitle.value = `${projectName || r.job.project}${af ? ' · ' + af : ''} · ${r.job.action}`
   outOpen.value = true
   outAutoScroll = true
-  trackRunningJob(projectId)
+  trackRunningJob(projectId, af)
 }
 
 // 自动滚动到底部；用户上滑离开底部（>40px）即暂停，回到底部自动恢复
@@ -827,7 +950,7 @@ const removeProj = () => {
   parts.push('把项目从列表移除')
   Modal.confirm({
     title: `删除「${p.name}」？`,
-    content: `将${parts.join('、')}；容器照常运行，目录与 docker-compose.yml 不受影响。`
+    content: `将${parts.join('、')}；容器照常运行，目录与 compose 文件不受影响。`
       + (p.hasDecl ? ' zjpanel.json 保留在目录里，下次导入可按它恢复站点管理。' : '')
       + ' 也可在「已删除」里恢复。',
     okText: '删除',
@@ -851,12 +974,20 @@ const restoreProj = async (p: any) => {
 }
 
 const openAddSite = () => {
-  addForm.value = { service: serviceOpts.value[0]?.value, port: firstPort.value, domain: '', ssl: false }
+  addForm.value = {
+    file: curFile.value, service: serviceOpts.value[0]?.value, port: firstPort.value, domain: '', ssl: false,
+  }
   addOpen.value = true
+}
+// 添加网站弹窗里切换 compose 文件：服务/端口选项跟着换
+const onAddFileChange = () => {
+  activeFile.value = addForm.value.file
+  addForm.value.service = serviceOpts.value[0]?.value
+  addForm.value.port = firstPort.value
 }
 const doAddSite = async () => {
   await post('/api/compose/import', {
-    dir: selected.value.dir, service: addForm.value.service,
+    dir: selected.value.dir, file: addForm.value.file, service: addForm.value.service,
     port: addForm.value.port, domain: addForm.value.domain, ssl: addForm.value.ssl,
   })
   message.success('已添加网站（nginx 已重载，zjpanel.json 已写出）')
@@ -953,7 +1084,7 @@ onActivated(() => {
   timer = setInterval(refreshRuntime, 10000)
   // compose 任务运行中：切走时已停 WS/兜底轮询，回来接上（输出文本保留，续传不重放）
   if (outStatus.value === 'running' && outJobProjectId.value != null && !outPollTimer) {
-    trackRunningJob(outJobProjectId.value)
+    trackRunningJob(outJobProjectId.value, outJobFile.value)
   }
   if (expandedKeys.value.length) ensureReqPolling()
 })
@@ -991,6 +1122,19 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 .dim-res { color: var(--color-slate); }
 .proj-sub { font-size: 12px; color: var(--color-slate); margin: 4px 0; }
 .proj-dir { font-size: 11px; color: #aaa; word-break: break-all; }
+/* 二级 compose 文件：默认收纳，点开逐行列出 */
+.proj-files { margin: 2px 0 4px; }
+.proj-files-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--color-slate); cursor: pointer; user-select: none; }
+.proj-files-toggle:hover { color: var(--color-corporate-blue); }
+.proj-file-list { margin: 4px 0 2px 14px; border-left: 1px solid var(--border-card); padding-left: 8px; }
+.proj-file-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer; transition: background var(--motion-fast); }
+.proj-file-item:hover { background: var(--bg-selected); }
+.proj-file-item.active { background: var(--bg-selected); color: var(--color-corporate-blue); }
+.proj-file-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-file-meta { margin-left: auto; font-size: 11px; color: var(--color-slate); font-variant-numeric: tabular-nums; }
+/* 详情区一级/二级文件切换 */
+.file-tabs { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.file-role { margin-left: 4px; opacity: .65; font-size: 11px; }
 .domain-toggle { cursor: pointer; user-select: none; }
 .domain-caret { font-size: 10px; margin-right: 6px; color: var(--color-slate); display: inline-block; transition: transform var(--motion-fast); }
 .domain-caret.open { transform: rotate(90deg); }

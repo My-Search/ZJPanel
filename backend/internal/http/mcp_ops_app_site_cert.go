@@ -31,6 +31,7 @@ func (s *Server) regAppAdmin() {
 	props := map[string]any{
 		"projectId":   map[string]any{"type": "integer", "description": "应用项目 ID（app_admin list 返回）"},
 		"dir":         map[string]any{"type": "string", "description": "compose 项目绝对目录（宿主机路径）"},
+		"file":        map[string]any{"type": "string", "description": "compose 文件名（空 = 一级；同目录 docker-compose.<name>.yml 为二级变体）"},
 		"service":     map[string]any{"type": "string", "description": "compose 服务名"},
 		"port":        map[string]any{"type": "string", "description": "服务发布端口（容器端口或 host:container 片段）"},
 		"domain":      map[string]any{"type": "string", "description": "要绑定的站点域名"},
@@ -91,7 +92,7 @@ func (s *Server) regAppAdmin() {
 			if dir == "" || domain == "" || port == "" {
 				return "", fmt.Errorf("import 需要 dir、domain、port")
 			}
-			st, err := s.Compose.Import(dir, mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
+			st, err := s.Compose.Import(dir, mcpStr(args, "file"), mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
 			if err != nil {
 				return "", err
 			}
@@ -109,7 +110,7 @@ func (s *Server) regAppAdmin() {
 			if domain == "" || port == "" {
 				return "", fmt.Errorf("add_site 需要 domain、port")
 			}
-			st, err := s.Compose.Import(rec.Dir, mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
+			st, err := s.Compose.Import(rec.Dir, mcpStr(args, "file"), mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
 			if err != nil {
 				return "", err
 			}
@@ -152,7 +153,7 @@ func (s *Server) regAppAdmin() {
 			if op == "" {
 				op = "up"
 			}
-			job, err := s.Compose.StartAction(mcpUint(args, "projectId"), op)
+			job, err := s.Compose.StartAction(mcpUint(args, "projectId"), mcpStr(args, "file"), op)
 			if err != nil {
 				return "", err
 			}
@@ -160,7 +161,7 @@ func (s *Server) regAppAdmin() {
 			return mcpJSON(map[string]any{"ok": true, "jobId": v.ID, "status": v.Status, "hint": "用 app_admin action=job 查询进度"})
 		case "job":
 			pid := mcpUint(args, "projectId")
-			job := s.Compose.LatestJob(pid)
+			job := s.Compose.LatestJob(pid, mcpStr(args, "file"))
 			if job == nil {
 				return mcpJSON(map[string]any{"job": nil})
 			}

@@ -12,13 +12,14 @@ import (
 
 // ContainerStat 单个容器的资源占用快照（供项目卡片聚合展示）。
 type ContainerStat struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	Project  string  `json:"project"` // com.docker.compose.project 标签
-	CPUPct   float64 `json:"cpuPct"`
-	MemBytes uint64  `json:"memBytes"`
-	MemPct   float64 `json:"memPct"`
-	Running  bool    `json:"running"`
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Project    string  `json:"project"`    // com.docker.compose.project 标签
+	ProjectDir string  `json:"projectDir"` // com.docker.compose.project.working_dir 标签（同目录多文件时按目录聚合）
+	CPUPct     float64 `json:"cpuPct"`
+	MemBytes   uint64  `json:"memBytes"`
+	MemPct     float64 `json:"memPct"`
+	Running    bool    `json:"running"`
 }
 
 // ContainersStats 一次性采集所有运行中容器的 CPU/内存占用。
@@ -55,10 +56,11 @@ func newContainerStat(c types.Container) ContainerStat {
 		name = c.Names[0]
 	}
 	return ContainerStat{
-		ID:      c.ID[:12],
-		Name:    name,
-		Project: c.Labels["com.docker.compose.project"],
-		Running: c.State == "running",
+		ID:         c.ID[:12],
+		Name:       name,
+		Project:    c.Labels["com.docker.compose.project"],
+		ProjectDir: c.Labels["com.docker.compose.project.working_dir"],
+		Running:    c.State == "running",
 	}
 }
 

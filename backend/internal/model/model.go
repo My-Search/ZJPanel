@@ -157,7 +157,9 @@ type Site struct {
 	Maintenance      bool   `json:"maintenance"`
 	MaintenanceHTML  string `json:"maintenanceHtml"` // 站点级覆盖；空则用全局模板
 	ComposeProjectID *uint  `json:"composeProjectId"`
-	Remark           string `gorm:"size:255" json:"remark"`
+	// 站点所属的 compose 文件：空 = 项目一级文件（老数据同义），二级变体存文件名。
+	ComposeFile string `gorm:"size:128" json:"composeFile"`
+	Remark      string `gorm:"size:255" json:"remark"`
 	// 最近一次探测结果缓存：进程重启后站点列表仍能显示上次状态，探测服务启动后覆盖。
 	CheckStatus    string     `gorm:"size:16" json:"checkStatus,omitempty"`
 	CheckCode      int        `json:"checkCode,omitempty"`
@@ -172,8 +174,9 @@ type Site struct {
 type ComposeProject struct {
 	ID       uint   `gorm:"primaryKey" json:"id"`
 	Name     string `gorm:"size:128;index" json:"name"`
-	Dir      string `gorm:"size:512;uniqueIndex" json:"dir"` // docker-compose.yml 所在目录
-	Services string `gorm:"type:text" json:"services"`       // JSON: [{name,image,ports:[]}]
+	Dir      string `gorm:"size:512;uniqueIndex" json:"dir"` // compose 文件所在目录
+	Services string `gorm:"type:text" json:"services"`       // JSON: 一级文件的 [{name,image,ports:[]}]
+	Files    string `gorm:"type:text" json:"files"`          // JSON: 全部文件 [{file,primary,services:[]}]，一级在首位
 	SiteID   *uint  `json:"siteId"`
 	Imported bool   `json:"imported"`
 	Hidden   bool   `gorm:"index;default:false" json:"hidden"` // 已从面板删除：扫描/列表跳过，重新导入或「恢复」后可见
@@ -323,7 +326,10 @@ type OpsAgentSession struct {
 	SourceKey   string `gorm:"size:255;index" json:"-"`     // 事件/巡检去重键（source 内唯一），手动会话为空
 	Status      string `gorm:"size:16;index" json:"status"` // running|waiting_confirm|idle|interrupted|error
 	DefenseMode string `gorm:"size:16" json:"defenseMode"`  // 会话级防御模式（创建时快照，空闲可切换）：observe|confirm|auto
-	HostID      *uint  `json:"hostId"`                      // 可选：会话绑定的主机上下文
+	// ReasoningEffort 会话级思考强度（创建时取配置默认值，空闲可切换）。
+	// 空 = 未指定，运行时按全局默认/回落规则解析；实际发给模型的是解析后的有效值。
+	ReasoningEffort string `gorm:"size:32" json:"reasoningEffort"`
+	HostID          *uint  `json:"hostId"` // 可选：会话绑定的主机上下文
 	Error       string `gorm:"type:text" json:"error"`
 	// Todos 本会话的任务清单（JSON 数组，由内置 todo_write 工具维护；空串表示无清单）。
 	Todos string `gorm:"type:text" json:"-"`
@@ -399,6 +405,21 @@ type OpsAgentMessage struct {
 	Meta        string                  `gorm:"type:text" json:"meta,omitempty"`
 	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
 	CreatedAt   time.Time               `json:"createdAt"`
+}
+
+// OpsAgentFileChange 会话文件变更记录：write_file / edit_file 成功执行时落一行完整原始参数。
+// 为什么不复用消息表的 ToolArgs：那里为控制体积做了脱敏+截断（2000 字符、content 4000 字符），
+// 长文件内容会残缺，导出的回退清单还原不了文件。这里存完整参数，回退时导出成 md 交给模型/用户。
+// ToolMessageID 关联触发本次变更的工具消息行（同一 callId 可能重试，以最后一行为准）。
+type OpsAgentFileChange struct {
+	ID            uint      `gorm:"primaryKey" json:"id"`
+	SessionID     uint      `gorm:"index:idx_ops_file_change_session" json:"sessionId"`
+	ToolMessageID uint      `gorm:"index" json:"toolMessageId"`
+	Tool          string    `gorm:"size:32" json:"tool"` // write_file | edit_file
+	Path          string    `gorm:"size:1024" json:"path"`
+	HostID        uint      `json:"hostId"`
+	Arguments     string    `gorm:"type:text" json:"-"` // 完整原始参数 JSON（含 content / old_string / new_string）
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 // OpsAgentQueueItem 会话排队中的待发送消息：会话运行中用户仍可继续输入，

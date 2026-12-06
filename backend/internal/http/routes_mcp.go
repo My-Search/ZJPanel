@@ -654,13 +654,15 @@ func (s *Server) registerMCPTools() {
 			"type": "object",
 			"properties": map[string]any{
 				"projectId": map[string]any{"type": "integer"},
+				"file":      map[string]any{"type": "string", "description": "compose 文件名（空 = 一级）"},
 				"action":    map[string]any{"type": "string", "enum": []string{"up", "down", "restart"}},
 			},
 			"required": []string{"projectId", "action"},
 		},
 		func(args map[string]any) (string, error) {
 			action, _ := args["action"].(string)
-			out, err := s.Compose.Action(uint(numOf(args["projectId"])), action)
+			file, _ := args["file"].(string)
+			out, err := s.Compose.Action(uint(numOf(args["projectId"])), file, action)
 			if err != nil {
 				return out, err
 			}

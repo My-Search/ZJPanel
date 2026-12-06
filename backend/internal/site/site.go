@@ -269,6 +269,8 @@ type SaveReq struct {
 	MaintenanceHTML  string `json:"maintenanceHtml"`
 	Remark           string `json:"remark"`
 	ComposeProjectID *uint  `json:"composeProjectId"`
+	// 站点所属 compose 文件（空 = 项目一级文件）。仅 compose 导入路径写入，普通编辑不传即保留。
+	ComposeFile string `json:"composeFile"`
 }
 
 var upstreamRe = regexp.MustCompile(`^[a-zA-Z0-9._:\[\]-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._/-]*)?$`)
@@ -404,7 +406,7 @@ func (s *Service) Create(req SaveReq) (*model.Site, error) {
 	site := &model.Site{
 		Domain: req.Domain, Type: req.Type, Upstream: req.Upstream, Root: req.Root,
 		SSL: req.SSL, MaintenanceHTML: req.MaintenanceHTML, Remark: req.Remark,
-		ComposeProjectID: req.ComposeProjectID,
+		ComposeProjectID: req.ComposeProjectID, ComposeFile: req.ComposeFile,
 	}
 	// 证书来源（仓库复制 / 手动路径）在入库前处理，失败直接返回不残留半成品
 	if err := s.applySSLSource(site, req); err != nil {
@@ -539,6 +541,10 @@ func (s *Service) Update(id uint, req SaveReq) (*model.Site, error) {
 	}
 	if req.ComposeProjectID != nil {
 		site.ComposeProjectID = req.ComposeProjectID
+	}
+	// 普通站点编辑不回填该字段：不传即保留原归属（与 composeProjectId 一致）。
+	if req.ComposeFile != "" {
+		site.ComposeFile = req.ComposeFile
 	}
 	if err := s.db.Save(&site).Error; err != nil {
 		return nil, err

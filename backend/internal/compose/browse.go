@@ -34,27 +34,28 @@ func (s *Service) BrowseDir(path string) (map[string]any, error) {
 			continue
 		}
 		child := filepath.Join(abs, e.Name())
-		hasCompose := false
-		if _, err := parseCompose(child); err == nil {
-			hasCompose = true
+		hasCompose, primaryFile := false, ""
+		if files, derr := discoverComposeFiles(child); derr == nil && len(files) > 0 {
+			hasCompose, primaryFile = true, files[0].File
 		}
 		out = append(out, map[string]any{
-			"name": e.Name(), "path": child, "hasCompose": hasCompose,
+			"name": e.Name(), "path": child, "hasCompose": hasCompose, "primaryFile": primaryFile,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
 	// 当前目录自身是否含 compose 文件（供「导入此目录」按钮状态，避免额外探测请求误弹错误）
-	curHasCompose := false
-	if _, err := parseCompose(abs); err == nil {
-		curHasCompose = true
+	curHasCompose, curPrimary := false, ""
+	if files, derr := discoverComposeFiles(abs); derr == nil && len(files) > 0 {
+		curHasCompose, curPrimary = true, files[0].File
 	}
 	return map[string]any{
-		"path": abs, "dirs": out, "hasCompose": curHasCompose,
+		"path": abs, "dirs": out, "hasCompose": curHasCompose, "primaryFile": curPrimary,
 	}, nil
 }
 
-// ParseDir 解析指定目录的 compose 服务（导入向导第二步用）。
-func (s *Service) ParseDir(dir string) ([]ServiceInfo, string, error) {
+// ParseDir 解析指定目录的 compose 文件（导入向导第二步用）。
+// 一级在前，二级随其后；项目名取一级的 name: 或目录名。
+func (s *Service) ParseDir(dir string) ([]ComposeFileInfo, string, error) {
 	clean := filepath.Clean(dir)
 	if !isAbsPath(clean) {
 		return nil, "", fmt.Errorf("需要绝对路径")
@@ -65,21 +66,22 @@ func (s *Service) ParseDir(dir string) ([]ServiceInfo, string, error) {
 	if _, err := os.Stat(clean); err != nil {
 		return nil, "", fmt.Errorf("目录不存在（确认已挂载进容器）: %s", clean)
 	}
-	f, err := parseCompose(clean)
+	files, err := discoverComposeFiles(clean)
 	if err != nil {
 		return nil, "", err
 	}
-	return servicesOf(f), firstNonEmpty(f.Name, filepath.Base(clean)), nil
+	name := primaryName(clean, files)
+	return files, firstNonEmpty(name, filepath.Base(clean)), nil
 }
 
 // ParseDirWithDecl 解析目录服务并附带声明文件（导入向导判断能否按 zjpanel.json 恢复）。
-func (s *Service) ParseDirWithDecl(dir string) ([]ServiceInfo, string, *DeclFile, error) {
-	services, name, err := s.ParseDir(dir)
+func (s *Service) ParseDirWithDecl(dir string) ([]ComposeFileInfo, string, *DeclFile, error) {
+	files, name, err := s.ParseDir(dir)
 	if err != nil {
 		return nil, "", nil, err
 	}
 	decl, _ := s.ReadDecl(filepath.Clean(dir))
-	return services, name, decl, nil
+	return files, name, decl, nil
 }
 
 // isAbsPath 跨平台绝对路径判断：Windows 下 "/opt"（容器内 Linux 路径）也视为绝对。

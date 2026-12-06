@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,8 +21,10 @@ import (
 const DeclFileName = "zjpanel.json"
 
 type DeclSite struct {
-	Domain      string `json:"domain"`
-	Type        string `json:"type"` // proxy | static
+	Domain string `json:"domain"`
+	Type   string `json:"type"` // proxy | static
+	// File 站点所属的 compose 文件（仅二级变体写；缺省 = 顶层 DeclFile.File 或当前一级）。
+	File        string `json:"file,omitempty"`
 	Service     string `json:"service,omitempty"`
 	Upstream    string `json:"upstream,omitempty"`
 	Root        string `json:"root,omitempty"`
@@ -31,9 +34,11 @@ type DeclSite struct {
 }
 
 type DeclFile struct {
-	Version   int        `json:"version"`
-	Project   string     `json:"project"`
-	Dir       string     `json:"dir"`
+	Version int    `json:"version"`
+	Project string `json:"project"`
+	Dir     string `json:"dir"`
+	// File 一级 compose 文件名：二级共用本声明文件，这里钉住主文件，迁移/改名后可核对。
+	File      string     `json:"file,omitempty"`
 	UpdatedAt time.Time  `json:"updatedAt"`
 	Sites     []DeclSite `json:"sites"`
 }
@@ -94,18 +99,27 @@ func (s *Service) WriteDecl(projectID uint) error {
 	// 导入状态跟随关联网站数量：站点被逐个删完后项目必须回到「未导入」，
 	// 否则 imported/site_id 只在导入时置位、永不回退，卡片会一直挂着「已导入」。
 	s.applyImportedState(&rec, sites)
+	// 目录当前的一级文件：声明里钉住它，二级站点再按 file 归属。
+	primary, variants, _ := composeFileNames(rec.Dir)
+	// 多文件项目里一级站点也显式写 file：日后新增/改名一级文件时，站点归属不会被静默改写。
+	multi := len(variants) > 0
 	decl := DeclFile{
-		Version:   1,
+		Version:   2,
 		Project:   rec.Name,
 		Dir:       rec.Dir,
+		File:      primary,
 		UpdatedAt: time.Now(),
 		Sites:     []DeclSite{},
 	}
 	for _, st := range sites {
-		decl.Sites = append(decl.Sites, DeclSite{
+		ds := DeclSite{
 			Domain: st.Domain, Type: st.Type, Upstream: st.Upstream, Root: st.Root,
 			SSL: st.SSL, Maintenance: st.Maintenance, Remark: st.Remark,
-		})
+		}
+		if f := firstNonEmpty(st.ComposeFile, primary); f != "" && (multi || f != primary) {
+			ds.File = f
+		}
+		decl.Sites = append(decl.Sites, ds)
 	}
 	sort.Slice(decl.Sites, func(i, j int) bool { return decl.Sites[i].Domain < decl.Sites[j].Domain })
 	b, _ := json.MarshalIndent(decl, "", "  ")
@@ -139,6 +153,27 @@ func (s *Service) SyncDecl(projectID uint) (int, int, []string, error) {
 	if decl == nil {
 		return 0, 0, nil, nil
 	}
+	primary, _ := primaryComposeFile(rec.Dir)
+	// 声明站点所属文件：sites[].file → 顶层 file（存在才采用）→ 当前一级。
+	// 一级站点落库为空串（与老数据同义），二级存文件名。
+	resolveFile := func(ds DeclSite) (string, error) {
+		file := ds.File
+		if file == "" && decl.File != "" {
+			if _, err := os.Stat(filepath.Join(rec.Dir, decl.File)); err == nil {
+				file = decl.File
+			}
+		}
+		if file == "" {
+			return primary, nil
+		}
+		if filepath.Base(file) != file || strings.ContainsAny(file, `/\`) {
+			return "", fmt.Errorf("声明站点 %s 的 compose 文件非法: %q", ds.Domain, file)
+		}
+		if _, err := os.Stat(filepath.Join(rec.Dir, file)); err != nil {
+			return "", fmt.Errorf("声明站点 %s 所属 compose 文件不存在: %s", ds.Domain, file)
+		}
+		return file, nil
+	}
 	created, updated := 0, 0
 	declared := map[string]bool{}
 	for _, ds := range decl.Sites {
@@ -162,6 +197,14 @@ func (s *Service) SyncDecl(projectID uint) (int, int, []string, error) {
 			}
 		}
 		declared[ds.Domain] = true
+		file, ferr := resolveFile(ds)
+		if ferr != nil {
+			return created, updated, nil, ferr
+		}
+		storedFile := ""
+		if file != primary {
+			storedFile = file
+		}
 		var site model.Site
 		err := s.db.Where("domain = ?", ds.Domain).First(&site).Error
 		if err != nil {
@@ -169,7 +212,7 @@ func (s *Service) SyncDecl(projectID uint) (int, int, []string, error) {
 			site = model.Site{
 				Domain: ds.Domain, Type: typ, Upstream: ds.Upstream, Root: ds.Root,
 				SSL: ds.SSL, Maintenance: ds.Maintenance, Remark: ds.Remark,
-				ComposeProjectID: &rec.ID,
+				ComposeProjectID: &rec.ID, ComposeFile: storedFile,
 			}
 			if err := s.db.Create(&site).Error; err != nil {
 				return created, updated, nil, fmt.Errorf("恢复站点 %s 失败: %w", ds.Domain, err)
@@ -187,10 +230,12 @@ func (s *Service) SyncDecl(projectID uint) (int, int, []string, error) {
 		// 面板已有：以声明为准同步关键字段（仅当站点归属本项目时）
 		if site.ComposeProjectID != nil && *site.ComposeProjectID == rec.ID {
 			changed := site.Upstream != ds.Upstream || site.SSL != ds.SSL ||
-				site.Type != typ || site.Root != ds.Root || site.Maintenance != ds.Maintenance
+				site.Type != typ || site.Root != ds.Root || site.Maintenance != ds.Maintenance ||
+				site.ComposeFile != storedFile
 			if changed {
 				site.Type, site.Upstream, site.Root = typ, ds.Upstream, ds.Root
 				site.SSL, site.Maintenance = ds.SSL, ds.Maintenance
+				site.ComposeFile = storedFile
 				if err := s.db.Save(&site).Error; err != nil {
 					return created, updated, nil, err
 				}
@@ -232,12 +277,19 @@ func (s *Service) DeclJSON(projectID uint) (string, error) {
 		b, _ := json.MarshalIndent(d, "", "  ")
 		return string(b), nil
 	}
-	// 尚未写出：即时生成预览（不落盘）
+	// 尚未写出：即时生成预览（不落盘）。字段口径必须与 WriteDecl 一致：顶层 file = 一级，
+	// 二级站点带 sites[].file，否则预览与实际写出的声明不一致。
 	var sites []model.Site
 	s.db.Where("compose_project_id = ?", projectID).Find(&sites)
-	decl := DeclFile{Version: 1, Project: rec.Name, Dir: rec.Dir, UpdatedAt: time.Now(), Sites: []DeclSite{}}
+	primary, variants, _ := composeFileNames(rec.Dir)
+	multi := len(variants) > 0
+	decl := DeclFile{Version: 2, Project: rec.Name, Dir: rec.Dir, File: primary, UpdatedAt: time.Now(), Sites: []DeclSite{}}
 	for _, st := range sites {
-		decl.Sites = append(decl.Sites, DeclSite{Domain: st.Domain, Type: st.Type, Upstream: st.Upstream, Root: st.Root, SSL: st.SSL, Maintenance: st.Maintenance, Remark: st.Remark})
+		ds := DeclSite{Domain: st.Domain, Type: st.Type, Upstream: st.Upstream, Root: st.Root, SSL: st.SSL, Maintenance: st.Maintenance, Remark: st.Remark}
+		if f := firstNonEmpty(st.ComposeFile, primary); f != "" && (multi || f != primary) {
+			ds.File = f
+		}
+		decl.Sites = append(decl.Sites, ds)
 	}
 	b, _ := json.MarshalIndent(decl, "", "  ")
 	return string(b), nil

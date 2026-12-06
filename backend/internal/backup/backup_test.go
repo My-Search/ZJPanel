@@ -43,6 +43,14 @@ func TestComposeWholeDirBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, "readme.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 只有二级变体、没有一级基础名的目录同样是可运行应用，必须被收录。
+	variantOnly := filepath.Join(data, "compose", "only-variant")
+	if err := os.MkdirAll(variantOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(variantOnly, "docker-compose.tts.yml"), []byte("services: {}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var files []collectedFile
 	if err := s.collectCompose(&files); err != nil {
