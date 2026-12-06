@@ -137,7 +137,7 @@ func serializeRow(r *model.OpsAgentMessage) string {
 	case "user":
 		line = "[用户] " + r.Content
 		if len(r.Attachments) > 0 {
-			line += fmt.Sprintf("（图片附件 %d 张）", len(r.Attachments))
+			line += fmt.Sprintf("（附件 %d 个）", len(r.Attachments))
 		}
 	case "event":
 		line = "[事件] " + r.Content
@@ -153,7 +153,7 @@ func serializeRow(r *model.OpsAgentMessage) string {
 	case "tool":
 		line = "[工具:" + r.ToolName + "] " + r.Content
 		if len(r.Attachments) > 0 {
-			line += fmt.Sprintf("（图片附件 %d 张）", len(r.Attachments))
+			line += fmt.Sprintf("（附件 %d 个）", len(r.Attachments))
 		}
 	case "summary":
 		line = "[既有摘要] " + r.Content

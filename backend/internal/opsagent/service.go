@@ -85,6 +85,9 @@ type Service struct {
 	queueMu   sync.Mutex // 排队消息的取用/变更互斥（runner 轮次间出队与 HTTP 入队/删除/提升并发）
 	lastEvent sync.Map   // 事件去重 key -> time.Time
 	throttle  sync.Map   // 通知节流 key -> time.Time
+	// 子代理并发闸门（全局）：子代理不占父会话 runs 槽位，但仍要防止一次批量派发把上游模型打爆。
+	subAgentMu      sync.Mutex
+	subAgentRunning int
 
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入
 	inspectMu      sync.Mutex
@@ -111,10 +114,12 @@ type eventJob struct {
 type sessionRun struct {
 	cancel     context.CancelFunc
 	confirmCh  chan confirmReply
+	askCh      chan askReply
 	background bool   // 后台会话（巡检/事件），受预留槽位限制
 	sourceKey  string // 去重键（事件/巡检），空表示手动会话
 	mu         sync.Mutex
 	pending    *pendingAction
+	pendingAsk *pendingAsk
 }
 
 type confirmReply struct {
@@ -602,11 +607,11 @@ func (s *Service) ListSessions(limit, offset int, query string) ([]model.OpsAgen
 		return tx
 	}
 	var total int64
-	if err := s.db.Model(&model.OpsAgentSession{}).Scopes(filter).Count(&total).Error; err != nil {
+	if err := s.db.Model(&model.OpsAgentSession{}).Where("parent_id IS NULL").Scopes(filter).Count(&total).Error; err != nil {
 		slog.Warn("会话总数统计失败", "err", err)
 	}
 	list := []model.OpsAgentSession{}
-	_ = s.db.Scopes(filter).Order(sessionListOrder).Offset(offset).Limit(limit).Find(&list).Error
+	_ = s.db.Where("parent_id IS NULL").Scopes(filter).Order(sessionListOrder).Offset(offset).Limit(limit).Find(&list).Error
 	return list, total
 }
 
@@ -687,6 +692,12 @@ func (s *Service) CreateSession(title, source string, hostID *uint, firstRole, f
 // CreateSessionWithAttachments 建会话 + 首条消息附件（用户先选图再开新会话）。
 // reasoningEffort 为会话级思考强度：空 = 用配置默认；不在可选列表时按「先高后低」回落到有效档。
 func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uint, firstRole, firstContent, defenseMode, reasoningEffort string, attachmentIDs []uint) (*model.OpsAgentSession, error) {
+	return s.CreateSessionWithRefs(title, source, hostID, firstRole, firstContent, defenseMode, reasoningEffort, attachmentIDs, nil)
+}
+
+// CreateSessionWithRefs 建会话 + 首条消息附件/资源引用（composer @ 选择器）。
+// 资源引用在写入首条消息前解析成事实快照，避免每轮重建上下文时重复查询主机目录。
+func (s *Service) CreateSessionWithRefs(title, source string, hostID *uint, firstRole, firstContent, defenseMode, reasoningEffort string, attachmentIDs []uint, references []model.OpsAgentRef) (*model.OpsAgentSession, error) {
 	sess := model.OpsAgentSession{
 		Title: trunc(title, 80), Source: source, Status: "idle",
 		DefenseMode: s.resolveMode(defenseMode), HostID: hostID,
@@ -704,8 +715,9 @@ func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uin
 		}
 		refs = attachmentRefs(list)
 	}
-	if firstContent != "" || len(refs) > 0 {
-		row := s.addMessageWithAttachments(sess.ID, firstRole, firstContent, "", "", "", "", refs)
+	cleanRefs, refCtx := s.ResolveReferences(references)
+	if firstContent != "" || len(refs) > 0 || len(cleanRefs) > 0 {
+		row := s.addMessageWithAttachments(sess.ID, firstRole, firstContent, "", "", "", "", refs, cleanRefs, refCtx)
 		if row.ID == 0 {
 			_ = s.db.Delete(&model.OpsAgentSession{}, sess.ID).Error
 			return nil, fmt.Errorf("首条消息落库失败")
@@ -773,8 +785,13 @@ func (s *Service) SendMessage(sessionID uint, content string) error {
 	return s.SendMessageWithAttachments(sessionID, content, nil)
 }
 
-// SendMessageWithAttachments 发送消息并携带图片附件（附件先认领到当前会话）。
+// SendMessageWithAttachments 发送消息并携带附件（附件先认领到当前会话）。
 func (s *Service) SendMessageWithAttachments(sessionID uint, content string, attachmentIDs []uint) error {
+	return s.SendMessageWithRefs(sessionID, content, attachmentIDs, nil)
+}
+
+// SendMessageWithRefs 发送消息并携带附件与资源引用；引用在落库前解析成模型上下文快照。
+func (s *Service) SendMessageWithRefs(sessionID uint, content string, attachmentIDs []uint, references []model.OpsAgentRef) error {
 	sess, err := s.GetSession(sessionID)
 	if err != nil {
 		return err
@@ -793,7 +810,8 @@ func (s *Service) SendMessageWithAttachments(sessionID uint, content string, att
 	if err != nil {
 		return err
 	}
-	row := s.addMessageWithAttachments(sessionID, "user", content, "", "", "", "", attachmentRefs(list))
+	cleanRefs, refCtx := s.ResolveReferences(references)
+	row := s.addMessageWithAttachments(sessionID, "user", content, "", "", "", "", attachmentRefs(list), cleanRefs, refCtx)
 	if row.ID == 0 {
 		return fmt.Errorf("消息落库失败，请重试")
 	}
@@ -835,7 +853,7 @@ func (s *Service) startRunner(sess *model.OpsAgentSession, background bool) erro
 		return fmt.Errorf("并发会话已达上限（%d），请稍后再试", maxConcurrent)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1), background: background, sourceKey: sess.SourceKey}
+	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1), askCh: make(chan askReply, 1), background: background, sourceKey: sess.SourceKey}
 	s.runs[sess.ID] = run
 	s.mu.Unlock()
 	s.setStatus(sess.ID, "running", "")
@@ -886,8 +904,14 @@ func (s *Service) EnqueueMessage(sessionID uint, content string) error {
 	return s.EnqueueMessageWithAttachments(sessionID, content, nil)
 }
 
-// EnqueueMessageWithAttachments 排队发送（可带图片附件），附件一并持久化，刷新/后台不丢。
+// EnqueueMessageWithAttachments 排队发送（可带附件），附件一并持久化，刷新/后台不丢。
 func (s *Service) EnqueueMessageWithAttachments(sessionID uint, content string, attachmentIDs []uint) error {
+	return s.EnqueueMessageWithRefs(sessionID, content, attachmentIDs, nil)
+}
+
+// EnqueueMessageWithRefs 排队发送（可带附件与资源引用）；引用随队列入库，
+// 真正出队转成消息时再解析目录内容（排队期间目录可能变化，模型应看到发送时的现状）。
+func (s *Service) EnqueueMessageWithRefs(sessionID uint, content string, attachmentIDs []uint, references []model.OpsAgentRef) error {
 	if _, err := s.GetSession(sessionID); err != nil {
 		return err
 	}
@@ -900,6 +924,7 @@ func (s *Service) EnqueueMessageWithAttachments(sessionID uint, content string, 
 		return err
 	}
 	refs := attachmentRefs(list)
+	cleanRefs, refCtx := s.ResolveReferences(references)
 	s.queueMu.Lock()
 	var n int64
 	s.db.Model(&model.OpsAgentQueueItem{}).Where("session_id = ?", sessionID).Count(&n)
@@ -907,7 +932,7 @@ func (s *Service) EnqueueMessageWithAttachments(sessionID uint, content string, 
 		s.queueMu.Unlock()
 		return fmt.Errorf("排队已达上限（%d 条），请等当前任务完成或删除部分排队消息", maxQueuedMessages)
 	}
-	err = s.db.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: content, Attachments: refs}).Error
+	err = s.db.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: content, Attachments: refs, References: cleanRefs, ReferenceContext: refCtx}).Error
 	s.queueMu.Unlock()
 	if err != nil {
 		return err
@@ -925,6 +950,10 @@ func (s *Service) InterruptSend(sessionID uint, content string) (bool, error) {
 }
 
 func (s *Service) InterruptSendWithAttachments(sessionID uint, content string, attachmentIDs []uint) (bool, error) {
+	return s.InterruptSendWithRefs(sessionID, content, attachmentIDs, nil)
+}
+
+func (s *Service) InterruptSendWithRefs(sessionID uint, content string, attachmentIDs []uint, references []model.OpsAgentRef) (bool, error) {
 	content = strings.TrimSpace(content)
 	if content == "" && len(attachmentIDs) == 0 {
 		return false, fmt.Errorf("消息不能为空")
@@ -938,8 +967,9 @@ func (s *Service) InterruptSendWithAttachments(sessionID uint, content string, a
 	run := s.runs[sessionID]
 	s.mu.Unlock()
 	if run == nil {
-		return false, s.SendMessageWithAttachments(sessionID, content, attachmentIDs)
+		return false, s.SendMessageWithRefs(sessionID, content, attachmentIDs, references)
 	}
+	cleanRefs, refCtx := s.ResolveReferences(references)
 	s.queueMu.Lock()
 	var n int64
 	s.db.Model(&model.OpsAgentQueueItem{}).Where("session_id = ?", sessionID).Count(&n)
@@ -947,7 +977,7 @@ func (s *Service) InterruptSendWithAttachments(sessionID uint, content string, a
 		s.queueMu.Unlock()
 		return false, fmt.Errorf("排队已达上限（%d 条），请稍后再试", maxQueuedMessages)
 	}
-	err = s.db.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: content, Priority: true, Attachments: refs}).Error
+	err = s.db.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: content, Priority: true, Attachments: refs, References: cleanRefs, ReferenceContext: refCtx}).Error
 	s.queueMu.Unlock()
 	if err != nil {
 		return false, err
@@ -976,7 +1006,7 @@ func (s *Service) PromoteQueued(sessionID, itemID uint) (bool, error) {
 			if err := tx.Delete(&model.OpsAgentQueueItem{}, item.ID).Error; err != nil {
 				return err
 			}
-			return tx.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: item.Content, Priority: true, Attachments: item.Attachments}).Error
+			return tx.Create(&model.OpsAgentQueueItem{SessionID: sessionID, Content: item.Content, Priority: true, Attachments: item.Attachments, References: item.References, ReferenceContext: item.ReferenceContext}).Error
 		}); err != nil {
 			return false, err
 		}
@@ -986,7 +1016,7 @@ func (s *Service) PromoteQueued(sessionID, itemID uint) (bool, error) {
 	}
 	var row model.OpsAgentMessage
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		row = model.OpsAgentMessage{SessionID: sessionID, Role: "user", Content: item.Content, Attachments: item.Attachments}
+		row = model.OpsAgentMessage{SessionID: sessionID, Role: "user", Content: item.Content, Attachments: item.Attachments, References: item.References, ReferenceContext: item.ReferenceContext}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
@@ -1040,6 +1070,7 @@ func (s *Service) takeQueueItemLocked(sessionID uint) (*model.OpsAgentQueueItem,
 		}
 		msg = model.OpsAgentMessage{
 			SessionID: sessionID, Role: "user", Content: head.Content, Attachments: head.Attachments,
+			References: head.References, ReferenceContext: head.ReferenceContext,
 		}
 		if err := tx.Create(&msg).Error; err != nil {
 			return err
@@ -1154,6 +1185,16 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	if running {
 		return fmt.Errorf("会话正在运行，请先停止")
 	}
+	// 子代理会话是父会话的附属记录：随父会话一起删除（消息/附件/队列都不保留）。
+	var children []model.OpsAgentSession
+	s.db.Where("parent_id = ?", sessionID).Find(&children)
+	for _, c := range children {
+		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentMessage{})
+		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentQueueItem{})
+		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentFileChange{})
+		s.DeleteSessionAttachments(c.ID)
+		s.db.Delete(&model.OpsAgentSession{}, c.ID)
+	}
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentMessage{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentQueueItem{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentFileChange{})
@@ -1161,10 +1202,10 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	return s.db.Delete(&model.OpsAgentSession{}, sessionID).Error
 }
 
-// RunningCount 运行中/待确认的会话数（顶栏角标）。
+// RunningCount 运行中/待确认的会话数（顶栏角标）。子代理会话不计入（它们属于父会话的运行）。
 func (s *Service) RunningCount() int64 {
 	var n int64
-	s.db.Model(&model.OpsAgentSession{}).Where("status IN ?", []string{"running", "waiting_confirm"}).Count(&n)
+	s.db.Model(&model.OpsAgentSession{}).Where("status IN ? AND parent_id IS NULL", []string{"running", "waiting_confirm"}).Count(&n)
 	return n
 }
 
@@ -1415,6 +1456,12 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		return false
 	}
 	// confirm 模式：处置类操作挂起等待确认（域工具按具体 action 的风险判断）。
+	if call.Name == "ask_user" {
+		return s.execAsk(id, sess, ctx, run, call)
+	}
+	if call.Name == "subagent" {
+		return s.execSubAgent(id, sess, ctx, call)
+	}
 	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
 		// 进入等待前清空迟到确认：上一个动作的批准/拒绝绝不能落到这个动作上。
 		drainConfirm(run.confirmCh)
@@ -1463,7 +1510,7 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		}
 	}
 	result := s.dispatchRich(ctx, sess, call)
-	row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments)
+	row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments, nil, "")
 	if row.ID == 0 {
 		s.finish(id, "error", "工具结果落库失败，已停止会话")
 		return true
@@ -1533,14 +1580,14 @@ func (s *Service) addMessage(sessionID uint, role, content, meta, toolName, tool
 }
 
 func (s *Service) addMessageFull(sessionID uint, role, content, reasoning, meta, toolName, toolArgs string) *model.OpsAgentMessage {
-	return s.addMessageWithAttachments(sessionID, role, content, reasoning, meta, toolName, toolArgs, nil)
+	return s.addMessageWithAttachments(sessionID, role, content, reasoning, meta, toolName, toolArgs, nil, nil, "")
 }
 
-func (s *Service) addMessageWithAttachments(sessionID uint, role, content, reasoning, meta, toolName, toolArgs string, attachments []model.OpsAgentAttachmentRef) *model.OpsAgentMessage {
+func (s *Service) addMessageWithAttachments(sessionID uint, role, content, reasoning, meta, toolName, toolArgs string, attachments []model.OpsAgentAttachmentRef, references []model.OpsAgentRef, referenceContext string) *model.OpsAgentMessage {
 	row := model.OpsAgentMessage{
 		SessionID: sessionID, Role: role, Content: content, Reasoning: reasoning, Meta: meta,
 		ToolName: trunc(toolName, 128), ToolArgs: trunc(sanitizeToolArgs(toolArgs), 2000),
-		Attachments: attachments,
+		Attachments: attachments, References: references, ReferenceContext: referenceContext,
 	}
 	if err := s.createMessageWithRetry(&row); err != nil {
 		slog.Error("智能体会话消息写入失败", "session", sessionID, "err", err)
@@ -1788,8 +1835,20 @@ func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHos
 			out = append(out, llm.Message{Role: "system", Content: fmt.Sprintf("【早期上下文摘要】以下摘自本会话更早的 %d 条消息（原始记录已归档）：\n%s", metaInt(r.Meta, "count"), r.Content)})
 		case "user", "event":
 			content := r.Content
-			if strings.TrimSpace(content) == "" && len(r.Attachments) > 0 {
-				content = "（用户发送了图片，请查看）"
+			if strings.TrimSpace(content) == "" {
+				if len(r.Attachments) > 0 {
+					content = "（用户发送了附件，请查看）"
+				} else if len(r.References) > 0 {
+					content = "（用户引用了面板资源，请结合引用内容处理）"
+				}
+			}
+			// 资源引用事实快照在发送时生成，直接内联进消息（不重复查询主机目录）。
+			if r.ReferenceContext != "" {
+				content = strings.TrimRight(content, "\n") + r.ReferenceContext
+			}
+			// 文本附件内联到消息正文；图片仍走多模态 Parts；二进制只给元数据提示。
+			if texts := s.attachmentTexts(r.Attachments); texts != "" {
+				content = strings.TrimRight(content, "\n") + texts
 			}
 			out = append(out, llm.Message{Role: "user", Content: content, Parts: s.attachmentParts(r.Attachments)})
 		case "assistant":
@@ -1814,7 +1873,8 @@ func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHos
 	return out
 }
 
-// attachmentParts 把消息附件读成 OpenAI 多模态片段。文件缺失/超限时跳过（不阻断主流程），
+// attachmentParts 把消息里的图片附件读成 OpenAI 多模态片段（文本/二进制附件不在此处理，
+// 见 attachmentTexts）。文件缺失/超限时跳过（不阻断主流程），
 // 每张图片压缩后 ≤1.6MB，base64 后约 2.1MB；宽度/高度只供上下文估算。
 func (s *Service) attachmentParts(refs []model.OpsAgentAttachmentRef) []llm.Part {
 	if len(refs) == 0 {
@@ -1822,7 +1882,8 @@ func (s *Service) attachmentParts(refs []model.OpsAgentAttachmentRef) []llm.Part
 	}
 	parts := make([]llm.Part, 0, len(refs))
 	for _, ref := range refs {
-		if !strings.HasPrefix(ref.MimeType, "image/") {
+		// SVG/BMP 等未走图片压缩通道的格式不作为多模态图片发送（多数网关不识别）。
+		if !isRasterImageMime(ref.MimeType) {
 			continue
 		}
 		var a model.OpsAgentAttachment

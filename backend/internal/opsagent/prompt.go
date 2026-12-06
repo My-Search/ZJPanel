@@ -86,6 +86,8 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- firewall_admin：安全与防火墙。status/config_get/apply/confirm/rollback 管主机 nftables；ban/unban 封禁；security_* 管面板层；waf_* 查 WAF。\n")
 	b.WriteString("- backup_admin：备份域。create 生成、status/jobs 看进度、restore 恢复、schedule_* 定时、remote_* 云存储、crypt_* 加密。\n")
 	b.WriteString("- portforward_admin：端口转发域。list/create/update/toggle/delete/sync。\n")
+	b.WriteString("- ask_user：向用户发起结构化提问（1-4 题、每题 2-4 选项，可多选）。仅在关键决策确实需要用户拍板时使用；能从上下文/默认值推断的自己决定并说明。\n")
+	b.WriteString("- subagent：把独立的只读调查任务交给子代理（有自己的上下文与工具轨迹，完成后返回报告）。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 

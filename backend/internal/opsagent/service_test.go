@@ -3,6 +3,7 @@ package opsagent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -20,11 +21,26 @@ func llmCall(id, name, args string) llm.ToolCall {
 }
 
 func testDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	return testDBWithDSN(t, ":memory:")
+}
+
+// testDBFile 文件型 SQLite：需要「一个 goroutine 写、另一个 goroutine 轮询读」的测试用它，
+// 避免 :memory: 在连接池里每个连接一个独立库导致读不到写入。
+func testDBFile(t *testing.T) *gorm.DB {
+	return testDBWithDSN(t, filepath.Join(t.TempDir(), "opsagent.db"))
+}
+
+func testDBWithDSN(t *testing.T, dsn string) *gorm.DB {
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
+		t.Fatalf("打开测试库失败: %v", err)
 	}
-	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.Setting{}, &model.Site{}, &model.AuditLog{}); err != nil {
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close() // Windows 下先关闭文件句柄，t.TempDir 清理才不会报占用
+		}
+	})
+	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.Setting{}, &model.Site{}, &model.ComposeProject{}, &model.SshHost{}, &model.AuditLog{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	return db

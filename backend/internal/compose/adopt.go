@@ -286,6 +286,51 @@ func (s *Service) Adopt(projectID uint, siteIDs []uint, file string) (int, []str
 	return adopted, skipped, nil
 }
 
+// Unlink 取消网站与应用的关联：站点本身保留（nginx 配置、运行状态、SSL 均不动），
+// 只清空 compose 归属并回写 zjpanel.json（声明同步移除，之后「按声明同步」不会把它带回来）。
+// file 归属随空串清掉；站点回到「全部网站」的未归属状态，可再次被关联/导入。
+func (s *Service) Unlink(projectID uint, siteIDs []uint) (int, []string, error) {
+	var rec model.ComposeProject
+	if err := s.db.First(&rec, projectID).Error; err != nil {
+		return 0, nil, fmt.Errorf("项目不存在")
+	}
+	if len(siteIDs) == 0 {
+		return 0, nil, fmt.Errorf("请选择要取消关联的网站")
+	}
+	unlinked := 0
+	skipped := []string{}
+	for _, id := range siteIDs {
+		var st model.Site
+		if err := s.db.First(&st, id).Error; err != nil {
+			continue // 已被删除的站点直接忽略
+		}
+		if st.ComposeProjectID == nil || *st.ComposeProjectID != rec.ID {
+			skipped = append(skipped, st.Domain)
+			continue
+		}
+		if err := s.db.Model(&st).Updates(map[string]any{
+			"compose_project_id": nil, "compose_file": "",
+		}).Error; err != nil {
+			return unlinked, skipped, err
+		}
+		unlinked++
+	}
+	if unlinked == 0 {
+		if len(skipped) > 0 {
+			return 0, skipped, fmt.Errorf("所选网站不属于该应用: %s", strings.Join(skipped, "、"))
+		}
+		return 0, skipped, fmt.Errorf("没有可取消关联的网站")
+	}
+	// 关联网站数量变化 → imported/site_id 跟随；声明文件只保留剩余站点。
+	var linked []model.Site
+	s.db.Where("compose_project_id = ?", rec.ID).Find(&linked)
+	s.applyImportedState(&rec, linked)
+	if err := s.WriteDecl(rec.ID); err != nil {
+		return unlinked, skipped, err
+	}
+	return unlinked, skipped, nil
+}
+
 // hostPortOf 从 compose 端口条目取宿主端口："8080:80"、"127.0.0.1:8080:80"、"[::1]:8080:80" → 8080。
 // 单值条目（"8080"）是容器端口、宿主随机；端口段与 UDP/SCTP 不能作为 HTTP 反代目标，一律返回空。
 func hostPortOf(entry string) string {

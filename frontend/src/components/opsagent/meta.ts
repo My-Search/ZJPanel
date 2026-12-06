@@ -1,4 +1,4 @@
-import type { OpsMessage } from '../../store/opsagent'
+import type { OpsMessage, OpsAskQuestion, OpsSubAgentInfo } from '../../store/opsagent'
 
 // 消息 meta/判定的共享工具（工作台与 opsagent 子组件共用）。
 // meta 是 JSON 字符串：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}
@@ -18,6 +18,25 @@ export function toolCallsOf(m: OpsMessage): ToolCallRef[] {
 /** 确认模式挂起中的工具行（等待人工放行）。 */
 export function isPending(m: OpsMessage): boolean {
   return metaObj(m).pending === true
+}
+
+/** ask_user 提问数据（挂起时 questions；完成后带 answers/declined）。 */
+export interface OpsAskMeta {
+  questions: OpsAskQuestion[]
+  answers?: Record<string, string>
+  declined?: boolean
+}
+export function askOf(m?: OpsMessage | null): OpsAskMeta | null {
+  const ask = metaObj(m).ask
+  if (!ask || !Array.isArray(ask.questions) || !ask.questions.length) return null
+  return ask as OpsAskMeta
+}
+
+/** subagent 工具进度信息。 */
+export function subAgentOf(m?: OpsMessage | null): OpsSubAgentInfo | null {
+  const sub = metaObj(m).subagent
+  if (!sub || !sub.sessionId) return null
+  return sub as OpsSubAgentInfo
 }
 
 /** 流式进行中的助手行（后端 delta 帧持续追加，定稿后该标记消失）。 */

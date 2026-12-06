@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,9 +23,9 @@ import (
 func (s *Server) registerOpsAgentRoutes() {
 	g := s.r.Group("/api/opsagent", s.auth.Require())
 
-	// ---- 图片附件：上传即压缩落盘；前端粘贴/选择图片后先上传，发送时只带 attachmentIds ----
+	// ---- 附件：图片上传即压缩，普通文件原样落盘；前端粘贴/选择后先上传，发送时只带 attachmentIds ----
 	g.POST("/attachments", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(opsagent.MaxImageInputBytes+1<<20))
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(opsagent.MaxAttachmentInputBytes+1<<20))
 		fh, err := c.FormFile("file")
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "file 必填"})
@@ -35,13 +37,13 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		defer src.Close()
-		data, err := io.ReadAll(io.LimitReader(src, int64(opsagent.MaxImageInputBytes)+1))
+		data, err := io.ReadAll(io.LimitReader(src, int64(opsagent.MaxAttachmentInputBytes)+1))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "读取上传文件失败"})
 			return
 		}
-		if len(data) > opsagent.MaxImageInputBytes {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("图片超过 %dMB，请先裁剪", opsagent.MaxImageInputBytes/1024/1024)})
+		if len(data) > opsagent.MaxAttachmentInputBytes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("附件超过 %dMB，请先压缩或裁剪", opsagent.MaxAttachmentInputBytes/1024/1024)})
 			return
 		}
 		sessionID, _ := strconv.ParseUint(c.PostForm("sessionId"), 10, 64)
@@ -51,7 +53,7 @@ func (s *Server) registerOpsAgentRoutes() {
 				return
 			}
 		}
-		a, err := s.OpsAgent.SaveImageAttachment(uint(sessionID), "user", fh.Filename, fh.Header.Get("Content-Type"), data)
+		a, err := s.OpsAgent.SaveAttachment(uint(sessionID), "user", fh.Filename, fh.Header.Get("Content-Type"), data)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -76,19 +78,45 @@ func (s *Server) registerOpsAgentRoutes() {
 		} else {
 			c.Header("Content-Type", a.MimeType)
 		}
+		// 普通文件点开即下载；图片默认内联预览。filename* 按 RFC 5987 携带中文原名。
+		if c.Query("download") == "1" {
+			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"attachment-%d\"; filename*=UTF-8''%s",
+				id, url.PathEscape(a.Name)))
+		}
 		c.Header("Cache-Control", "private, max-age=3600")
 		c.File(p)
+	})
+
+	// ---- 资源引用（composer @ 选择器）：应用/网站/主机搜索 + 主机目录路径补全 ----
+	g.GET("/refs/search", func(c *gin.Context) {
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		c.JSON(http.StatusOK, s.OpsAgent.SearchRefs(c.Query("q"), limit))
+	})
+	g.GET("/refs/dirs", func(c *gin.Context) {
+		hostID, _ := strconv.ParseUint(c.Query("hostId"), 10, 64)
+		if hostID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "hostId 必填"})
+			return
+		}
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		res, err := s.OpsAgent.ListRefDirs(uint(hostID), c.Query("path"), limit)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, res)
 	})
 
 	// ---- 会话 ----
 	g.POST("/sessions", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req struct {
-			Message         string `json:"message"`
-			HostID          uint   `json:"hostId"`
-			DefenseMode     string `json:"defenseMode"`     // 会话级防御模式；空 = 全局默认
-			ReasoningEffort string `json:"reasoningEffort"` // 会话级思考强度；空 = 配置默认
-			AttachmentIDs   []uint `json:"attachmentIds"`
+			Message         string              `json:"message"`
+			HostID          uint                `json:"hostId"`
+			DefenseMode     string              `json:"defenseMode"`     // 会话级防御模式；空 = 全局默认
+			ReasoningEffort string              `json:"reasoningEffort"` // 会话级思考强度；空 = 配置默认
+			AttachmentIDs   []uint              `json:"attachmentIds"`
+			References      []model.OpsAgentRef `json:"references"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
@@ -96,7 +124,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		msg := req.Message
 		if msg == "" {
-			msg = "（图片）"
+			msg = "（附件）"
 		}
 		title := msg
 		if r := []rune(title); len(r) > 60 {
@@ -106,7 +134,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		if req.HostID > 0 {
 			hostID = &req.HostID
 		}
-		sess, err := s.OpsAgent.CreateSessionWithAttachments(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.ReasoningEffort, req.AttachmentIDs)
+		sess, err := s.OpsAgent.CreateSessionWithRefs(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.ReasoningEffort, req.AttachmentIDs, req.References)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -175,9 +203,10 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/sessions/:id/messages", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req struct {
-			Message       string `json:"message"`
-			Mode          string `json:"mode"`
-			AttachmentIDs []uint `json:"attachmentIds"`
+			Message       string              `json:"message"`
+			Mode          string              `json:"mode"`
+			AttachmentIDs []uint              `json:"attachmentIds"`
+			References    []model.OpsAgentRef `json:"references"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
@@ -186,20 +215,20 @@ func (s *Server) registerOpsAgentRoutes() {
 		id := idParam(c)
 		switch req.Mode {
 		case "queue":
-			if err := s.OpsAgent.EnqueueMessageWithAttachments(id, req.Message, req.AttachmentIDs); err != nil {
+			if err := s.OpsAgent.EnqueueMessageWithRefs(id, req.Message, req.AttachmentIDs, req.References); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true, "queued": true})
 		case "interrupt":
-			interrupted, err := s.OpsAgent.InterruptSendWithAttachments(id, req.Message, req.AttachmentIDs)
+			interrupted, err := s.OpsAgent.InterruptSendWithRefs(id, req.Message, req.AttachmentIDs, req.References)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true, "interrupted": interrupted})
 		default:
-			if err := s.OpsAgent.SendMessageWithAttachments(id, req.Message, req.AttachmentIDs); err != nil {
+			if err := s.OpsAgent.SendMessageWithRefs(id, req.Message, req.AttachmentIDs, req.References); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
@@ -263,7 +292,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
 	})
-	// 分叉：以该消息为切点把历史复制成新会话（含工具轨迹与图片附件），原会话不动。
+	// 分叉：以该消息为切点把历史复制成新会话（含工具轨迹与附件实体），原会话不动。
 	g.POST("/sessions/:id/fork", func(c *gin.Context) {
 		var req struct {
 			MessageID uint   `json:"messageId"`
@@ -286,6 +315,23 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		_ = c.ShouldBindJSON(&req)
 		if err := s.OpsAgent.Confirm(idParam(c), req.Approve); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	// ask_user 的回答：callId 必须匹配当前挂起问题，迟到/重复回答返回错误。
+	g.POST("/sessions/:id/ask", func(c *gin.Context) {
+		var req struct {
+			CallID  string            `json:"callId"`
+			Action  string            `json:"action"` // accept | decline
+			Answers map[string]string `json:"answers"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.CallID) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "callId 必填"})
+			return
+		}
+		if err := s.OpsAgent.AnswerAsk(idParam(c), req.CallID, req.Action, req.Answers); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -326,6 +372,23 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	// 下载整个会话：后端直接读全量消息导出 Markdown（不依赖前端已加载页数）。
+	g.GET("/sessions/:id/export", func(c *gin.Context) {
+		id := idParam(c)
+		md, err := s.OpsAgent.ExportMarkdown(id)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		title := fmt.Sprintf("opsagent-%d", id)
+		if sess, serr := s.OpsAgent.GetSession(id); serr == nil && strings.TrimSpace(sess.Title) != "" {
+			title = sess.Title
+		}
+		name := sanitizeExportName(title) + ".md"
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"opsagent-session-%d.md\"; filename*=UTF-8''%s",
+			id, url.PathEscape(name)))
+		c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(md))
 	})
 	g.DELETE("/sessions/:id", func(c *gin.Context) {
 		if err := s.OpsAgent.DeleteSession(idParam(c)); err != nil {
@@ -552,4 +615,29 @@ func (s *Server) registerOpsAgentRoutes() {
 		s.audit(c, "extmcp.config.delete", c.Param("id"))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
+}
+
+// sanitizeExportName 会话标题转安全文件名：去掉路径/保留字符与控制符，限制长度。
+func sanitizeExportName(title string) string {
+	var b strings.Builder
+	for _, r := range title {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r', '\t':
+			b.WriteRune('-')
+		default:
+			if r < 0x20 {
+				b.WriteRune('-')
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	name := strings.TrimSpace(strings.Trim(b.String(), ". -"))
+	if name == "" {
+		name = "opsagent-session"
+	}
+	if rs := []rune(name); len(rs) > 60 {
+		name = string(rs[:60])
+	}
+	return name
 }

@@ -396,6 +396,26 @@ func (s *Server) registerComposeRoutes() {
 			"message": fmt.Sprintf("已关联 %d 个网站（zjpanel.json 已写出）", adopted),
 		})
 	})
+	// 取消关联：站点保留（nginx 配置与运行状态不动），仅清空 compose 归属并回写 zjpanel.json。
+	g.POST("/:id/unlink", func(c *gin.Context) {
+		var req struct {
+			SiteIDs []uint `json:"siteIds"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		unlinked, skipped, err := s.Compose.Unlink(idParam(c), req.SiteIDs)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "unlinked": unlinked, "skipped": skipped})
+			return
+		}
+		s.audit(c, "compose.unlink", fmt.Sprintf("%s 取消关联 %d 个网站", c.Param("id"), unlinked))
+		c.JSON(http.StatusOK, gin.H{
+			"ok": true, "unlinked": unlinked, "skipped": skipped,
+			"message": fmt.Sprintf("已取消 %d 个网站的关联（站点保留，zjpanel.json 已更新）", unlinked),
+		})
+	})
 	// 应用运维状态：正常/停用。停用是声明（不碰容器），其站点掉线不告警、不计入安全中心。
 	g.POST("/:id/disabled", func(c *gin.Context) {
 		var req struct{ Value bool }

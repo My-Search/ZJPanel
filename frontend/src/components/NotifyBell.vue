@@ -30,7 +30,8 @@
               :key="it.id"
               class="nb-item"
               :class="{ unread: !it.readAt }"
-              @click="readOne(it)"
+              title="查看完整通知"
+              @click="openDetail(it)"
             >
               <span class="nb-dot" :class="it.level" :title="levelText(it.level)"></span>
               <div class="nb-main">
@@ -41,6 +42,7 @@
                 <div v-if="it.body" class="nb-body">{{ it.body }}</div>
                 <div class="nb-time">{{ fmtTime(it.createdAt) }} · {{ it.source }}</div>
               </div>
+              <RightOutlined class="nb-item-arrow" />
             </div>
           </div>
         </a-spin>
@@ -54,6 +56,23 @@
       </a-badge>
     </span>
   </a-popover>
+
+  <!-- 通知详情：列表只预览两行，点击项查看完整正文（已读状态同步） -->
+  <a-modal v-model:open="detailOpen" title="通知详情" :width="isMobile ? '94%' : 640" :footer="null">
+    <div v-if="detailItem" class="nb-detail">
+      <div class="nb-d-meta">
+        <a-tag :color="levelColor(detailItem.level)">{{ levelText(detailItem.level) }}</a-tag>
+        <a-tag>{{ detailItem.type }}</a-tag>
+        <span class="nb-d-source">{{ detailItem.source }}</span>
+        <span class="nb-d-time">{{ fmtFullTime(detailItem.createdAt) }}</span>
+      </div>
+      <h4 class="nb-d-title">{{ detailItem.title }}</h4>
+      <pre class="nb-d-body">{{ detailItem.body || '（无正文）' }}</pre>
+      <div class="nb-d-actions">
+        <a-button size="small" @click="copyDetail"><CopyOutlined /> 复制内容</a-button>
+      </div>
+    </div>
+  </a-modal>
 
   <!-- 通知设置：SMTP + 类型订阅 -->
   <a-drawer v-model:open="setOpen" title="通知设置" :width="isMobile ? '92%' : 460" placement="right">
@@ -127,7 +146,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
-import { BellOutlined } from '@ant-design/icons-vue'
+import { BellOutlined, RightOutlined, CopyOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { useNotify, type NotifyItem, type NotifySettings } from '../store/notify'
 import { wsTopic } from '../api'
@@ -160,6 +179,9 @@ async function switchTab(next: NotifyTab) {
 }
 
 const levelText = (l: string) => ({ info: '信息', warn: '警告', error: '错误' }[l] || l)
+const levelColor = (l: string) => ({ info: 'blue', warn: 'orange', error: 'red' }[l] || 'default')
+
+const fmtFullTime = (t: string) => new Date(t).toLocaleString('zh-CN', { hour12: false })
 
 const fmtTime = (t: string) => {
   const d = new Date(t)
@@ -175,10 +197,37 @@ async function onPopChange(open: boolean) {
     await loadTab('unread') // 只拉未读，已读等切 tab 时再拉
   }
 }
-const readOne = (it: NotifyItem) => {
-  if (!it.readAt) notify.markRead([it.id])
+// 详情弹窗：点击列表项先标已读（未读 tab 会让该项从列表移除），再展示完整正文。
+const detailOpen = ref(false)
+const detailItem = ref<NotifyItem | null>(null)
+const openDetail = (it: NotifyItem) => {
+  if (!it.readAt) void notify.markRead([it.id])
+  detailItem.value = it
+  detailOpen.value = true
+  popOpen.value = false
 }
 const doMarkAll = () => notify.markAll()
+
+// 复制完整通知：剪贴板不可用时降级为 textarea + execCommand。
+async function copyDetail() {
+  const it = detailItem.value
+  if (!it) return
+  const text = [it.title, it.body].filter(Boolean).join('\n\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制')
+    return
+  } catch { /* 走降级 */ }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  const ok = document.execCommand('copy')
+  document.body.removeChild(ta)
+  ok ? message.success('已复制') : message.warning('复制失败，请手动选择文本')
+}
 
 const openSettings = async () => {
   popOpen.value = false
@@ -277,6 +326,21 @@ onUnmounted(() => { stopWs?.(); window.removeEventListener('resize', onResize); 
 .nb-type { font-size: 11px; color: var(--color-slate); background: rgba(128,128,128,.15); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
 .nb-body { font-size: 12px; color: var(--color-slate); margin-top: 2px; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .nb-time { font-size: 11px; color: #aaa; margin-top: 2px; }
+.nb-item-arrow { align-self: center; flex-shrink: 0; color: var(--color-slate); opacity: .35; font-size: 11px; }
+.nb-item:hover .nb-item-arrow { opacity: .9; }
+/* 通知详情弹窗：完整正文按原样换行，长内容在弹窗内滚动 */
+.nb-detail { display: flex; flex-direction: column; gap: 10px; }
+.nb-d-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nb-d-source { font-size: 12px; color: var(--color-slate); }
+.nb-d-time { margin-left: auto; font-size: 12px; color: var(--color-slate); }
+.nb-d-title { margin: 0; font-size: 15px; line-height: 1.5; word-break: break-word; }
+.nb-d-body {
+  margin: 0; padding: 12px 14px; max-height: 56vh; overflow: auto;
+  white-space: pre-wrap; word-break: break-word; font-family: inherit;
+  font-size: 13px; line-height: 1.7; color: var(--color-ink);
+  background: rgba(128,128,128,.08); border: 1px solid rgba(128,128,128,.18); border-radius: 8px;
+}
+.nb-d-actions { display: flex; justify-content: flex-end; }
 .bell-btn { padding: 0 8px; font-size: 15px; }
 .sub-list { border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 4px 12px; max-height: 300px; overflow: auto; }
 .sub-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid rgba(128,128,128,.12); }

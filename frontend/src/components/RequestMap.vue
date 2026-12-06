@@ -1,33 +1,39 @@
 <template>
   <div class="request-map" :class="{ fill }">
     <a-space class="map-toolbar" wrap>
-      <!-- GeoIP 状态：summary 拉回前不渲染（null=未知），避免首屏闪「未加载」 -->
-      <a-tag v-if="geoLoaded !== null" :color="geoLoaded ? 'green' : 'orange'">{{ geoLoaded ? 'GeoIP 已加载' : 'GeoIP 未加载' }}</a-tag>
-      <a-tag color="blue">实时 {{ rate }} req/s</a-tag>
-      <!-- compact（仪表盘卡片）只保留 GeoIP 状态与实时请求数；完整地图页保留管理工具 -->
-      <template v-if="!compact">
-        <a-button size="small" @click="downloadGeo">下载 GeoLite2 数据库</a-button>
-        <a-upload :show-upload-list="false" :custom-request="uploadGeo"><a-button size="small">上传 mmdb</a-button></a-upload>
-        <!-- 服务器位置：显示当前来源/精度，可手动指定坐标校准（GeoLite2 对服务器 IP 常只有国家级精度） -->
-        <a-popover v-model:open="locPopOpen" trigger="click" placement="bottomLeft">
-          <a-button size="small">服务器位置</a-button>
-          <template #content>
-            <div class="loc-pop">
-              <div class="dim">当前生效：{{ serverLocText }}</div>
-              <div class="loc-inputs">
-                <a-input-number v-model:value="manualLon" placeholder="经度" :min="-180" :max="180" :step="0.0001" />
-                <a-input-number v-model:value="manualLat" placeholder="纬度" :min="-90" :max="90" :step="0.0001" />
-              </div>
-              <a-space style="margin-top: 8px">
-                <a-button size="small" type="primary" :disabled="manualLon == null || manualLat == null" @click="saveServerLoc">指定坐标</a-button>
-                <a-button size="small" :disabled="!hasManual" @click="clearServerLoc">清除手动指定</a-button>
-              </a-space>
-              <div class="dim" style="margin-top: 8px">
-                自动探测：出口 IP 反查（在线接口优先，GeoIP 兜底）。GeoLite2 对服务器 IP 常只有国家级精度（落到国家中心），手动指定可精确校准。
-              </div>
+      <!-- GeoIP 管理：状态标签即入口，统一收纳数据库下载/上传与服务器位置校准；
+           compact（仪表盘卡片）只留只读标签，不提供管理操作 -->
+      <a-popover v-if="!compact && geoLoaded !== null" v-model:open="geoPopOpen" trigger="click" placement="bottomLeft">
+        <a-tag :color="geoLoaded ? 'green' : 'orange'" class="geo-tag-trigger">
+          {{ geoLoaded ? 'GeoIP 已加载' : 'GeoIP 未加载' }}<span class="geo-tag-caret">▾</span>
+        </a-tag>
+        <template #content>
+          <div class="geo-pop">
+            <div class="dim">GeoLite2 数据库：{{ geoLoaded ? '已加载' : '未加载，请下载或上传 mmdb' }}</div>
+            <a-space style="margin-top: 8px" wrap>
+              <a-button size="small" @click="downloadGeo">下载 GeoLite2</a-button>
+              <a-upload :show-upload-list="false" :custom-request="uploadGeo"><a-button size="small">上传 mmdb</a-button></a-upload>
+            </a-space>
+            <!-- 服务器位置：显示当前来源/精度，可手动指定坐标校准（GeoLite2 对服务器 IP 常只有国家级精度） -->
+            <a-divider style="margin: 10px 0" />
+            <div class="dim">服务器位置 · 当前生效：{{ serverLocText }}</div>
+            <div class="loc-inputs">
+              <a-input-number v-model:value="manualLon" placeholder="经度" :min="-180" :max="180" :step="0.0001" />
+              <a-input-number v-model:value="manualLat" placeholder="纬度" :min="-90" :max="90" :step="0.0001" />
             </div>
-          </template>
-        </a-popover>
+            <a-space style="margin-top: 8px">
+              <a-button size="small" type="primary" :disabled="manualLon == null || manualLat == null" @click="saveServerLoc">指定坐标</a-button>
+              <a-button size="small" :disabled="!hasManual" @click="clearServerLoc">清除手动指定</a-button>
+            </a-space>
+            <div class="dim" style="margin-top: 8px">
+              自动探测：出口 IP 反查（在线接口优先，GeoIP 兜底）。GeoLite2 对服务器 IP 常只有国家级精度（落到国家中心），手动指定可精确校准。
+            </div>
+          </div>
+        </template>
+      </a-popover>
+      <a-tag v-else-if="geoLoaded !== null" :color="geoLoaded ? 'green' : 'orange'">{{ geoLoaded ? 'GeoIP 已加载' : 'GeoIP 未加载' }}</a-tag>
+      <a-tag color="blue">实时 {{ rate }} req/s</a-tag>
+      <template v-if="!compact">
         <!-- 地区屏蔽/开放：按国家/矩形/多边形隐藏或放行某地区（只影响地图显示与统计口径，不拦截请求） -->
         <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
           <a-button size="small" :type="maskActive ? 'primary' : 'default'" :danger="maskActive && maskMode === 'block'">
@@ -411,6 +417,8 @@ const centroids: Record<string, [number, number]> = {
 type MaskRectForm = { west: number | null; south: number | null; east: number | null; north: number | null }
 type MaskPoly = { points: { lon: number; lat: number }[] }
 const maskPopOpen = ref(false)
+// GeoIP 管理弹层（状态标签即入口）：与地区屏蔽弹层互斥，避免两个面板同时挂在触发按钮下方互相盖住
+const geoPopOpen = ref(false)
 const maskSaving = ref(false)
 const maskModeDraft = ref<'block' | 'allow'>('block')
 const maskCountries = ref<string[]>([])
@@ -448,6 +456,7 @@ const fillForm = (rule: any) => {
 let keepFormOnOpen = false
 watch(maskPopOpen, (v) => {
   if (!v) return
+  geoPopOpen.value = false
   if (keepFormOnOpen) { keepFormOnOpen = false; return }
   maskModeDraft.value = maskMode.value
   fillForm(activeMask.value)
@@ -1451,8 +1460,7 @@ const uploadGeo = async (opt: any) => {
   try { await upload('/api/logmap/geoip/upload', opt.file); message.success('已上传并加载'); load() } catch { /* ignore */ }
 }
 
-// 服务器位置手动指定：弹窗打开时拉取当前配置（手动值 + 实际生效值/来源），保存/清除后刷新摘要
-const locPopOpen = ref(false)
+// 服务器位置手动指定：GeoIP 弹层打开时拉取当前配置（手动值 + 实际生效值/来源），保存/清除后刷新摘要
 const hasManual = ref(false)
 const manualLon = ref<number | null>(null)
 const manualLat = ref<number | null>(null)
@@ -1470,7 +1478,12 @@ const loadServerLocInfo = async () => {
     }
   } catch { /* 拦截器提示 */ }
 }
-watch(locPopOpen, (v) => { if (v) loadServerLocInfo() })
+// 打开 GeoIP 弹层：收起地区屏蔽弹层，并拉取服务器位置当前生效值
+watch(geoPopOpen, (v) => {
+  if (!v) return
+  maskPopOpen.value = false
+  loadServerLocInfo()
+})
 const saveServerLoc = async () => {
   if (manualLon.value == null || manualLat.value == null) return
   try {
@@ -1632,10 +1645,12 @@ onUnmounted(() => {
 .details-hint { margin-left: 12px; font-weight: 400; }
 :deep(.ant-collapse-header) { align-items: center !important; }
 :deep(.ant-collapse-content-box) { padding: 4px 0 0 !important; }
-/* 服务器位置弹窗：固定宽度 + 经纬度输入并排 */
-.loc-pop { width: 264px; }
-.loc-inputs { display: flex; gap: 8px; margin-top: 8px; }
-.loc-inputs .ant-input-number { flex: 1; min-width: 0; }
+/* GeoIP 管理弹层：状态标签即入口，数据库管理 + 服务器位置校准共用一层面板 */
+.geo-tag-trigger { cursor: pointer; }
+.geo-tag-caret { margin-left: 4px; font-size: 10px; opacity: 0.7; }
+.geo-pop { width: 300px; }
+.geo-pop .loc-inputs { display: flex; gap: 8px; margin-top: 8px; }
+.geo-pop .loc-inputs .ant-input-number { flex: 1; min-width: 0; }
 
 /* 地区屏蔽弹窗 */
 .mask-pop { width: 380px; }

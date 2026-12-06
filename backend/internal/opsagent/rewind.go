@@ -22,7 +22,7 @@ import (
 // write_file 的 content 也自带上下文，导出的参数足以还原；模型自述的原因容易写成空话，
 // 反而挤占参数空间。所以这里只忠实记录调用参数，不做主观描述。
 //
-// 分叉（Fork）：把指定消息及之前的历史完整克隆到新会话（含工具轨迹、推理、图片附件实体），
+// 分叉（Fork）：把指定消息及之前的历史完整克隆到新会话（含工具轨迹、推理、附件实体），
 // 新会话不启动 runner，等用户继续输入。
 
 const (
@@ -362,7 +362,7 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 		row := model.OpsAgentMessage{
 			SessionID: dst.ID, Role: r.Role, Content: r.Content, Reasoning: r.Reasoning,
 			ToolName: r.ToolName, ToolArgs: r.ToolArgs, Meta: r.Meta,
-			Attachments: refs, CreatedAt: r.CreatedAt,
+			Attachments: refs, References: r.References, ReferenceContext: r.ReferenceContext, CreatedAt: r.CreatedAt,
 		}
 		if err := s.db.Create(&row).Error; err != nil {
 			slog.Warn("分叉消息复制失败", "session", dst.ID, "err", err)

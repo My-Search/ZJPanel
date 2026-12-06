@@ -6,6 +6,10 @@
     <a-button v-else size="small" type="primary" ghost @click="setState('enable')">启用</a-button>
     <a-button size="small" @click="openEdit">编辑</a-button>
     <a-button size="small" @click="openConf">配置</a-button>
+    <!-- 仅 Compose 应用详情传入 projectId：取消关联保留站点与 nginx 配置，只解除应用归属 -->
+    <a-popconfirm v-if="composeProjectId" :title="unlinkTitle" ok-text="取消关联" cancel-text="放弃" @confirm="unlink">
+      <a-button size="small">取消关联</a-button>
+    </a-popconfirm>
     <a-popconfirm :title="deleteTitle" @confirm="remove">
       <a-button size="small" danger>删除</a-button>
     </a-popconfirm>
@@ -50,8 +54,8 @@
 </template>
 
 <script setup lang="ts">
-// SiteActions 站点行操作（维护/恢复、停用/启用、编辑、配置、删除）。
-// 「全部网站」页与「Compose 应用 → 项目 → 网站」共用，保证两处操作集一致。
+// SiteActions 站点行操作（维护/恢复、停用/启用、编辑、配置、[取消关联]、删除）。
+// 「全部网站」页与「Compose 应用 → 项目 → 网站」共用；「取消关联」只在传入 composeProjectId 时出现。
 // 所有操作完成后 emit('changed')，由父组件决定刷新方式。
 import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
@@ -60,7 +64,7 @@ import AceEditor from './AceEditor.vue'
 import SiteSSLSource from './SiteSSLSource.vue'
 import { buildSiteSavePayload } from '../utils/siteSSL'
 
-const props = defineProps<{ site: any; deleteTitle?: string }>()
+const props = defineProps<{ site: any; deleteTitle?: string; composeProjectId?: number }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
 
 const editOpen = ref(false)
@@ -69,6 +73,7 @@ const confContent = ref('')
 const form = ref<any>({})
 
 const deleteTitle = computed(() => props.deleteTitle || '确认删除该站点？（zjpanel.json 将同步更新）')
+const unlinkTitle = '取消与本应用的关联？站点本身与 nginx 配置保留，仅从 zjpanel.json 移除归属。'
 
 watch(() => props.site?.id, () => {
   editOpen.value = false
@@ -121,6 +126,15 @@ const saveConf = async () => {
     await put(`/api/sites/${props.site.id}/conf`, { content: confContent.value })
     message.success('配置已保存并重载')
     confOpen.value = false
+    emit('changed')
+  } catch { /* 失败提示已由 axios 拦截器输出 */ }
+}
+
+const unlink = async () => {
+  if (!props.composeProjectId) return
+  try {
+    const r = await post(`/api/compose/${props.composeProjectId}/unlink`, { siteIds: [props.site.id] })
+    message.success(r?.message || '已取消关联')
     emit('changed')
   } catch { /* 失败提示已由 axios 拦截器输出 */ }
 }

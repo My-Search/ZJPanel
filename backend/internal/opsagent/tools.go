@@ -100,7 +100,12 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 			}, "required": []string{"id"}},
 			Builtin: true},
 		todoTool(),
+		subagentTool(),
 	)
+	// 提问需要真人回答：后台会话（巡检/事件）没有人盯着，不提供 ask_user。
+	if !background {
+		out = append(out, askTool())
+	}
 	if allowSSH && mode != ModeObserve {
 		out = append(out, agentTool{Name: "host_exec", Desc: "在指定主机上通过 SSH 执行一段 shell 命令（输出截断）。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
@@ -205,6 +210,9 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		return toolOutcome{Text: s.toolHostExec(args)}
 	case "extmcp_list":
 		return s.toolExtMCPList(sess)
+	case "ask_user", "subagent":
+		// 需要会话级的等待/子运行循环，execCall 已在分发前截获；走到这里说明调用来源异常。
+		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
 	}
 	if s.ext != nil && (call.Name == "extmcp_import" || call.Name == "extmcp_remove" || call.Name == "extmcp_sync") {
 		if sess.DefenseMode == ModeObserve {
@@ -424,6 +432,8 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		agentTool{Name: "kb_search", Builtin: true},
 		agentTool{Name: "kb_read", Builtin: true},
 		todoTool(),
+		askTool(),
+		subagentTool(),
 	)
 	if cfg.AllowSSHExec {
 		out = append(out, agentTool{Name: "host_exec", Mutating: true, Builtin: true})

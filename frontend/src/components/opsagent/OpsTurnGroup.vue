@@ -11,15 +11,29 @@
     <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-wrap">
       <div class="om-turn-user">
         <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
+        <div v-if="turn.input.references?.length" class="om-turn-user-refs">
+          <span
+            v-for="r in turn.input.references" :key="refKey(r)"
+            class="om-turn-user-ref" :title="refTitle(r)"
+          >
+            <component :is="refIcon(r.kind)" class="om-turn-user-ref-ico" />
+            <span class="om-turn-user-ref-name">{{ r.label }}</span>
+          </span>
+        </div>
         <div v-if="turn.input.attachments?.length" class="om-turn-user-atts">
-          <img
-            v-for="a in turn.input.attachments"
-            :key="a.id"
-            :src="attachmentUrl(a.id, true)"
-            :alt="a.name"
-            :title="a.name"
-            @click="preview(a.id)"
-          />
+          <template v-for="a in turn.input.attachments" :key="a.id">
+            <img
+              v-if="isImageAttachment(a)"
+              :src="attachmentUrl(a.id, true)"
+              :alt="a.name"
+              :title="a.name"
+              @click="preview(a)"
+            />
+            <span v-else class="om-turn-user-file" :title="a.name" @click="preview(a)">
+              <FileOutlined class="om-turn-user-file-icon" />
+              <span class="om-turn-user-file-name">{{ a.name }}</span>
+            </span>
+          </template>
         </div>
       </div>
       <div class="om-turn-acts">
@@ -71,6 +85,11 @@
             />
             <StreamMarkdown v-if="row.content" :text="row.content" />
           </div>
+          <template v-else-if="askOf(row)">
+            <!-- 挂起中的提问由工作台底部问答卡渲染；完成后在轨迹里显示紧凑 Q&A -->
+            <OpsAskSummary v-if="!isPending(row)" :msg="row" />
+          </template>
+          <OpsSubAgentCard v-else-if="subAgentOf(row)" :msg="row" />
           <OpsToolCallCard v-else :msg="row" />
         </template>
       </div>
@@ -120,18 +139,20 @@ export default { name: 'OpsTurnGroup' }
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined, EditOutlined } from '@ant-design/icons-vue'
+import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined, EditOutlined, FileOutlined, AppstoreOutlined, GlobalOutlined, CloudServerOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import type { OpsMessage } from '../../store/opsagent'
-import { attachmentUrl } from '../../store/opsagent'
+import type { OpsMessage, OpsAttachment, OpsRef, OpsRefKind } from '../../store/opsagent'
+import { attachmentUrl, isImageAttachment } from '../../store/opsagent'
 import type { OpsTurn } from '../../composables/useConversationTurns'
 import { turnWorkDefaultOpen } from '../../composables/useConversationTurns'
-import { isErrText, isStreaming } from './meta'
+import { askOf, isErrText, isPending, isStreaming, subAgentOf } from './meta'
 import StreamMarkdown from './StreamMarkdown.vue'
 import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
+import OpsSubAgentCard from './OpsSubAgentCard.vue'
+import OpsAskSummary from './OpsAskSummary.vue'
 
-const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number }>()
+const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean }>()
 // 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
 const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage] }>()
 const busy = computed(() => !!props.busy)
@@ -157,21 +178,33 @@ async function copyText(text: string) {
   ok ? message.success('已复制') : message.warning('复制失败，请手动选择文本')
 }
 
-function preview(id: number) {
-  window.open(attachmentUrl(id, false), '_blank', 'noopener')
+function preview(a: OpsAttachment) {
+  window.open(isImageAttachment(a) ? attachmentUrl(a.id, false) : `${attachmentUrl(a.id, false)}?download=1`, '_blank', 'noopener')
 }
 
-const workOpen = ref(workOpenMap.get(props.turn.key) ?? turnWorkDefaultOpen(props.turn))
+// 资源引用 chips：应用/网站/主机/目录（与 composer 展示一致）
+const refKey = (r: OpsRef) => (r.kind === 'dir' ? `dir:${r.hostId}:${r.path}` : `${r.kind}:${r.id}`)
+function refIcon(kind: OpsRefKind) {
+  if (kind === 'app') return AppstoreOutlined
+  if (kind === 'site') return GlobalOutlined
+  if (kind === 'dir') return FolderOpenOutlined
+  return CloudServerOutlined
+}
+function refTitle(r: OpsRef) {
+  return r.kind === 'dir' ? `主机目录：${r.label}` : `引用：${r.label}`
+}
+
+const workOpen = ref(props.defaultOpen ? true : (workOpenMap.get(props.turn.key) ?? turnWorkDefaultOpen(props.turn)))
 const toggleWork = () => {
   workOpen.value = !workOpen.value
-  workOpenMap.set(props.turn.key, workOpen.value)
+  if (!props.defaultOpen) workOpenMap.set(props.turn.key, workOpen.value)
 }
 // 用户未手动操作过时跟随默认值（运行中→完成 自动收起；失败→展开）
 watch(() => props.turn.key, k => {
-  workOpen.value = workOpenMap.get(k) ?? turnWorkDefaultOpen(props.turn)
+  workOpen.value = props.defaultOpen ? true : (workOpenMap.get(k) ?? turnWorkDefaultOpen(props.turn))
 })
 watch(() => turnWorkDefaultOpen(props.turn), d => {
-  if (!workOpenMap.has(props.turn.key)) workOpen.value = d
+  if (!props.defaultOpen && !workOpenMap.has(props.turn.key)) workOpen.value = d
 })
 
 const ts = (m: OpsMessage) => {
@@ -252,11 +285,28 @@ const rowDuration = (m: OpsMessage) => {
   .om-turn-acts { opacity: 1; }
 }
 .om-turn-user-text { display: block; }
+.om-turn-user-refs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.om-turn-user-ref {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 240px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28);
+}
+.om-turn-user-ref-ico { flex-shrink: 0; font-size: 10.5px; }
+.om-turn-user-ref-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .om-turn-user-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .om-turn-user-atts img {
   width: 108px; max-height: 108px; border-radius: 7px; object-fit: cover;
   cursor: zoom-in; border: 1px solid rgba(255,255,255,.34); background: rgba(255,255,255,.12);
 }
+.om-turn-user-file {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 240px;
+  padding: 5px 10px; border-radius: 7px; cursor: pointer;
+  background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.26);
+  font-size: 12px; line-height: 1.5;
+}
+.om-turn-user-file-icon { flex-shrink: 0; font-size: 13px; }
+.om-turn-user-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-turn-user-file:hover { background: rgba(255,255,255,.2); }
 
 /* 事件横幅（事件/巡检会话的触发输入） */
 .om-turn-event {

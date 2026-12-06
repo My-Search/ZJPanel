@@ -11,10 +11,15 @@
             <a-button :loading="allGoodBusy" @click="declareAllGood"><CheckCircleOutlined /> 一切安好？</a-button>
           </a-tooltip>
           <a-button v-if="hiddenList.length" type="link" size="small" @click="hiddenOpen = true">已删除 {{ hiddenList.length }}</a-button>
-          <span class="dim">
-            宿主机目录经挂载映射进容器（默认 <code>/opt:/opt</code>），在向导中选择含 compose 文件（<code>docker-compose.yml</code> 或 <code>docker-compose.&lt;name&gt;.yml</code>）的目录导入；
-            每个项目一个/多个网站，站点声明写入目录下 <code>zjpanel.json</code>（导入时优先读取，面板变化自动写回，可迁移恢复）
-          </span>
+          <a-tooltip placement="topRight" :overlay-style="{ maxWidth: '560px' }">
+            <template #title>
+              <div class="toolbar-hint-tip">
+                宿主机目录经挂载映射进容器（默认 <code>/opt:/opt</code>），在向导中选择含 compose 文件（<code>docker-compose.yml</code> 或 <code>docker-compose.&lt;name&gt;.yml</code>）的目录导入；
+                每个项目一个/多个网站，站点声明写入目录下 <code>zjpanel.json</code>（导入时优先读取，面板变化自动写回，可迁移恢复）
+              </div>
+            </template>
+            <QuestionCircleOutlined class="toolbar-hint" />
+          </a-tooltip>
         </div>
 
         <a-row :gutter="12" class="apps-layout">
@@ -159,8 +164,8 @@
                       <span v-else class="dim">-</span>
                     </template>
                     <template v-else-if="column.key === 'action'">
-                      <!-- 与「全部网站」页同一套操作（维护/停用/编辑/配置/删除），由 SiteActions 组件提供 -->
-                      <SiteActions :site="record" @changed="scan" />
+                      <!-- 与「全部网站」页同一套操作 + 取消关联，由 SiteActions 组件提供 -->
+                      <SiteActions :site="record" :compose-project-id="selected.id" @changed="scan" />
                     </template>
                   </template>
                 </a-table>
@@ -426,7 +431,7 @@ import Sites from './Sites.vue'
 import SiteActions from '../components/SiteActions.vue'
 import DockerPage from './DockerPage.vue'
 import StatusStrip from '../components/StatusStrip.vue'
-import { PlusOutlined, SyncOutlined, DownOutlined, FolderOutlined, CaretRightOutlined, LoadingOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, SyncOutlined, DownOutlined, FolderOutlined, CaretRightOutlined, LoadingOutlined, CheckCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
 const tab = ref('compose')
@@ -1269,6 +1274,9 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 <style scoped>
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .dim { color: var(--color-slate); font-size: 12px; }
+.toolbar-hint { color: var(--color-slate); font-size: 15px; cursor: help; }
+.toolbar-hint:hover { color: var(--color-corporate-blue); }
+.toolbar-hint-tip code { background: rgba(255, 255, 255, .14); padding: 0 3px; border-radius: 3px; font-size: 12px; }
 .ports-cell { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--color-slate); font-size: 12px; line-height: 20px; }
 .proj-card { border: 1px solid var(--border-card); border-radius: 8px; padding: 12px; margin-bottom: 10px; cursor: pointer; transition: all var(--motion-fast); }
 .proj-card.active { border-color: var(--color-corporate-blue); background: var(--bg-selected); }

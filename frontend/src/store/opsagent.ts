@@ -91,7 +91,7 @@ export function isSessionRead(s: Pick<OpsSession, 'status' | 'viewedAt' | 'updat
   return new Date(s.viewedAt).getTime() >= new Date(s.updatedAt).getTime()
 }
 
-// 会话图片附件：上传后只传 ID；缩略图/原图都走鉴权接口。
+// 会话附件（图片/文件）：上传后只传 ID；图片缩略图/原图、文件下载都走鉴权接口。
 export interface OpsAttachment {
   id: number
   name: string
@@ -102,6 +102,41 @@ export interface OpsAttachment {
 }
 export const attachmentUrl = (id: number, thumb = false) =>
   `/api/opsagent/attachments/${id}${thumb ? '?variant=thumb' : ''}`
+/** 图片附件走缩略图与内联预览；其它文件展示文件名并走下载。 */
+export const isImageAttachment = (a?: Pick<OpsAttachment, 'mimeType'> | null) =>
+  !!a && !!a.mimeType && a.mimeType.startsWith('image/')
+
+// 资源引用（composer @ 选择器）：应用 / 网站 / 主机 / 主机目录。
+// 只存身份与展示标签，后端在发送时解析成资源事实注入模型上下文（前端不展示明细）。
+export type OpsRefKind = 'app' | 'site' | 'host' | 'dir'
+export interface OpsRef {
+  kind: OpsRefKind
+  id?: number
+  hostId?: number
+  path?: string
+  label: string
+}
+
+// ask_user 挂起卡片的数据（来自工具行 meta.ask）。
+export interface OpsAskOption { label: string; description?: string }
+export interface OpsAskQuestion {
+  question: string
+  header?: string
+  options: OpsAskOption[]
+  multiSelect?: boolean
+}
+
+// subagent 工具进度（来自工具行 meta.subagent）。
+export interface OpsSubAgentInfo {
+  sessionId: number
+  type: string
+  description: string
+  status: 'running' | 'completed' | 'failed' | 'interrupted'
+  tokens?: number
+  toolUses?: number
+  durationMs?: number
+  error?: string
+}
 
 export interface OpsMessage {
   id: number
@@ -113,6 +148,7 @@ export interface OpsMessage {
   toolArgs?: string
   meta?: string | null // JSON：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}；note→{rewind,targetId,files}
   attachments?: OpsAttachment[]
+  references?: OpsRef[]
   createdAt: string
 }
 
@@ -143,6 +179,7 @@ export interface OpsQueueItem {
   content: string
   priority: boolean
   attachments?: OpsAttachment[]
+  references?: OpsRef[]
   createdAt: string
 }
 
@@ -296,20 +333,19 @@ export interface OpsAgentAPI {
   selectSession(id: number | null): void
   fetchSessionDetail(id: number): Promise<void>
   uploadAttachment(file: File): Promise<OpsAttachment>
-  newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string): Promise<any>
-  sendMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
-  enqueueMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
-  interruptSend(id: number, message: string, attachmentIds?: number[]): Promise<{ interrupted?: boolean }>
+  newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string, references?: OpsRef[]): Promise<any>
+  sendMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]): Promise<void>
+  enqueueMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]): Promise<void>
+  interruptSend(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]): Promise<{ interrupted?: boolean }>
   promoteQueued(id: number, itemId: number): Promise<{ interrupted?: boolean }>
   removeQueued(id: number, itemId: number): Promise<void>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
   setSessionEffort(id: number, effort: string): Promise<string>
   confirm(id: number, approve: boolean): Promise<void>
+  answerAsk(id: number, callId: string, action: 'accept' | 'decline', answers: Record<string, string>): Promise<void>
   stop(id: number): Promise<void>
   rewind(id: number, messageId: number): Promise<OpsRewindResult>
   fork(id: number, messageId: number, title?: string): Promise<OpsSession>
-  /** 当前内存中的会话记录导出为 Markdown（复制全部对话用）。 */
-  sessionMarkdown(id: number): string
   removeSession(id: number): Promise<void>
   loadSettings(): Promise<void>
   saveSettings(s: Record<string, any>): Promise<void>
@@ -486,9 +522,9 @@ export const api: OpsAgentAPI = reactive({
     if (!r?.attachment) throw new Error('上传响应异常')
     return r.attachment
   },
-  async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string) {
+  async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string, references?: OpsRef[]) {
     const r = await post<any>('/api/opsagent/sessions', {
-      message, hostId: hostId || 0, defenseMode, reasoningEffort: reasoningEffort || '', attachmentIds: attachmentIds || [],
+      message, hostId: hostId || 0, defenseMode, reasoningEffort: reasoningEffort || '', attachmentIds: attachmentIds || [], references: references || [],
     })
     await api.fetchSessions()
     api.todos[r.session.id] = []
@@ -496,20 +532,20 @@ export const api: OpsAgentAPI = reactive({
     await api.fetchMessages(r.session.id)
     return r
   },
-  async sendMessage(id: number, message: string, attachmentIds?: number[]) {
+  async sendMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
     // silent：由调用方统一提示（会话刚好开始运行时自动改走排队，不必先弹一条报错）
-    await post(`/api/opsagent/sessions/${id}/messages`, { message, attachmentIds: attachmentIds || [] }, { silent: true })
+    await post(`/api/opsagent/sessions/${id}/messages`, { message, attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
     await api.fetchMessages(id)
   },
   /** 排队发送：会话运行中也不打断当前任务，消息持久化在服务端，当前任务结束后由后端逐条发送。 */
-  async enqueueMessage(id: number, message: string, attachmentIds?: number[]) {
-    await post(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'queue', attachmentIds: attachmentIds || [] }, { silent: true })
+  async enqueueMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
+    await post(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'queue', attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
     // WS 帧可能丢（断连/后台），显式回补消息与队列，保证界面立即反映
     await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
   },
   /** 立即发送：运行中打断当前一轮，消息优先下发（当前工具调用完成后生效）。 */
-  async interruptSend(id: number, message: string, attachmentIds?: number[]) {
-    const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'interrupt', attachmentIds: attachmentIds || [] }, { silent: true })
+  async interruptSend(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
+    const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'interrupt', attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
     await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
     return r
   },
@@ -539,6 +575,13 @@ export const api: OpsAgentAPI = reactive({
   async confirm(id: number, approve: boolean) {
     await post(`/api/opsagent/sessions/${id}/confirm`, { approve })
     await api.fetchMessages(id)
+  },
+  /** ask_user 回答：submit=accept（answers 按问题文本键控）；skip=decline。 */
+  async answerAsk(id: number, callId: string, action: 'accept' | 'decline', answers: Record<string, string>) {
+    await post(`/api/opsagent/sessions/${id}/ask`, { callId, action, answers: answers || {} })
+    await api.fetchMessages(id)
+    // WS 断连时状态帧可能丢：主动校准一次，避免待处理状态把输入框一直锁成排队
+    void api.fetchSessionDetail(id)
   },
   async stop(id: number) {
     await post(`/api/opsagent/sessions/${id}/stop`, {})
@@ -573,41 +616,6 @@ export const api: OpsAgentAPI = reactive({
     api.selectSession(r.session.id)
     await api.fetchMessages(r.session.id)
     return r.session
-  },
-  /**
-   * 导出会话为 Markdown（复制全部对话）。只导出当前已加载的消息：
-   * 长会话内存里保留最新一页，更早的消息需要先「加载更早消息」再复制。
-   */
-  sessionMarkdown(id: number) {
-    const sess = api.sessions.find(x => x.id === id)
-    const rows = api.messages[id] || []
-    const lines: string[] = [`# ${sess?.title || '运维会话'}`, '']
-    for (const m of rows) {
-      if (m.role === 'summary') {
-        lines.push(`> （早期上下文摘要）${m.content}`, '')
-        continue
-      }
-      if (m.role === 'note') {
-        lines.push(`> （回退清单）`, '', m.content, '')
-        continue
-      }
-      if (m.role === 'user' || m.role === 'event') {
-        const who = m.role === 'event' ? '事件' : '用户'
-        lines.push(`## ${who}`, '', m.content || '（图片）')
-        if (m.attachments?.length) lines.push('', `（图片附件 ${m.attachments.length} 张）`)
-        lines.push('')
-        continue
-      }
-      if (m.role === 'tool') {
-        const args = fmtToolArgsBrief(m.toolArgs)
-        lines.push(`> 工具 \`${m.toolName || ''}\`${args ? ' ' + args : ''}`, '', '```', m.content, '```', '')
-        continue
-      }
-      if (m.content) {
-        lines.push('## 助手', '', m.content, '')
-      }
-    }
-    return lines.join('\n').trim() + '\n'
   },
   async removeSession(id: number) {
     await del(`/api/opsagent/sessions/${id}`)
@@ -780,21 +788,6 @@ export function useOpsAgent(): OpsAgentAPI {
 
 // 单会话在内存中保留的消息上限（安全兜底；DB 保留完整历史，可继续往前翻）。
 const maxMessagesInMemory = 5000
-
-// 工具参数的一句话摘要（导出 Markdown 用）：取 path/action 等关键字段，避免整段 JSON 淹没正文。
-function fmtToolArgsBrief(raw?: string): string {
-  if (!raw) return ''
-  try {
-    const o = JSON.parse(raw)
-    const bits: string[] = []
-    if (o.path) bits.push(String(o.path))
-    if (o.action) bits.push(String(o.action))
-    if (o.command) bits.push(String(o.command).slice(0, 120))
-    if (o.domain) bits.push(String(o.domain))
-    if (o.name) bits.push(String(o.name))
-    return bits.length ? `（${bits.join(' · ')}）` : ''
-  } catch { return '' }
-}
 
 // 「加载更多」进行中标记（模块级并发守卫：触底滚动会连发多次调用）
 let loadingMore = false

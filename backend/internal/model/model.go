@@ -330,7 +330,13 @@ type OpsAgentSession struct {
 	// 空 = 未指定，运行时按全局默认/回落规则解析；实际发给模型的是解析后的有效值。
 	ReasoningEffort string `gorm:"size:32" json:"reasoningEffort"`
 	HostID          *uint  `json:"hostId"` // 可选：会话绑定的主机上下文
-	Error       string `gorm:"type:text" json:"error"`
+	Error           string `gorm:"type:text" json:"error"`
+	// ---- 子代理（subagent）会话关联 ----
+	// ParentID 非空表示这是子代理会话：不出现在会话列表、不占并发槽位，
+	// 由父会话的 subagent 工具同步执行；详情页通过 sessionId 直接读消息。
+	ParentID         *uint  `gorm:"index" json:"parentId,omitempty"`
+	ParentToolCallID string `gorm:"size:64" json:"parentToolCallId,omitempty"`
+	SubAgentType     string `gorm:"size:32" json:"subAgentType,omitempty"`
 	// Todos 本会话的任务清单（JSON 数组，由内置 todo_write 工具维护；空串表示无清单）。
 	Todos string `gorm:"type:text" json:"-"`
 	// ViewedAt 用户最后一次打开会话的时间（前端打开会话/正查看的会话跑完时调用标记接口）。
@@ -391,6 +397,17 @@ type OpsAgentAttachment struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// OpsAgentRef 用户消息引用的面板资源（composer @ 选择器选中的「应用/网站/主机/主机目录」）。
+// 只存身份（ID / hostId+path）与展示标签；模型上下文在消息发送时解析成 ReferenceContext 快照，
+// 避免每轮重建上下文时对历史消息重复查询数据库/主机目录（SFTP）。
+type OpsAgentRef struct {
+	Kind   string `json:"kind"`             // app | site | host | dir
+	ID     uint   `json:"id,omitempty"`     // app / site / host 的资源 ID
+	HostID uint   `json:"hostId,omitempty"` // dir：目录所属主机
+	Path   string `json:"path,omitempty"`   // dir：绝对路径
+	Label  string `json:"label,omitempty"`  // 服务端快照的展示名（应用名 / 域名 / 主机名 / 主机:目录）
+}
+
 // OpsAgentMessage 会话消息。role=user|assistant|tool|event；tool 消息记录工具名/参数，
 // Meta 存 JSON（confirm 模式下待确认动作的完整信息，前端据此渲染确认卡片）；
 // Reasoning 仅 assistant 行使用（思考模型的推理过程，仅前端展示，不回流模型上下文）。
@@ -404,7 +421,10 @@ type OpsAgentMessage struct {
 	ToolArgs    string                  `gorm:"type:text" json:"toolArgs,omitempty"`
 	Meta        string                  `gorm:"type:text" json:"meta,omitempty"`
 	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
-	CreatedAt   time.Time               `json:"createdAt"`
+	References  []OpsAgentRef           `gorm:"serializer:json;type:text" json:"references,omitempty"`
+	// ReferenceContext 发送时生成的面板资源事实快照（模型上下文用，不返回前端）。
+	ReferenceContext string    `gorm:"type:text" json:"-"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // OpsAgentFileChange 会话文件变更记录：write_file / edit_file 成功执行时落一行完整原始参数。
@@ -432,7 +452,10 @@ type OpsAgentQueueItem struct {
 	Content     string                  `gorm:"type:text" json:"content"`
 	Priority    bool                    `json:"priority"`
 	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
-	CreatedAt   time.Time               `json:"createdAt"`
+	References  []OpsAgentRef           `gorm:"serializer:json;type:text" json:"references,omitempty"`
+	// ReferenceContext 入队时的资源事实快照，出队转消息时原样使用（排队期间目录变化不回溯）。
+	ReferenceContext string    `gorm:"type:text" json:"-"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // OpsAgentMemory 智能体持久记忆：跨会话生效。Scope=global 全局事实 / host 主机事实（RefID=主机ID）。

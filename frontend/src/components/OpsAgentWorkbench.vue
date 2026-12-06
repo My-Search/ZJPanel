@@ -13,6 +13,7 @@
     centered
     wrap-class-name="ops-workbench"
     :mask-closable="true"
+    :keyboard="!refPickerOpen"
   >
     <template #title>
       <div class="owm-title">
@@ -100,9 +101,14 @@
                   <LoadingOutlined v-if="s.status === 'running'" spin />
                 </span>
                 <span class="om-sess-title">{{ s.title || '（无标题）' }}</span>
-                <a-popconfirm title="删除该会话及消息？" @confirm="ops.removeSession(s.id)">
-                  <span class="om-sess-del" title="删除会话" @click.stop><DeleteOutlined /></span>
-                </a-popconfirm>
+                <span class="om-sess-acts">
+                  <a-tooltip title="下载会话（Markdown）">
+                    <span class="om-sess-dl" title="下载会话" @click.stop="downloadSession(s)"><DownloadOutlined /></span>
+                  </a-tooltip>
+                  <a-popconfirm title="删除该会话及消息？" @confirm="ops.removeSession(s.id)">
+                    <span class="om-sess-del" title="删除会话" @click.stop><DeleteOutlined /></span>
+                  </a-popconfirm>
+                </span>
               </div>
               <div class="om-sess-meta">
                 <span v-if="sourceLabel(s)" class="om-sess-src">{{ sourceLabel(s) }}</span>
@@ -184,8 +190,14 @@
           </template>
         </div>
 
+        <!-- ask_user：Agent 结构化提问（回答后同一轮工具调用继续执行） -->
+        <OpsAskCard
+          v-if="pendingAsk && curSession?.status === 'waiting_confirm'" :key="pendingAsk.callId"
+          :questions="pendingAsk.questions" :busy="asking"
+          @submit="onAskSubmit" @decline="onAskDecline"
+        />
         <!-- confirm 模式：待确认操作卡片 -->
-        <div v-if="pendingMsg && curSession?.status === 'waiting_confirm'" class="om-confirm">
+        <div v-else-if="pendingMsg && curSession?.status === 'waiting_confirm'" class="om-confirm">
           <div class="om-confirm-title"><ExclamationCircleOutlined /> 待确认操作 · 「执行前确认」模式下处置操作需人工放行</div>
           <div class="om-confirm-tool"><span class="om-confirm-name">{{ pendingMsg.toolName }}</span> <span class="om-confirm-args1">{{ fmtArgs(pendingMsg.toolArgs) }}</span></div>
           <pre class="om-confirm-args">{{ prettyArgs(pendingMsg.toolArgs) }}</pre>
@@ -195,8 +207,14 @@
           </div>
         </div>
 
+        <!-- 本回合子代理：输入框上方居中状态胶囊（运行中 / 已完成，参考 ZCode 状态条） -->
+        <OpsSubAgentStatus
+          v-if="runningSubAgents.length || completedSubAgents.length"
+          :running="runningSubAgents" :completed="completedSubAgents"
+        />
+
         <!-- 输入区：统一 composer（常驻；未选会话时发送即新建会话） -->
-        <div class="om-composer" :class="{ focused: composerFocus }">
+        <div ref="composerEl" class="om-composer" :class="{ focused: composerFocus }">
           <!-- 任务清单：仅存在未完成项时出现；默认收起，点击展开完整列表 -->
           <div v-if="openTodos.length" class="om-todo">
             <button type="button" class="om-todo-head" :aria-expanded="todoExpanded" @click="todoExpanded = !todoExpanded">
@@ -227,15 +245,16 @@
               <div v-for="(q, i) in curQueue" :key="q.id" class="om-queue-item">
                 <span class="om-queue-idx">{{ i + 1 }}</span>
                 <img
-                  v-if="q.attachments?.length"
+                  v-if="q.attachments?.length && isImageAttachment(q.attachments[0])"
                   class="om-queue-thumb"
                   :src="attachmentUrl(q.attachments[0].id, true)"
                   :alt="q.attachments[0].name"
                   @click="previewAttachment(q.attachments[0])"
                 />
-                <span class="om-queue-text" :title="q.content || '（图片）'">
-                  {{ q.content || '（图片）' }}
-                  <span v-if="q.attachments?.length" class="om-queue-attach">· 图 {{ q.attachments.length }}</span>
+                <span class="om-queue-text" :title="q.content || '（附件）'">
+                  {{ q.content || '（附件）' }}
+                  <span v-if="q.attachments?.length" class="om-queue-attach">· {{ isImageAttachment(q.attachments[0]) ? `图 ${q.attachments.length}` : `附件 ${q.attachments.length}` }}</span>
+                  <span v-if="q.references?.length" class="om-queue-attach">· 引用 {{ q.references.length }}</span>
                 </span>
                 <a-popconfirm
                   title="立即发送这条排队消息？运行中将打断当前任务（当前工具调用结束后生效）"
@@ -251,11 +270,16 @@
               </div>
             </div>
           </div>
-          <!-- 图片附件：粘贴或选择后先上传压缩，发送时仅携带附件 ID -->
+          <!-- 附件：图片/文件粘贴或选择后先上传，发送时仅携带附件 ID -->
           <div v-if="composerAttachments.length || uploading" class="om-attach-list">
-            <div v-for="a in composerAttachments" :key="a.id" class="om-attach-item" :title="a.name">
-              <img :src="attachmentUrl(a.id, true)" :alt="a.name" @click="previewAttachment(a)" />
-              <button type="button" class="om-attach-del" title="移除图片" @click="removeAttachment(a.id)">
+            <div v-for="a in composerAttachments" :key="a.id" class="om-attach-item" :class="{ file: !isImageAttachment(a) }" :title="a.name">
+              <img v-if="isImageAttachment(a)" :src="attachmentUrl(a.id, true)" :alt="a.name" @click="previewAttachment(a)" />
+              <span v-else class="om-attach-file" @click="previewAttachment(a)">
+                <FileOutlined class="om-attach-file-icon" />
+                <span class="om-attach-file-name">{{ a.name }}</span>
+                <span class="om-attach-file-size">{{ fmtBytes(a.size) }}</span>
+              </span>
+              <button type="button" class="om-attach-del" title="移除附件" @click="removeAttachment(a.id)">
                 <CloseOutlined />
               </button>
             </div>
@@ -264,31 +288,56 @@
               <span>{{ uploading }}</span>
             </div>
           </div>
-          <textarea
-            ref="taRef"
-            v-model="input"
-            class="om-input"
-            rows="3"
-            placeholder="描述任务…（可直接粘贴图片，或点回形针选择图片）"
-            @keydown="onComposerKeydown"
-            @paste="onComposerPaste"
-            @focus="composerFocus = true"
-            @blur="composerFocus = false"
-          ></textarea>
+          <!-- 资源引用 chips：@ 选择器选中的应用/网站/主机/目录，随消息发送给后端解析成事实上下文 -->
+          <div v-if="composerRefs.length" class="om-ref-list">
+            <span
+              v-for="r in composerRefs" :key="refKey(r)" class="om-ref-chip" :class="'kind-' + r.kind"
+              :title="refTitle(r)"
+            >
+              <component :is="refIcon(r.kind)" class="om-ref-ico" />
+              <span class="om-ref-label">{{ r.label }}</span>
+              <button type="button" class="om-ref-del" title="移除引用" @click="removeRef(r)"><CloseOutlined /></button>
+            </span>
+          </div>
+          <div class="om-input-wrap" ref="inputWrapEl">
+            <!-- 资源引用选择器：@ 触发（query 为 @ 后输入）；目录模式在组件内部完成主机/路径补全 -->
+            <OpsRefPicker
+              v-if="refPickerOpen"
+              ref="refPickerRef"
+              :query="refQuery"
+              :hosts="hosts"
+              :default-host-id="curSession?.hostId ?? hostId"
+              @pick="onRefPick"
+              @close="closeRefPicker"
+              @search="focusComposer"
+            />
+            <textarea
+              ref="taRef"
+              v-model="input"
+              class="om-input"
+              rows="3"
+              placeholder="描述任务…（@ 引用应用/网站/主机目录；可直接粘贴文件或图片）"
+              @input="onComposerInput"
+              @keydown="onComposerKeydown"
+              @paste="onComposerPaste"
+              @focus="composerFocus = true"
+              @blur="composerFocus = false"
+            ></textarea>
+          </div>
           <input
             ref="fileInput"
             type="file"
             class="om-file-input"
-            accept="image/png,image/jpeg,image/webp,image/gif"
             multiple
             @change="onPickFiles"
           />
           <div class="om-composer-bar">
-            <!-- 新建会话：与左栏「新会话」同一动作，侧栏收起/移动端下也能快速开新会话 -->
-            <a-tooltip title="新建会话">
-              <button type="button" class="om-plus" @click="startNew"><PlusOutlined /></button>
+            <a-tooltip title="引用资源（应用/网站/主机/目录），也可在输入框直接打 @">
+              <button type="button" class="om-plus om-ref-btn" :class="{ on: refPickerOpen }" @click="triggerRefPicker">
+                <span class="om-at-glyph">@</span>
+              </button>
             </a-tooltip>
-            <a-tooltip title="添加图片（也可直接粘贴）">
+            <a-tooltip title="添加附件（文件/图片，也可直接粘贴）">
               <button type="button" class="om-plus om-attach-btn" :disabled="uploading > 0" @click="pickFiles">
                 <PaperClipOutlined />
               </button>
@@ -427,10 +476,6 @@
                 <span class="om-pill-label">工具</span>
               </button>
             </a-popover>
-            <!-- 复制全部对话（Markdown）：长会话只含已加载的一页，更早的需先「加载更早消息」 -->
-            <a-tooltip v-if="curSession" :title="curSession.status === 'running' ? '复制已加载的对话（当前回复可能仍在输出）' : '复制整个会话为 Markdown'">
-              <button type="button" class="om-plus om-copy-session" @click="copySession"><CopyOutlined /></button>
-            </a-tooltip>
             <a-tooltip placement="top">
               <template #title>
                 <div class="om-ctx-tip">
@@ -447,7 +492,7 @@
                 <span class="om-ctx-label" v-if="ctxReady">{{ ctxPercent }}%</span>
               </span>
             </a-tooltip>
-            <span class="om-kbd om-hint">{{ busySession ? 'Enter 排队发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}</span>
+            <span class="om-kbd om-hint">{{ canContinue ? '任务已停止 · 点继续接着跑' : busySession ? 'Enter 排队发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}</span>
             <a-popconfirm
               v-if="curSession && curSession.status === 'running'"
               title="打断当前任务，立即发送这条消息？（当前工具调用结束后生效）"
@@ -464,7 +509,18 @@
                 <template #icon><PoweroffOutlined /></template>
               </a-button>
             </a-tooltip>
-            <a-button size="small" type="primary" class="om-send" :loading="sending" :disabled="!canSend || uploading > 0" @click="send">
+            <a-tooltip v-if="canContinue" placement="topRight" title="继续上次未完成的任务（无需输入内容）">
+              <button
+                type="button" class="om-continue" :disabled="sending || uploading > 0"
+                aria-label="继续" @click="continueSession"
+              >
+                <LoadingOutlined v-if="sending" spin />
+                <svg v-else viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
+                  <path d="M242.48 185.248C179.52 153.76 128 185.6 128 256v512c0 70.4 51.52 102.24 114.48 70.752l539.024-269.52c62.96-31.488 62.96-83.008 0-114.48L242.48 185.248z" />
+                </svg>
+              </button>
+            </a-tooltip>
+            <a-button v-else size="small" type="primary" class="om-send" :loading="sending" :disabled="!canSend || uploading > 0" @click="send">
               <template #icon><SendOutlined /></template>
               {{ busySession ? '排队' : '发送' }}
             </a-button>
@@ -484,17 +540,21 @@ import {
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
   UnorderedListOutlined, CheckCircleOutlined, ClockCircleOutlined, ToolOutlined,
-  ThunderboltOutlined, PaperClipOutlined, CopyOutlined, MoreOutlined, RiseOutlined,
+  ThunderboltOutlined, PaperClipOutlined, DownloadOutlined, FileOutlined, MoreOutlined, RiseOutlined,
+  AppstoreOutlined, GlobalOutlined, FolderOpenOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage } from '../store/opsagent'
-import { wsTopic, get } from '../api'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind } from '../store/opsagent'
+import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
 import { useConversationTurns } from '../composables/useConversationTurns'
 import OpsTurnGroup from './opsagent/OpsTurnGroup.vue'
 import OpsRewindNote from './opsagent/OpsRewindNote.vue'
-import { isPending, summaryCount, fmtArgs, prettyArgs } from './opsagent/meta'
+import OpsRefPicker from './opsagent/OpsRefPicker.vue'
+import OpsAskCard from './opsagent/OpsAskCard.vue'
+import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
+import { isPending, summaryCount, fmtArgs, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
 const input = ref('')
@@ -514,18 +574,165 @@ const sending = ref(false)
 const taRef = ref<HTMLTextAreaElement | null>(null)
 const isMobile = ref(window.innerWidth < 768)
 const composerFocus = ref(false)
-// 图片附件：粘贴/选择后立即上传压缩，发送只带 ID；上传未完成时禁用发送，避免漏图。
-const MAX_ATTACHMENTS = 4
+// 附件（图片/任意文件）：粘贴或选择后立即上传，发送只带 ID；上传未完成时禁用发送，避免漏附件。
+// 图片后端压缩到预算内，文本文件内联进模型上下文，二进制文件只给元数据提示。
+const MAX_ATTACHMENTS = 8
 const composerAttachments = ref<OpsAttachment[]>([])
 const uploading = ref(0)
 const fileInput = ref<HTMLInputElement | null>(null)
 const canSend = computed(() => !!input.value.trim() || composerAttachments.value.length > 0)
 
+// ---- 资源引用（@ 应用/网站/主机/目录）----
+// 交互：输入框打 @ 打开选择器；@ 后的文字实时过滤应用/网站/主机；
+// 选择「主机目录」进入两级补全（先主机、再路径，后端按父目录+前缀列目录）。
+const MAX_REFS = 8
+const composerEl = ref<HTMLElement | null>(null)
+const inputWrapEl = ref<HTMLElement | null>(null)
+const composerRefs = ref<OpsRef[]>([])
+const refPickerOpen = ref(false)
+const refQuery = ref('')
+const refPickerRef = ref<InstanceType<typeof OpsRefPicker> | null>(null)
+// 当前 @ 提及在输入框中的范围（start=@ 位置，end=光标位置）；关闭/选中后据此删除触发词
+let refRange: { start: number; end: number } | null = null
+
+function refKey(r: OpsRef) {
+  return r.kind === 'dir' ? `dir:${r.hostId}:${r.path}` : `${r.kind}:${r.id}`
+}
+function refIcon(kind: OpsRefKind) {
+  if (kind === 'app') return AppstoreOutlined
+  if (kind === 'site') return GlobalOutlined
+  if (kind === 'dir') return FolderOpenOutlined
+  return CloudServerOutlined
+}
+function refTitle(r: OpsRef) {
+  if (r.kind === 'dir') return `目录引用：${r.label}（发送后模型可读取该目录）`
+  if (r.kind === 'app') return `应用引用：${r.label}（发送后模型获得应用目录/服务/站点信息）`
+  if (r.kind === 'site') return `网站引用：${r.label}`
+  return `主机引用：${r.label}`
+}
+function removeRef(r: OpsRef) {
+  const key = refKey(r)
+  composerRefs.value = composerRefs.value.filter(x => refKey(x) !== key)
+}
+function clearRefs() {
+  composerRefs.value = []
+}
+// 当前光标前的 @ 提及：前面必须是行首/空白/常见标点，且 @ 后不含空白（避免邮箱/URL 误触发）。
+function currentMention(): { start: number; end: number; query: string } | null {
+  const ta = taRef.value
+  if (!ta) return null
+  const caret = ta.selectionStart ?? input.value.length
+  const before = input.value.slice(0, caret)
+  const at = before.lastIndexOf('@')
+  if (at < 0) return null
+  if (at > 0 && !/[\s(（，,、;；:：>]/.test(before[at - 1])) return null
+  const q = before.slice(at + 1)
+  if (q.includes('\n') || q.includes(' ') || q.length > 60) return null
+  return { start: at, end: caret, query: q }
+}
+function onComposerInput() {
+  const m = currentMention()
+  if (m) {
+    refRange = m
+    refQuery.value = m.query
+    refPickerOpen.value = true
+    return
+  }
+  // 输入把 @ 提及打断（空格/换行/长度超限）：只收面板，不改动已输入文字
+  if (refPickerOpen.value && refRange) {
+    refPickerOpen.value = false
+    refRange = null
+  }
+}
+// 删除触发 @xxx 片段（光标若已移动，仍按打开时记录的范围删除）
+function stripMention() {
+  const range = refRange
+  refRange = null
+  if (!range || input.value[range.start] !== '@') return
+  const pos = range.start
+  input.value = input.value.slice(0, range.start) + input.value.slice(range.end)
+  nextTick(() => { const ta = taRef.value; if (ta) ta.selectionStart = ta.selectionEnd = pos })
+}
+function closeRefPicker() {
+  stripMention()
+  refPickerOpen.value = false
+  refQuery.value = ''
+  nextTick(() => taRef.value?.focus())
+}
+// 发送后清场：触发词随清空的输入框一起消失，不额外改动文本
+function closeRefPickerSilently() {
+  refPickerOpen.value = false
+  refRange = null
+  refQuery.value = ''
+}
+// 未选中资源就点了输入区外：收面板并清掉 @ 触发词（避免把半截 @xxx 发出去）
+function dismissRefPickerOutside() {
+  if (!refPickerOpen.value) return
+  stripMention()
+  refPickerOpen.value = false
+  refQuery.value = ''
+}
+function onRefPick(r: OpsRef) {
+  stripMention()
+  refPickerOpen.value = false
+  refQuery.value = ''
+  const key = refKey(r)
+  if (!composerRefs.value.some(x => refKey(x) === key)) {
+    if (composerRefs.value.length >= MAX_REFS) {
+      message.warning(`最多引用 ${MAX_REFS} 个资源`)
+    } else {
+      composerRefs.value.push(r)
+    }
+  }
+  nextTick(() => taRef.value?.focus())
+}
+function triggerRefPicker() {
+  if (refPickerOpen.value) {
+    closeRefPicker()
+    return
+  }
+  const ta = taRef.value
+  const pos = ta?.selectionStart ?? input.value.length
+  const before = input.value.slice(0, pos)
+  const sep = before && !/\s$/.test(before) ? ' ' : ''
+  const at = before.length + sep.length
+  input.value = before + sep + '@' + input.value.slice(pos)
+  refRange = { start: at, end: at + 1 }
+  refQuery.value = ''
+  refPickerOpen.value = true
+  nextTick(() => {
+    const node = taRef.value
+    if (!node) return
+    node.focus()
+    node.selectionStart = node.selectionEnd = at + 1
+  })
+}
+function focusComposer() {
+  nextTick(() => taRef.value?.focus())
+}
+function onDocMousedown(e: MouseEvent) {
+  if (!refPickerOpen.value) return
+  const target = e.target as Node
+  if (inputWrapEl.value?.contains(target)) return
+  // @ 按钮自己处理开关（否则 mousedown 先关、click 又开，永远关不掉）
+  if ((target as Element).closest?.('.om-ref-btn')) return
+  if (composerEl.value?.contains(target)) {
+    // 点的是输入区其它按钮（附件/模式胶囊等）：也视为取消引用，避免 @ 残留
+    dismissRefPickerOutside()
+    return
+  }
+  dismissRefPickerOutside()
+}
+
 function pickFiles() {
   fileInput.value?.click()
 }
 function previewAttachment(a: OpsAttachment) {
-  window.open(attachmentUrl(a.id, false), '_blank', 'noopener')
+  if (isImageAttachment(a)) {
+    window.open(attachmentUrl(a.id, false), '_blank', 'noopener')
+    return
+  }
+  window.open(`${attachmentUrl(a.id, false)}?download=1`, '_blank', 'noopener')
 }
 function removeAttachment(id: number) {
   composerAttachments.value = composerAttachments.value.filter(a => a.id !== id)
@@ -534,18 +741,14 @@ function clearAttachments() {
   composerAttachments.value = []
 }
 async function addFiles(files: File[]) {
-  const images = files.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
-  if (!images.length) {
-    message.warning('目前只支持图片附件（PNG/JPG/WebP/GIF）')
-    return
-  }
-  for (const f of images) {
+  if (!files.length) return
+  for (const f of files) {
     if (composerAttachments.value.length >= MAX_ATTACHMENTS) {
-      message.warning(`最多添加 ${MAX_ATTACHMENTS} 张图片`)
+      message.warning(`最多添加 ${MAX_ATTACHMENTS} 个附件`)
       break
     }
     if (f.size > 20 * 1024 * 1024) {
-      message.warning(`「${f.name}」超过 20MB，请先裁剪`)
+      message.warning(`「${f.name}」超过 20MB，请先压缩或拆分`)
       continue
     }
     uploading.value++
@@ -570,7 +773,7 @@ function onComposerPaste(e: ClipboardEvent) {
   for (const item of items) {
     if (item.kind !== 'file') continue
     const f = item.getAsFile()
-    if (f && (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''))) files.push(f)
+    if (f) files.push(f)
   }
   if (files.length) {
     e.preventDefault()
@@ -653,6 +856,14 @@ const busySession = computed(() => {
   const st = curSession.value?.status
   return st === 'running' || st === 'waiting_confirm'
 })
+// 「继续」快捷键：会话被手动停止或异常中断（含 LLM 暂不可用）且输入区为空时，
+// 发送按钮不可用，改为显示圆形播放按钮，一键回填「继续」唤醒 runner。
+const canContinue = computed(() => {
+  const st = curSession.value?.status
+  return (st === 'interrupted' || st === 'error') &&
+    !input.value.trim() && composerAttachments.value.length === 0 && composerRefs.value.length === 0 &&
+    uploading.value === 0
+})
 const queueTip = computed(() => {
   const st = curSession.value?.status
   if (st === 'interrupted' || st === 'error') return '已暂停 · 点「立即发送」继续'
@@ -665,30 +876,22 @@ const queueTip = computed(() => {
 // 回退截断该点之后的消息并生成文件还原清单。运行中不允许操作，避免与 runner 抢写库。
 const lastMessageId = computed(() => curMessages.value.length ? curMessages.value[curMessages.value.length - 1].id : 0)
 const forking = ref(false)
-// 复制全部对话：只含当前已加载的消息（长会话需先「加载更早消息」），剪贴板不可用时降级提示。
-async function copySession() {
-  const id = ops.currentId
-  if (id == null) return
-  const text = ops.sessionMarkdown(id)
+// 下载会话：后端直接导出全量消息为 Markdown（与前端当前加载到哪一页无关）。
+async function downloadSession(s: OpsSession) {
   try {
-    await navigator.clipboard.writeText(text)
-    message.success('会话已复制为 Markdown')
-    return
-  } catch { /* 走降级 */ }
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.select()
-  const ok = document.execCommand('copy')
-  document.body.removeChild(ta)
-  if (ok) message.success('会话已复制为 Markdown')
-  else {
-    // 极端环境（无剪贴板权限）下把内容放进新窗口，用户可手动复制
-    const w = window.open('', '_blank')
-    if (w) { w.document.write(`<pre style="white-space:pre-wrap">${text.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</pre>`); w.document.close() }
-    message.warning('浏览器不允许自动复制，已打开预览窗口，请手动复制')
+    const r = await http.get(`/api/opsagent/sessions/${s.id}/export`, { responseType: 'blob', timeout: 0, silent: true } as any)
+    const blob = r.data instanceof Blob ? r.data : new Blob([r.data], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(s.title || '运维会话').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)}.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    message.success('会话已开始下载')
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || e?.message || '下载失败')
   }
 }
 /** 分叉：复制该点之前的会话历史到新会话，并切换过去。 */
@@ -762,7 +965,7 @@ function onRewind(msg: OpsMessage) {
   })
 }
 
-// 编辑用户消息：回退到该消息之前（它本身也移出会话），把原文与附件填回输入框。
+// 编辑用户消息：回退到该消息之前（它本身也移出会话），把原文与附件/资源引用填回输入框。
 async function onEdit(msg: OpsMessage) {
   const id = ops.currentId
   if (id == null || busySession.value) return
@@ -780,6 +983,7 @@ async function onEdit(msg: OpsMessage) {
       // 回退点之后的消息已删，把原文与图片引用放回输入区
       input.value = msg.content || ''
       composerAttachments.value = (msg.attachments || []).slice()
+      composerRefs.value = (msg.references || []).slice()
       nextTick(() => {
         taRef.value?.focus()
         const ta = taRef.value
@@ -922,6 +1126,56 @@ async function loadTools() {
 watch(toolsOpen, open => { if (open) void loadTools() })
 watch([curMode, () => ops.currentId], () => { if (toolsOpen.value) void loadTools() })
 const pendingMsg = computed(() => curMessages.value.find(m => m.role === 'tool' && isPending(m)) || null)
+// ask_user 挂起卡片：与 confirm 共用 waiting_confirm 状态，用工具行 meta.ask 区分。
+const pendingAsk = computed(() => {
+  const m = pendingMsg.value
+  if (!m) return null
+  const ask = askOf(m)
+  const callId = String(metaObj(m).callId || '')
+  if (!ask || !callId) return null
+  return { callId, questions: ask.questions }
+})
+const asking = ref(false)
+// 本回合（最后一条用户消息之后）的子代理工具行：用于输入框上方的运行中/已完成状态胶囊。
+// 子代理同步执行，所以同一父会话通常最多 1 个运行中；多会话/未来并行也按列表渲染。
+const lastUserMsgID = computed(() => {
+  for (let i = curMessages.value.length - 1; i >= 0; i--) {
+    if (curMessages.value[i].role === 'user') return curMessages.value[i].id
+  }
+  return 0
+})
+const turnSubAgents = computed(() => curMessages.value
+  .filter(m => m.role === 'tool' && subAgentOf(m) && m.id > lastUserMsgID.value)
+  .map(m => ({ msg: m, info: subAgentOf(m)! })))
+const runningSubAgents = computed(() => turnSubAgents.value.filter(a => a.info.status === 'running'))
+// 只把成功完成的放进「已完成」胶囊；失败/中断仍以红色卡片留在轨迹里，避免胶囊误报成功。
+const completedSubAgents = computed(() => turnSubAgents.value.filter(a => a.info.status === 'completed'))
+async function onAskSubmit(answers: Record<string, string>) {
+  const id = ops.currentId
+  const pa = pendingAsk.value
+  if (id == null || !pa || asking.value) return
+  asking.value = true
+  try {
+    await ops.answerAsk(id, pa.callId, 'accept', answers)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '提交回答失败')
+  } finally {
+    asking.value = false
+  }
+}
+async function onAskDecline() {
+  const id = ops.currentId
+  const pa = pendingAsk.value
+  if (id == null || !pa || asking.value) return
+  asking.value = true
+  try {
+    await ops.answerAsk(id, pa.callId, 'decline', {})
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '跳过失败')
+  } finally {
+    asking.value = false
+  }
+}
 
 // 防御模式切换：新会话只改待创建快照；已有会话调接口（空闲才允许）
 async function onModeChange(mode: OpsMode) {
@@ -996,6 +1250,28 @@ const fillExample = (t: string) => {
 // 回车发送；Shift/Ctrl/Cmd+回车在光标处换行。isComposing 守卫：中文输入法里按回车是
 // 确认候选词，不能当成发送（keyCode 229 = 输入法组合中的按键）。
 const onComposerKeydown = (e: KeyboardEvent) => {
+  // 资源选择器打开时接管导航键：上下选择、Enter 拾取、Esc 收起（避免 Enter 直接发消息）
+  if (refPickerOpen.value) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      e.stopPropagation()
+      refPickerRef.value?.moveActive(e.key === 'ArrowDown' ? 1 : -1)
+      return
+    }
+    if (e.key === 'Escape') {
+      // 必须 stopPropagation：否则 Ant Modal 的 Esc 关闭逻辑会顺带把整个工作台关掉
+      e.preventDefault()
+      e.stopPropagation()
+      closeRefPicker()
+      return
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault()
+      e.stopPropagation()
+      refPickerRef.value?.selectActive()
+      return
+    }
+  }
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return
   e.preventDefault()
   if (e.shiftKey || e.ctrlKey || e.metaKey) {
@@ -1017,30 +1293,56 @@ const startNew = () => {
   nextTick(() => taRef.value?.focus())
 }
 
+// 「继续」：中断/异常停止后一键续跑（不污染输入框，等同发送一条「继续」）
+const CONTINUE_MESSAGE = '继续'
+async function continueSession() {
+  const id = ops.currentId
+  if (id == null || sending.value) return
+  sending.value = true
+  try {
+    await ops.sendMessage(id, CONTINUE_MESSAGE)
+    // WS 断连时状态帧可能丢，主动拉一次详情，避免继续按钮一直挂着
+    void ops.fetchSessionDetail(id)
+  } catch (e: any) {
+    const err = String(e?.response?.data?.error || '')
+    // 状态帧滞后：服务端已在运行就直接当作已继续，避免重复提示
+    if (!err.includes('会话正在运行中')) message.error(err || '继续失败')
+    void ops.fetchSessionDetail(id)
+  } finally {
+    sending.value = false
+    onContentChanged()
+  }
+}
+
 async function send() {
   const msg = input.value.trim()
   const attachmentIds = composerAttachments.value.map(a => a.id)
+  const references = composerRefs.value.slice()
   if ((!msg && !attachmentIds.length) || sending.value || uploading.value > 0) return
   sending.value = true
   try {
     if (ops.currentId == null) {
-      await ops.newSession(msg, hostId.value, newMode.value, attachmentIds, effortValue.value)
+      await ops.newSession(msg, hostId.value, newMode.value, attachmentIds, effortValue.value, references)
     } else if (busySession.value) {
       // 运行中/待确认：排队（当前任务结束后由后端逐条发送，不打断）
-      await ops.enqueueMessage(ops.currentId, msg, attachmentIds)
+      await ops.enqueueMessage(ops.currentId, msg, attachmentIds, references)
     } else {
-      await ops.sendMessage(ops.currentId, msg, attachmentIds)
+      await ops.sendMessage(ops.currentId, msg, attachmentIds, references)
     }
     input.value = ''
     clearAttachments()
+    clearRefs()
+    closeRefPickerSilently()
   } catch (e: any) {
     const err = String(e?.response?.data?.error || '')
     // 状态帧滞后（本地显示空闲、服务端已开始跑）：不弹报错，自动改走排队
     if (ops.currentId != null && err.includes('会话正在运行中')) {
       try {
-        await ops.enqueueMessage(ops.currentId, msg, attachmentIds)
+        await ops.enqueueMessage(ops.currentId, msg, attachmentIds, references)
         input.value = ''
         clearAttachments()
+        clearRefs()
+        closeRefPickerSilently()
         message.info('会话刚开始运行，消息已加入排队')
       } catch (e2: any) {
         message.error(e2?.response?.data?.error || '排队失败')
@@ -1058,12 +1360,15 @@ async function send() {
 async function interruptSendNow() {
   const msg = input.value.trim()
   const attachmentIds = composerAttachments.value.map(a => a.id)
+  const references = composerRefs.value.slice()
   if ((!msg && !attachmentIds.length) || sending.value || uploading.value > 0 || ops.currentId == null) return
   sending.value = true
   try {
-    const r = await ops.interruptSend(ops.currentId, msg, attachmentIds)
+    const r = await ops.interruptSend(ops.currentId, msg, attachmentIds, references)
     input.value = ''
     clearAttachments()
+    clearRefs()
+    closeRefPickerSilently()
     if (r?.interrupted) message.success('已打断当前任务，正在立即发送')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '发送失败')
@@ -1108,7 +1413,11 @@ async function loadHosts() {
   if (hosts.value.length) return
   try {
     const list = await get<any[]>('/api/hosts')
-    hosts.value = (list || []).map(h => ({ id: h.id, name: h.local ? h.name + '（本机）' : h.name }))
+    hosts.value = (list || []).map(h => ({
+    id: h.id,
+    // 本机伪主机默认名就叫「本机」，避免显示成「本机（本机）」；改名后再补标记
+    name: h.local && !String(h.name || '').includes('本机') ? h.name + '（本机）' : h.name,
+  }))
   } catch { /* ignore */ }
 }
 
@@ -1169,10 +1478,12 @@ onMounted(() => {
   ops.fetchRunning()
   // 外部 MCP 同步状态：用于工具面板「尚未同步」提示（失败不打扰用户）
   void ops.loadExtMCP().catch(() => {})
+  document.addEventListener('mousedown', onDocMousedown, true)
 })
 onUnmounted(() => {
   stopWs()
   document.removeEventListener('visibilitychange', onVisibility)
+  document.removeEventListener('mousedown', onDocMousedown, true)
   window.removeEventListener('resize', onResize)
 })
 </script>
@@ -1231,11 +1542,16 @@ onUnmounted(() => {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .om-sess.unread .om-sess-title { font-weight: 600; }
-.om-sess-del {
+.om-sess-acts { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.om-sess-del, .om-sess-dl {
   flex-shrink: 0; font-size: 12px; color: var(--color-slate); opacity: 0; transition: opacity .15s;
 }
-.om-sess:hover .om-sess-del { opacity: 1; }
+.om-sess:hover .om-sess-del, .om-sess:hover .om-sess-dl { opacity: 1; }
 .om-sess-del:hover { color: #ef4444; }
+.om-sess-dl:hover { color: #1677ff; }
+@media (hover: none) {
+  .om-sess-del, .om-sess-dl { opacity: 1; }
+}
 .om-sess-meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding-left: 15px; }
 .om-sess-st { font-size: 11px; }
 .om-sess-st.tx-running { color: #1677ff; }
@@ -1349,13 +1665,45 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
-/* 输入区图片附件：缩略图条 + 上传中的占位；发送时只带附件 ID，原图走鉴权接口 */
+/* 资源引用：输入框外层做选择器定位锚点（弹层贴在输入框上方） */
+.om-input-wrap { position: relative; }
+.om-ref-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 13px 0; }
+.om-ref-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 260px;
+  padding: 3px 5px 3px 8px; border-radius: 999px; font-size: 11.5px; line-height: 1.5;
+  color: var(--color-ink); background: rgba(22,119,255,.08); border: 1px solid rgba(22,119,255,.28);
+}
+.om-ref-chip.kind-site { background: rgba(34,197,94,.08); border-color: rgba(34,197,94,.3); }
+.om-ref-chip.kind-host { background: rgba(245,158,11,.09); border-color: rgba(245,158,11,.32); }
+.om-ref-chip.kind-dir { background: rgba(139,92,246,.09); border-color: rgba(139,92,246,.32); }
+.om-ref-ico { flex-shrink: 0; font-size: 11.5px; color: #1677ff; }
+.om-ref-chip.kind-site .om-ref-ico { color: #22c55e; }
+.om-ref-chip.kind-host .om-ref-ico { color: #f59e0b; }
+.om-ref-chip.kind-dir .om-ref-ico { color: #8b5cf6; }
+.om-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-ref-del {
+  flex-shrink: 0; width: 15px; height: 15px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer; font-size: 8.5px;
+  color: var(--color-slate); background: transparent;
+}
+.om-ref-del:hover { color: #ef4444; background: rgba(239,68,68,.14); }
+.om-ref-btn.on { color: #1677ff; }
+.om-at-glyph { font-weight: 700; font-size: 14px; line-height: 1; }
+/* 输入区附件：图片缩略图 / 文件卡片 + 上传中的占位；发送时只带附件 ID，原图走鉴权接口 */
 .om-attach-list { display: flex; align-items: center; gap: 7px; padding: 9px 13px 0; flex-wrap: wrap; }
 .om-attach-item {
   position: relative; width: 54px; height: 54px; border-radius: 8px; overflow: hidden;
   border: 1px solid var(--border-card, rgba(128,128,128,.22)); background: rgba(128,128,128,.08);
 }
 .om-attach-item img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; display: block; }
+.om-attach-item.file { width: auto; max-width: 230px; display: flex; align-items: center; }
+.om-attach-file {
+  display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%;
+  padding: 0 20px 0 10px; cursor: pointer;
+}
+.om-attach-file-icon { flex-shrink: 0; font-size: 17px; color: #1677ff; }
+.om-attach-file-name { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-attach-file-size { flex-shrink: 0; font-size: 10px; color: var(--color-slate); }
 .om-attach-del {
   position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
   border: 0; border-radius: 50%; background: rgba(0,0,0,.58); color: #fff;
@@ -1479,6 +1827,17 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .om-ctx-tip-value { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600; }
 .om-ctx-tip-sub { font-size: 11px; opacity: .7; }
 .om-send { border-radius: 8px; font-weight: 600; margin-left: 6px; }
+/* 「继续」：中断/异常停止后的圆形播放按钮（输入区为空时替代禁用的发送按钮） */
+.om-continue {
+  flex-shrink: 0; width: 28px; height: 28px; padding: 0; margin-left: 6px;
+  border: none; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; background: linear-gradient(135deg, #1677ff, #4c8dff);
+  box-shadow: 0 3px 10px rgba(22,119,255,.35); cursor: pointer;
+  transition: transform .12s, box-shadow .12s, filter .12s;
+}
+.om-continue svg { width: 13px; height: 13px; fill: currentColor; display: block; }
+.om-continue:not(:disabled):hover { filter: brightness(1.08); box-shadow: 0 4px 14px rgba(22,119,255,.45); transform: translateY(-1px); }
+.om-continue:disabled { opacity: .55; cursor: not-allowed; }
 /* 立即发送（打断当前任务）：琥珀色描边的图标按钮，与排队主按钮区分 */
 .om-now {
   flex-shrink: 0; width: 24px; padding: 0; border-radius: 6px; margin-left: 6px;
