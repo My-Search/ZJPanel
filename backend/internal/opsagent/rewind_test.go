@@ -180,6 +180,37 @@ func TestRewindSessionTruncatesAndBuildsDoc(t *testing.T) {
 	}
 }
 
+// 回退到会话开头（messageId=0）：删除全部消息，清单贴在最前面，供「编辑首条消息」使用。
+func TestRewindToSessionStart(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir()}
+	sess := mustSession(t, s, "从头开始", "idle")
+	seedMessage(t, s, sess.ID, "user", "第一条")
+	second := seedMessage(t, s, sess.ID, "assistant", "第二条")
+	s.db.Create(&model.OpsAgentFileChange{
+		SessionID: sess.ID, ToolMessageID: second.ID, Tool: "write_file", Path: "/a.conf",
+		Arguments: `{"path":"/a.conf","content":"x"}`,
+	})
+
+	res, err := s.RewindSession(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("回退到开头失败: %v", err)
+	}
+	if res.Truncated != 2 {
+		t.Fatalf("应截断 2 条，实际 %d", res.Truncated)
+	}
+	if len(res.Files) != 1 || res.Files[0].Path != "/a.conf" {
+		t.Fatalf("清单应包含全部变更: %+v", res.Files)
+	}
+	if !strings.Contains(res.Doc, "回退点：会话开头") {
+		t.Fatalf("清单应标明回退到会话开头: %s", res.Doc)
+	}
+	var rows []model.OpsAgentMessage
+	s.db.Where("session_id = ?", sess.ID).Order("id asc").Find(&rows)
+	if len(rows) != 1 || rows[0].Role != noteRole {
+		t.Fatalf("回退到开头后应只剩清单行: %+v", rows)
+	}
+}
+
 func TestRewindRejectsRunningAndMissingTarget(t *testing.T) {
 	s := &Service{db: testDB(t), dataDir: t.TempDir()}
 	running := mustSession(t, s, "运行中", "running")

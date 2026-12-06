@@ -168,7 +168,7 @@
                 </div>
                 <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
                 <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
-                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" />
+                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" @edit="onEdit" />
               </template>
               <!-- 等待首 token / 工具间隙的思考占位 -->
               <div v-if="projection.showThinking" class="om-thinking">
@@ -487,7 +487,7 @@ import {
   ThunderboltOutlined, PaperClipOutlined, CopyOutlined, MoreOutlined, RiseOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, DEFAULT_REASONING_EFFORTS, effortLabel, resolveEffort, type OpsSession, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage } from '../store/opsagent'
 import { wsTopic, get } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -708,36 +708,83 @@ async function onFork(msg: OpsMessage) {
 }
 
 const rewinding = ref(false)
-function onRewind(msg: OpsMessage) {
+// 通用回退确认：messageId=0 表示回退到会话开头（编辑首条消息用）。
+// 标题与按钮文案可定制；确认按钮用绿色（primary）而不是红色危险色——回退是可恢复操作。
+function confirmRewind(opts: {
+  messageId: number
+  preview: string
+  title: string
+  okText: string
+  onDone?: (r: OpsRewindResult) => void
+}) {
   const id = ops.currentId
   if (id == null || busySession.value || rewinding.value) return
-  const preview = (msg.content || '').replace(/\s+/g, ' ').slice(0, 60)
   Modal.confirm({
-    title: '回退到此消息？',
+    title: opts.title,
     content: h('div', [
       h('p', { style: 'margin-bottom:8px' }, [
-        '该消息之后的所有对话、排队消息与任务清单都会被删除，会话从这里继续。',
+        opts.messageId > 0
+          ? '该消息之后的所有对话、排队消息与任务清单都会被删除，会话从这里继续。'
+          : '该会话的全部消息、排队消息与任务清单都会被删除，会话回到初始状态。',
       ]),
       h('p', { style: 'margin-bottom:8px;color:#909399;font-size:12px' },
-        `回退点：${preview || '（图片消息）'}`),
-      h('p', { style: 'margin:0;color:#909399;font-size:12px' },
+        `回退点：${opts.preview || '（图片消息）'}`),
+      h('p', { style: 'margin:0;color:#cf1322;font-size:12px' },
         '之后写过/编辑过的文件不会自动还原，会在回退点下方生成一份清单，可复制给 AI 还原。'),
     ]),
-    okText: '确认回退',
-    okType: 'danger',
+    okText: opts.okText,
     cancelText: '取消',
+    // 绿色确认按钮（回退可恢复，不用红色危险色）；Modal 挂在 body 上，样式放非 scoped 块
+    okButtonProps: { type: 'primary', class: 'om-rewind-ok' } as any,
     onOk: async () => {
       rewinding.value = true
       try {
-        const r = await ops.rewind(id, msg.id)
+        const r = await ops.rewind(id, opts.messageId)
         message.success(r.files.length
           ? `已回退，生成 ${r.files.length} 条文件还原记录`
           : '已回退，该点之后没有文件改动')
+        opts.onDone?.(r)
       } catch (e: any) {
         message.error(e?.response?.data?.error || '回退失败')
       } finally {
         rewinding.value = false
       }
+    },
+  })
+}
+
+function onRewind(msg: OpsMessage) {
+  confirmRewind({
+    messageId: msg.id,
+    preview: (msg.content || '').replace(/\s+/g, ' ').slice(0, 60),
+    title: '回退到此消息？',
+    okText: '确认回退',
+  })
+}
+
+// 编辑用户消息：回退到该消息之前（它本身也移出会话），把原文与附件填回输入框。
+async function onEdit(msg: OpsMessage) {
+  const id = ops.currentId
+  if (id == null || busySession.value) return
+  // 找这条消息之前的一条消息 id 作为回退点；没有则回退到会话开头（messageId=0）。
+  const rows = curMessages.value
+  const idx = rows.findIndex(m => m.id === msg.id)
+  const prev = idx > 0 ? rows[idx - 1].id : 0
+  const preview = (msg.content || '').replace(/\s+/g, ' ').slice(0, 60)
+  confirmRewind({
+    messageId: prev,
+    preview: preview || '（图片消息）',
+    title: '编辑这条消息？',
+    okText: '回退并编辑',
+    onDone: () => {
+      // 回退点之后的消息已删，把原文与图片引用放回输入区
+      input.value = msg.content || ''
+      composerAttachments.value = (msg.attachments || []).slice()
+      nextTick(() => {
+        taRef.value?.focus()
+        const ta = taRef.value
+        if (ta) ta.selectionStart = ta.selectionEnd = input.value.length
+      })
     },
   })
 }
@@ -803,7 +850,7 @@ const effortList = computed(() => {
   const list = ops.settings?.llm.reasoningEfforts
   return list && list.length ? list : DEFAULT_REASONING_EFFORTS
 })
-const defaultEffort = computed(() => ops.settings?.llm.defaultReasoningEffort || 'medium')
+const defaultEffort = computed(() => ops.settings?.llm.defaultReasoningEffort || DEFAULT_REASONING_EFFORT)
 const effortValue = computed(() => resolveEffort(
   effortList.value,
   curSession.value ? (curSession.value.reasoningEffort || '') : newEffort.value,
@@ -1476,6 +1523,13 @@ html[data-theme='dark'] .om-now { color: #fbbf24; background: rgba(245,158,11,.1
 
 <style>
 @import './opsagent/chat.css';
+
+/* 回退确认弹窗：确认按钮用绿色（回退可恢复，不用红色危险色） */
+.ant-modal-confirm-btns .ant-btn.om-rewind-ok,
+.ant-modal-confirm-btns .ant-btn.om-rewind-ok:hover {
+  background: #16a34a; border-color: #16a34a;
+}
+.ant-modal-confirm-btns .ant-btn.om-rewind-ok:hover { background: #15803d; border-color: #15803d; }
 
 /* 弹框框架样式（teleport 到 body，需全局作用域，用 wrap-class 限定） */
 .ops-workbench .ant-modal-content { padding: 0; overflow: hidden; border-radius: 14px; }

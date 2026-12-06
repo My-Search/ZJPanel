@@ -41,9 +41,18 @@
           <a-button size="small" @click="addEffort">添加</a-button>
         </a-space>
         <p class="ai-hint">
-          按 OpenAI 兼容的 reasoning_effort 字段原样发送。内置档位强度固定（none &lt; minimal &lt; low &lt; medium &lt; high），
-          自定义值排在预设之后、按添加顺序（越靠后越强，如 xhigh）；可移除任意档位，也可添加网关支持的自定义值。
+          按 OpenAI 兼容的 reasoning_effort 字段原样发送。内置档位强度固定
+          （none &lt; minimal &lt; low &lt; medium &lt; high &lt; xhigh &lt; max），自定义值排在预设之后、按添加顺序（越靠后越强）；
+          可移除任意档位，也可添加网关支持的自定义值。
         </p>
+        <div class="ai-eff-legend">
+          <div class="ai-eff-legend-title">档位说明</div>
+          <div v-for="d in EFFORT_DOCS" :key="d.key" class="ai-eff-legend-row">
+            <span class="ai-eff-legend-key">{{ d.key }}</span>
+            <span class="ai-eff-legend-name">{{ d.name }}</span>
+            <span class="ai-eff-legend-desc">{{ d.desc }}</span>
+          </div>
+        </div>
         <div class="ai-eff-default">
           <span class="ai-eff-default-label">默认思考强度</span>
           <a-select v-model:value="llm.defaultReasoningEffort" class="ai-eff-select" :options="effortOptions" />
@@ -514,7 +523,7 @@ import { DeleteOutlined, ImportOutlined, PlusOutlined, ThunderboltOutlined } fro
 import { get, fmtTime } from '../api'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
-  DEFAULT_REASONING_EFFORTS, effortLabel, resolveEffort,
+  DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, effortLabel, resolveEffort,
   type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge,
 } from '../store/opsagent'
 
@@ -535,7 +544,7 @@ const llm = ref<{
   reasoningEfforts: string[]; defaultReasoningEffort: string
 }>({
   baseURL: '', model: '', apiKeySet: false, contextTokens: 300000,
-  reasoningEfforts: [...DEFAULT_REASONING_EFFORTS], defaultReasoningEffort: 'medium',
+  reasoningEfforts: [...DEFAULT_REASONING_EFFORTS], defaultReasoningEffort: DEFAULT_REASONING_EFFORT,
 })
 const llmApiKey = ref('')
 // 思考强度编辑：候选列表 + 新增输入
@@ -910,7 +919,7 @@ const load = async () => {
       baseURL: settings.value.llm.baseURL, model: settings.value.llm.model, apiKeySet: settings.value.llm.apiKeySet,
       contextTokens: settings.value.llm.contextTokens || 300000,
       reasoningEfforts: [...(settings.value.llm.reasoningEfforts?.length ? settings.value.llm.reasoningEfforts : DEFAULT_REASONING_EFFORTS)],
-      defaultReasoningEffort: settings.value.llm.defaultReasoningEffort || 'medium',
+      defaultReasoningEffort: settings.value.llm.defaultReasoningEffort || DEFAULT_REASONING_EFFORT,
     }
     agent.value = {
       defenseMode: settings.value.agent.defenseMode || 'observe',
@@ -934,7 +943,7 @@ const saveLLM = async () => {
   }
   // 前端先按同一回落规则归一默认值，避免提交一个已被移除的档位
   const efforts = [...llm.value.reasoningEfforts]
-  const def = resolveEffort(efforts, llm.value.defaultReasoningEffort, 'medium')
+  const def = resolveEffort(efforts, llm.value.defaultReasoningEffort, DEFAULT_REASONING_EFFORT)
   llm.value.defaultReasoningEffort = def
   savingLLM.value = true
   try {
@@ -1048,4 +1057,10 @@ onMounted(load)
 .ai-eff-default-label { font-size: 13px; color: var(--color-ink); }
 .ai-eff-select { width: 180px; }
 .ai-eff-default-hint { margin: 0; flex: 1; min-width: 200px; }
+.ai-eff-legend { margin: 2px 0 10px; border: 1px solid rgba(128,128,128,.18); border-radius: 8px; padding: 8px 10px; }
+.ai-eff-legend-title { font-size: 12px; color: var(--color-slate); margin-bottom: 6px; }
+.ai-eff-legend-row { display: flex; gap: 8px; align-items: baseline; font-size: 12px; line-height: 1.7; }
+.ai-eff-legend-key { width: 62px; flex-shrink: 0; font-family: ui-monospace, Consolas, monospace; color: #1677ff; }
+.ai-eff-legend-name { width: 76px; flex-shrink: 0; color: var(--color-ink); }
+.ai-eff-legend-desc { color: var(--color-slate); }
 </style>

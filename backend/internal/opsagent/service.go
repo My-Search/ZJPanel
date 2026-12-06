@@ -243,20 +243,25 @@ type llmSetting struct {
 	// ContextTokens 模型上下文窗口（tokens）：用于估算上下文占用与压缩触发，默认 300k。
 	ContextTokens int `json:"contextTokens"`
 	// ReasoningEfforts 可选思考强度（OpenAI reasoning_effort 取值，按强度升序）。
-	// 默认内置四档，用户可在设置页增删；会话级选择必须落在该列表内。
+	// 首次安装为 none/minimal/low/medium/high/xhigh/max 七档，用户可在设置页增删。
 	ReasoningEfforts []string `json:"reasoningEfforts"`
 	// DefaultReasoningEffort 默认思考强度（新会话/事件/巡检默认使用）。
 	// 该值被用户从列表移除时，加载/保存时自动回落到「更高」档，没有更高再回落到「更低」档。
 	DefaultReasoningEffort string `json:"defaultReasoningEffort"`
+	// EffortVersion 思考强度配置版本：0/缺省 = v1.3.0 的旧四档（加载时升级到新预设），
+	// >=2 = 用户保存过（含首次保存默认值），加载时完全尊重现状不再迁移。
+	EffortVersion int `json:"effortVersion,omitempty"`
 }
 
-// 思考强度预设：按强度升序（OpenAI 常用四档）。用户可在此基础上增删自定义值。
-var defaultReasoningEfforts = []string{"minimal", "low", "medium", "high"}
+// 思考强度预设：按强度升序（none < minimal < low < medium < high < xhigh < max）。
+// 用户可在此基础上增删，也可添加网关支持的自定义值。
+var defaultReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-const defaultReasoningEffort = "medium"
+// 首次安装（配置里没有该字段）的默认档位：取 high（复杂运维任务质量与成本的均衡点）。
+const defaultReasoningEffort = "high"
 
 // presetEffortRank 预设强度的固定排名；自定义值按列表位置排在预设之后（越靠后越强）。
-var presetEffortRank = map[string]int{"none": -1, "minimal": 0, "low": 1, "medium": 2, "high": 3}
+var presetEffortRank = map[string]int{"none": -1, "minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
 
 // normalizeEfforts 归一化思考强度列表：去空白、去重（忽略大小写）、限长限量。
 // 返回空列表视为非法——至少保留一档，否则会话无法确定发送值。
@@ -418,12 +423,35 @@ func (s *Service) loadLLMSetting() llmSetting {
 	if st.ContextTokens <= 0 {
 		st.ContextTokens = defaultContextTokens
 	}
-	// 旧配置没有思考强度字段：补内置四档；默认值即使被移除也能解析到有效档位。
+	// 旧配置没有思考强度字段：补全预设档位；默认值即使被移除也能解析到有效档位。
 	if len(st.ReasoningEfforts) == 0 {
 		st.ReasoningEfforts = append([]string(nil), defaultReasoningEfforts...)
 	}
+	// v1.3.0 发过的默认是「四档 + medium」：只有配置版本仍为旧版时才升级到新预设
+	// （补 none/xhigh/max、默认改 high）。用户保存过配置（EffortVersion>=2）后一律尊重现状，
+	// 即使他刻意保存了与旧默认完全相同的列表也不会被再次改写。
+	if st.EffortVersion < 2 && isLegacyDefaultEffortConfig(st.ReasoningEfforts, st.DefaultReasoningEffort) {
+		st.ReasoningEfforts = append([]string(nil), defaultReasoningEfforts...)
+		st.DefaultReasoningEffort = defaultReasoningEffort
+	}
 	st.DefaultReasoningEffort = resolveEffort(st.ReasoningEfforts, st.DefaultReasoningEffort, defaultReasoningEffort)
 	return st
+}
+
+// legacyDefaultEfforts 旧版本（v1.3.0）首次安装写入的四档预设。
+var legacyDefaultEfforts = []string{"minimal", "low", "medium", "high"}
+
+// isLegacyDefaultEffortConfig 判断配置是否仍是旧版「未改动」的默认值。
+func isLegacyDefaultEffortConfig(list []string, def string) bool {
+	if def != "medium" || len(list) != len(legacyDefaultEfforts) {
+		return false
+	}
+	for i := range list {
+		if list[i] != legacyDefaultEfforts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // LLMDetail 解密后的模型配置（仅服务端使用）。
@@ -448,7 +476,7 @@ func (s *Service) LLMView() map[string]any {
 	_, err := s.LLMDetail()
 	return map[string]any{
 		"baseURL": st.BaseURL, "model": st.Model, "apiKeySet": st.APIKey != "",
-		"contextTokens": st.ContextTokens,
+		"contextTokens":    st.ContextTokens,
 		"reasoningEfforts": st.ReasoningEfforts, "defaultReasoningEffort": st.DefaultReasoningEffort,
 		"ready": err == nil, "hint": readyHint(err),
 	}
@@ -483,6 +511,8 @@ func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens 
 		}
 		st.ReasoningEfforts = list
 	}
+	// 任何一次保存（含只改默认值）都把配置标记为新版：此后不再自动迁移预设列表。
+	st.EffortVersion = 2
 	// 默认强度按（可能已变的）新列表解析：被移除时先落到更高档，没有更高再落到更低档。
 	want := strings.TrimSpace(defaultEffort)
 	if want == "" {

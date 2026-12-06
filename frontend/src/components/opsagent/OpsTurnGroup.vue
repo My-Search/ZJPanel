@@ -7,9 +7,21 @@
     用户手动切换后按记忆状态（模块级 Map）。
   -->
   <div class="om-turn">
-    <!-- 输入行 -->
-    <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-row">
-      <!-- 气泡操作：复制 / 分叉 / 回退（hover 显示；运行中禁用会破坏历史一致性的动作） -->
+    <!-- 输入行：气泡在上，操作按钮在气泡下方右对齐（hover 显示；运行中禁用破坏历史一致性的动作） -->
+    <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-wrap">
+      <div class="om-turn-user">
+        <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
+        <div v-if="turn.input.attachments?.length" class="om-turn-user-atts">
+          <img
+            v-for="a in turn.input.attachments"
+            :key="a.id"
+            :src="attachmentUrl(a.id, true)"
+            :alt="a.name"
+            :title="a.name"
+            @click="preview(a.id)"
+          />
+        </div>
+      </div>
       <div class="om-turn-acts">
         <a-tooltip title="复制这条消息">
           <button type="button" class="om-turn-act" @click="copyText(turn.input.content)">
@@ -23,26 +35,14 @@
             </button>
           </span>
         </a-tooltip>
-        <a-tooltip v-if="canRewind(turn.input.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处，并生成文件还原清单'">
+        <!-- 编辑：回退到这条消息之前（这条消息本身也移出会话），内容填回输入框重新编辑 -->
+        <a-tooltip :title="busy ? '会话运行中，停止后才能编辑' : '回退到这条消息之前，并把内容放回输入框'">
           <span class="om-turn-act-wrap">
-            <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.input!)">
-              <RollbackOutlined />
+            <button type="button" class="om-turn-act" :disabled="busy" @click="emit('edit', turn.input!)">
+              <EditOutlined />
             </button>
           </span>
         </a-tooltip>
-      </div>
-      <div class="om-turn-user">
-        <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
-        <div v-if="turn.input.attachments?.length" class="om-turn-user-atts">
-          <img
-            v-for="a in turn.input.attachments"
-            :key="a.id"
-            :src="attachmentUrl(a.id, true)"
-            :alt="a.name"
-            :title="a.name"
-            @click="preview(a.id)"
-          />
-        </div>
       </div>
     </div>
     <div v-else-if="turn.input" class="om-turn-event">
@@ -100,7 +100,7 @@
             </button>
           </span>
         </a-tooltip>
-        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处，并生成文件还原清单'">
+        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处（保留这条回答），并生成文件还原清单'">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.final!)">
               <RollbackOutlined />
@@ -120,7 +120,7 @@ export default { name: 'OpsTurnGroup' }
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined } from '@ant-design/icons-vue'
+import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined, EditOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { attachmentUrl } from '../../store/opsagent'
@@ -133,7 +133,7 @@ import OpsToolCallCard from './OpsToolCallCard.vue'
 
 const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number }>()
 // 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
-const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage] }>()
+const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage] }>()
 const busy = computed(() => !!props.busy)
 // 最后一条消息之后没有可截断的内容，回退按钮对它没有意义，直接不显示。
 const canRewind = (id: number) => !props.lastId || id < props.lastId
@@ -221,8 +221,8 @@ const rowDuration = (m: OpsMessage) => {
 <style scoped>
 .om-turn { display: flex; flex-direction: column; gap: 8px; }
 
-/* 用户输入：右对齐气泡（唯一的气泡元素） */
-.om-turn-user-row { display: flex; justify-content: flex-end; align-items: flex-start; gap: 6px; }
+/* 用户输入：右对齐气泡 + 气泡下方右对齐的操作条 */
+.om-turn-user-wrap { display: flex; flex-direction: column; align-items: flex-end; }
 .om-turn-user {
   max-width: min(620px, 88%); border-radius: 12px 12px 4px 12px; padding: 9px 13px;
   font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
@@ -230,14 +230,14 @@ const rowDuration = (m: OpsMessage) => {
   box-shadow: 0 4px 12px rgba(22, 119, 255, 0.22);
 }
 
-/* 气泡操作条：默认隐藏，hover 所在行才出现（触屏设备用 @media hover:none 常显） */
+/* 气泡操作条：气泡下方右对齐，默认隐藏，hover 整块才出现（触屏设备用 @media hover:none 常显） */
 .om-turn-acts {
-  display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 0.15s;
-  margin-top: 2px;
+  display: flex; align-items: center; justify-content: flex-end; gap: 2px;
+  opacity: 0; transition: opacity 0.15s; margin-top: 3px; padding-right: 2px;
 }
-.om-turn-user-row:hover .om-turn-acts,
+.om-turn-user-wrap:hover .om-turn-acts,
 .om-turn-final:hover .om-turn-acts { opacity: 1; }
-.om-turn-acts.final { margin-top: 6px; }
+.om-turn-acts.final { margin-top: 6px; justify-content: flex-start; }
 .om-turn-act {
   display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; border: none; border-radius: 6px; background: transparent;

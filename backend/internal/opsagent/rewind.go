@@ -86,6 +86,7 @@ func (s *Service) listFileChangesAfter(sessionID, afterMessageID uint) []model.O
 
 // RewindSession 回退会话到指定消息：删除其后的消息/排队/文件变更记录，
 // 插入一条 note 行承载可复制的回退清单，会话回到 idle。
+// messageID=0 表示回退到会话开头（删除全部消息），供「编辑首条用户消息」使用。
 func (s *Service) RewindSession(sessionID, messageID uint) (*RewindResult, error) {
 	sess, err := s.GetSession(sessionID)
 	if err != nil {
@@ -98,19 +99,24 @@ func (s *Service) RewindSession(sessionID, messageID uint) (*RewindResult, error
 	if live || sess.Status == "running" || sess.Status == "waiting_confirm" {
 		return nil, fmt.Errorf("会话正在运行，请先停止再回退")
 	}
-	var target model.OpsAgentMessage
-	if err := s.db.Where("id = ? AND session_id = ?", messageID, sessionID).First(&target).Error; err != nil {
-		return nil, fmt.Errorf("回退目标消息不存在")
-	}
-	if target.Role == noteRole {
-		return nil, fmt.Errorf("不能回退到回退清单本身")
-	}
-	if err := validateCutPoint(&target); err != nil {
-		return nil, err
+	// 回退点（保留的最后一条消息）：0 = 会话开头，不保留任何消息。
+	var target *model.OpsAgentMessage
+	if messageID > 0 {
+		var t model.OpsAgentMessage
+		if err := s.db.Where("id = ? AND session_id = ?", messageID, sessionID).First(&t).Error; err != nil {
+			return nil, fmt.Errorf("回退目标消息不存在")
+		}
+		if t.Role == noteRole {
+			return nil, fmt.Errorf("不能回退到回退清单本身")
+		}
+		if err := validateCutPoint(&t); err != nil {
+			return nil, err
+		}
+		target = &t
 	}
 
 	changes := s.listFileChangesAfter(sessionID, messageID)
-	doc := buildRewindDoc(sess, &target, changes)
+	doc := buildRewindDoc(sess, target, changes)
 
 	// 先算被截断的条数（删完就查不到了），再在一个事务里清理 + 插入清单行。
 	var truncated int64
@@ -207,12 +213,16 @@ func validateCutPoint(row *model.OpsAgentMessage) error {
 	return nil
 }
 
-// buildRewindDoc 生成可复制的回退清单 markdown。
+// buildRewindDoc 生成可复制的回退清单 markdown。target=nil 表示回退到会话开头（无保留消息）。
 func buildRewindDoc(sess *model.OpsAgentSession, target *model.OpsAgentMessage, changes []model.OpsAgentFileChange) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 会话回退清单\n\n")
 	fmt.Fprintf(&b, "- 会话：%s（#%d）\n", sess.Title, sess.ID)
-	fmt.Fprintf(&b, "- 回退点：消息 #%d（%s）\n", target.ID, target.CreatedAt.Format("2006-01-02 15:04:05"))
+	if target == nil {
+		b.WriteString("- 回退点：会话开头（此前的消息全部移除）\n")
+	} else {
+		fmt.Fprintf(&b, "- 回退点：消息 #%d（%s）\n", target.ID, target.CreatedAt.Format("2006-01-02 15:04:05"))
+	}
 	fmt.Fprintf(&b, "- 回退时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05"))
 	if len(changes) == 0 {
 		b.WriteString("该回退点之后没有文件写入/编辑操作，无需还原文件。\n")

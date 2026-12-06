@@ -249,10 +249,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	// 清单不自动还原文件：由用户复制给模型，模型按参数自行还原（见 opsagent/rewind.go 头注释）。
 	g.POST("/sessions/:id/rewind", func(c *gin.Context) {
 		var req struct {
+			// MessageID 回退点（保留的最后一条消息）；0 = 回退到会话开头（编辑首条消息时用）。
 			MessageID uint `json:"messageId"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.MessageID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "messageId 必填"})
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 			return
 		}
 		res, err := s.OpsAgent.RewindSession(idParam(c), req.MessageID)
@@ -347,18 +348,18 @@ func (s *Server) registerOpsAgentRoutes() {
 		})
 	})
 	g.PUT("/config", func(c *gin.Context) {
-var req struct {
-				LLM struct {
-					BaseURL       string `json:"baseURL"`
-					APIKey        string `json:"apiKey"` // 明文；空 = 沿用旧密文
-					Model         string `json:"model"`
-					ContextTokens int    `json:"contextTokens"` // 模型上下文窗口，默认 300k
-					// 思考强度列表（nil=未提供，保留旧列表；[]=非法，至少保留一档）
-					ReasoningEfforts       []string `json:"reasoningEfforts"`
-					DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
-				} `json:"llm"`
-				Agent opsagent.AgentConfig `json:"agent"`
-			}
+		var req struct {
+			LLM struct {
+				BaseURL       string `json:"baseURL"`
+				APIKey        string `json:"apiKey"` // 明文；空 = 沿用旧密文
+				Model         string `json:"model"`
+				ContextTokens int    `json:"contextTokens"` // 模型上下文窗口，默认 300k
+				// 思考强度列表（nil=未提供，保留旧列表；[]=非法，至少保留一档）
+				ReasoningEfforts       []string `json:"reasoningEfforts"`
+				DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
+			} `json:"llm"`
+			Agent opsagent.AgentConfig `json:"agent"`
+		}
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 		if err != nil || json.Unmarshal(body, &req) != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
@@ -370,14 +371,14 @@ var req struct {
 		_ = json.Unmarshal(body, &probe)
 		_, retentionSet := probe.Agent["sessionRetentionDays"]
 		req.Agent.SessionRetentionSet = retentionSet
-if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 ||
-				req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
-				if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
-					req.LLM.ReasoningEfforts, req.LLM.DefaultReasoningEffort); err != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-					return
-				}
+		if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 ||
+			req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
+			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
+				req.LLM.ReasoningEfforts, req.LLM.DefaultReasoningEffort); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
 			}
+		}
 		// 局部保存：前端可能只传 llm（改模型）或只传 agent（改防御配置），未提供的一侧不动
 		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 || req.Agent.AllowSSHExec || retentionSet {
 			if err := s.OpsAgent.SaveAgentConfig(req.Agent); err != nil {

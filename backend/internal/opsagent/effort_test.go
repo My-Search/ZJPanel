@@ -1,6 +1,7 @@
 package opsagent
 
 import (
+	"encoding/json"
 	"testing"
 
 	"zjpanel/backend/internal/model"
@@ -57,6 +58,40 @@ func TestNormalizeEfforts(t *testing.T) {
 	}
 }
 
+// 首次安装/旧配置：补全七档预设，默认 high；旧版「四档+medium」未改动时升级到新预设。
+func TestLoadLLMSettingEffortDefaults(t *testing.T) {
+	s := &Service{db: testDB(t)}
+
+	// 无配置 → 七档 + high
+	st := s.loadLLMSetting()
+	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != "high" {
+		t.Fatalf("首次安装应七档 + high，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
+	}
+	if st.ReasoningEfforts[0] != "none" || st.ReasoningEfforts[6] != "max" {
+		t.Fatalf("预设顺序异常: %v", st.ReasoningEfforts)
+	}
+
+	// 旧版默认值（四档 + medium，EffortVersion 缺省 = 旧版，用户未改）→ 升级为七档 + high
+	legacy, _ := json.Marshal(llmSetting{BaseURL: "https://api.example.com", Model: "m",
+		ContextTokens: 300000, ReasoningEfforts: []string{"minimal", "low", "medium", "high"}, DefaultReasoningEffort: "medium"})
+	if err := s.db.Save(&model.Setting{Key: settingLLMKey, Value: string(legacy)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	st = s.loadLLMSetting()
+	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != "high" {
+		t.Fatalf("旧默认配置应升级为七档 + high，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
+	}
+
+	// 用户改过的配置（列表被删过一档）→ 完全尊重现状，不迁移
+	custom, _ := json.Marshal(llmSetting{BaseURL: "https://api.example.com", Model: "m",
+		ContextTokens: 300000, EffortVersion: 2, ReasoningEfforts: []string{"low", "high"}, DefaultReasoningEffort: "low"})
+	s.db.Save(&model.Setting{Key: settingLLMKey, Value: string(custom)})
+	st = s.loadLLMSetting()
+	if len(st.ReasoningEfforts) != 2 || st.DefaultReasoningEffort != "low" {
+		t.Fatalf("用户自定义配置不应被迁移，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
+	}
+}
+
 // 保存配置：默认值被移除时自动回落到更高档；未携带列表时不覆盖旧列表。
 func TestSaveLLMReasoningEfforts(t *testing.T) {
 	s := &Service{db: testDB(t)}
@@ -65,6 +100,7 @@ func TestSaveLLMReasoningEfforts(t *testing.T) {
 		t.Fatalf("保存失败: %v", err)
 	}
 	st := s.loadLLMSetting()
+	// 显式保存过的配置不再被旧版迁移改写（EffortVersion>=2），列表与默认值原样保留。
 	if len(st.ReasoningEfforts) != 4 || st.DefaultReasoningEffort != "medium" {
 		t.Fatalf("保存后配置异常: %+v", st)
 	}

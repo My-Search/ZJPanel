@@ -30,10 +30,26 @@ export const OPS_MODE_OPTIONS: { value: OpsMode; label: string; hint: string }[]
 export const opsModeLabel = (m?: string) => OPS_MODE_OPTIONS.find(o => o.value === m)?.label || ''
 
 // ---- 思考强度（OpenAI reasoning_effort）----
-// 预设按强度升序；自定义值按列表位置排在预设之后（越靠后越强）。
-const EFFORT_PRESET_RANK: Record<string, number> = { none: -1, minimal: 0, low: 1, medium: 2, high: 3 }
-export const DEFAULT_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high']
-const EFFORT_LABELS: Record<string, string> = { none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高' }
+// 预设按强度升序（none < minimal < low < medium < high < xhigh < max）；
+// 自定义值按列表位置排在预设之后（越靠后越强）。
+const EFFORT_PRESET_RANK: Record<string, number> = { none: -1, minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
+export const DEFAULT_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+// 首次安装的默认档位（与后端 defaultReasoningEffort 一致）。
+export const DEFAULT_REASONING_EFFORT = 'high'
+const EFFORT_LABELS: Record<string, string> = {
+  none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
+}
+// 各档位的定位/适用场景/成本特征（设置页说明表；自定义档位不展示说明）。
+export interface EffortDoc { key: string; name: string; desc: string }
+export const EFFORT_DOCS: EffortDoc[] = [
+  { key: 'none', name: '不额外思考', desc: '语音交互、快速检索、简单分类、低延迟任务；延迟最低，不产生推理 Token' },
+  { key: 'minimal', name: '极简思考', desc: '轻量常规请求（部分新代模型不支持或有限制）；极快响应，开销极低' },
+  { key: 'low', name: '浅层思考', desc: '简单问答、常规工具调用、子任务、高频低延迟场景；响应快、成本低' },
+  { key: 'medium', name: '均衡思考', desc: '一般规划、中等复杂度逻辑与代码任务；质量与速度/成本折中' },
+  { key: 'high', name: '深度思考', desc: '复杂调试、多步推理、架构/方案设计、高价值任务；耗时更长、推理 Token 更多' },
+  { key: 'xhigh', name: '超高强度', desc: '深度研究、长链路自主 Agent、高难度综合分析；延迟与成本明显上升，简单任务可能过度思考' },
+  { key: 'max', name: '最高上限', desc: '极高复杂度难题；建议先与 xhigh 对比评估再启用' },
+]
 /** 强度展示名：预设给中文，自定义值原样展示。 */
 export const effortLabel = (v?: string): string => EFFORT_LABELS[v || ''] || v || ''
 export function effortRank(name: string, list: string[]): number {
