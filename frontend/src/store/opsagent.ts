@@ -4,9 +4,10 @@ import { get, post, put, del, upload } from '../api'
 export interface OpsSession {
   id: number
   title: string
-  source: string // manual | event:<topic> | inspect
+  source: string // manual | event:<topic> | inspect | fork
   status: 'running' | 'waiting_confirm' | 'idle' | 'interrupted' | 'error'
   defenseMode: OpsMode
+  reasoningEffort: string // 会话级思考强度（空 = 未指定，运行时按配置默认/回落解析）
   hostId: number | null
   error: string
   createdAt: string
@@ -27,6 +28,40 @@ export const OPS_MODE_OPTIONS: { value: OpsMode; label: string; hint: string }[]
   { value: 'auto', label: '自动处置', hint: '直接执行（全程审计）' },
 ]
 export const opsModeLabel = (m?: string) => OPS_MODE_OPTIONS.find(o => o.value === m)?.label || ''
+
+// ---- 思考强度（OpenAI reasoning_effort）----
+// 预设按强度升序；自定义值按列表位置排在预设之后（越靠后越强）。
+const EFFORT_PRESET_RANK: Record<string, number> = { none: -1, minimal: 0, low: 1, medium: 2, high: 3 }
+export const DEFAULT_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high']
+const EFFORT_LABELS: Record<string, string> = { none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高' }
+/** 强度展示名：预设给中文，自定义值原样展示。 */
+export const effortLabel = (v?: string): string => EFFORT_LABELS[v || ''] || v || ''
+export function effortRank(name: string, list: string[]): number {
+  if (name in EFFORT_PRESET_RANK) return EFFORT_PRESET_RANK[name]
+  const i = list.indexOf(name)
+  if (i >= 0) return 10 + i
+  return 1000 // 已移除/未知值按最强处理
+}
+/**
+ * 从可用列表解析有效强度（与后端 resolveEffort 同规则）：
+ * 不在列表时先回落到更高的最近一档，没有更高再回落到更低的最近一档。
+ */
+export function resolveEffort(list: string[], want: string, def: string): string {
+  if (!list.length) return ''
+  const has = (v: string) => !!v && list.includes(v)
+  if (has(want)) return want
+  let w = want || def
+  if (has(w)) return w
+  if (!w) return list[list.length - 1]
+  const wr = effortRank(w, list)
+  let hi = '', hiR = 0, lo = '', loR = 0
+  for (const e of list) {
+    const r = effortRank(e, list)
+    if (r > wr && (!hi || r < hiR)) { hi = e; hiR = r }
+    if (r < wr && (!lo || r > loR)) { lo = e; loR = r }
+  }
+  return hi || lo || list[list.length - 1]
+}
 
 /**
  * 会话是否已查看：终态且 viewedAt 不早于 updatedAt。
@@ -55,14 +90,31 @@ export const attachmentUrl = (id: number, thumb = false) =>
 export interface OpsMessage {
   id: number
   sessionId: number
-  role: 'user' | 'assistant' | 'tool' | 'event' | 'summary'
+  role: 'user' | 'assistant' | 'tool' | 'event' | 'summary' | 'note'
   content: string
   reasoning?: string // 思考模型的推理过程（仅 assistant，前端折叠卡展示）
   toolName?: string
   toolArgs?: string
-  meta?: string | null // JSON：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}
+  meta?: string | null // JSON：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}；note→{rewind,targetId,files}
   attachments?: OpsAttachment[]
   createdAt: string
+}
+
+// 回退清单里的一条文件变更（后端 OpsAgentFileChange 的展示形态）。
+export interface OpsFileChange {
+  tool: string // write_file | edit_file
+  path: string
+  hostId: number
+  arguments: string // 完整原始参数 JSON
+  messageId: number
+  occurredAt: string
+}
+export interface OpsRewindResult {
+  truncated: number
+  files: OpsFileChange[]
+  doc: string
+  note: OpsMessage
+  session: OpsSession
 }
 
 export interface OpsEventDesc { topic: string; desc: string }
@@ -167,7 +219,11 @@ export interface ExtMCPServerDraft {
 }
 
 export interface OpsAgentSettings {
-  llm: { baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number }
+  llm: {
+    baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number
+    reasoningEfforts: string[] // 可选思考强度（升序）
+    defaultReasoningEffort: string // 默认思考强度
+  }
   agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }
   events: OpsEventDesc[]
 }
@@ -216,6 +272,7 @@ export interface OpsAgentAPI {
   searchSessions(q: string): Promise<void>
   loadMoreSessions(): Promise<void>
   markViewed(id: number): Promise<void>
+  markAllViewed(): Promise<void>
   fetchMessages(id: number, afterId?: number): Promise<OpsMessage[]>
   fetchOlderMessages(id: number): Promise<number>
   fetchQueue(id: number): Promise<void>
@@ -223,15 +280,20 @@ export interface OpsAgentAPI {
   selectSession(id: number | null): void
   fetchSessionDetail(id: number): Promise<void>
   uploadAttachment(file: File): Promise<OpsAttachment>
-  newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[]): Promise<any>
+  newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string): Promise<any>
   sendMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
   enqueueMessage(id: number, message: string, attachmentIds?: number[]): Promise<void>
   interruptSend(id: number, message: string, attachmentIds?: number[]): Promise<{ interrupted?: boolean }>
   promoteQueued(id: number, itemId: number): Promise<{ interrupted?: boolean }>
   removeQueued(id: number, itemId: number): Promise<void>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
+  setSessionEffort(id: number, effort: string): Promise<string>
   confirm(id: number, approve: boolean): Promise<void>
   stop(id: number): Promise<void>
+  rewind(id: number, messageId: number): Promise<OpsRewindResult>
+  fork(id: number, messageId: number, title?: string): Promise<OpsSession>
+  /** 当前内存中的会话记录导出为 Markdown（复制全部对话用）。 */
+  sessionMarkdown(id: number): string
   removeSession(id: number): Promise<void>
   loadSettings(): Promise<void>
   saveSettings(s: Record<string, any>): Promise<void>
@@ -320,6 +382,16 @@ export const api: OpsAgentAPI = reactive({
       scheduleSessionsRefresh()
     } catch { /* ignore */ }
   },
+  /**
+   * 一键全部已读：服务端只更新未读会话的 viewed_at，返回服务端时钟；
+   * 本地把所有已加载会话的 viewedAt 回写成该时间（与 updatedAt 同格式可比），并刷新分组排序。
+   */
+  async markAllViewed() {
+    const r = await post<any>('/api/opsagent/read-all', {})
+    const t = r.viewedAt || new Date().toISOString()
+    for (const s of api.sessions) s.viewedAt = t
+    scheduleSessionsRefresh()
+  },
   async fetchMessages(id: number, afterId = 0) {
     // 同一会话可能有多个全量回补并发（发送后回读、切会话、WS 重连、前台恢复）。
     // 只让最后一次请求落地；并且按 id upsert 合并，避免较晚返回的旧快照把 WS 刚推来的
@@ -383,6 +455,7 @@ export const api: OpsAgentAPI = reactive({
         const changed = s.status !== d.status
         s.status = d.status
         s.error = d.error || ''
+        if (d.reasoningEffort) s.reasoningEffort = d.reasoningEffort
         if (d.updatedAt) s.updatedAt = d.updatedAt
         // 轮询兜底：WS 静默断连时靠详情接口发现终态，并回补可能漏掉的消息。
         if (changed && terminal) {
@@ -397,9 +470,9 @@ export const api: OpsAgentAPI = reactive({
     if (!r?.attachment) throw new Error('上传响应异常')
     return r.attachment
   },
-  async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[]) {
+  async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string) {
     const r = await post<any>('/api/opsagent/sessions', {
-      message, hostId: hostId || 0, defenseMode, attachmentIds: attachmentIds || [],
+      message, hostId: hostId || 0, defenseMode, reasoningEffort: reasoningEffort || '', attachmentIds: attachmentIds || [],
     })
     await api.fetchSessions()
     api.todos[r.session.id] = []
@@ -439,12 +512,86 @@ export const api: OpsAgentAPI = reactive({
     const s = api.sessions.find(x => x.id === id)
     if (s) s.defenseMode = mode
   },
+  /** 切换会话思考强度；后端会解析回落并返回实际生效值。 */
+  async setSessionEffort(id: number, effort: string) {
+    const r = await put<{ reasoningEffort: string }>(`/api/opsagent/sessions/${id}/effort`, { reasoningEffort: effort })
+    const applied = r.reasoningEffort || effort
+    const s = api.sessions.find(x => x.id === id)
+    if (s) s.reasoningEffort = applied
+    return applied
+  },
   async confirm(id: number, approve: boolean) {
     await post(`/api/opsagent/sessions/${id}/confirm`, { approve })
     await api.fetchMessages(id)
   },
   async stop(id: number) {
     await post(`/api/opsagent/sessions/${id}/stop`, {})
+  },
+  /**
+   * 回退到指定消息：后端截断其后的消息，并生成一份「之后写了/编辑了哪些文件」的 md 清单。
+   * 本地直接按 messageId 截断，避免等 WS 帧期间界面还显示已删除的消息；
+   * 清单行可能已由 WS message 帧先到，这里按 id 合并而不是盲目追加（否则会重复）。
+   */
+  async rewind(id: number, messageId: number) {
+    const r = await post<{ ok: boolean; result: OpsRewindResult }>(`/api/opsagent/sessions/${id}/rewind`, { messageId })
+    const result = r.result
+    const cur = (api.messages[id] || []).filter(m => m.id <= messageId)
+    const map = new Map(cur.map(m => [m.id, m]))
+    map.set(result.note.id, result.note)
+    api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
+    api.queues[id] = []
+    api.todos[id] = []
+    const s = api.sessions.find(x => x.id === id)
+    if (s) {
+      s.status = 'idle'
+      s.error = ''
+      if (result.session?.viewedAt) s.viewedAt = result.session.viewedAt
+    }
+    return result
+  },
+  /** 分叉：以该消息为切点复制历史到新会话，返回新会话并切换过去。 */
+  async fork(id: number, messageId: number, title?: string) {
+    const r = await post<{ ok: boolean; session: OpsSession }>(`/api/opsagent/sessions/${id}/fork`, { messageId, title })
+    await api.fetchSessions()
+    api.todos[r.session.id] = []
+    api.selectSession(r.session.id)
+    await api.fetchMessages(r.session.id)
+    return r.session
+  },
+  /**
+   * 导出会话为 Markdown（复制全部对话）。只导出当前已加载的消息：
+   * 长会话内存里保留最新一页，更早的消息需要先「加载更早消息」再复制。
+   */
+  sessionMarkdown(id: number) {
+    const sess = api.sessions.find(x => x.id === id)
+    const rows = api.messages[id] || []
+    const lines: string[] = [`# ${sess?.title || '运维会话'}`, '']
+    for (const m of rows) {
+      if (m.role === 'summary') {
+        lines.push(`> （早期上下文摘要）${m.content}`, '')
+        continue
+      }
+      if (m.role === 'note') {
+        lines.push(`> （回退清单）`, '', m.content, '')
+        continue
+      }
+      if (m.role === 'user' || m.role === 'event') {
+        const who = m.role === 'event' ? '事件' : '用户'
+        lines.push(`## ${who}`, '', m.content || '（图片）')
+        if (m.attachments?.length) lines.push('', `（图片附件 ${m.attachments.length} 张）`)
+        lines.push('')
+        continue
+      }
+      if (m.role === 'tool') {
+        const args = fmtToolArgsBrief(m.toolArgs)
+        lines.push(`> 工具 \`${m.toolName || ''}\`${args ? ' ' + args : ''}`, '', '```', m.content, '```', '')
+        continue
+      }
+      if (m.content) {
+        lines.push('## 助手', '', m.content, '')
+      }
+    }
+    return lines.join('\n').trim() + '\n'
   },
   async removeSession(id: number) {
     await del(`/api/opsagent/sessions/${id}`)
@@ -558,6 +705,20 @@ export const api: OpsAgentAPI = reactive({
       }
       if (frame.path === 'reasoning') row.reasoning = (row.reasoning || '') + (frame.append || '')
       else row.content += frame.append || ''
+    } else if (frame.type === 'read-all' && frame.viewedAt) {
+      // 其他标签页执行了「全部标记已读」：同步回写本地，避免未读角标/分组不一致。
+      for (const s of api.sessions) s.viewedAt = frame.viewedAt
+      scheduleSessionsRefresh()
+    } else if (frame.type === 'rewind' && frame.sessionId != null) {
+      // 回退帧：其他标签页/其他客户端也要本地截断（消息已从库里删掉，只补帧会残留旧消息）。
+      // 清单行随后由 type=message 帧补齐，这里只做截断。
+      const sid: number = frame.sessionId
+      const cut: number = Number(frame.messageId) || 0
+      if (cut > 0 && api.messages[sid]) {
+        api.messages[sid] = api.messages[sid].filter(m => m.id <= cut)
+      }
+      api.queues[sid] = []
+      api.todos[sid] = []
     } else if (frame.type === 'queue' && frame.sessionId != null) {
       // 排队变更（入队/出队/删除/提升）：服务端为准整表替换，刷新/后台期间也不会错位
       api.queues[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
@@ -577,6 +738,10 @@ export const api: OpsAgentAPI = reactive({
       // 会话级防御模式切换（工作台操作后回帧；其他标签页同步）
       const s = api.sessions.find(x => x.id === frame.sessionId)
       if (s && frame.defenseMode) s.defenseMode = frame.defenseMode
+    } else if (frame.type === 'effort' && frame.sessionId != null) {
+      // 会话级思考强度切换（工作台操作后回帧；其他标签页同步）
+      const s = api.sessions.find(x => x.id === frame.sessionId)
+      if (s && frame.reasoningEffort) s.reasoningEffort = frame.reasoningEffort
     } else if (frame.type === 'context' && frame.sessionId != null) {
       // 每轮 LLM 调用后的上下文用量（估算 tokens / 配置窗口）。
       // 不能要求会话已在列表里：新会话首个 context 帧可能先于列表刷新到达，按 sessionId 存入 map 即可。
@@ -599,6 +764,21 @@ export function useOpsAgent(): OpsAgentAPI {
 
 // 单会话在内存中保留的消息上限（安全兜底；DB 保留完整历史，可继续往前翻）。
 const maxMessagesInMemory = 5000
+
+// 工具参数的一句话摘要（导出 Markdown 用）：取 path/action 等关键字段，避免整段 JSON 淹没正文。
+function fmtToolArgsBrief(raw?: string): string {
+  if (!raw) return ''
+  try {
+    const o = JSON.parse(raw)
+    const bits: string[] = []
+    if (o.path) bits.push(String(o.path))
+    if (o.action) bits.push(String(o.action))
+    if (o.command) bits.push(String(o.command).slice(0, 120))
+    if (o.domain) bits.push(String(o.domain))
+    if (o.name) bits.push(String(o.name))
+    return bits.length ? `（${bits.join(' · ')}）` : ''
+  } catch { return '' }
+}
 
 // 「加载更多」进行中标记（模块级并发守卫：触底滚动会连发多次调用）
 let loadingMore = false

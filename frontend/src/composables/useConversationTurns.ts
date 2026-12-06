@@ -28,6 +28,7 @@ export interface OpsTurn {
 
 export type TimelineUnit =
   | { type: 'summary'; msg: OpsMessage }
+  | { type: 'note'; msg: OpsMessage }
   | { type: 'turn'; turn: OpsTurn }
 
 export interface TimelineProjection {
@@ -55,6 +56,12 @@ export function buildTimeline(messages: OpsMessage[], sessionStatus?: string): T
       if (i !== lastSummaryIndex) continue
       pushCur()
       units.push({ type: 'summary', msg: m })
+      continue
+    }
+    // 回退清单行：独立的展示单元，不属于任何回合，也不参与模型上下文。
+    if (m.role === 'note') {
+      pushCur()
+      units.push({ type: 'note', msg: m })
       continue
     }
     if (m.role === 'user' || m.role === 'event') {

@@ -27,7 +27,7 @@ func newLongRunTestService(t *testing.T, url string, reg *mcp.Registry) *Service
 	s := &Service{db: db, hub: ws.NewHub(), reg: reg, llm: llm.NewClient(),
 		runs: map[uint]*sessionRun{}, inspectEntries: map[string]any{}, dataDir: t.TempDir()}
 	if url != "" {
-		if err := s.SaveLLM(url, "", "test-model", 300000); err != nil {
+		if err := s.SaveLLM(url, "", "test-model", 300000, nil, ""); err != nil {
 			t.Fatalf("保存模型配置失败: %v", err)
 		}
 	}

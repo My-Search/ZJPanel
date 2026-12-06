@@ -24,7 +24,7 @@ func testDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("打开内存库失败: %v", err)
 	}
-	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.Setting{}, &model.Site{}, &model.AuditLog{}); err != nil {
+	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.Setting{}, &model.Site{}, &model.AuditLog{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	return db

@@ -50,7 +50,7 @@ func TestRunLoopSelfHealOnStreamIdle(t *testing.T) {
 		sqlDB.SetMaxOpenConns(1)
 	}
 	s := &Service{db: db, hub: ws.NewHub(), reg: mcp.NewRegistry(), llm: llm.NewClient()}
-	if err := s.SaveLLM(srv.URL, "", "test-model", 300000); err != nil {
+	if err := s.SaveLLM(srv.URL, "", "test-model", 300000, nil, ""); err != nil {
 		t.Fatalf("保存模型配置失败: %v", err)
 	}
 	sess, err := s.CreateSession("测试自愈", "manual", nil, "user", "你好", "observe")

@@ -114,6 +114,58 @@ func TestMarkSessionViewed(t *testing.T) {
 	}
 }
 
+// 一键全部已读：只改未读会话的 viewed_at，不动 updated_at（已读组内排序保持）。
+func TestMarkAllSessionsViewed(t *testing.T) {
+	s := &Service{db: testDB(t)}
+	base := time.Now().Add(-24 * time.Hour)
+
+	a := mustCreateSession(t, s, "未读1", "idle", nil)
+	b := mustCreateSession(t, s, "未读2", "error", nil)
+	c := mustCreateSession(t, s, "已读", "idle", nil)
+	stamp(t, s, a.ID, base.Add(1*time.Hour))
+	stamp(t, s, b.ID, base.Add(2*time.Hour))
+	stamp(t, s, c.ID, base.Add(3*time.Hour))
+	readAt := base.Add(5 * time.Hour)
+	setViewed(t, s, c.ID, readAt)
+
+	vt, err := s.MarkAllSessionsViewed()
+	if err != nil {
+		t.Fatalf("全部标记已读失败: %v", err)
+	}
+	if vt.IsZero() {
+		t.Fatal("应返回写入的 viewed_at")
+	}
+	for _, id := range []uint{a.ID, b.ID} {
+		var one model.OpsAgentSession
+		if err := s.db.First(&one, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if one.ViewedAt == nil || one.ViewedAt.Unix() != vt.Unix() {
+			t.Fatalf("会话 %d 的 viewed_at 未更新: %+v", id, one.ViewedAt)
+		}
+	}
+	// updated_at 不能被批量标记刷新（否则「最近活动」排序会被全部改成现在）。
+	// 用 Unix 秒比较：驱动往返可能丢失纳秒精度。
+	var reloaded model.OpsAgentSession
+	if err := s.db.First(&reloaded, b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.UpdatedAt.Unix() != base.Add(2*time.Hour).Unix() {
+		t.Fatalf("updated_at 被打乱: %v", reloaded.UpdatedAt)
+	}
+	// 已读会话的查看时间保持原值。
+	var readOne model.OpsAgentSession
+	if err := s.db.First(&readOne, c.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if readOne.ViewedAt == nil || readOne.ViewedAt.Unix() != readAt.Unix() {
+		t.Fatalf("已读会话的 viewed_at 被覆盖: %+v", readOne.ViewedAt)
+	}
+	// 全部已读后，列表只剩「进行中」组在前，已读组按 updated_at 倒序。
+	items, _ := s.ListSessions(20, 0, "")
+	assertOrder(t, []uint{c.ID, b.ID, a.ID}, ids(items))
+}
+
 // 关键词搜索：命中标题或「用户发送内容」；助手消息不参与匹配（分析文本会打穿成全量）；分页切片正确。
 func TestListSessionsSearchAndPaging(t *testing.T) {
 	s := &Service{db: testDB(t)}

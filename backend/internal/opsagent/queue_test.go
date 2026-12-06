@@ -35,7 +35,7 @@ func newQueueTestService(t *testing.T, url string) *Service {
 		sqlDB.SetMaxOpenConns(1)
 	}
 	s := &Service{db: db, hub: ws.NewHub(), reg: mcp.NewRegistry(), llm: llm.NewClient(), runs: map[uint]*sessionRun{}}
-	if err := s.SaveLLM(url, "", "test-model", 300000); err != nil {
+	if err := s.SaveLLM(url, "", "test-model", 300000, nil, ""); err != nil {
 		t.Fatalf("保存模型配置失败: %v", err)
 	}
 	return s

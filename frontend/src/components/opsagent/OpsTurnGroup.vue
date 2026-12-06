@@ -9,6 +9,28 @@
   <div class="om-turn">
     <!-- 输入行 -->
     <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-row">
+      <!-- 气泡操作：复制 / 分叉 / 回退（hover 显示；运行中禁用会破坏历史一致性的动作） -->
+      <div class="om-turn-acts">
+        <a-tooltip title="复制这条消息">
+          <button type="button" class="om-turn-act" @click="copyText(turn.input.content)">
+            <CopyOutlined />
+          </button>
+        </a-tooltip>
+        <a-tooltip :title="busy ? '会话运行中，停止后才能分叉' : '以此处为切点复制历史到新会话'">
+          <span class="om-turn-act-wrap">
+            <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.input!)">
+              <BranchesOutlined />
+            </button>
+          </span>
+        </a-tooltip>
+        <a-tooltip v-if="canRewind(turn.input.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处，并生成文件还原清单'">
+          <span class="om-turn-act-wrap">
+            <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.input!)">
+              <RollbackOutlined />
+            </button>
+          </span>
+        </a-tooltip>
+      </div>
       <div class="om-turn-user">
         <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
         <div v-if="turn.input.attachments?.length" class="om-turn-user-atts">
@@ -64,6 +86,28 @@
         :duration-ms="rowDuration(turn.final)"
       />
       <StreamMarkdown :text="turn.final.content" :streaming="isStreaming(turn.final)" />
+      <!-- 回答操作：复制 / 分叉 / 回退（流式输出中隐藏，避免对半截内容操作） -->
+      <div v-if="!isStreaming(turn.final)" class="om-turn-acts final">
+        <a-tooltip title="复制这条回答">
+          <button type="button" class="om-turn-act" @click="copyText(turn.final.content)">
+            <CopyOutlined />
+          </button>
+        </a-tooltip>
+        <a-tooltip :title="busy ? '会话运行中，停止后才能分叉' : '以此处为切点复制历史到新会话'">
+          <span class="om-turn-act-wrap">
+            <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.final!)">
+              <BranchesOutlined />
+            </button>
+          </span>
+        </a-tooltip>
+        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处，并生成文件还原清单'">
+          <span class="om-turn-act-wrap">
+            <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.final!)">
+              <RollbackOutlined />
+            </button>
+          </span>
+        </a-tooltip>
+      </div>
     </div>
   </div>
 </template>
@@ -76,7 +120,8 @@ export default { name: 'OpsTurnGroup' }
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { CaretRightFilled, ThunderboltOutlined } from '@ant-design/icons-vue'
+import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { attachmentUrl } from '../../store/opsagent'
 import type { OpsTurn } from '../../composables/useConversationTurns'
@@ -86,7 +131,31 @@ import StreamMarkdown from './StreamMarkdown.vue'
 import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
 
-const props = defineProps<{ turn: OpsTurn }>()
+const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number }>()
+// 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
+const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage] }>()
+const busy = computed(() => !!props.busy)
+// 最后一条消息之后没有可截断的内容，回退按钮对它没有意义，直接不显示。
+const canRewind = (id: number) => !props.lastId || id < props.lastId
+
+// 复制文本：非 HTTPS / 无剪贴板权限时降级为 textarea + execCommand
+async function copyText(text: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制')
+    return
+  } catch { /* 走降级 */ }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  const ok = document.execCommand('copy')
+  document.body.removeChild(ta)
+  ok ? message.success('已复制') : message.warning('复制失败，请手动选择文本')
+}
 
 function preview(id: number) {
   window.open(attachmentUrl(id, false), '_blank', 'noopener')
@@ -153,12 +222,34 @@ const rowDuration = (m: OpsMessage) => {
 .om-turn { display: flex; flex-direction: column; gap: 8px; }
 
 /* 用户输入：右对齐气泡（唯一的气泡元素） */
-.om-turn-user-row { display: flex; justify-content: flex-end; }
+.om-turn-user-row { display: flex; justify-content: flex-end; align-items: flex-start; gap: 6px; }
 .om-turn-user {
   max-width: min(620px, 88%); border-radius: 12px 12px 4px 12px; padding: 9px 13px;
   font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
   background: linear-gradient(135deg, #1677ff, #4c8dff); color: #fff;
   box-shadow: 0 4px 12px rgba(22, 119, 255, 0.22);
+}
+
+/* 气泡操作条：默认隐藏，hover 所在行才出现（触屏设备用 @media hover:none 常显） */
+.om-turn-acts {
+  display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 0.15s;
+  margin-top: 2px;
+}
+.om-turn-user-row:hover .om-turn-acts,
+.om-turn-final:hover .om-turn-acts { opacity: 1; }
+.om-turn-acts.final { margin-top: 6px; }
+.om-turn-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border: none; border-radius: 6px; background: transparent;
+  color: var(--color-slate, #909399); cursor: pointer; font-size: 12.5px;
+}
+/* 禁用按钮自身不派发 hover 事件，包一层 span 才能让 tooltip 说明「为什么不能点」 */
+.om-turn-act-wrap { display: inline-flex; }
+.om-turn-act:hover:not(:disabled) { background: rgba(128, 128, 128, 0.14); color: #1677ff; }
+.om-turn-act.danger:hover:not(:disabled) { color: #ef4444; }
+.om-turn-act:disabled { opacity: 0.4; cursor: not-allowed; }
+@media (hover: none) {
+  .om-turn-acts { opacity: 1; }
 }
 .om-turn-user-text { display: block; }
 .om-turn-user-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

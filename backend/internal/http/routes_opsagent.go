@@ -84,10 +84,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/sessions", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var req struct {
-			Message       string `json:"message"`
-			HostID        uint   `json:"hostId"`
-			DefenseMode   string `json:"defenseMode"` // 会话级防御模式；空 = 全局默认
-			AttachmentIDs []uint `json:"attachmentIds"`
+			Message         string `json:"message"`
+			HostID          uint   `json:"hostId"`
+			DefenseMode     string `json:"defenseMode"`     // 会话级防御模式；空 = 全局默认
+			ReasoningEffort string `json:"reasoningEffort"` // 会话级思考强度；空 = 配置默认
+			AttachmentIDs   []uint `json:"attachmentIds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
@@ -105,7 +106,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		if req.HostID > 0 {
 			hostID = &req.HostID
 		}
-		sess, err := s.OpsAgent.CreateSessionWithAttachments(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.AttachmentIDs)
+		sess, err := s.OpsAgent.CreateSessionWithAttachments(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.ReasoningEffort, req.AttachmentIDs)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -132,7 +133,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		tokens, limit := s.OpsAgent.SessionContext(idParam(c))
 		c.JSON(http.StatusOK, gin.H{
 			"id": sess.ID, "title": sess.Title, "source": sess.Source, "status": sess.Status,
-			"defenseMode": sess.DefenseMode, "hostId": sess.HostID, "error": sess.Error,
+			"defenseMode": sess.DefenseMode, "reasoningEffort": sess.ReasoningEffort, "hostId": sess.HostID, "error": sess.Error,
 			"createdAt": sess.CreatedAt, "updatedAt": sess.UpdatedAt, "viewedAt": sess.ViewedAt,
 			"contextTokens": tokens, "contextLimit": limit, "todos": opsagent.ParseTodos(sess.Todos),
 		})
@@ -234,6 +235,50 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
+	// 一键全部已读（左栏菜单）：返回写入的服务端时间，前端据此回写 viewedAt（本地时钟不可靠）。
+	// 路径放在 group 根而不是 /sessions/read-all：Gin 的 /sessions/:id 通配与静态段同级会冲突。
+	g.POST("/read-all", func(c *gin.Context) {
+		t, err := s.OpsAgent.MarkAllSessionsViewed()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "viewedAt": t})
+	})
+	// 回退：截断到指定消息，并导出一份「之后写了/编辑了哪些文件」的 md 清单贴在回退点下方。
+	// 清单不自动还原文件：由用户复制给模型，模型按参数自行还原（见 opsagent/rewind.go 头注释）。
+	g.POST("/sessions/:id/rewind", func(c *gin.Context) {
+		var req struct {
+			MessageID uint `json:"messageId"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.MessageID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "messageId 必填"})
+			return
+		}
+		res, err := s.OpsAgent.RewindSession(idParam(c), req.MessageID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
+	})
+	// 分叉：以该消息为切点把历史复制成新会话（含工具轨迹与图片附件），原会话不动。
+	g.POST("/sessions/:id/fork", func(c *gin.Context) {
+		var req struct {
+			MessageID uint   `json:"messageId"`
+			Title     string `json:"title"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.MessageID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "messageId 必填"})
+			return
+		}
+		sess, err := s.OpsAgent.ForkSession(idParam(c), req.MessageID, req.Title)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "session": sess})
+	})
 	g.POST("/sessions/:id/confirm", func(c *gin.Context) {
 		var req struct {
 			Approve bool `json:"approve"`
@@ -251,6 +296,21 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	g.PUT("/sessions/:id/effort", func(c *gin.Context) {
+		var req struct {
+			ReasoningEffort string `json:"reasoningEffort"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		effective, err := s.OpsAgent.SetReasoningEffort(idParam(c), req.ReasoningEffort)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "reasoningEffort": effective})
 	})
 	g.PUT("/sessions/:id/mode", func(c *gin.Context) {
 		var req struct {
@@ -287,15 +347,18 @@ func (s *Server) registerOpsAgentRoutes() {
 		})
 	})
 	g.PUT("/config", func(c *gin.Context) {
-		var req struct {
-			LLM struct {
-				BaseURL       string `json:"baseURL"`
-				APIKey        string `json:"apiKey"` // 明文；空 = 沿用旧密文
-				Model         string `json:"model"`
-				ContextTokens int    `json:"contextTokens"` // 模型上下文窗口，默认 300k
-			} `json:"llm"`
-			Agent opsagent.AgentConfig `json:"agent"`
-		}
+var req struct {
+				LLM struct {
+					BaseURL       string `json:"baseURL"`
+					APIKey        string `json:"apiKey"` // 明文；空 = 沿用旧密文
+					Model         string `json:"model"`
+					ContextTokens int    `json:"contextTokens"` // 模型上下文窗口，默认 300k
+					// 思考强度列表（nil=未提供，保留旧列表；[]=非法，至少保留一档）
+					ReasoningEfforts       []string `json:"reasoningEfforts"`
+					DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
+				} `json:"llm"`
+				Agent opsagent.AgentConfig `json:"agent"`
+			}
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 		if err != nil || json.Unmarshal(body, &req) != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
@@ -307,12 +370,14 @@ func (s *Server) registerOpsAgentRoutes() {
 		_ = json.Unmarshal(body, &probe)
 		_, retentionSet := probe.Agent["sessionRetentionDays"]
 		req.Agent.SessionRetentionSet = retentionSet
-		if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 {
-			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
+if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 ||
+				req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
+				if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
+					req.LLM.ReasoningEfforts, req.LLM.DefaultReasoningEffort); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
 			}
-		}
 		// 局部保存：前端可能只传 llm（改模型）或只传 agent（改防御配置），未提供的一侧不动
 		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 || req.Agent.AllowSSHExec || retentionSet {
 			if err := s.OpsAgent.SaveAgentConfig(req.Agent); err != nil {

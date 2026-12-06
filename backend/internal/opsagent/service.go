@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -241,6 +242,119 @@ type llmSetting struct {
 	Model   string `json:"model"`
 	// ContextTokens 模型上下文窗口（tokens）：用于估算上下文占用与压缩触发，默认 300k。
 	ContextTokens int `json:"contextTokens"`
+	// ReasoningEfforts 可选思考强度（OpenAI reasoning_effort 取值，按强度升序）。
+	// 默认内置四档，用户可在设置页增删；会话级选择必须落在该列表内。
+	ReasoningEfforts []string `json:"reasoningEfforts"`
+	// DefaultReasoningEffort 默认思考强度（新会话/事件/巡检默认使用）。
+	// 该值被用户从列表移除时，加载/保存时自动回落到「更高」档，没有更高再回落到「更低」档。
+	DefaultReasoningEffort string `json:"defaultReasoningEffort"`
+}
+
+// 思考强度预设：按强度升序（OpenAI 常用四档）。用户可在此基础上增删自定义值。
+var defaultReasoningEfforts = []string{"minimal", "low", "medium", "high"}
+
+const defaultReasoningEffort = "medium"
+
+// presetEffortRank 预设强度的固定排名；自定义值按列表位置排在预设之后（越靠后越强）。
+var presetEffortRank = map[string]int{"none": -1, "minimal": 0, "low": 1, "medium": 2, "high": 3}
+
+// normalizeEfforts 归一化思考强度列表：去空白、去重（忽略大小写）、限长限量。
+// 返回空列表视为非法——至少保留一档，否则会话无法确定发送值。
+func normalizeEfforts(in []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if utf8.RuneCountInString(v) > 32 {
+			return nil, fmt.Errorf("思考强度名称过长（≤32 字符）: %s", trunc(v, 32))
+		}
+		if strings.ContainsAny(v, " \t\r\n") {
+			return nil, fmt.Errorf("思考强度名称不能包含空白: %s", v)
+		}
+		lk := strings.ToLower(v)
+		if seen[lk] {
+			continue
+		}
+		seen[lk] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("至少保留一个思考强度")
+	}
+	if len(out) > 20 {
+		return nil, fmt.Errorf("思考强度最多 20 个")
+	}
+	return out, nil
+}
+
+// effortRank 强度的相对排名：预设用固定档位，自定义值按列表位置排在预设之后；
+// 不在列表里的未知值按「最强」处理（回落时若没有更高档，会落到当前最高档）。
+func effortRank(name string, list []string) int {
+	if r, ok := presetEffortRank[name]; ok {
+		return r
+	}
+	for i, e := range list {
+		if e == name {
+			return 10 + i
+		}
+	}
+	return 1000
+}
+
+// resolveEffort 从可用列表里解析一个有效强度：
+//   - want 在列表内直接用；
+//   - want 不在列表时（例如被用户移除）：先回落到比它「更高」的最近一档；
+//     没有更高档再回落到「更低」的最近一档；
+//   - want 为空时用 def；def 也不可用时同样按上述规则回落。
+func resolveEffort(list []string, want, def string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	contains := func(v string) bool {
+		if v == "" {
+			return false
+		}
+		for _, e := range list {
+			if e == v {
+				return true
+			}
+		}
+		return false
+	}
+	if contains(want) {
+		return want
+	}
+	if want == "" {
+		want = def
+	}
+	if contains(want) {
+		return want
+	}
+	if want == "" {
+		return list[len(list)-1]
+	}
+	wantRank := effortRank(want, list)
+	bestHigher, bestHigherRank := "", 0
+	bestLower, bestLowerRank := "", 0
+	for _, e := range list {
+		r := effortRank(e, list)
+		if r > wantRank && (bestHigher == "" || r < bestHigherRank) {
+			bestHigher, bestHigherRank = e, r
+		}
+		if r < wantRank && (bestLower == "" || r > bestLowerRank) {
+			bestLower, bestLowerRank = e, r
+		}
+	}
+	if bestHigher != "" {
+		return bestHigher
+	}
+	if bestLower != "" {
+		return bestLower
+	}
+	return list[len(list)-1]
 }
 
 // AgentConfig 全局配置：事件订阅 + SSH 执行总开关 + 事件会话的防御模式。
@@ -304,6 +418,11 @@ func (s *Service) loadLLMSetting() llmSetting {
 	if st.ContextTokens <= 0 {
 		st.ContextTokens = defaultContextTokens
 	}
+	// 旧配置没有思考强度字段：补内置四档；默认值即使被移除也能解析到有效档位。
+	if len(st.ReasoningEfforts) == 0 {
+		st.ReasoningEfforts = append([]string(nil), defaultReasoningEfforts...)
+	}
+	st.DefaultReasoningEffort = resolveEffort(st.ReasoningEfforts, st.DefaultReasoningEffort, defaultReasoningEffort)
 	return st
 }
 
@@ -330,7 +449,8 @@ func (s *Service) LLMView() map[string]any {
 	return map[string]any{
 		"baseURL": st.BaseURL, "model": st.Model, "apiKeySet": st.APIKey != "",
 		"contextTokens": st.ContextTokens,
-		"ready":         err == nil, "hint": readyHint(err),
+		"reasoningEfforts": st.ReasoningEfforts, "defaultReasoningEffort": st.DefaultReasoningEffort,
+		"ready": err == nil, "hint": readyHint(err),
 	}
 }
 
@@ -342,7 +462,8 @@ func readyHint(err error) string {
 }
 
 // SaveLLM 保存模型配置；apiKey 明文为空 = 沿用旧密文（前端密码框不回显明文的惯例）。
-func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens int) error {
+// reasoningEfforts 为 nil 表示请求未携带该字段（保留旧列表）；空切片视为非法（删空不允许）。
+func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens int, reasoningEfforts []string, defaultEffort string) error {
 	baseURL, modelName = strings.TrimSpace(baseURL), strings.TrimSpace(modelName)
 	if baseURL == "" || modelName == "" {
 		return fmt.Errorf("BaseURL 与模型名必填")
@@ -355,6 +476,19 @@ func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens 
 		}
 		st.ContextTokens = contextTokens
 	}
+	if reasoningEfforts != nil {
+		list, err := normalizeEfforts(reasoningEfforts)
+		if err != nil {
+			return err
+		}
+		st.ReasoningEfforts = list
+	}
+	// 默认强度按（可能已变的）新列表解析：被移除时先落到更高档，没有更高再落到更低档。
+	want := strings.TrimSpace(defaultEffort)
+	if want == "" {
+		want = st.DefaultReasoningEffort
+	}
+	st.DefaultReasoningEffort = resolveEffort(st.ReasoningEfforts, want, defaultReasoningEffort)
 	if apiKeyPlain != "" {
 		sealed, err := s.box.SealECtx(pkg.CtxLLMApiKey, apiKeyPlain)
 		if err != nil {
@@ -462,6 +596,21 @@ func (s *Service) MarkSessionViewed(id uint) (time.Time, error) {
 	return now, err
 }
 
+// MarkAllSessionsViewed 一键把全部未读会话标为已查看（左栏菜单「全部标记已读」）。
+// 只写 viewed_at、不碰 updated_at：后者决定已读组内的排序，批量标记不应打乱「最近活动」顺序；
+// 条件限定未读行，已读会话的 viewedAt 保持原值（避免把「上次查看时间」都刷成现在）。
+func (s *Service) MarkAllSessionsViewed() (time.Time, error) {
+	now := time.Now()
+	err := s.db.Model(&model.OpsAgentSession{}).
+		Where("viewed_at IS NULL OR viewed_at < updated_at").
+		UpdateColumn("viewed_at", now).Error
+	if err == nil {
+		// 广播：其他标签页同步回写本地 viewedAt，避免各自看到的未读角标不一致。
+		s.broadcast(map[string]any{"type": "read-all", "viewedAt": now})
+	}
+	return now, err
+}
+
 func (s *Service) GetSession(id uint) (*model.OpsAgentSession, error) {
 	var sess model.OpsAgentSession
 	if err := s.db.First(&sess, id).Error; err != nil {
@@ -502,14 +651,16 @@ func (s *Service) Messages(sessionID, afterID, beforeID uint, limit int) []model
 // CreateSession 建会话并写入首条消息（manual 或 event），随后由调用方 startRunner。
 // defenseMode 为会话级授权级别快照：非法/为空时回落到全局默认（事件会话默认）。
 func (s *Service) CreateSession(title, source string, hostID *uint, firstRole, firstContent, defenseMode string) (*model.OpsAgentSession, error) {
-	return s.CreateSessionWithAttachments(title, source, hostID, firstRole, firstContent, defenseMode, nil)
+	return s.CreateSessionWithAttachments(title, source, hostID, firstRole, firstContent, defenseMode, "", nil)
 }
 
 // CreateSessionWithAttachments 建会话 + 首条消息附件（用户先选图再开新会话）。
-func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uint, firstRole, firstContent, defenseMode string, attachmentIDs []uint) (*model.OpsAgentSession, error) {
+// reasoningEffort 为会话级思考强度：空 = 用配置默认；不在可选列表时按「先高后低」回落到有效档。
+func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uint, firstRole, firstContent, defenseMode, reasoningEffort string, attachmentIDs []uint) (*model.OpsAgentSession, error) {
 	sess := model.OpsAgentSession{
 		Title: trunc(title, 80), Source: source, Status: "idle",
 		DefenseMode: s.resolveMode(defenseMode), HostID: hostID,
+		ReasoningEffort: s.resolveEffortForSession(reasoningEffort),
 	}
 	if err := s.db.Create(&sess).Error; err != nil {
 		return nil, err
@@ -531,6 +682,37 @@ func (s *Service) CreateSessionWithAttachments(title, source string, hostID *uin
 		}
 	}
 	return &sess, nil
+}
+
+// resolveEffortForSession 把会话请求的思考强度解析为有效值：
+// 空 → 配置默认；不在可选列表 → 先回落到更高档，没有更高再回落更低档。
+func (s *Service) resolveEffortForSession(want string) string {
+	st := s.loadLLMSetting()
+	return resolveEffort(st.ReasoningEfforts, strings.TrimSpace(want), st.DefaultReasoningEffort)
+}
+
+// SetReasoningEffort 切换会话思考强度（会话级；运行中/待确认不可切换，避免一轮内变化）。
+// 返回实际生效的值（请求值不在可选列表时会回落）。
+func (s *Service) SetReasoningEffort(sessionID uint, effort string) (string, error) {
+	sess, err := s.GetSession(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if sess.Status == "running" || sess.Status == "waiting_confirm" {
+		return "", fmt.Errorf("会话正在运行，请停止后再切换思考强度")
+	}
+	effective := s.resolveEffortForSession(effort)
+	if effective == "" {
+		return "", fmt.Errorf("未配置可用的思考强度")
+	}
+	if sess.ReasoningEffort != effective {
+		if err := s.db.Model(sess).Update("reasoning_effort", effective).Error; err != nil {
+			return "", err
+		}
+		s.audit("opsagent.session.effort", fmt.Sprintf("session=%d effort=%s", sessionID, effective))
+		s.broadcast(map[string]any{"type": "effort", "sessionId": sessionID, "reasoningEffort": effective})
+	}
+	return effective, nil
 }
 
 // SetDefenseMode 切换会话防御模式（会话级；运行中/待确认不可切换，避免跑一半改授权级别）。
@@ -944,6 +1126,7 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	}
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentMessage{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentQueueItem{})
+	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentFileChange{})
 	s.DeleteSessionAttachments(sessionID)
 	return s.db.Delete(&model.OpsAgentSession{}, sessionID).Error
 }
@@ -1021,6 +1204,9 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			s.fail(id, err)
 			return
 		}
+		// 思考强度只用于本轮对话调用；上下文压缩（摘要）保持服务端默认，避免摘要也烧高思考。
+		chatCfg := cfg
+		chatCfg.ReasoningEffort = s.resolveEffortForSession(sess.ReasoningEffort)
 		hosts, siteDomains, _ := s.panelContext()
 		messages := s.buildContext(sess, hosts, siteDomains)
 		limit := s.contextLimit()
@@ -1052,7 +1238,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		for attempt := 0; attempt < 3; attempt++ {
 			sink = newStreamSink(s, id)
 			var err error
-			resp, err = s.llm.ChatStream(ctx, cfg, messages, tools, sink.delta)
+			resp, err = s.llm.ChatStream(ctx, chatCfg, messages, tools, sink.delta)
 			if err == nil {
 				callOK = true
 				break
@@ -1163,7 +1349,8 @@ func (s *Service) sessionRows(id uint) []model.OpsAgentMessage {
 		limit--
 	}
 	var tail []model.OpsAgentMessage
-	q := s.db.Where("session_id = ?", id)
+	// note 行是回退清单（纯前端展示），不进模型上下文，也不占上下文条数配额。
+	q := s.db.Where("session_id = ? AND role <> ?", id, noteRole)
 	if hasSummary {
 		q = q.Where("id > ?", last.ID)
 	}
@@ -1246,11 +1433,37 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		}
 	}
 	result := s.dispatchRich(ctx, sess, call)
-	if row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments); row.ID == 0 {
+	row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments)
+	if row.ID == 0 {
 		s.finish(id, "error", "工具结果落库失败，已停止会话")
 		return true
 	}
+	// 写/编辑成功才记录完整参数：回退清单据此还原文件（ToolArgs 列有截断，不能用）。
+	if isFileMutatingTool(call.Name) && fileChangeSucceeded(result.Text) {
+		s.recordFileChange(id, row.ID, call)
+	}
 	return false
+}
+
+// isFileMutatingTool 产生文件变更的工具名。
+func isFileMutatingTool(name string) bool {
+	return name == "write_file" || name == "edit_file"
+}
+
+// fileChangeSucceeded 判断工具结果是否代表真正写盘成功。
+// 工具成功时统一返回紧凑 JSON {"ok":true,...}；错误分支是「错误: …」文本或 {"ok":false}。
+func fileChangeSucceeded(text string) bool {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "{") {
+		return false
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if json.Unmarshal([]byte(text), &out) != nil {
+		return false
+	}
+	return out.OK
 }
 
 // fail 模型调用失败：助手消息留痕 + 会话置 error。

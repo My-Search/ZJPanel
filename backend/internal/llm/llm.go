@@ -25,6 +25,9 @@ type Config struct {
 	BaseURL string `json:"baseURL"`
 	APIKey  string `json:"apiKey"`
 	Model   string `json:"model"`
+	// ReasoningEffort 思考强度（OpenAI 兼容的 reasoning_effort，如 minimal/low/medium/high）。
+	// 空串不发送该字段，由服务端/模型决定默认；由调用方按会话选择传入。
+	ReasoningEffort string `json:"-"`
 }
 
 // Check 配置完整性校验。
@@ -150,6 +153,8 @@ type chatRequest struct {
 	Tools       []wireToolDef `json:"tools,omitempty"`
 	Temperature float64       `json:"temperature"`
 	Stream      bool          `json:"stream,omitempty"`
+	// ReasoningEffort OpenAI 兼容的思考强度字段：不填不发送（部分网关对空串/未知值会 400）。
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type chatResponse struct {
@@ -277,7 +282,7 @@ func (c *Client) Chat(ctx context.Context, cfg Config, msgs []Message, tools []T
 	if err := cfg.Check(); err != nil {
 		return Message{}, err
 	}
-	req := chatRequest{Model: cfg.Model, Temperature: 0.3}
+	req := chatRequest{Model: cfg.Model, Temperature: 0.3, ReasoningEffort: cfg.ReasoningEffort}
 	for _, m := range msgs {
 		wm := wireMsg{Role: m.Role, Content: contentForWire(m), ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
@@ -416,7 +421,7 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 	if err := cfg.Check(); err != nil {
 		return Message{}, err
 	}
-	req := chatRequest{Model: cfg.Model, Temperature: 0.3, Stream: true}
+	req := chatRequest{Model: cfg.Model, Temperature: 0.3, Stream: true, ReasoningEffort: cfg.ReasoningEffort}
 	for _, m := range msgs {
 		wm := wireMsg{Role: m.Role, Content: contentForWire(m), ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {

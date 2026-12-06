@@ -52,11 +52,22 @@
               <a-button type="primary" class="om-new" @click="startNew">
                 <PlusOutlined /> 新会话
               </a-button>
-              <a-tooltip title="搜索会话">
-                <a-button type="text" class="om-search-toggle" @click="toggleSearch">
-                  <SearchOutlined />
+              <!-- 会话列表菜单：搜索 / 全部标记已读（原独立搜索图标收进菜单，节省横向空间） -->
+              <a-dropdown :trigger="['click']" placement="bottomRight">
+                <a-button type="text" class="om-side-more" title="更多操作" aria-label="更多操作">
+                  <MoreOutlined />
                 </a-button>
-              </a-tooltip>
+                <template #overlay>
+                  <a-menu class="om-side-menu" @click="onSideMenu">
+                    <a-menu-item key="search">
+                      <SearchOutlined class="om-side-menu-icon" /> 搜索会话
+                    </a-menu-item>
+                    <a-menu-item key="read-all">
+                      <CheckOutlined class="om-side-menu-icon" /> 全部标记已读
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </template>
             <template v-else>
               <a-input
@@ -155,7 +166,9 @@
                 <div v-if="u.type === 'summary'" class="om-compact">
                   <CompressOutlined /> 早期上下文已压缩（{{ summaryCount(u.msg) }} 条）· 摘要已注入模型上下文
                 </div>
-                <OpsTurnGroup v-else :turn="u.turn" />
+                <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
+                <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
+                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" />
               </template>
               <!-- 等待首 token / 工具间隙的思考占位 -->
               <div v-if="projection.showThinking" class="om-thinking">
@@ -303,6 +316,26 @@
                 </a-menu>
               </template>
             </a-dropdown>
+            <!-- 思考强度：会话级 reasoning_effort；新会话取配置默认，空闲可切换 -->
+            <a-dropdown :trigger="['click']" placement="topLeft" :disabled="effortLocked">
+              <button type="button" class="om-pill om-pill-effort" :class="{ locked: effortLocked }" :title="effortTip">
+                <RiseOutlined class="om-pill-icon" />
+                <span class="om-pill-label">思考 {{ effortLabel(effortValue) }}</span>
+                <LockOutlined v-if="effortLocked" class="om-pill-caret" />
+                <DownOutlined v-else class="om-pill-caret" />
+              </button>
+              <template #overlay>
+                <a-menu class="om-pill-menu om-effort-menu" :selected-keys="[effortValue]" @click="onEffortMenu">
+                  <a-menu-item v-for="e in effortList" :key="e">
+                    <div class="om-effort-opt">
+                      <span class="om-effort-name">{{ effortLabel(e) }}</span>
+                      <small class="om-effort-raw">{{ e }}</small>
+                      <CheckOutlined v-if="e === effortValue" class="om-mode-check" />
+                    </div>
+                  </a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
             <!-- 绑定主机：新建会话时可选的草稿，已有会话只读回显 -->
             <a-dropdown :trigger="['click']" placement="topLeft" :disabled="!!curSession">
               <button
@@ -394,6 +427,10 @@
                 <span class="om-pill-label">工具</span>
               </button>
             </a-popover>
+            <!-- 复制全部对话（Markdown）：长会话只含已加载的一页，更早的需先「加载更早消息」 -->
+            <a-tooltip v-if="curSession" :title="curSession.status === 'running' ? '复制已加载的对话（当前回复可能仍在输出）' : '复制整个会话为 Markdown'">
+              <button type="button" class="om-plus om-copy-session" @click="copySession"><CopyOutlined /></button>
+            </a-tooltip>
             <a-tooltip placement="top">
               <template #title>
                 <div class="om-ctx-tip">
@@ -439,7 +476,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   RobotOutlined, PlusOutlined, DeleteOutlined, SendOutlined, PoweroffOutlined,
   LoadingOutlined, ExclamationCircleOutlined, SearchOutlined, CloseOutlined,
@@ -447,28 +484,30 @@ import {
   SafetyOutlined, CloudServerOutlined, CompressOutlined, ArrowDownOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
   UnorderedListOutlined, CheckCircleOutlined, ClockCircleOutlined, ToolOutlined,
-  ThunderboltOutlined, PaperClipOutlined,
+  ThunderboltOutlined, PaperClipOutlined, CopyOutlined, MoreOutlined, RiseOutlined,
 } from '@ant-design/icons-vue'
-import { message } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, type OpsSession, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment } from '../store/opsagent'
+import { message, Modal } from 'ant-design-vue'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, DEFAULT_REASONING_EFFORTS, effortLabel, resolveEffort, type OpsSession, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage } from '../store/opsagent'
 import { wsTopic, get } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
 import { useConversationTurns } from '../composables/useConversationTurns'
 import OpsTurnGroup from './opsagent/OpsTurnGroup.vue'
+import OpsRewindNote from './opsagent/OpsRewindNote.vue'
 import { isPending, summaryCount, fmtArgs, prettyArgs } from './opsagent/meta'
 
 const ops = useOpsAgent()
 const input = ref('')
-// 新会话的草稿选择（防御模式/绑定主机）：localStorage 持久化，页面刷新后重开仍能回显上次所选
+// 新会话的草稿选择（防御模式/绑定主机/思考强度）：localStorage 持久化，页面刷新后重开仍能回显上次所选
 const DRAFT_KEY = 'zj.opsagent.composer'
 const draft = (() => {
-  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') as { mode?: OpsMode; host?: number } } catch { return {} }
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') as { mode?: OpsMode; host?: number; effort?: string } } catch { return {} }
 })()
 const hostId = ref<number | undefined>(draft.host && draft.host > 0 ? draft.host : undefined)
 const newMode = ref<OpsMode>(OPS_MODE_OPTIONS.some(o => o.value === draft.mode) ? (draft.mode as OpsMode) : 'observe') // 新会话的防御模式（发送时随会话创建落库）
-watch([newMode, hostId], () => {
-  localStorage.setItem(DRAFT_KEY, JSON.stringify({ mode: newMode.value, host: hostId.value ?? 0 }))
+const newEffort = ref<string>(typeof draft.effort === 'string' ? draft.effort : '') // 新会话的思考强度（空 = 配置默认）
+watch([newMode, hostId, newEffort], () => {
+  localStorage.setItem(DRAFT_KEY, JSON.stringify({ mode: newMode.value, host: hostId.value ?? 0, effort: newEffort.value }))
 })
 const hosts = ref<{ id: number; name: string }[]>([])
 const sending = ref(false)
@@ -573,6 +612,23 @@ const onSearchInput = () => {
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   void ops.searchSessions(searchInput.value)
 }
+
+// 左栏更多菜单：搜索 / 全部标记已读
+async function onSideMenu(info: { key: string | number }) {
+  const key = String(info.key)
+  if (key === 'search') {
+    if (!searchOpen.value) toggleSearch()
+    return
+  }
+  if (key === 'read-all') {
+    try {
+      await ops.markAllViewed()
+      message.success('已把全部会话标为已读')
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || '操作失败')
+    }
+  }
+}
 watch(searchInput, v => {
   if (!searchOpen.value) return
   if (searchTimer) clearTimeout(searchTimer)
@@ -603,6 +659,89 @@ const queueTip = computed(() => {
   if (st === 'running' || st === 'waiting_confirm') return '当前任务结束后逐条自动发送'
   return '正在发送'
 })
+
+// ---- 分叉 / 回退 ----
+// 两者都以「某条消息」为切点：分叉复制该点之前的历史到新会话（原会话不动），
+// 回退截断该点之后的消息并生成文件还原清单。运行中不允许操作，避免与 runner 抢写库。
+const lastMessageId = computed(() => curMessages.value.length ? curMessages.value[curMessages.value.length - 1].id : 0)
+const forking = ref(false)
+// 复制全部对话：只含当前已加载的消息（长会话需先「加载更早消息」），剪贴板不可用时降级提示。
+async function copySession() {
+  const id = ops.currentId
+  if (id == null) return
+  const text = ops.sessionMarkdown(id)
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('会话已复制为 Markdown')
+    return
+  } catch { /* 走降级 */ }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  const ok = document.execCommand('copy')
+  document.body.removeChild(ta)
+  if (ok) message.success('会话已复制为 Markdown')
+  else {
+    // 极端环境（无剪贴板权限）下把内容放进新窗口，用户可手动复制
+    const w = window.open('', '_blank')
+    if (w) { w.document.write(`<pre style="white-space:pre-wrap">${text.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</pre>`); w.document.close() }
+    message.warning('浏览器不允许自动复制，已打开预览窗口，请手动复制')
+  }
+}
+/** 分叉：复制该点之前的会话历史到新会话，并切换过去。 */
+async function onFork(msg: OpsMessage) {
+  const id = ops.currentId
+  if (id == null || busySession.value || forking.value) return
+  forking.value = true
+  try {
+    const sess = await ops.fork(id, msg.id)
+    message.success(`已分叉为新会话：${sess.title}`)
+    if (isMobile.value) sideOpen.value = false
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '分叉失败')
+  } finally {
+    forking.value = false
+  }
+}
+
+const rewinding = ref(false)
+function onRewind(msg: OpsMessage) {
+  const id = ops.currentId
+  if (id == null || busySession.value || rewinding.value) return
+  const preview = (msg.content || '').replace(/\s+/g, ' ').slice(0, 60)
+  Modal.confirm({
+    title: '回退到此消息？',
+    content: h('div', [
+      h('p', { style: 'margin-bottom:8px' }, [
+        '该消息之后的所有对话、排队消息与任务清单都会被删除，会话从这里继续。',
+      ]),
+      h('p', { style: 'margin-bottom:8px;color:#909399;font-size:12px' },
+        `回退点：${preview || '（图片消息）'}`),
+      h('p', { style: 'margin:0;color:#909399;font-size:12px' },
+        '之后写过/编辑过的文件不会自动还原，会在回退点下方生成一份清单，可复制给 AI 还原。'),
+    ]),
+    okText: '确认回退',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      rewinding.value = true
+      try {
+        const r = await ops.rewind(id, msg.id)
+        message.success(r.files.length
+          ? `已回退，生成 ${r.files.length} 条文件还原记录`
+          : '已回退，该点之后没有文件改动')
+      } catch (e: any) {
+        message.error(e?.response?.data?.error || '回退失败')
+      } finally {
+        rewinding.value = false
+      }
+    },
+  })
+}
+
 const openTodos = computed(() => curTodos.value.filter(t => t.status !== 'completed'))
 const todoDone = computed(() => curTodos.value.filter(t => t.status === 'completed').length)
 const todoPercent = computed(() => curTodos.value.length ? Math.round((todoDone.value / curTodos.value.length) * 100) : 0)
@@ -658,6 +797,52 @@ const modeTip = computed(() => {
   if (modeLocked.value) return '会话运行中不可切换防御模式，停止后可改'
   return '切换该会话的防御模式（下一轮对话生效）'
 })
+// ---- 思考强度（会话级 reasoning_effort）----
+// 候选列表来自设置页；新会话默认用配置默认值，已有会话默认展示自身快照值。
+const effortList = computed(() => {
+  const list = ops.settings?.llm.reasoningEfforts
+  return list && list.length ? list : DEFAULT_REASONING_EFFORTS
+})
+const defaultEffort = computed(() => ops.settings?.llm.defaultReasoningEffort || 'medium')
+const effortValue = computed(() => resolveEffort(
+  effortList.value,
+  curSession.value ? (curSession.value.reasoningEffort || '') : newEffort.value,
+  defaultEffort.value,
+))
+const effortLocked = computed(() => modeLocked.value)
+const effortTip = computed(() => {
+  if (curSession.value) {
+    return effortLocked.value ? '会话运行中不可切换思考强度，停止后可改' : '切换本会话的思考强度（下一轮对话生效）'
+  }
+  return '本次新会话的思考强度，默认取设置中的默认值'
+})
+function onEffortMenu(info: { key: string | number }) {
+  const v = String(info.key)
+  const sess = curSession.value
+  if (!sess) {
+    newEffort.value = v
+    return
+  }
+  if (effortLocked.value || v === effortValue.value) return
+  void (async () => {
+    try {
+      const applied = await ops.setSessionEffort(sess.id, v)
+      message.success(`思考强度已切换为「${effortLabel(applied)}」`)
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || '切换失败')
+    }
+  })()
+}
+// 配置加载/变更后对齐新会话草稿：空值取配置默认；已移除的值按「先高后低」回落。
+watch([effortList, defaultEffort], ([list, def]) => {
+  // 配置未加载时不要用内置兜底值覆盖草稿：否则首次打开会把配置默认值冲成 medium。
+  if (curSession.value || !ops.settings || !def) return
+  if (!newEffort.value) {
+    newEffort.value = def
+  } else if (!list.includes(newEffort.value)) {
+    newEffort.value = resolveEffort(list, newEffort.value, def)
+  }
+}, { immediate: true })
 // ---- 可用工具面板：后端按当前防御模式过滤，前端做搜索与分组 ----
 const toolsOpen = ref(false)
 const toolsLoading = ref(false)
@@ -710,7 +895,7 @@ async function onModeChange(mode: OpsMode) {
 const statusLabel = (s: string) =>
   ({ running: '运行中', waiting_confirm: '待确认', idle: '已完成', interrupted: '已中断', error: '出错' }[s] || s)
 const sourceLabel = (s: OpsSession) =>
-  s.source === 'inspect' ? '巡检' : s.source.startsWith('event:') ? '事件' : ''
+  s.source === 'inspect' ? '巡检' : s.source === 'fork' ? '分叉' : s.source.startsWith('event:') ? '事件' : ''
 // 已查看判定统一走 store 的 isSessionRead（时间戳解析比较，兼容 Z/时区偏移两种格式）
 const isRead = isSessionRead
 const dotClass = (s: OpsSession) => {
@@ -792,7 +977,7 @@ async function send() {
   sending.value = true
   try {
     if (ops.currentId == null) {
-      await ops.newSession(msg, hostId.value, newMode.value, attachmentIds)
+      await ops.newSession(msg, hostId.value, newMode.value, attachmentIds, effortValue.value)
     } else if (busySession.value) {
       // 运行中/待确认：排队（当前任务结束后由后端逐条发送，不打断）
       await ops.enqueueMessage(ops.currentId, msg, attachmentIds)
@@ -961,14 +1146,15 @@ onUnmounted(() => {
 .om-new { flex: 1; border-radius: 8px; font-weight: 600; }
 .om-search { flex: 1; }
 .om-search-prefix { color: var(--color-slate); }
-/* 搜索入口：幽灵图标按钮，与「新会话」同高同组，不再是一个突兀的空方块 */
-.om-search-toggle {
+/* 会话列表更多入口：幽灵图标按钮，与「新会话」同高同组 */
+.om-side-more {
   flex-shrink: 0; width: 32px; height: 32px; padding: 0; border-radius: 8px;
   display: inline-flex; align-items: center; justify-content: center;
-  color: var(--color-ink); opacity: .78; font-size: 15px;
+  color: var(--color-ink); opacity: .78; font-size: 16px;
   transition: color .15s, background .15s, opacity .15s;
 }
-.om-search-toggle:hover { color: var(--color-ink); background: rgba(128,128,128,.14); opacity: 1; }
+.om-side-more:hover { color: var(--color-ink); background: rgba(128,128,128,.14); opacity: 1; }
+.om-side-menu-icon { margin-right: 2px; color: var(--color-slate); }
 /* 关闭搜索：幽灵按钮，与输入框同高（32px），无底色不抢视觉；
    必须 padding:0 + flex 居中——antd 按钮默认 padding 4px 15px 会把 32px 内容盒压成 0 宽，图标溢出右偏 */
 .om-search-close {
@@ -1420,4 +1606,10 @@ html[data-theme='dark'] .om-tools-count { color: #93c5fd; background: rgba(96, 1
 .om-pill-menu .ant-dropdown-menu-item:hover { background: rgba(128,128,128,.14) !important; }
 .om-host-menu { max-height: 300px; overflow-y: auto; min-width: 180px; }
 .om-pill-menu .om-host-none { color: var(--color-slate, #94a3b8); }
+/* 思考强度菜单：中文名 + 原始 reasoning_effort 值 */
+.om-pill-menu .om-effort-opt { display: flex; align-items: baseline; gap: 8px; }
+.om-pill-menu .om-effort-name { font-size: 12.5px; font-weight: 600; color: var(--color-ink, #e6e6e6); }
+.om-pill-menu .om-effort-raw { font-size: 11px; color: var(--color-slate, #94a3b8); font-family: ui-monospace, Consolas, monospace; }
+.om-pill-menu .om-effort-opt .om-mode-check { margin-left: auto; }
+.om-pill-effort { font-weight: 600; }
 </style>

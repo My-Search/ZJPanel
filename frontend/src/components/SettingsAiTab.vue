@@ -17,6 +17,39 @@
         <a-input-number v-model:value="llm.contextTokens" :min="4096" :step="10000" style="width: 100%" />
         <p class="ai-hint">用于估算上下文占用与自动压缩时机（超过 75% 触发压缩；超限时强制压缩后重试）。默认 300000</p>
       </a-form-item>
+      <!-- 思考强度：可增删的候选列表 + 默认值；默认值被移除时保存自动回落（先高后低） -->
+      <a-form-item label="思考强度">
+        <div class="ai-eff-tags">
+          <a-tag
+            v-for="e in llm.reasoningEfforts"
+            :key="e"
+            :closable="llm.reasoningEfforts.length > 1"
+            :color="e === llm.defaultReasoningEffort ? 'blue' : undefined"
+            @close="removeEffort(e)"
+          >
+            {{ e }}<span v-if="effortLabel(e) && effortLabel(e) !== e" class="ai-eff-cn">{{ effortLabel(e) }}</span>
+          </a-tag>
+        </div>
+        <a-space class="ai-eff-add">
+          <a-input
+            v-model:value="newEffort"
+            size="small"
+            class="ai-eff-input"
+            placeholder="新增强度（如 xhigh / none）"
+            @press-enter="addEffort"
+          />
+          <a-button size="small" @click="addEffort">添加</a-button>
+        </a-space>
+        <p class="ai-hint">
+          按 OpenAI 兼容的 reasoning_effort 字段原样发送。内置档位强度固定（none &lt; minimal &lt; low &lt; medium &lt; high），
+          自定义值排在预设之后、按添加顺序（越靠后越强，如 xhigh）；可移除任意档位，也可添加网关支持的自定义值。
+        </p>
+        <div class="ai-eff-default">
+          <span class="ai-eff-default-label">默认思考强度</span>
+          <a-select v-model:value="llm.defaultReasoningEffort" class="ai-eff-select" :options="effortOptions" />
+          <span class="ai-hint ai-eff-default-hint">新会话、事件与巡检默认使用；该值被移除时自动落到更高档，没有更高再落到更低档。</span>
+        </div>
+      </a-form-item>
       <a-space>
         <a-button :loading="testing" @click="doTest">测试连通</a-button>
         <a-button type="primary" :loading="savingLLM" @click="saveLLM">保存模型配置</a-button>
@@ -481,6 +514,7 @@ import { DeleteOutlined, ImportOutlined, PlusOutlined, ThunderboltOutlined } fro
 import { get, fmtTime } from '../api'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
+  DEFAULT_REASONING_EFFORTS, effortLabel, resolveEffort,
   type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge,
 } from '../store/opsagent'
 
@@ -496,8 +530,33 @@ const deleteMemory = (id: number) => api.deleteMemory(id)
 const loadKnowledge = (q?: string) => api.loadKnowledge(q)
 const removeKnowledge = (id: number) => api.deleteKnowledge(id)
 
-const llm = ref<{ baseURL: string; model: string; apiKeySet: boolean; contextTokens: number }>({ baseURL: '', model: '', apiKeySet: false, contextTokens: 300000 })
+const llm = ref<{
+  baseURL: string; model: string; apiKeySet: boolean; contextTokens: number
+  reasoningEfforts: string[]; defaultReasoningEffort: string
+}>({
+  baseURL: '', model: '', apiKeySet: false, contextTokens: 300000,
+  reasoningEfforts: [...DEFAULT_REASONING_EFFORTS], defaultReasoningEffort: 'medium',
+})
 const llmApiKey = ref('')
+// 思考强度编辑：候选列表 + 新增输入
+const newEffort = ref('')
+const effortOptions = computed(() => llm.value.reasoningEfforts.map(e => ({ value: e, label: e })))
+function addEffort() {
+  const v = newEffort.value.trim()
+  if (!v) return
+  if (/\s/.test(v)) { message.warning('思考强度不能包含空白'); return }
+  if (llm.value.reasoningEfforts.includes(v)) { message.warning('该思考强度已存在'); return }
+  if (llm.value.reasoningEfforts.length >= 20) { message.warning('最多 20 个思考强度'); return }
+  llm.value.reasoningEfforts.push(v)
+  newEffort.value = ''
+}
+function removeEffort(v: string) {
+  if (llm.value.reasoningEfforts.length <= 1) { message.warning('至少保留一个思考强度'); return }
+  const wasDefault = llm.value.defaultReasoningEffort === v
+  llm.value.reasoningEfforts = llm.value.reasoningEfforts.filter(e => e !== v)
+  // 移除的是默认值：立刻按「先高后低」回落到一个有效档，保存时后端还会再兜底一次
+  if (wasDefault) llm.value.defaultReasoningEffort = resolveEffort(llm.value.reasoningEfforts, '', v)
+}
 const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }>({
   defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 30,
 })
@@ -847,7 +906,12 @@ const load = async () => {
   try {
     await api.loadSettings()
     if (!settings.value) return
-    llm.value = { baseURL: settings.value.llm.baseURL, model: settings.value.llm.model, apiKeySet: settings.value.llm.apiKeySet, contextTokens: settings.value.llm.contextTokens || 300000 }
+    llm.value = {
+      baseURL: settings.value.llm.baseURL, model: settings.value.llm.model, apiKeySet: settings.value.llm.apiKeySet,
+      contextTokens: settings.value.llm.contextTokens || 300000,
+      reasoningEfforts: [...(settings.value.llm.reasoningEfforts?.length ? settings.value.llm.reasoningEfforts : DEFAULT_REASONING_EFFORTS)],
+      defaultReasoningEffort: settings.value.llm.defaultReasoningEffort || 'medium',
+    }
     agent.value = {
       defenseMode: settings.value.agent.defenseMode || 'observe',
       attackMode: settings.value.agent.attackMode || 'auto',
@@ -868,10 +932,23 @@ const saveLLM = async () => {
   if (!llm.value.baseURL.trim() || !llm.value.model.trim()) {
     message.warning('BaseURL 与模型名必填'); return
   }
+  // 前端先按同一回落规则归一默认值，避免提交一个已被移除的档位
+  const efforts = [...llm.value.reasoningEfforts]
+  const def = resolveEffort(efforts, llm.value.defaultReasoningEffort, 'medium')
+  llm.value.defaultReasoningEffort = def
   savingLLM.value = true
   try {
-    await api.saveSettings({ llm: { baseURL: llm.value.baseURL, apiKey: llmApiKey.value, model: llm.value.model, contextTokens: llm.value.contextTokens || 300000 } })
+    await api.saveSettings({ llm: {
+      baseURL: llm.value.baseURL, apiKey: llmApiKey.value, model: llm.value.model,
+      contextTokens: llm.value.contextTokens || 300000,
+      reasoningEfforts: efforts, defaultReasoningEffort: def,
+    } })
     llmApiKey.value = ''
+    // 回读服务端归一后的配置（列表去重/默认回落以后端为准）
+    if (settings.value?.llm) {
+      llm.value.reasoningEfforts = [...(settings.value.llm.reasoningEfforts || efforts)]
+      llm.value.defaultReasoningEffort = settings.value.llm.defaultReasoningEffort || def
+    }
     message.success('模型配置已保存')
   } catch (e: any) {
     message.error(e?.response?.data?.error || '保存失败')
@@ -962,4 +1039,13 @@ onMounted(load)
 .ai-ext-tool-desc { font-size: 11px; color: var(--color-slate); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ai-ext-tools-empty { font-size: 12px; color: var(--color-slate); padding: 10px 0; }
 .ai-ext-import-result { margin-top: 12px; padding: 8px 10px; border-radius: 8px; background: rgba(82,196,26,.08); border: 1px solid rgba(82,196,26,.25); font-size: 12px; line-height: 1.7; }
+/* 思考强度编辑 */
+.ai-eff-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; min-height: 24px; }
+.ai-eff-cn { margin-left: 3px; opacity: .65; font-size: 11px; }
+.ai-eff-add { margin-bottom: 2px; }
+.ai-eff-input { width: 220px; }
+.ai-eff-default { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.ai-eff-default-label { font-size: 13px; color: var(--color-ink); }
+.ai-eff-select { width: 180px; }
+.ai-eff-default-hint { margin: 0; flex: 1; min-width: 200px; }
 </style>

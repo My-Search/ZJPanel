@@ -204,3 +204,31 @@ func TestChatStreamIdleTimeoutBeforeHeaders(t *testing.T) {
 		t.Fatalf("响应头阶段挂死也应归类为 ErrStreamIdle: %v", err)
 	}
 }
+
+// reasoning_effort 透传：非空时作为顶层字段发送，空串时不出现（部分网关对空串会 400）。
+func TestChatSendsReasoningEffort(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient()
+	if _, err := c.Chat(context.Background(), Config{BaseURL: srv.URL, Model: "m", ReasoningEffort: "high"},
+		[]Message{{Role: "user", Content: "hi"}}, nil); err != nil {
+		t.Fatalf("Chat 失败: %v", err)
+	}
+	if body["reasoning_effort"] != "high" {
+		t.Fatalf("reasoning_effort 未发送: %v", body["reasoning_effort"])
+	}
+
+	body = nil
+	if _, err := c.Chat(context.Background(), Config{BaseURL: srv.URL, Model: "m"},
+		[]Message{{Role: "user", Content: "hi"}}, nil); err != nil {
+		t.Fatalf("Chat 失败: %v", err)
+	}
+	if _, ok := body["reasoning_effort"]; ok {
+		t.Fatalf("空思考强度不应发送该字段: %v", body["reasoning_effort"])
+	}
+}

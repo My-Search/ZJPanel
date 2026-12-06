@@ -166,6 +166,46 @@ func (s *Service) GetAttachment(id uint) (*model.OpsAgentAttachment, error) {
 	return &a, nil
 }
 
+// copyAttachmentFiles 把一张附件的原图与缩略图复制到目标会话目录，返回新路径。
+// 分叉会话需要独立的文件实体：附件按 session_id 分目录，共享同一份文件时
+// 任一会话被删除都会把另一边的图片一起删掉。
+func (s *Service) copyAttachmentFiles(src *model.OpsAgentAttachment, toSession uint) (string, string, error) {
+	if s.attachmentRoot() == "" {
+		return "", "", fmt.Errorf("附件存储目录未配置")
+	}
+	dir := filepath.Join(s.attachmentRoot(), fmt.Sprintf("%d", toSession))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", fmt.Errorf("创建附件目录失败: %w", err)
+	}
+	base := fmt.Sprintf("%d-%s", time.Now().UnixNano(), pkg.RandomHex(8))
+	copyOne := func(from, to string) error {
+		data, err := os.ReadFile(from)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, data, 0o644)
+	}
+	ext := filepath.Ext(src.Path)
+	if ext == "" {
+		ext = attachmentExt(src.MimeType)
+	}
+	dstPath := filepath.Join(dir, base+ext)
+	if src.Path == "" {
+		return "", "", fmt.Errorf("附件文件缺失")
+	}
+	if err := copyOne(src.Path, dstPath); err != nil {
+		return "", "", fmt.Errorf("复制附件失败: %w", err)
+	}
+	dstThumb := ""
+	if src.ThumbPath != "" {
+		candidate := filepath.Join(dir, base+"-thumb.jpg")
+		if err := copyOne(src.ThumbPath, candidate); err == nil {
+			dstThumb = candidate
+		}
+	}
+	return dstPath, dstThumb, nil
+}
+
 // DeleteSessionAttachments 删除会话附件（含磁盘文件）；DeleteSession/过期清理共用。
 func (s *Service) DeleteSessionAttachments(sessionID uint) {
 	var list []model.OpsAgentAttachment
