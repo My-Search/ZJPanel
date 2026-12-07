@@ -19,9 +19,14 @@
             </a-menu>
           </template>
         </a-dropdown>
-        <a-button class="transfer-btn" @click="transferOpen = true">
-          <SwapOutlined /> 跨主机传输
-        </a-button>
+        <div class="head-actions">
+          <a-button class="transfer-btn" @click="transferOpen = true">
+            <SwapOutlined /> 跨主机传输
+          </a-button>
+          <a-button class="mesh-btn" :type="hostView === 'mesh' ? 'primary' : 'default'" @click="toggleMeshView">
+            <ApartmentOutlined /> 虚拟组网
+          </a-button>
+        </div>
       </div>
       <div class="list-body">
         <div
@@ -37,6 +42,9 @@
               <a-tag v-else-if="!h.claimed" class="mini-tag" color="orange">待认领</a-tag>
             </div>
             <div class="host-addr mono">{{ addrText(h) }}</div>
+            <div v-if="h.meshIp" class="host-mesh mono" :title="'组网虚拟 IP'">
+              <ApartmentOutlined /> {{ h.meshIp }}
+            </div>
           </div>
           <div class="host-right">
             <a-tag v-if="h.outdated" color="orange" class="mini-tag">可升级</a-tag>
@@ -47,8 +55,11 @@
       </div>
     </a-card>
 
-    <!-- 右：主机详情 -->
-    <a-card size="small" class="detail-card" :body-style="{ padding: '0' }">
+    <!-- 右：主机详情 / 组网视图 -->
+    <a-card v-if="hostView === 'mesh'" size="small" class="detail-card mesh-detail" :body-style="{ padding: '16px 18px' }">
+      <MeshPanel :active="true" :embedded="true" />
+    </a-card>
+    <a-card v-else size="small" class="detail-card" :body-style="{ padding: '0' }">
       <template v-if="current">
         <div class="detail-head">
           <div class="dh-left">
@@ -56,6 +67,9 @@
               {{ current.name }}
               <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
               <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
+              <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" title="组网逻辑地址（跨主机转发目标标识）">
+                <ApartmentOutlined /> {{ current.meshIp }}
+              </span>
             </div>
             <div class="dh-sub">
               <span class="mono">{{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username ? current.username + '@' : ''}${current.host}${current.port ? ':' + current.port : ''}` : (current.hostname ? current.hostname + (current.remoteIp ? ' · ' + current.remoteIp : '') : '等待 Agent 回连后上报地址')) }}</span>
@@ -79,7 +93,7 @@
                 message="这是内置的「本机」条目，承接面板容器内的本地 Shell；不需要也不支持安装 Agent。"
               />
               <a-row :gutter="12" v-if="!current.local">
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">CPU</div><div class="stat-value">{{ m.cpu ? m.cpu.toFixed(1) : '-' }}<span class="unit">%</span></div><div class="stat-sub">负载 {{ m.load1 ?? '-' }} / {{ m.load5 ?? '-' }} / {{ m.load15 ?? '-' }}</div></a-card></a-col>
+                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">CPU</div><div class="stat-value">{{ m.cpu ? m.cpu.toFixed(1) : '-' }}<span class="unit">%</span></div><div class="stat-sub">负载 {{ fmtLoad(m.load1) }} / {{ fmtLoad(m.load5) }} / {{ fmtLoad(m.load15) }}</div></a-card></a-col>
                 <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">内存</div><div class="stat-value">{{ pct(m.memAvailable, m.memTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ fmtBytes((m.memTotal || 0) - (m.memAvailable || 0)) }} / {{ fmtBytes(m.memTotal) }}</div></a-card></a-col>
                 <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">磁盘 /</div><div class="stat-value">{{ pct((m.diskTotal || 0) - (m.diskUsed || 0), m.diskTotal) }}<span class="unit">%</span></div><div class="stat-sub">已用 {{ fmtBytes(m.diskUsed) }} / {{ fmtBytes(m.diskTotal) }}</div></a-card></a-col>
                 <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">连接 / SSH</div><div class="stat-value">{{ m.conns ?? '-' }}<span class="unit">/ {{ m.sshSessions ?? '-' }}</span></div><div class="stat-sub">运行 {{ uptimeText }}</div></a-card></a-col>
@@ -495,13 +509,15 @@ import {
   PlusOutlined, LinkOutlined, ReloadOutlined, SyncOutlined, SearchOutlined,
   DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
   CodeOutlined, SettingOutlined, ClockCircleOutlined, ArrowRightOutlined, SendOutlined,
-  LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined,
+  LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined, ApartmentOutlined,
 } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
+import MeshPanel from './MeshPage.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
+import { useRoute } from 'vue-router'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
 
@@ -524,6 +540,19 @@ const saving = ref(false)
 const output = ref('')
 const outOpen = ref(false)
 const transferOpen = ref(false)
+// 组网视图并入主机页：右侧详情区在「单机详情」与「组网总览」间切换。
+const route = useRoute()
+const hostView = ref<'host' | 'mesh'>(route.hash === '#mesh' ? 'mesh' : 'host')
+const toggleMeshView = () => {
+  hostView.value = hostView.value === 'mesh' ? 'host' : 'mesh'
+}
+
+// 用户主动点选主机时回到单机详情；#mesh 进入后不被首次加载的默认选中踢回。
+let skipNextHostWatch = route.hash === '#mesh'
+watch(() => current.value?.id, () => {
+  if (skipNextHostWatch) { skipNextHostWatch = false; return }
+  hostView.value = 'host'
+})
 
 // 防御：五类只读基线 + 主机层封禁
 const checkDefs = [
@@ -722,6 +751,12 @@ const pct = (used: any, total: any) => {
   const t = Number(total) || 0
   if (!t) return '-'
   return ((1 - (Number(used) || 0) / t) * 100).toFixed(0)
+}
+// Agent 上报的是原始 float（Windows 上常见 0.0000748654215418 这类长尾小数），
+// 直接渲染会把卡片撑成多行并压到下方的刷新说明上；负载两位小数已足够表达趋势。
+const fmtLoad = (v: any) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n.toFixed(2) : '-'
 }
 const uptimeText = computed(() => {
   const s = Number(m.value.uptime) || 0
@@ -1085,6 +1120,8 @@ const syncNarrow = () => { narrow.value = mq.matches }
 const listBodyStyle = computed(() => narrow.value ? { padding: '10px 10px 8px' } : { padding: '14px 12px' })
 
 onMounted(async () => {
+  // 从端口转发 Tab 的「在组网中管理」跳进来时带 #mesh，直接展示组网视图。
+  if (route.hash === '#mesh') hostView.value = 'mesh'
   syncNarrow()
   mq.addEventListener('change', syncNarrow)
   await load()
@@ -1118,7 +1155,25 @@ watch(tab, (v) => {
 .host-search :deep(input) { font-size: 13px; }
 .search-icon { color: #94a3b8; }
 .add-host-btn { margin-top: 12px; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
-.transfer-btn { margin-top: 8px; height: 36px; width: 100%; border-radius: 10px; }
+/* 「添加主机」独占一行，下面两个动作按钮并排一行 */
+.head-actions { margin-top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.transfer-btn, .mesh-btn { height: 36px; width: 100%; border-radius: 10px; padding: 0 6px; }
+.transfer-btn :deep(.anticon), .mesh-btn :deep(.anticon) { margin-inline-end: 4px; }
+.mesh-btn { border-color: var(--color-action-blue); color: var(--color-corporate-blue); }
+/* 选中态是主色实底：文字必须转白，否则蓝字压蓝底几乎不可读。
+   antd 的 .ant-btn-primary 与 .mesh-btn 特异性相同，必须叠加提升才压得住。 */
+.mesh-btn.ant-btn.ant-btn-primary,
+.mesh-btn.ant-btn.ant-btn-primary:hover,
+.mesh-btn.ant-btn.ant-btn-primary:focus { color: #fff; }
+/* 组网视图：内容自己撑开，卡片不再限高滚动 */
+.mesh-detail { overflow-y: auto; }
+.mesh-detail :deep(.ant-card-body) { min-height: 100%; }
+.mesh-pill { display: inline-flex; align-items: center; gap: 4px; }
+.host-mesh {
+  margin-top: 3px; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--color-corporate-blue);
+  background: var(--bg-selected); border-radius: 4px; padding: 1px 5px;
+}
 .reg-tabs { margin-top: 12px; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .host-item {
@@ -1176,11 +1231,11 @@ watch(tab, (v) => {
   display: flex; padding: 2px 2px 12px;
 }
 .term-pane > * { flex: 1; min-height: 0; min-width: 0; }
-.stat { height: 86px; }
+.stat { min-height: 86px; }
 .stat-label { font-size: 12px; color: var(--color-slate); }
 .stat-value { font-size: 24px; font-weight: 600; line-height: 1.25; color: var(--color-ink); }
 .unit { font-size: 12px; font-weight: 400; color: var(--color-slate); margin-left: 3px; }
-.stat-sub { font-size: 12px; color: var(--color-slate); }
+.stat-sub { font-size: 12px; color: var(--color-slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .overview-meta { margin-top: 8px; font-size: 12px; color: var(--color-slate); }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -1264,7 +1319,8 @@ html[data-theme='dark'] .sep { color: #475569; }
   .search-wrap .host-search { width: 100%; }
   .host-search :deep(.ant-input-affix-wrapper) { height: 38px; }
   .add-host-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 14px; font-size: 13px; }
-  .transfer-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 12px; font-size: 13px; }
+  .head-actions { display: flex; flex-direction: row; gap: 8px; margin-top: 0; grid-template-columns: none; }
+  .transfer-btn, .mesh-btn { flex: 0 0 auto; width: auto; height: 38px; padding: 0 12px; font-size: 13px; }
   /* 列表降级为横向滑动的「主机胶囊」：不占纵向空间，也不会把详情挤到屏幕外 */
   .list-body {
     flex-direction: row; overflow-x: auto; overflow-y: hidden;

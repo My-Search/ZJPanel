@@ -65,8 +65,8 @@ func (w *worker) serveTCP(client net.Conn) {
 		_ = tc.SetKeepAlivePeriod(30 * time.Second)
 	}
 
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	upstream, err := dialer.DialContext(w.ctx, w.dialNetwork(), w.targetAddr().String())
+	spec := w.spec()
+	upstream, err := w.m.connDialer().DialTCP(w.ctx, spec)
 	if err != nil {
 		slog.Warn("端口转发上游拨号失败", "key", w.key, "target", w.targetAddr().String(), "err", err)
 		w.m.emitEvent("portfwd.target_unreachable", w.id,
@@ -85,7 +85,6 @@ func (w *worker) serveTCP(client net.Conn) {
 	defer w.untrackConn(c)
 	defer c.close()
 
-	spec := w.spec()
 	if spec.ProxyProtocol != ProxyProtoNone {
 		if err := writeProxyHeader(upstream, client, spec.ProxyProtocol); err != nil {
 			slog.Warn("端口转发写入 PROXY protocol 失败", "key", w.key, "err", err)

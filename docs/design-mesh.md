@@ -1,0 +1,124 @@
+# 主机虚拟组网与跨主机端口转发（design-mesh）
+
+> 状态：v1 实现完成
+> 关联：`docs/design-port-forward.md`（单机端口转发）、`docs/design-host-transfer.md`（面板中转范式）
+
+## 1. 问题
+
+单机端口转发的目标是**入口主机自身可达的 IP**（`portforward/model.go` 的 `TargetAddr`）。
+因此：
+
+- 位于 NAT 之后、没有公网入站端口的主机（如家庭宽带下的 Windows 桌面）无法被反向访问；
+- 「把美西服务器的 8080 转发到我本机的 3000」这类跨主机需求无法表达，只能手工在目标机上开反向隧道。
+
+## 2. 非目标（重要）
+
+**不做三层隧道。** 本功能不是 VPN，也不是 WireGuard/EasyTier/Tailscale：
+
+- 不创建 TUN/TAP 设备，不注入路由，不接管系统网络栈；
+- `10.10.0.0/24` 是**面板内的逻辑地址**，仅用于「跨主机转发的目标标识」与拓扑展示，
+  在宿主机上 `ping 10.10.0.3` 不通；
+- 不做 NAT 穿透打洞。主机间流量**始终经面板中转**，因此带宽受面板出口限制。
+
+这样做的理由是它与现有架构一致：项目所有跨主机能力（文件传输、Agent 控制）都建立在
+「Agent 出站连面板」之上，没有引入新的特权面（不需要 `/dev/net/tun`、内核模块、
+Windows 驱动签名），单容器部署模型不变。
+
+## 3. 拓扑
+
+```
+客户端 ──▶ 入口主机 Agent :8080 ──WSS(出站)──▶ 面板中继 ◀──WSS(出站)── 目标主机 Agent ──▶ 127.0.0.1:3000
+```
+
+- 入口主机按规则在本机监听 `0.0.0.0:8080`（沿用既有 portforward listener，防火墙放行同前）；
+- 每 accept 一条客户端连接，入口 Agent 向面板开一条中继 WS；
+- 面板给目标主机 Agent 下发 `relay_accept` 指令（带一次性 ticket）；
+- 目标 Agent 凭 ticket 回连面板，面板把两条 WS 对接；
+- 目标 Agent 拨 `DstAddr:DstPort`（默认 `127.0.0.1`），完成字节透传。
+
+两端都不需要额外公网入站端口；面板只做透传，不落盘、不解析业务协议。
+
+**目标是内置「本机」时**（原型主场景：远程入口 → 本机服务）：本机没有 Agent 连接，
+面板进程自己拨 `DstAddr:DstPort` 并直接与入口 Agent 的 WS 对接，不下发 `relay_accept`。
+**入口是内置「本机」时**：本机监听端口后由面板中继服务代为连接目标 Agent
+（`relay.Service.DialTarget`），不走直连——`10.10.0.x` 在宿主机上本就不可达。
+
+## 4. 连接模型
+
+**一条 WebSocket = 一条流。**
+
+| 协议 | 连接粒度 | 消息语义 |
+|------|----------|----------|
+| TCP | 每客户端连接一条 relay WS | 二进制消息 = 一段字节，顺序拼接 |
+| UDP | 每客户端会话（源地址+端口）一条 relay WS | 一条二进制消息 = 一个数据报，天然保留边界 |
+
+TCP 用 `websocket.NetConn` 适配成 `net.Conn`；UDP 用自实现的 `udpPacketConn` 适配成 `net.PacketConn`。
+两者都实现了 `portforward.ConnDialer`，数据面代码对「直连 / 中继」无感。
+
+选择「一连接一 WS」而不是在控制 WS 上做多路复用，原因是：
+
+- 直接复用 WebSocket 的消息边界与流控，不需要自研分帧/背压；
+- 改动面最小，`portforward` 数据面语义不变；
+- 代价是每条流一次 TLS 握手，后续可加连接池优化。
+
+## 5. 数据模型
+
+跨主机规则就是 `port_forwards` 表的一个变体（不新建表，复用 CRUD / revision 对账 / 审计 / MCP 工具）：
+
+| 列 | 含义 |
+|----|------|
+| `dst_host_id` | 目标主机 ID；`0` 表示原来的单机规则 |
+| `dst_addr` | 目标主机上的拨号地址，默认 `127.0.0.1` |
+| `relay` | 是否跨主机中继 |
+| `target_addr` | 跨主机时存目标主机的 `mesh_ip`（展示与旧客户端兼容） |
+
+`ssh_hosts.mesh_ip` 存逻辑地址，分配规则：`10.10.0.1` 保留给面板，主机从 `.2` 起；
+`mesh.Service` 内加锁保证唯一，启动迁移 `migrateMeshIPs` 为存量主机补齐。
+
+## 6. 中继准入
+
+`GET /api/agent/relay` 用 `X-Agent-Token`（长期 host token）鉴权，首帧 JSON 区分角色：
+
+- `role=entry`：必须声明 `specId`；面板用 `mesh.AuthorizeEntry` 反查规则，
+  **以面板数据为准**（目标地址、端口、协议），不信任 Agent 上报，防止借中继访问任意目标；
+- `role=target`：必须带 `ticket` + `streamId`，ticket 一次性、10 分钟有效、配对后立即删除。
+
+并发上限 2048 条流；配对超时 10s；目标离线直接拒绝。
+
+## 7. Agent 能力位
+
+新增 `relay` 能力位（Linux / Windows）。目标主机缺少该位时：
+
+- 创建规则会被拒绝，返回「Agent 缺少 relay 能力，请先升级」；
+- 已存在的规则在列表中显示 `目标离线 / Agent 过旧`。
+
+能力位是唯一门禁：入口主机缺 `relay` 时创建规则直接报错，目标主机缺 `relay` 时报「目标不可用」，
+不做版本号硬判断（Agent 版本字符串在开发构建下不可靠）。
+
+## 8. 与单机端口转发的关系
+
+- 单机规则：`targetAddr` 自由填写，由入口主机直接 `net.Dial`（原行为，未改动）；
+- 跨主机规则：入口主机监听 + 面板中继，目标端不需要任何监听器；
+- 组网视图不占独立菜单：它并入「主机」页，由列表头「虚拟组网」按钮切换右侧详情区
+  （`/hosts#mesh` 可直接定位）。单机端口转发 Tab 中，跨主机规则标注「跨主机」并置为只读，
+  点「在组网中管理」跳到该视图，避免两个入口语义打架。
+
+## 9. 已知限制
+
+1. 带宽受面板出口限制，大流量场景（如视频流）不适合。
+2. UDP 每会话一条 WS，高并发短会话场景开销明显。
+3. `10.10.0.x` 不可直接 `ping`，只用于规则寻址与拓扑展示。
+4. macOS Agent 暂无 `relay` 能力位（与 `portfwd` 一致）。
+
+## 10. 代码位置
+
+| 关注点 | 位置 |
+|--------|------|
+| 中继协议与配对 | `backend/internal/relay/` |
+| 虚拟 IP / 概览 / 规则 CRUD | `backend/internal/mesh/` |
+| 拨号抽象 | `backend/internal/portforward/dialer.go` |
+| 跨主机规则校验 | `backend/internal/portforward/panel/service.go` |
+| Agent 侧接入 | `backend/cmd/zjagent/relay.go` |
+| HTTP | `backend/internal/http/routes_mesh.go` |
+| 装配 | `backend/internal/boot/mesh.go` |
+| 前端 | `frontend/src/views/MeshPage.vue`（作为组件嵌入 `HostsPage.vue`）、`components/MeshTopology.vue`、`components/MeshForwardModal.vue` |

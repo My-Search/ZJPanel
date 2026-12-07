@@ -19,6 +19,7 @@ import (
 	"zjpanel/backend/internal/docker"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
+	"zjpanel/backend/internal/mesh"
 	"zjpanel/backend/internal/metrics"
 	"zjpanel/backend/internal/middleware"
 	"zjpanel/backend/internal/model"
@@ -61,6 +62,7 @@ type Server struct {
 	WAF         *waf.Service
 	Agent       *agent.Service
 	PortForward *portforwardpanel.Service
+	Mesh        *mesh.Service
 	Cert        *cert.Service
 	Updater     *update.Service
 	Plugins     *plugin.Manager

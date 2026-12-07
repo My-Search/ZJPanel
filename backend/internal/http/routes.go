@@ -24,6 +24,8 @@ func (s *Server) RegisterRoutes() {
 	s.registerSshRoutes()
 	s.registerHostRoutes()
 	s.registerHostTransferRoutes()
+	s.registerMeshRoutes()
+	s.registerAgentRelayRoutes()
 	s.registerTerminalRoutes()
 	s.registerSftpRoutes()
 	s.registerFsRoutes()

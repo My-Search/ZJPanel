@@ -8,6 +8,7 @@ import (
 	nethttp "net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -152,6 +153,16 @@ func Run() {
 	securitySvc.SetIgnoredSites(composeSvc.DisabledSiteDomains)
 	securitySvc.Start()
 
+	// 面板反代站点的 conf 模板带流式数据面指令（关请求缓冲，避免上传落盘到容器）。
+	// 模板升级后老站点 conf 不会自己变，这里对账一次；必须排在安全策略下发之后——
+	// 站点 conf include 了 zjp-security/server.inc，首次启动该文件还没生成时 reload 会失败。
+	if changed := siteSvc.RefreshPanelProxyConfs(); len(changed) > 0 {
+		slog.Info("已刷新面板反代站点 conf", "domains", strings.Join(changed, ","))
+		if _, err := nginxSvc.Reload(); err != nil {
+			slog.Warn("刷新面板反代站点后 reload 失败", "err", err)
+		}
+	}
+
 	// WAF 规则引擎：对访问日志的 URI/查询串/UA/Referer 做内容级检测，
 	// 命中后按 IP 累犯阶梯封禁，封禁批量交给安全中心下发（一次策略保存 + 一次 nginx reload）。
 	// 命中记录持久化 SQLite（重启不丢），历史证据文件首启导入。
@@ -177,6 +188,8 @@ func Run() {
 	agentSvc.RestoreLocalFirewall()
 	// 端口转发：本机进程内 Manager + 远程 Agent RPC；Firewall 放行由 pf_allow 局部刷新。
 	portFwdSvc := initPortForward(cfg, db, agentSvc, eventBus)
+	// 虚拟组网：mesh 控制面（虚拟 IP + 概览）+ relay 中继数据面（跨主机端口转发）。
+	meshSvc := initMesh(db, agentSvc, portFwdSvc)
 	// 防御检查定时跑并落库：即使没人打开页面，刷新后也有最近一次的审计结果。
 	agentSvc.StartAuditScheduler(6 * time.Hour)
 
@@ -262,6 +275,7 @@ func Run() {
 	srv.WAF = wafSvc
 	srv.Agent = agentSvc
 	srv.PortForward = portFwdSvc
+	srv.Mesh = meshSvc
 	srv.Cert = certSvc
 	srv.Updater = updater
 	srv.Plugins = pluginMgr
@@ -275,6 +289,7 @@ func Run() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			portFwdSvc.ResyncAll(ctx)
+			_ = meshSvc.ResyncAll(ctx)
 		}()
 	})
 	srv.Backup = backupSvc
@@ -298,6 +313,7 @@ func Run() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		portFwdSvc.Startup(ctx)
+		meshStartup(meshSvc)
 	}()
 
 	addr := fmt.Sprintf(":%d", cfg.Port)

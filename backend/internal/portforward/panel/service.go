@@ -26,6 +26,8 @@ var (
 	ErrRiskAckRequired = errors.New("该配置可能将高危内网服务暴露到公网，需要显式确认风险")
 	ErrReservedPort    = errors.New("监听端口属于面板/Agent 保留端口")
 	ErrHostNotFound    = errors.New("主机不存在")
+	// ErrTargetAgentOffline 跨主机转发时目标主机不可用（离线 / 缺少 relay 能力）。
+	ErrTargetAgentOffline = errors.New("跨主机转发的目标主机不可用")
 )
 
 type Service struct {
@@ -39,6 +41,10 @@ type Service struct {
 	writeMu   sync.Mutex // 串行化同进程写操作，保证 revision 单调递增
 	lastEvent map[string]time.Time
 }
+
+// LocalManager 返回面板进程内的端口转发 Manager（本机作为入口时由它监听）。
+// boot 用它给跨主机规则注入中继拨号器。
+func (s *Service) LocalManager() *portforward.Manager { return s.localManager }
 
 func New(db *gorm.DB, local *portforward.Manager, factory BackendFactory, eventBus *bus.Bus, panelPort int) *Service {
 	return &Service{
@@ -61,6 +67,10 @@ type CreateRequest struct {
 	DropExistingOnTargetChange bool     `json:"dropExistingOnTargetChange"`
 	RiskAck                    bool     `json:"riskAck"`
 	AllowReservedPort          bool     `json:"allowReservedPort"`
+	// 跨主机（虚拟组网中继）：DstHostID > 0 时 TargetAddr 由面板按目标主机填充，
+	// 客户端传入的 TargetAddr 忽略；DstAddr 是目标主机本地拨号地址（默认 127.0.0.1）。
+	DstHostID uint   `json:"dstHostId"`
+	DstAddr   string `json:"dstAddr"`
 }
 
 type Item struct {
@@ -77,6 +87,9 @@ type Item struct {
 	MaxConns                   int      `json:"maxConns"`
 	ProxyProtocol              string   `json:"proxyProtocol"`
 	DropExistingOnTargetChange bool     `json:"dropExistingOnTargetChange"`
+	DstHostID                  uint     `json:"dstHostId"`
+	DstAddr                    string   `json:"dstAddr"`
+	Relay                      bool     `json:"relay"`
 	Runtime                    Runtime  `json:"runtime"`
 }
 
@@ -159,6 +172,7 @@ func mergeItems(rows []model.PortForward, listeners []portforward.ListenerStatus
 			TargetAddr: r.TargetAddr, TargetPort: r.TargetPort,
 			SourceCIDRs: splitSources(r.SourceCIDRs), MaxConns: r.MaxConns,
 			ProxyProtocol: r.ProxyProtocol, DropExistingOnTargetChange: r.DropExistingOnTargetChange,
+			DstHostID: r.DstHostID, DstAddr: r.DstAddr, Relay: r.Relay,
 		}
 		it.Runtime.Listeners = append([]portforward.ListenerStatus(nil), byID[r.ID]...)
 		if !r.Enabled {
@@ -222,6 +236,7 @@ func (s *Service) Create(ctx context.Context, hostID uint, req CreateRequest) (*
 		TargetAddr: spec.TargetAddr, TargetPort: spec.TargetPort,
 		SourceCIDRs: strings.Join(spec.SourceCIDRs, ","), MaxConns: spec.MaxConns,
 		ProxyProtocol: string(spec.ProxyProtocol), DropExistingOnTargetChange: spec.DropExistingOnTargetChange,
+		DstHostID: req.DstHostID, DstAddr: spec.RelayDstAddr(), Relay: req.DstHostID > 0,
 	}
 	if err := s.db.Create(&rec).Error; err != nil {
 		return nil, fmt.Errorf("创建端口转发失败: %w", err)
@@ -265,6 +280,7 @@ func (s *Service) Update(ctx context.Context, hostID, id uint, req CreateRequest
 	rec.TargetAddr, rec.TargetPort = spec.TargetAddr, spec.TargetPort
 	rec.SourceCIDRs, rec.MaxConns = strings.Join(spec.SourceCIDRs, ","), spec.MaxConns
 	rec.ProxyProtocol, rec.DropExistingOnTargetChange = string(spec.ProxyProtocol), spec.DropExistingOnTargetChange
+	rec.DstHostID, rec.DstAddr, rec.Relay = req.DstHostID, spec.RelayDstAddr(), req.DstHostID > 0
 	if err := s.db.Save(&rec).Error; err != nil {
 		return nil, fmt.Errorf("保存端口转发失败: %w", err)
 	}
@@ -506,7 +522,7 @@ func (s *Service) specsFor(hostID uint, out *[]portforward.Spec) error {
 }
 
 func specFromRecord(r model.PortForward) portforward.Spec {
-	return portforward.Spec{
+	spec := portforward.Spec{
 		ID: r.ID, Name: r.Name, Enabled: r.Enabled,
 		ListenAddr: r.ListenAddr, ListenPort: r.ListenPort, Protocol: portforward.Protocol(r.Protocol),
 		TargetAddr: r.TargetAddr, TargetPort: r.TargetPort,
@@ -514,6 +530,12 @@ func specFromRecord(r model.PortForward) portforward.Spec {
 		ProxyProtocol:              portforward.ProxyProtocolVersion(r.ProxyProtocol),
 		DropExistingOnTargetChange: r.DropExistingOnTargetChange,
 	}
+	if r.Relay && r.DstHostID > 0 {
+		spec.Relay = &portforward.RelayTarget{
+			HostID: r.DstHostID, DstAddr: firstNonEmpty(r.DstAddr, "127.0.0.1"), DstPort: r.TargetPort,
+		}
+	}
+	return spec
 }
 
 func (s *Service) item(hostID, id uint) (*Item, error) {
@@ -529,6 +551,49 @@ func (s *Service) item(hostID, id uint) (*Item, error) {
 	return nil, fmt.Errorf("端口转发不存在")
 }
 
+// relayTargetAddr 返回目标主机的组网虚拟 IP，作为跨主机规则的 TargetAddr（展示与兼容用）。
+func (s *Service) relayTargetAddr(dstHostID uint) string {
+	var h model.SshHost
+	if err := s.db.Select("mesh_ip").First(&h, dstHostID).Error; err != nil {
+		return ""
+	}
+	return strings.TrimSpace(h.MeshIP)
+}
+
+// validateRelayTarget 跨主机规则的额外校验：
+// 目标主机存在、不能是自己、必须有组网虚拟 IP，且 Agent 在线并具备 relay 能力。
+func (s *Service) validateRelayTarget(src *model.SshHost, dstHostID uint) error {
+	if dstHostID == src.ID {
+		return fmt.Errorf("跨主机转发的目标主机不能是入口主机自身；本机转发请改用普通映射")
+	}
+	var dst model.SshHost
+	if err := s.db.First(&dst, dstHostID).Error; err != nil {
+		return fmt.Errorf("目标主机不存在")
+	}
+	if strings.TrimSpace(dst.MeshIP) == "" {
+		return fmt.Errorf("目标主机尚未分配组网虚拟 IP，请先让其 Agent 上线")
+	}
+	if !dst.Local {
+		if dst.AgentStatus != "online" {
+			return fmt.Errorf("%w：目标主机「%s」当前离线", ErrTargetAgentOffline, dst.Name)
+		}
+		if !supportsRelay(dst.AgentCaps) {
+			return fmt.Errorf("%w：目标主机「%s」的 Agent 缺少 relay 能力，请先升级 Agent", ErrTargetAgentOffline, dst.Name)
+		}
+	}
+	return nil
+}
+
+// supportsRelay 判断 caps 是否含 relay；空 caps 视为不支持（需升级）。
+func supportsRelay(caps string) bool {
+	for _, c := range strings.Split(caps, ",") {
+		if strings.TrimSpace(c) == "relay" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) validate(ctx context.Context, h *model.SshHost, req CreateRequest, existingID uint, existingPort int) (portforward.Spec, error) {
 	spec := portforward.Spec{
 		ID: existingID, Name: req.Name, Enabled: true,
@@ -540,6 +605,24 @@ func (s *Service) validate(ctx context.Context, h *model.SshHost, req CreateRequ
 	}
 	if req.Enabled != nil {
 		spec.Enabled = *req.Enabled
+	}
+	if req.DstHostID > 0 {
+		// 入口主机也必须有 relay 能力：跨主机规则由入口 Agent 发起中继连接，
+		// 旧版 Agent 没有该能力，规则能存但运行时静默失败。本机入口由面板进程
+		// 直接拨号（不经中继），所以本机不需要 relay。
+		if !h.Local && h.AgentStatus == "online" && !supportsRelay(h.AgentCaps) {
+			return spec, fmt.Errorf("入口主机「%s」的 Agent 缺少 relay 能力，请先升级 Agent", h.Name)
+		}
+		// 先校验目标主机（存在/在线/有 relay 能力），再构造目标地址：
+		// 否则目标不存在时只会报「目标地址必须是 IP 字面量」，掩盖真正原因。
+		if err := s.validateRelayTarget(h, req.DstHostID); err != nil {
+			return spec, err
+		}
+		// 跨主机：目标地址由面板按目标主机的组网虚拟 IP 决定，忽略客户端 TargetAddr。
+		spec.TargetAddr = s.relayTargetAddr(req.DstHostID)
+		spec.Relay = &portforward.RelayTarget{
+			HostID: req.DstHostID, DstAddr: strings.TrimSpace(req.DstAddr), DstPort: req.TargetPort,
+		}
 	}
 	spec = portforward.NormalizeSpec(spec)
 	if err := portforward.ValidateSpec(spec); err != nil {
@@ -638,6 +721,15 @@ func splitSources(raw string) []string {
 	return strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
 	})
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func statusFromError(err error) string {

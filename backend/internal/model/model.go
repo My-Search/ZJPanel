@@ -63,7 +63,7 @@ type SshHost struct {
 	CPUModel    string `gorm:"size:128;not null;default:''" json:"cpuModel"`
 	Cores       int    `gorm:"not null;default:0" json:"cores"`
 	Hostname    string `gorm:"size:128;not null;default:''" json:"hostname"`
-	// Agent 能力位（逗号分隔）：metrics,transfer,upgrade,defense,audit,firewall,portfwd,shell。
+	// Agent 能力位（逗号分隔）：metrics,transfer,browse,upgrade,defense,audit,firewall,portfwd,shell。
 	// 旧版 Linux Agent 不上报 caps，面板按 legacy 能力兜底。
 	AgentCaps string `gorm:"size:255;not null;default:''" json:"agentCaps"`
 	TokenHash string `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里
@@ -72,6 +72,11 @@ type SshHost struct {
 	// ---- 端口转发控制面 ----
 	PortFwdRevision     int64 `gorm:"not null;default:0" json:"portFwdRevision"`
 	PortFwdSyncRequired bool  `gorm:"not null;default:false" json:"portFwdSyncRequired"`
+
+	// ---- 虚拟组网（逻辑覆盖网） ----
+	// MeshIP 是面板内的逻辑地址（10.10.0.0/24），用于跨主机转发的目标寻址与拓扑展示；
+	// 不做 TUN/路由注入，宿主机上不可 ping。分配在 mesh.Service 内加锁保证唯一。
+	MeshIP string `gorm:"size:45;not null;default:''" json:"meshIp"`
 }
 
 // AgentBootstrap 一次性引导 token 的哈希。

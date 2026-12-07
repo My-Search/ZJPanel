@@ -354,17 +354,6 @@ func (w *worker) targetAddr() netip.AddrPort {
 	return w.target.Load()
 }
 
-func (w *worker) dialNetwork() string {
-	ap := w.targetAddr()
-	if !ap.IsValid() {
-		return "tcp"
-	}
-	if ap.Addr().Unmap().Is4() {
-		return "tcp4"
-	}
-	return "tcp6"
-}
-
 func (w *worker) logDialError(err error) {
 	// 运行期拨号失败不应把 listner 标 failed；面板通过事件观察。
 	_ = err

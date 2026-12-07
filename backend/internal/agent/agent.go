@@ -49,6 +49,13 @@ var securityEventKinds = map[string]bool{
 	"ssh_breakin":    true,
 }
 
+// quietKinds 高频只读指令：不落 agent_commands、不写事件流。
+// fs_list 是路径选择器每次点目录都会触发的浏览动作，落库会把指令历史和
+// 主机事件刷满（且 browse 目录名没有审计价值）；失败仍由调用方回显。
+var quietKinds = map[string]bool{
+	"fs_list": true,
+}
+
 type conn struct {
 	c  *websocket.Conn
 	mu sync.Mutex
@@ -105,6 +112,8 @@ type Service struct {
 
 	// portFwdSync 主机上线回调：由 boot 注入端口转发服务，触发全量 revision 对账。
 	portFwdSync func(uint)
+	// agentOnline 主机上线通用回调：由 boot 注入组网服务，补虚拟 IP 与规则对账。
+	agentOnline func(uint)
 	// portFwdRefresh 本机防火墙整表重建后刷新 pf_allow：由 boot 注入 local Manager。
 	portFwdRefresh func() error
 
@@ -389,6 +398,13 @@ func (s *Service) SetPortForwardRefreshHook(fn func() error) {
 	s.mu.Unlock()
 }
 
+// SetAgentOnlineHook 注册 Agent 上线后的通用回调（组网补 IP / 规则对账）。
+func (s *Service) SetAgentOnlineHook(fn func(uint)) {
+	s.mu.Lock()
+	s.agentOnline = fn
+	s.mu.Unlock()
+}
+
 func (s *Service) refreshPortForwardAllows() error {
 	s.mu.Lock()
 	fn := s.portFwdRefresh
@@ -481,9 +497,13 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	if supportsCaps(goos, caps, "portfwd") {
 		s.mu.Lock()
 		pfSync := s.portFwdSync
+		onlineHook := s.agentOnline
 		s.mu.Unlock()
 		if pfSync != nil {
 			go pfSync(hostID)
+		}
+		if onlineHook != nil {
+			go onlineHook(hostID)
 		}
 	}
 	slog.Info("Agent 上线", "host", hostID, "version", version, "os", goos+"/"+arch)
@@ -502,7 +522,7 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 		return false
 	}
 	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
-	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell"
+	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。
@@ -597,16 +617,20 @@ func (s *Service) EmitEvent(hostID uint, e Event) {
 
 func (s *Service) onResult(hostID uint, msg map[string]any) {
 	id := str(msg["id"])
+	kind := str(msg["kind"])
 	res := result{OK: boolOf(msg["ok"]), Output: str(msg["output"]), Error: str(msg["error"])}
-	now := time.Now()
-	status := "ok"
-	if !res.OK {
-		status = "failed"
+	// 静默指令（fs_list 等高频只读浏览）没有落库行，跳过写入与事件
+	if !quietKinds[kind] {
+		now := time.Now()
+		status := "ok"
+		if !res.OK {
+			status = "failed"
+		}
+		_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).
+			Updates(map[string]any{"status": status, "output": res.Output, "error": res.Error, "acked_at": &now})
+		// 指令结果也进事件流：卸载/加固这类动作必须留痕
+		s.emitSystem(hostID, "指令完成："+kind, "info", firstLine(res.Output+res.Error))
 	}
-	_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).
-		Updates(map[string]any{"status": status, "output": res.Output, "error": res.Error, "acked_at": &now})
-	// 指令结果也进事件流：卸载/加固这类动作必须留痕
-	s.emitSystem(hostID, "指令完成："+str(msg["kind"]), "info", firstLine(res.Output+res.Error))
 
 	s.mu.Lock()
 	ch := s.waiters[id]
@@ -621,15 +645,19 @@ func (s *Service) onResult(hostID uint, msg map[string]any) {
 }
 
 // Exec 下发指令并等待 ack。主机离线时指令留在队列，连上后自动补发。
+// quietKinds 里的高频只读指令不落 agent_commands、不写事件流。
 func (s *Service) Exec(hostID uint, kind string, params map[string]any, timeout time.Duration) (*result, error) {
+	quiet := quietKinds[kind]
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	id := randomHex(16)
-	pb, _ := json.Marshal(params)
-	cmd := model.AgentCommand{ID: id, HostID: hostID, Kind: kind, Params: string(pb), Status: "queued", CreatedAt: time.Now()}
-	if err := s.db.Create(&cmd).Error; err != nil {
-		return nil, err
+	if !quiet {
+		pb, _ := json.Marshal(params)
+		cmd := model.AgentCommand{ID: id, HostID: hostID, Kind: kind, Params: string(pb), Status: "queued", CreatedAt: time.Now()}
+		if err := s.db.Create(&cmd).Error; err != nil {
+			return nil, err
+		}
 	}
 	ch := make(chan result, 1)
 	s.mu.Lock()
@@ -640,7 +668,7 @@ func (s *Service) Exec(hostID uint, kind string, params map[string]any, timeout 
 	if online {
 		if err := ac.send(map[string]any{"type": "cmd", "id": id, "kind": kind, "params": params}); err != nil {
 			slog.Warn("指令发送失败，留待重连补发", "host", hostID, "err", err)
-		} else {
+		} else if !quiet {
 			_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).Update("status", "sent")
 		}
 	}
@@ -652,7 +680,9 @@ func (s *Service) Exec(hostID uint, kind string, params map[string]any, timeout 
 		s.mu.Lock()
 		delete(s.waiters, id)
 		s.mu.Unlock()
-		_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).Update("status", "timeout")
+		if !quiet {
+			_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).Update("status", "timeout")
+		}
 		return nil, fmt.Errorf("等待 Agent 响应超时（%s）", timeout)
 	}
 }

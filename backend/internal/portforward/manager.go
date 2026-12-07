@@ -57,6 +57,8 @@ type Manager struct {
 	specs           map[uint]Spec
 	failed          map[string]listenerFailure
 	resolve         func(netip.Addr) netip.Addr
+	dialerMu        sync.RWMutex
+	dialer          ConnDialer
 	eventMu         sync.Mutex
 	eventAt         map[string]time.Time
 	reporter        func(Event)
@@ -71,10 +73,32 @@ func NewManager(statePath string, syncer AllowSyncer) *Manager {
 		specs:     map[uint]Spec{},
 		failed:    map[string]listenerFailure{},
 		eventAt:   map[string]time.Time{},
+		dialer:    DirectDialer{},
 		resolve: func(a netip.Addr) netip.Addr {
 			return a
 		},
 	}
+}
+
+// SetDialer 注入上游拨号实现：默认本机直连，跨主机转发时换成中继拨号器。
+// 已存在的 listener 不重建，新连接立即使用新拨号器。
+func (m *Manager) SetDialer(d ConnDialer) {
+	if d == nil {
+		return
+	}
+	m.dialerMu.Lock()
+	m.dialer = d
+	m.dialerMu.Unlock()
+}
+
+func (m *Manager) connDialer() ConnDialer {
+	m.dialerMu.RLock()
+	d := m.dialer
+	m.dialerMu.RUnlock()
+	if d != nil {
+		return d
+	}
+	return DirectDialer{Resolve: m.resolve}
 }
 
 // SetResolver 允许 Agent 在拨号前把云厂商元数据地址替换为拒绝地址。

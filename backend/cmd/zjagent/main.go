@@ -200,6 +200,11 @@ func runAgent(args []string) {
 		// 端口映射不能随 Agent 进程重启一起消失。
 		restorePortForwardsOnBoot()
 	}
+	if hasCap("relay") {
+		// 跨主机转发的上游拨号走面板中继；本机规则仍直连（dialer 内部按 spec.Relay 分流）。
+		relayRT.setConfig(relayAgentConfig(cfg.Panel, cfg.Token))
+		portForwardManager().SetDialer(relayDialer{})
+	}
 
 	c := &client{cfg: cfg, seen: map[string]string{}}
 	c.host, _ = os.Hostname()
@@ -355,6 +360,11 @@ func (c *client) connect(ctx context.Context) error {
 				saveConfig(c.cfg)
 				logf("已换取长期 token")
 			}
+			// 中继需要入口主机 ID 才能声明转发规则，由面板 welcome 下发。
+			if id := num(msg["hostId"]); id > 0 {
+				relayRT.setHostID(uint(id))
+				relayRT.setConfig(relayAgentConfig(c.cfg.Panel, c.cfg.Token))
+			}
 		case "cmd":
 			var cm cmdMsg
 			_ = json.Unmarshal(data, &cm)
@@ -444,6 +454,8 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return portfwdApplyCmd(p)
 	case "portfwd_status":
 		return portfwdStatusCmd(p)
+	case "relay_accept":
+		return relayAcceptCmd(p)
 	case "ban_ip":
 		return banIP(p)
 	case "unban_ip":
@@ -456,6 +468,8 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return true, "已开始卸载，服务将停止"
 	case "upgrade":
 		return c.upgrade(p)
+	case "fs_list":
+		return c.fsListCmd(p)
 	case "transfer_source":
 		return c.transferSourceCmd(p)
 	case "transfer_sink":
@@ -785,4 +799,23 @@ func s(v any) string {
 		return x
 	}
 	return ""
+}
+
+// num 宽松取数字（JSON 解码后可能是 float64 / json.Number / int）。
+func num(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case float32:
+		return int64(x)
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case uint:
+		return int64(x)
+	case uint64:
+		return int64(x)
+	}
+	return 0
 }

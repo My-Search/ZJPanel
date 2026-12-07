@@ -56,6 +56,17 @@ var (
 	ErrAgentTooOld  = errors.New("Agent 版本过低，不支持端口转发")
 )
 
+// RelayTarget 描述一条跨主机转发的中继目标（虚拟组网）。
+//
+// 入口主机的 worker 不在本地拨号，而是经面板中继连到 HostID 对应主机的 Agent，
+// 由该 Agent 拨 DstAddr:DstPort。DstAddr 默认 127.0.0.1（目标主机本地服务）。
+// 字段带 omitempty：老版本 Agent 反序列化时直接忽略，行为退化为普通本机转发。
+type RelayTarget struct {
+	HostID  uint   `json:"hostId"`
+	DstAddr string `json:"dstAddr"`
+	DstPort int    `json:"dstPort"`
+}
+
 // Spec 描述单条端口转发的期望配置。JSON 字段与 Agent RPC / REST 请求保持一致。
 type Spec struct {
 	ID                         uint                 `json:"id"`
@@ -70,6 +81,7 @@ type Spec struct {
 	MaxConns                   int                  `json:"maxConns"`
 	ProxyProtocol              ProxyProtocolVersion `json:"proxyProtocol"`
 	DropExistingOnTargetChange bool                 `json:"dropExistingOnTargetChange"`
+	Relay                      *RelayTarget         `json:"relay,omitempty"`
 }
 
 // ListenerStatus 描述单个底层 Socket 监听器（TCP/UDP 各一个）的实时运行状态。
@@ -145,6 +157,12 @@ func NormalizeSpec(s Spec) Spec {
 		s.MaxConns = 0
 	}
 	s.SourceCIDRs = normalizeSourceStrings(s.SourceCIDRs)
+	if s.Relay != nil {
+		s.Relay.DstAddr = strings.TrimSpace(s.Relay.DstAddr)
+		if s.Relay.DstAddr == "" {
+			s.Relay.DstAddr = "127.0.0.1"
+		}
+	}
 	return s
 }
 
@@ -187,7 +205,33 @@ func ValidateSpec(s Spec) error {
 	if err := validateSourceFamily(s.ListenAddr, s.SourceCIDRs); err != nil {
 		return err
 	}
+	if s.Relay != nil {
+		if s.Relay.HostID == 0 {
+			return fmt.Errorf("跨主机转发缺少目标主机")
+		}
+		dst, err := parseTargetAddr(s.Relay.DstAddr)
+		if err != nil {
+			return fmt.Errorf("中继目标地址不合法: %s", s.Relay.DstAddr)
+		}
+		if dst.IsUnspecified() || dst.IsMulticast() || dst.IsLinkLocalUnicast() || dst.IsLinkLocalMulticast() {
+			return fmt.Errorf("中继目标地址不能是通配/组播/链路本地地址")
+		}
+		if s.Relay.DstPort < 1 || s.Relay.DstPort > 65535 {
+			return fmt.Errorf("中继目标端口必须在 1~65535 之间")
+		}
+	}
 	return nil
+}
+
+// RelayDstAddr 返回中继目标地址（未配置时回落 127.0.0.1），用于落库展示。
+func (s Spec) RelayDstAddr() string {
+	if s.Relay == nil {
+		return ""
+	}
+	if strings.TrimSpace(s.Relay.DstAddr) == "" {
+		return "127.0.0.1"
+	}
+	return s.Relay.DstAddr
 }
 
 // ListenerKeys 返回协议展开后的监听键（both 展开为 tcp + udp）。

@@ -104,11 +104,8 @@ func (w *worker) getOrCreateSession(client netip.AddrPort) *udpSession {
 		}
 	}
 
-	network := "udp6"
-	if w.targetAddr().Addr().Unmap().Is4() {
-		network = "udp4"
-	}
-	up, err := net.ListenPacket(network, ":0")
+	spec := w.spec()
+	up, err := w.m.connDialer().ListenUDP(w.ctx, spec)
 	if err != nil {
 		w.release()
 		slog.Warn("端口转发 UDP 上游 socket 创建失败", "key", w.key, "err", err)

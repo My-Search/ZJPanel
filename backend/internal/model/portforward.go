@@ -21,6 +21,14 @@ type PortForward struct {
 	DropExistingOnTargetChange bool      `gorm:"not null;default:false" json:"dropExistingOnTargetChange"`
 	CreatedAt                  time.Time `json:"createdAt"`
 	UpdatedAt                  time.Time `json:"updatedAt"`
+
+	// ---- 跨主机（虚拟组网中继） ----
+	// DstHostID > 0 表示这是一条跨主机规则：入口主机监听后，字节流经面板中继到目标
+	// 主机的 Agent，由它拨 DstAddr:DstPort（默认 127.0.0.1），因此目标端无需公网入站。
+	// TargetAddr 存目标主机的 MeshIP（仅作展示与旧客户端兼容），真实拨号地址是 DstAddr。
+	DstHostID uint   `gorm:"index;not null;default:0" json:"dstHostId"`
+	DstAddr   string `gorm:"size:45;not null;default:''" json:"dstAddr"`
+	Relay     bool   `gorm:"not null;default:false" json:"relay"`
 }
 
 func (PortForward) TableName() string { return "port_forwards" }

@@ -63,6 +63,8 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// 早期版本只有 POST /:id/claim 会置 claimed，前端又没有认领入口，
 	// 存量里「Agent 已在线/已装」的主机仍停留在 claimed=0。这里一次性纠正。
 	migrateSSHHostClaimed(db)
+	// 组网虚拟 IP：为存量主机补齐 10.10.0.x（.1 保留给面板）。
+	migrateMeshIPs(db)
 	seedQuickCmds(db)
 	migrateQuickCmdColors(db)
 	slog.Info("数据库就绪", "path", cfg.DataDir+"/zjpanel.db")
@@ -165,6 +167,50 @@ func migrateSSHHostClaimed(db *gorm.DB) {
 	}
 	if res.RowsAffected > 0 {
 		slog.Info("历史主机认领状态已修复", "rows", res.RowsAffected)
+	}
+}
+
+// migrateMeshIPs 为存量主机分配组网虚拟 IP（10.10.0.2 起，.1 保留给面板）。
+// 用纯 SQL 逐台补空值，避免依赖 mesh 包（boot 已导入，但迁移期不需要服务实例）。
+func migrateMeshIPs(db *gorm.DB) {
+	if !db.Migrator().HasTable("ssh_hosts") || !db.Migrator().HasColumn("ssh_hosts", "mesh_ip") {
+		return
+	}
+	var used []string
+	if err := db.Raw(`SELECT mesh_ip FROM ssh_hosts WHERE mesh_ip IS NOT NULL AND TRIM(mesh_ip) <> ''`).
+		Scan(&used).Error; err != nil {
+		slog.Warn("读取组网 IP 失败", "err", err)
+		return
+	}
+	taken := map[string]bool{}
+	for _, u := range used {
+		taken[u] = true
+	}
+	var ids []uint
+	if err := db.Raw(`SELECT id FROM ssh_hosts WHERE mesh_ip IS NULL OR TRIM(mesh_ip) = '' ORDER BY id`).
+		Scan(&ids).Error; err != nil {
+		slog.Warn("读取待分配主机失败", "err", err)
+		return
+	}
+	next := 2
+	for _, id := range ids {
+		var ip string
+		for next <= 254 {
+			cand := fmt.Sprintf("10.10.0.%d", next)
+			next++
+			if !taken[cand] {
+				ip = cand
+				break
+			}
+		}
+		if ip == "" {
+			slog.Warn("组网地址池已耗尽，部分主机未分配虚拟 IP")
+			return
+		}
+		taken[ip] = true
+		if err := db.Exec(`UPDATE ssh_hosts SET mesh_ip = ? WHERE id = ?`, ip, id).Error; err != nil {
+			slog.Warn("写入组网 IP 失败", "host", id, "err", err)
+		}
 	}
 }
 

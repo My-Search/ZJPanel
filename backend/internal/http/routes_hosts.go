@@ -104,7 +104,7 @@ func (s *Server) registerHostRoutes() {
 				"osArch": h.OSArch, "remoteIp": h.RemoteIP, "lastSeen": h.AgentLastSeen,
 				"os": h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "kernel": h.Kernel,
 				"deviceModel": h.DeviceModel, "cpuModel": h.CPUModel, "cores": h.Cores,
-				"hostname": h.Hostname, "caps": h.AgentCaps,
+				"hostname": h.Hostname, "caps": h.AgentCaps, "meshIp": h.MeshIP,
 				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 				"panelVersion": buildinfo.Version,
 			})
@@ -337,6 +337,34 @@ func (s *Server) registerHostRoutes() {
 		var cmds []model.AgentCommand
 		s.db.Where("host_id = ?", idParam(c)).Order("created_at desc").Limit(30).Find(&cmds)
 		c.JSON(http.StatusOK, cmds)
+	})
+
+	// 远端主机只读目录浏览：跨主机文件传输的源/目标路径选择器用。
+	// 由 Agent 的 fs_list 指令实现（受 Agent fileRoots 约束），面板只做转发与超时兜底。
+	g.GET("/:id/fs/browse", func(c *gin.Context) {
+		id := idParam(c)
+		if id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的主机 ID"})
+			return
+		}
+		if !s.Agent.Online(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 Agent 离线，无法浏览目录"})
+			return
+		}
+		if !s.Agent.Supports(id, "browse") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 Agent 版本过旧，不支持目录浏览，请先升级 Agent"})
+			return
+		}
+		res, err := s.Agent.Exec(id, "fs_list", map[string]any{"path": strings.TrimSpace(c.Query("path"))}, 20*time.Second)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if !res.OK {
+			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(res.Output))
 	})
 
 	// 主机防御检查：只读基线审计（不改系统配置）。

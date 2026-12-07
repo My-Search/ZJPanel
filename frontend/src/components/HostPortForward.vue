@@ -47,6 +47,7 @@
         <template v-if="column.key === 'name'">
           <div class="name-cell">
             <span class="pf-name">{{ record.name || `映射 #${record.id}` }}</span>
+            <a-tag v-if="record.relay" color="blue">跨主机</a-tag>
             <a-tag v-if="!record.enabled" color="default">已停用</a-tag>
           </div>
         </template>
@@ -55,8 +56,9 @@
           <div class="sub">{{ record.protocol.toUpperCase() }}</div>
         </template>
         <template v-else-if="column.key === 'target'">
-          <div class="mono">{{ record.targetAddr }}:{{ record.targetPort }}</div>
-          <div class="sub">{{ record.proxyProtocol && record.proxyProtocol !== 'none' ? `PROXY ${record.proxyProtocol}` : '直连' }}<span v-if="record.maxConns"> · 上限 {{ record.maxConns }}</span></div>
+          <div class="mono">{{ record.relay ? (record.dstAddr || '127.0.0.1') : record.targetAddr }}:{{ record.targetPort }}</div>
+          <div v-if="record.relay" class="sub">经面板中继 → 虚拟 IP {{ record.targetAddr || '—' }}</div>
+          <div v-else class="sub">{{ record.proxyProtocol && record.proxyProtocol !== 'none' ? `PROXY ${record.proxyProtocol}` : '直连' }}<span v-if="record.maxConns"> · 上限 {{ record.maxConns }}</span></div>
         </template>
         <template v-else-if="column.key === 'source'">
           <div v-if="record.sourceCidrs?.length" class="sources">
@@ -80,13 +82,18 @@
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space size="small" wrap>
-            <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(record)">编辑</a-button>
-            <a-popconfirm
-              :title="record.enabled ? '停用后立即断开监听，确认？' : '启用后立即开始监听，确认？'"
-              ok-text="确认" cancel-text="取消" @confirm="toggle(record)"
-            >
-              <a-button size="small" type="link" :disabled="!canEdit">{{ record.enabled ? '停用' : '启用' }}</a-button>
-            </a-popconfirm>
+            <template v-if="record.relay">
+              <a-button size="small" type="link" @click="goMesh">在组网中管理</a-button>
+            </template>
+            <template v-else>
+              <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(record)">编辑</a-button>
+              <a-popconfirm
+                :title="record.enabled ? '停用后立即断开监听，确认？' : '启用后立即开始监听，确认？'"
+                ok-text="确认" cancel-text="取消" @confirm="toggle(record)"
+              >
+                <a-button size="small" type="link" :disabled="!canEdit">{{ record.enabled ? '停用' : '启用' }}</a-button>
+              </a-popconfirm>
+            </template>
             <a-popconfirm title="删除后不可恢复，确认？" ok-text="删除" cancel-text="取消" @confirm="remove(record)">
               <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
             </a-popconfirm>
@@ -101,6 +108,7 @@
         <div class="pf-card-head">
           <div class="pf-card-name">
             <span class="pf-name">{{ row.name || `映射 #${row.id}` }}</span>
+            <a-tag v-if="row.relay" color="blue">跨主机</a-tag>
             <a-tag v-if="!row.enabled" color="default">已停用</a-tag>
           </div>
           <a-tag :color="statusColor(row.runtime?.status)">{{ statusLabel(row.runtime?.status) }}</a-tag>
@@ -112,8 +120,9 @@
         </div>
         <div class="pf-line">
           <span class="pf-k">目标</span>
-          <span class="mono">{{ row.targetAddr }}:{{ row.targetPort }}</span>
-          <span class="sub">{{ row.proxyProtocol && row.proxyProtocol !== 'none' ? `PROXY ${row.proxyProtocol}` : '直连' }}<span v-if="row.maxConns"> · 上限 {{ row.maxConns }}</span></span>
+          <span class="mono">{{ row.relay ? (row.dstAddr || '127.0.0.1') : row.targetAddr }}:{{ row.targetPort }}</span>
+          <span v-if="row.relay" class="sub">经中继 → {{ row.targetAddr || '—' }}</span>
+          <span v-else class="sub">{{ row.proxyProtocol && row.proxyProtocol !== 'none' ? `PROXY ${row.proxyProtocol}` : '直连' }}<span v-if="row.maxConns"> · 上限 {{ row.maxConns }}</span></span>
         </div>
         <div class="pf-line">
           <span class="pf-k">来源</span>
@@ -123,7 +132,8 @@
         <div class="pf-card-foot">
           <span class="sub">{{ row.runtime?.activeConns || 0 }} 连接 · ↓ {{ fmtBytes(row.runtime?.bytesIn || 0) }} · ↑ {{ fmtBytes(row.runtime?.bytesOut || 0) }}</span>
           <a-space size="small" wrap>
-            <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(row)">编辑</a-button>
+            <a-button v-if="row.relay" size="small" type="link" @click="goMesh">在组网中管理</a-button>
+            <a-button v-else size="small" type="link" :disabled="!canEdit" @click="openEdit(row)">编辑</a-button>
             <a-popconfirm
               :title="row.enabled ? '停用后立即断开监听，确认？' : '启用后立即开始监听，确认？'"
               ok-text="确认" cancel-text="取消" @confirm="toggle(row)"
@@ -233,6 +243,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { getQuiet, post, put, del, fmtBytes } from '../api'
+import { useRouter } from 'vue-router'
 
 const props = defineProps<{
   hostId: number | null
@@ -254,6 +265,10 @@ type Item = {
   maxConns: number
   proxyProtocol: string
   dropExistingOnTargetChange: boolean
+  // 跨主机（虚拟组网中继）规则：只读，编辑入口在组网页
+  relay?: boolean
+  dstHostId?: number
+  dstAddr?: string
   runtime?: {
     status?: string
     activeConns?: number
@@ -288,6 +303,10 @@ const columns = [
   { title: '连接 / 流量', key: 'traffic', width: 145, responsive: ['md'] },
   { title: '操作', key: 'actions', width: 170 },
 ]
+
+const router = useRouter()
+// 组网视图已并入主机页：带 hash 跳过去，主机页挂载时读取。
+const goMesh = () => router.push({ path: '/hosts', hash: '#mesh' })
 
 const canEdit = computed(() => (props.local || props.online) && !!props.hostId && view.status !== 'agent_too_old')
 const listenOptions = [

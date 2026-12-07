@@ -97,13 +97,15 @@ func flagValue(args []string, name string) string {
 // portfwd 在 Windows 上同样可用：数据面是纯用户态 TCP/UDP 转发，不依赖 nftables；
 // 内核放行改为 Windows 防火墙入站规则（见 portfwd_firewall_windows.go）。
 func agentCaps() []string {
+	// browse 是全平台只读目录浏览，供面板路径选择器使用（fileRoots 非空时受限）。
+	// relay 是跨主机转发的面板中继接入，纯用户态出站 WS，Linux/Windows 都支持。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "transfer", "upgrade", "defense", "audit", "firewall", "portfwd", "shell"}
+		return []string{"metrics", "transfer", "browse", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "shell"}
 	case "windows":
-		return []string{"metrics", "transfer", "upgrade", "portfwd", "shell"}
+		return []string{"metrics", "transfer", "browse", "upgrade", "portfwd", "relay", "shell"}
 	default:
-		return []string{"metrics", "transfer", "upgrade", "shell"}
+		return []string{"metrics", "transfer", "browse", "upgrade", "shell"}
 	}
 }
 
@@ -181,6 +183,18 @@ func logf(format string, args ...any) {
 // panelHTTPClient 不设总 Timeout（大文件传输需要长连接），只限制建连/TLS/响应头；
 // 支持纯 IP + 自签证书：ZJAGENT_CA_FILE 指定 CA，或 ZJAGENT_INSECURE_TLS=1 显式跳过校验。
 func panelHTTPClient() *http.Client {
+	return newPanelHTTPClient(60 * time.Second)
+}
+
+// panelStreamHTTPClient 文件传输专用：不限制响应头等待时间。
+// 源端上传是「先把整个文件推给面板，面板收完才回 200」，所以响应头必然在传输结束后
+// 才到；沿用 60s 的 ResponseHeaderTimeout 会让任何超过一分钟的大文件在源端被判失败
+// （面板侧表现为 io: read/write on closed pipe，日志里正好是 1m0s 断开）。
+func panelStreamHTTPClient() *http.Client {
+	return newPanelHTTPClient(0)
+}
+
+func newPanelHTTPClient(respHeaderTimeout time.Duration) *http.Client {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("ZJAGENT_INSECURE_TLS"))); v == "1" || v == "true" {
 		tlsCfg.InsecureSkipVerify = true // 明确由运维开启，仅用于无域名自签面板
@@ -202,7 +216,7 @@ func panelHTTPClient() *http.Client {
 			}).DialContext,
 			TLSClientConfig:       tlsCfg,
 			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
+			ResponseHeaderTimeout: respHeaderTimeout,
 		},
 	}
 }
