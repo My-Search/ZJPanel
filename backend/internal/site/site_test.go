@@ -49,3 +49,43 @@ func TestValidateSiteInputs(t *testing.T) {
 		}
 	}
 }
+
+// 反代到面板自身的站点必须关掉请求/响应缓冲：否则 nginx 会把整个上传请求体
+// 先落到 client_body_temp_path（容器可写层 = 宿主机磁盘），大文件传输白占空间；
+// 全局 client_max_body_size 512m 还会把大文件截成 413。
+func TestPanelUpstreamDisablesBuffering(t *testing.T) {
+	s := &Service{cfg: &pkg.Config{Port: 9000, NginxLogsDir: "/var/log/nginx"}}
+
+	for _, upstream := range []string{"127.0.0.1:9000", "[::1]:9000", "127.0.0.1:9000/api", "localhost:9000"} {
+		conf := s.GenerateProxyConf("panel.example.com", upstream, true, "/c.pem", "/k.pem")
+		for _, want := range []string{"proxy_request_buffering off;", "proxy_buffering off;", "client_max_body_size 0;"} {
+			if !strings.Contains(conf, want) {
+				t.Errorf("面板反代站点 %s 缺少 %q", upstream, want)
+			}
+		}
+	}
+
+	// 普通业务站点保持默认缓冲与 512m 上限，不因为面板的特例被放开。
+	for _, upstream := range []string{"127.0.0.1:8081", "10.0.0.5:9000", "app.internal:3000"} {
+		conf := s.GenerateProxyConf("blog.example.com", upstream, false, "", "")
+		if strings.Contains(conf, "proxy_request_buffering") || strings.Contains(conf, "client_max_body_size") {
+			t.Errorf("普通站点 %s 不应注入面板流式指令", upstream)
+		}
+	}
+}
+
+func TestIsPanelUpstream(t *testing.T) {
+	s := &Service{cfg: &pkg.Config{Port: 9000}}
+	yes := []string{"127.0.0.1:9000", "127.0.0.1:9000/api", "[::1]:9000", "localhost:9000"}
+	for _, u := range yes {
+		if !s.isPanelUpstream(u) {
+			t.Errorf("%q 应识别为面板自身", u)
+		}
+	}
+	no := []string{"127.0.0.1:9001", "10.0.0.5:9000", "127.0.0.1", "", "example.com:9000"}
+	for _, u := range no {
+		if s.isPanelUpstream(u) {
+			t.Errorf("%q 不应识别为面板自身", u)
+		}
+	}
+}

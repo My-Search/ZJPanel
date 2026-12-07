@@ -2,9 +2,12 @@ package site
 
 import (
 	"fmt"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -67,16 +70,84 @@ func (s *Service) challengeBlock() string {
     }`, s.cfg.ChallengePort)
 }
 
-func (s *Service) headersBlock() string {
-	return `        proxy_set_header Host $host;
+func (s *Service) headersBlock(upstream string) string {
+	// 反代到面板自身时，终端与主机间文件传输都是长连接流式数据面：
+	// 默认 proxy_request_buffering on 会把整个请求体先落到 client_body_temp_path，
+	// 容器内该目录在可写层（= 宿主机磁盘），大文件传输等于白占一份空间；
+	// 全局 client_max_body_size 512m 还会把大文件直接截成 413。
+	// 所以这类站点关掉双向缓冲、放开体积上限，并把超时拉长到能覆盖大文件传输。
+	panel := s.isPanelUpstream(upstream)
+	readTimeout, sendTimeout := "300s", "300s"
+	extra := ""
+	if panel {
+		readTimeout, sendTimeout = "3600s", "3600s"
+		extra = `
+        # 面板自身流式数据面：禁止缓冲（否则上传会落盘到 client_body_temp_path）
+        proxy_request_buffering off;
+        proxy_buffering off;
+        client_max_body_size 0;`
+	}
+	return fmt.Sprintf(`        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;`
+        proxy_read_timeout %s;
+        proxy_send_timeout %s;%s`, readTimeout, sendTimeout, extra)
+}
+
+// isPanelUpstream 判断反代目标是否指向面板自己（回环地址 + 面板端口）。
+// upstream 允许带路径前缀（如 127.0.0.1:9000/api），这里先剥掉再解析。
+func (s *Service) isPanelUpstream(upstream string) bool {
+	hp := upstream
+	if i := strings.Index(hp, "/"); i >= 0 {
+		hp = hp[:i]
+	}
+	host, port, err := net.SplitHostPort(hp)
+	if err != nil {
+		return false
+	}
+	if port != strconv.Itoa(s.cfg.Port) {
+		return false
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// RefreshPanelProxyConfs 按当前模板重写「反代到面板自身」的站点 conf（仅非高级模式）。
+// 模板升级（例如新增流式数据面指令）后，老站点 conf 不会自动跟着变，
+// 这里在启动时对账一次，避免用户必须手动重新保存站点才能生效。
+func (s *Service) RefreshPanelProxyConfs() []string {
+	var sites []model.Site
+	if err := s.db.Where("type = ? AND advanced = ?", "proxy", false).Find(&sites).Error; err != nil {
+		slog.Warn("读取站点列表失败，跳过面板反代 conf 刷新", "err", err)
+		return nil
+	}
+	var changed []string
+	for i := range sites {
+		st := &sites[i]
+		if !s.isPanelUpstream(st.Upstream) {
+			continue
+		}
+		content := s.generateForSite(st)
+		path := s.ng.AvailablePath(st.Domain)
+		old, err := os.ReadFile(path)
+		if err == nil && string(old) == content {
+			continue
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			slog.Warn("刷新面板反代站点 conf 失败", "domain", st.Domain, "err", err)
+			continue
+		}
+		changed = append(changed, st.Domain)
+	}
+	return changed
 }
 
 // GenerateProxyConf 生成反代站点 conf；ssl=true 时生成 443 server（80 跳转）。
@@ -98,7 +169,7 @@ func (s *Service) GenerateProxyConf(domain, upstream string, ssl bool, certPath,
 %s
     }
 }
-`, domain, s.cfg.NginxLogsDir, domain, s.cfg.NginxLogsDir, domain, s.challengeBlock(), upstream, s.headersBlock()))
+`, domain, s.cfg.NginxLogsDir, domain, s.cfg.NginxLogsDir, domain, s.challengeBlock(), upstream, s.headersBlock(upstream)))
 		return b.String()
 	}
 	cert, key := s.resolveSSLPaths(domain, certPath, keyPath)
@@ -134,7 +205,7 @@ server {
     }
 }
 `, domain, s.cfg.NginxLogsDir, domain, s.cfg.NginxLogsDir, domain, s.challengeBlock(),
-		domain, s.cfg.NginxLogsDir, domain, s.cfg.NginxLogsDir, domain, cert, key, upstream, s.headersBlock())
+		domain, s.cfg.NginxLogsDir, domain, s.cfg.NginxLogsDir, domain, cert, key, upstream, s.headersBlock(upstream))
 	return b.String()
 }
 
