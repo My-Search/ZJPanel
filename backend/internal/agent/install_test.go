@@ -23,13 +23,17 @@ func TestPanelWS(t *testing.T) {
 
 func TestInstallScriptIsIdempotentAndGuarded(t *testing.T) {
 	s := InstallScript(ScriptParams{
-		PanelURL: "https://panel.example.com", Token: "tok123", Version: "1.2.3", SHA256: "abc",
+		PanelURL: "https://panel.example.com", Token: "tok123", Version: "1.2.3",
+		SHAs: map[string]string{"linux/amd64": "abc", "darwin/arm64": "def"},
 	})
 	for _, want := range []string{
 		"set -eu",
-		"id -u",             // 必须 root 才继续
-		"systemctl",         // 依赖 systemd
-		"sha256sum",         // 校验二进制
+		"id -u",     // 必须 root 才继续
+		"systemctl", // 依赖 systemd
+		"sha256sum", // Linux 校验二进制
+		"shasum",    // macOS 校验二进制
+		"launchctl", // macOS LaunchDaemon
+		"com.zjpanel.zjagent",
 		"versions/$VERSION", // 双槽版本目录
 		"ln -sfn",           // symlink 原子切换
 		"/etc/systemd/system/zjagent.service",
@@ -44,13 +48,14 @@ func TestInstallScriptIsIdempotentAndGuarded(t *testing.T) {
 
 func TestInstallScriptSHAUsesDefinedVar(t *testing.T) {
 	s := InstallScript(ScriptParams{
-		PanelURL: "http://1.2.3.4:9000", Token: "tok123", Version: "1.2.3", SHA256: "abc123",
+		PanelURL: "http://1.2.3.4:9000", Token: "tok123", Version: "1.2.3",
+		SHAs: map[string]string{"linux/amd64": "abc123"},
 	})
 	// 回归：脚本 set -u，校验段曾误用未定义的小写 $tmp，导致 `tmp: unbound variable` + 退出 12。
 	if strings.Contains(s, "$tmp") {
 		t.Fatalf("校验段引用了未定义变量 $tmp:\n%s", s)
 	}
-	if !strings.Contains(s, `sha256sum "$TMP"`) {
+	if !strings.Contains(s, `sha256sum "$TMP/zjagent"`) {
 		t.Fatalf("校验段应使用脚本内已定义的 $TMP")
 	}
 	if !strings.Contains(s, "abc123") {
@@ -74,6 +79,21 @@ func TestInstallScriptSHAUsesDefinedVar(t *testing.T) {
 	}
 	if out, err := exec.Command(shell, "-n", f).CombinedOutput(); err != nil {
 		t.Fatalf("安装脚本语法错误: %v\n%s", err, out)
+	}
+}
+
+func TestInstallPowerShell(t *testing.T) {
+	s := InstallPowerShell(ScriptParams{
+		PanelURL: "http://1.2.3.4:9000", Token: "tok123", Version: "1.2.3",
+		SHAs: map[string]string{"windows/amd64": "winamd64", "windows/arm64": "winarm64"},
+	})
+	for _, want := range []string{
+		"Administrator", "Get-FileHash", "windows/$Arch", "winamd64", "winarm64",
+		"New-Service", "sc.exe failure", "run --service", "icacls", "zjagent.exe",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("PowerShell 安装脚本缺少关键片段 %q", want)
+		}
 	}
 }
 

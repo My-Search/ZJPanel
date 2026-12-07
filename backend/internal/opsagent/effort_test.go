@@ -27,6 +27,8 @@ func TestResolveEffortFallback(t *testing.T) {
 		{"已移除的自定义值回落当前最高档", []string{"low", "high", "xhigh"}, "max", "high", "xhigh"},
 		{"默认值被移除 → 先高后低", []string{"low", "high"}, "", "medium", "high"},
 		{"none 视为最弱档", []string{"low", "high"}, "none", "low", "low"},
+		{"空 want + 模型默认默认值", presets, "", EffortModelDefault, EffortModelDefault},
+		{"显式模型默认不受列表影响", presets, EffortModelDefault, "high", EffortModelDefault},
 	}
 	for _, c := range cases {
 		if got := resolveEffort(c.list, c.want, c.def); got != c.exp {
@@ -49,6 +51,9 @@ func TestNormalizeEfforts(t *testing.T) {
 	if _, err := normalizeEfforts([]string{"a b"}); err == nil {
 		t.Fatal("含空白的名称应报错")
 	}
+	if _, err := normalizeEfforts([]string{"Default"}); err == nil {
+		t.Fatal("模型默认保留值应拒绝作为强度名")
+	}
 	many := make([]string, 21)
 	for i := range many {
 		many[i] = string(rune('a' + i))
@@ -58,28 +63,28 @@ func TestNormalizeEfforts(t *testing.T) {
 	}
 }
 
-// 首次安装/旧配置：补全七档预设，默认 high；旧版「四档+medium」未改动时升级到新预设。
+// 首次安装/旧配置：补全七档预设，默认「模型默认（不发送）」；旧版「四档+medium」未改动时升级到新预设。
 func TestLoadLLMSettingEffortDefaults(t *testing.T) {
 	s := &Service{db: testDB(t)}
 
-	// 无配置 → 七档 + high
+	// 无配置 → 七档 + 模型默认
 	st := s.loadLLMSetting()
-	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != "high" {
-		t.Fatalf("首次安装应七档 + high，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
+	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != EffortModelDefault {
+		t.Fatalf("首次安装应七档 + 模型默认，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
 	}
 	if st.ReasoningEfforts[0] != "none" || st.ReasoningEfforts[6] != "max" {
 		t.Fatalf("预设顺序异常: %v", st.ReasoningEfforts)
 	}
 
-	// 旧版默认值（四档 + medium，EffortVersion 缺省 = 旧版，用户未改）→ 升级为七档 + high
+	// 旧版默认值（四档 + medium，EffortVersion 缺省 = 旧版，用户未改）→ 升级为七档 + 模型默认
 	legacy, _ := json.Marshal(llmSetting{BaseURL: "https://api.example.com", Model: "m",
 		ContextTokens: 300000, ReasoningEfforts: []string{"minimal", "low", "medium", "high"}, DefaultReasoningEffort: "medium"})
 	if err := s.db.Save(&model.Setting{Key: settingLLMKey, Value: string(legacy)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	st = s.loadLLMSetting()
-	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != "high" {
-		t.Fatalf("旧默认配置应升级为七档 + high，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
+	if len(st.ReasoningEfforts) != 7 || st.DefaultReasoningEffort != EffortModelDefault {
+		t.Fatalf("旧默认配置应升级为七档 + 模型默认，实际 %v / %q", st.ReasoningEfforts, st.DefaultReasoningEffort)
 	}
 
 	// 用户改过的配置（列表被删过一档）→ 完全尊重现状，不迁移
@@ -182,5 +187,33 @@ func TestSessionReasoningEffort(t *testing.T) {
 	s.db.Model(&model.OpsAgentSession{}).Where("id = ?", sess.ID).Update("status", "running")
 	if _, err := s.SetReasoningEffort(sess.ID, "low"); err == nil {
 		t.Fatal("运行中的会话应拒绝切换思考强度")
+	}
+}
+
+// 配置默认 = 模型默认：新会话快照保留特殊值，请求期转成空字符串（不发送 reasoning_effort）。
+func TestSessionModelDefaultEffort(t *testing.T) {
+	s := &Service{db: testDB(t)}
+	if err := s.SaveLLM("https://api.example.com", "", "m", 0,
+		[]string{"low", "high"}, EffortModelDefault); err != nil {
+		t.Fatal(err)
+	}
+	st := s.loadLLMSetting()
+	if st.DefaultReasoningEffort != EffortModelDefault {
+		t.Fatalf("默认值应为模型默认，实际 %q", st.DefaultReasoningEffort)
+	}
+	sess, err := s.CreateSession("模型默认", "manual", nil, "user", "hi", ModeObserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ReasoningEffort != EffortModelDefault {
+		t.Fatalf("新会话快照应为模型默认，实际 %q", sess.ReasoningEffort)
+	}
+	if got := effortForRequest(sess.ReasoningEffort); got != "" {
+		t.Fatalf("模型默认在请求期应不发送（空串），实际 %q", got)
+	}
+	// 空闲切换为具体档位仍然生效
+	applied, err := s.SetReasoningEffort(sess.ID, "high")
+	if err != nil || applied != "high" {
+		t.Fatalf("切换到 high 失败: %v %q", err, applied)
 	}
 }

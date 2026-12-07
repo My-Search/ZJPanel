@@ -37,6 +37,9 @@ func (s *Service) Audit(hostID uint, kind string) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("未知检查类型: %s", kind)
 	}
+	if !s.Supports(hostID, "audit") {
+		return nil, fmt.Errorf("当前系统暂不支持主机基线审计（仅 Linux Agent）")
+	}
 	res, err := s.Exec(hostID, cmd, nil, 45*time.Second)
 	if err != nil {
 		s.saveCheck(hostID, kind, false, "", err.Error())
@@ -118,7 +121,7 @@ func (s *Service) auditAllOnline() {
 	}
 	ran := 0
 	for _, h := range hosts {
-		if !s.Online(h.ID) {
+		if !s.Online(h.ID) || !s.Supports(h.ID, "audit") {
 			continue
 		}
 		ran++

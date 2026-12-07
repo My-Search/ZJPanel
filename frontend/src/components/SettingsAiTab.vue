@@ -56,7 +56,7 @@
         <div class="ai-eff-default">
           <span class="ai-eff-default-label">默认思考强度</span>
           <a-select v-model:value="llm.defaultReasoningEffort" class="ai-eff-select" :options="effortOptions" />
-          <span class="ai-hint ai-eff-default-hint">新会话、事件与巡检默认使用；该值被移除时自动落到更高档，没有更高再落到更低档。</span>
+          <span class="ai-hint ai-eff-default-hint">新会话、事件与巡检默认使用；默认「模型默认」不发送 reasoning_effort，由模型/网关自身决定。该值被移除时自动落到更高档，没有更高再落到更低档。</span>
         </div>
       </a-form-item>
       <a-space>
@@ -81,13 +81,25 @@
       </a-form-item>
       <a-form-item label="监听事件">
         <div class="ai-ev-list">
-          <a-checkbox
-            v-for="e in settings?.events || []"
-            :key="e.topic"
-            :checked="!!agent.events[e.topic]"
-            @change="(ev: any) => (agent.events[e.topic] = !!ev.target.checked)"
-          >{{ e.desc }}<span class="ai-ev-topic">{{ e.topic }}</span></a-checkbox>
+          <div v-for="g in eventGroups" :key="g.group" class="ai-ev-group">
+            <div class="ai-ev-group-head">
+              <a-checkbox
+                :checked="groupChecked(g)"
+                :indeterminate="groupIndeterminate(g)"
+                @change="(ev: any) => toggleEventGroup(g, !!ev.target.checked)"
+              >{{ g.group }}</a-checkbox>
+              <span class="ai-ev-group-count">{{ groupEnabled(g) }}/{{ g.events.length }}</span>
+            </div>
+            <a-checkbox
+              v-for="e in g.events"
+              :key="e.key"
+              class="ai-ev-item"
+              :checked="!!agent.events[e.key]"
+              @change="(ev: any) => (agent.events[e.key] = !!ev.target.checked)"
+            >{{ e.desc }}<span class="ai-ev-topic">{{ e.key }}</span></a-checkbox>
+          </div>
         </div>
+        <p class="ai-hint">主机安全与 Web 攻击已按具体事件细分（SSH 爆破 / SSH 疑似爆破成功 / 敏感路径扫描 / Web 暴力破解 / CC / L4 / 面板登录爆破 / 站点失血等），可单独勾选；「主机安全」「Web 攻击」组使用下方「攻击事件防御模式」，「站点异常」与其他事件使用「事件会话防御模式」。</p>
       </a-form-item>
       <a-form-item label="事件会话防御模式">
         <a-radio-group v-model:value="agent.defenseMode">
@@ -548,8 +560,8 @@ import { DeleteOutlined, ImportOutlined, PlusOutlined, ThunderboltOutlined } fro
 import { get, fmtTime } from '../api'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
-  DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, effortLabel, resolveEffort,
-  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsKnowledge, type OpsMemory,
+  DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort,
+  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsEventDesc, type OpsKnowledge, type OpsMemory,
 } from '../store/opsagent'
 
 // page：当前渲染的子页（llm | agent | session | kb | memory | inspect | extmcp），由 SettingsPage 的下拉二级菜单切换
@@ -574,11 +586,16 @@ const llm = ref<{
 const llmApiKey = ref('')
 // 思考强度编辑：候选列表 + 新增输入
 const newEffort = ref('')
-const effortOptions = computed(() => llm.value.reasoningEfforts.map(e => ({ value: e, label: e })))
+// 默认值候选：首位是「模型默认（不发送）」，其后是用户维护的候选强度
+const effortOptions = computed(() => [
+  { value: EFFORT_MODEL_DEFAULT, label: '模型默认（不发送）' },
+  ...llm.value.reasoningEfforts.filter(e => e !== EFFORT_MODEL_DEFAULT).map(e => ({ value: e, label: e })),
+])
 function addEffort() {
   const v = newEffort.value.trim()
   if (!v) return
   if (/\s/.test(v)) { message.warning('思考强度不能包含空白'); return }
+  if (v.toLowerCase() === EFFORT_MODEL_DEFAULT) { message.warning('default 为保留值（模型默认），无需添加'); return }
   if (llm.value.reasoningEfforts.includes(v)) { message.warning('该思考强度已存在'); return }
   if (llm.value.reasoningEfforts.length >= 20) { message.warning('最多 20 个思考强度'); return }
   llm.value.reasoningEfforts.push(v)
@@ -594,6 +611,26 @@ function removeEffort(v: string) {
 const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }>({
   defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 30,
 })
+// 事件目录按 group 分组展示；组头支持全选/半选
+interface EventGroup { group: string; events: OpsEventDesc[] }
+const eventGroups = computed<EventGroup[]>(() => {
+  const out: EventGroup[] = []
+  for (const e of settings.value?.events || []) {
+    let g = out.find(x => x.group === e.group)
+    if (!g) { g = { group: e.group || '其它', events: [] }; out.push(g) }
+    g.events.push(e)
+  }
+  return out
+})
+const groupEnabled = (g: EventGroup) => g.events.filter(e => agent.value.events[e.key]).length
+const groupChecked = (g: EventGroup) => groupEnabled(g) === g.events.length
+const groupIndeterminate = (g: EventGroup) => {
+  const n = groupEnabled(g)
+  return n > 0 && n < g.events.length
+}
+const toggleEventGroup = (g: EventGroup, on: boolean) => {
+  for (const e of g.events) agent.value.events[e.key] = on
+}
 const savingLLM = ref(false)
 const savingAgent = ref(false)
 const testing = ref(false)
@@ -1035,7 +1072,13 @@ onMounted(load)
 .ai-card-fill :deep(.ant-card-body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .ai-hint { font-size: 12px; color: var(--color-slate); margin: 10px 0 0; }
 .ai-switch-hint { font-size: 12px; color: var(--color-slate); margin-left: 8px; }
-.ai-ev-list { display: flex; flex-direction: column; gap: 6px; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 8px 12px; max-height: 220px; overflow: auto; }
+.ai-ev-list { display: flex; flex-direction: column; gap: 6px; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 8px 12px; max-height: 320px; overflow: auto; }
+.ai-ev-group { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.ai-ev-group + .ai-ev-group { border-top: 1px dashed rgba(128,128,128,.16); }
+.ai-ev-group-head { display: flex; align-items: center; gap: 8px; }
+.ai-ev-group-head :deep(.ant-checkbox-wrapper) { font-size: 12px; font-weight: 600; color: var(--color-slate); }
+.ai-ev-group-count { font-size: 11px; color: var(--color-slate); }
+.ai-ev-item { padding-left: 18px; }
 .ai-ev-topic { font-size: 11px; color: var(--color-slate); font-family: ui-monospace, Consolas, monospace; margin-left: 6px; }
 .ai-mem-bar { margin-bottom: 8px; flex: none; }
 .ai-mem-list { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }

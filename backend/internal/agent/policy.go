@@ -74,7 +74,7 @@ func (s *Service) PushDefensePolicy(hostID uint) int {
 	}
 	count := 0
 	push := func(id uint) {
-		if !s.Online(id) {
+		if !s.Online(id) || !s.Supports(id, "defense") {
 			return
 		}
 		if _, err := s.Exec(id, "defense_policy", m, 15*time.Second); err == nil {

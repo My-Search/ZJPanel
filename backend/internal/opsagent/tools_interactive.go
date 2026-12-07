@@ -48,8 +48,10 @@ func askTool() agentTool {
 func subagentTool() agentTool {
 	return agentTool{
 		Name: "subagent",
-		Desc: "启动一个只读子代理执行独立的调查/分析任务（有自己的上下文与完整工具轨迹），完成后返回最终报告。" +
+		Desc: "启动一个只读子代理执行独立的调查/分析任务（有自己的上下文与完整工具轨迹）。" +
+			"默认后台运行：立即返回子会话 id，你可以连续派发多个（批量/并行）；完成后会自动以子代理完成通知唤醒你并附报告。" +
 			"适合可拆分的长链路排查、批量只读核对、独立取证；简单查询自己直接做，不要滥用。" +
+			"需要立刻拿结果时传 run_in_background=false（阻塞等待），或稍后用 subagent_wait 指定 sessionIds 等待。" +
 			"子代理不能修改配置/文件、不能发通知、不能向用户提问、不能再派生子代理；" +
 			"它的报告不会自动展示给用户，你必须在最终回答中核对并转述关键结论。",
 		Schema: map[string]any{
@@ -62,9 +64,44 @@ func subagentTool() agentTool {
 					"type": "string", "enum": []string{SubAgentGeneral, SubAgentExplore},
 					"description": "子代理类型：general-purpose 全量只读工具；Explore 收窄到检索/读取类工具。默认 general-purpose",
 				},
+				"run_in_background": map[string]any{
+					"type":        "boolean",
+					"description": "默认 true：后台运行并立即返回，完成后自动通知；false=阻塞等待本次子代理完成并直接返回报告（短任务用）",
+				},
 			},
 			"required": []string{"description", "prompt"},
 		},
+		Builtin: true,
+	}
+}
+
+func subagentWaitTool() agentTool {
+	return agentTool{
+		Name: "subagent_wait",
+		Desc: "等待一个或多个子代理完成并返回状态与最终报告；不传 sessionIds 时等待当前全部运行中的子代理。" +
+			"批量派发后需要汇总结果时使用；timeoutSec 默认 120，最大 600。等待过的子代理不会再重复发送完成通知。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sessionIds": map[string]any{
+					"type": "array", "items": map[string]any{"type": "integer"},
+					"description": "要等待的子代理会话 id（来自 subagent 返回或 subagent_list）；省略/空=全部运行中",
+				},
+				"timeoutSec": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": subAgentWaitMaxSec,
+					"description": "超时秒数，默认 120",
+				},
+			},
+		},
+		Builtin: true,
+	}
+}
+
+func subagentListTool() agentTool {
+	return agentTool{
+		Name:    "subagent_list",
+		Desc:    "列出本会话派生的全部子代理（id、状态、类型、tokens、工具数、耗时、结果摘要），只读。用于查看批量派发后哪些已完成/仍在运行。",
+		Schema:  map[string]any{"type": "object", "properties": map[string]any{}},
 		Builtin: true,
 	}
 }

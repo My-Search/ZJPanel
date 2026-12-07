@@ -7,7 +7,7 @@ export interface OpsSession {
   source: string // manual | event:<topic> | inspect | fork
   status: 'running' | 'waiting_confirm' | 'idle' | 'interrupted' | 'error'
   defenseMode: OpsMode
-  reasoningEffort: string // 会话级思考强度（空 = 未指定，运行时按配置默认/回落解析）
+  reasoningEffort: string // 会话级思考强度（default = 模型默认；空 = 未指定，运行时按配置默认/回落解析）
   hostId: number | null
   error: string
   createdAt: string
@@ -34,14 +34,17 @@ export const opsModeLabel = (m?: string) => OPS_MODE_OPTIONS.find(o => o.value =
 // 自定义值按列表位置排在预设之后（越靠后越强）。
 const EFFORT_PRESET_RANK: Record<string, number> = { none: -1, minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
 export const DEFAULT_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-// 首次安装的默认档位（与后端 defaultReasoningEffort 一致）。
-export const DEFAULT_REASONING_EFFORT = 'high'
+// 模型默认：不发送 reasoning_effort，由模型/网关自身的默认思考强度决定（与后端 EffortModelDefault 一致）。
+export const EFFORT_MODEL_DEFAULT = 'default'
+// 首次安装/未配置时的默认档位（与后端 defaultReasoningEffort 一致）。
+export const DEFAULT_REASONING_EFFORT = EFFORT_MODEL_DEFAULT
 const EFFORT_LABELS: Record<string, string> = {
-  none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
+  default: '模型默认', none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
 }
 // 各档位的定位/适用场景/成本特征（设置页说明表；自定义档位不展示说明）。
 export interface EffortDoc { key: string; name: string; desc: string }
 export const EFFORT_DOCS: EffortDoc[] = [
+  { key: 'default', name: '模型默认', desc: '不发送 reasoning_effort，由模型/网关自身的默认思考强度决定；面板不额外干预' },
   { key: 'none', name: '不额外思考', desc: '语音交互、快速检索、简单分类、低延迟任务；延迟最低，不产生推理 Token' },
   { key: 'minimal', name: '极简思考', desc: '轻量常规请求（部分新代模型不支持或有限制）；极快响应，开销极低' },
   { key: 'low', name: '浅层思考', desc: '简单问答、常规工具调用、子任务、高频低延迟场景；响应快、成本低' },
@@ -60,13 +63,16 @@ export function effortRank(name: string, list: string[]): number {
 }
 /**
  * 从可用列表解析有效强度（与后端 resolveEffort 同规则）：
- * 不在列表时先回落到更高的最近一档，没有更高再回落到更低的最近一档。
+ * - EFFORT_MODEL_DEFAULT 是合法特殊值（不发送 effort，由模型自身默认决定），直接保留；
+ * - 不在列表时先回落到更高的最近一档，没有更高再回落到更低的最近一档。
  */
 export function resolveEffort(list: string[], want: string, def: string): string {
+  if (want === EFFORT_MODEL_DEFAULT) return EFFORT_MODEL_DEFAULT
   if (!list.length) return ''
   const has = (v: string) => !!v && list.includes(v)
   if (has(want)) return want
-  let w = want || def
+  const w = want || def
+  if (w === EFFORT_MODEL_DEFAULT) return EFFORT_MODEL_DEFAULT
   if (has(w)) return w
   if (!w) return list[list.length - 1]
   const wr = effortRank(w, list)
@@ -106,9 +112,9 @@ export const attachmentUrl = (id: number, thumb = false) =>
 export const isImageAttachment = (a?: Pick<OpsAttachment, 'mimeType'> | null) =>
   !!a && !!a.mimeType && a.mimeType.startsWith('image/')
 
-// 资源引用（composer @ 选择器）：应用 / 网站 / 主机 / 主机目录。
+// 资源引用（composer @ 选择器）：应用 / 网站 / 主机 / 主机文件或目录。
 // 只存身份与展示标签，后端在发送时解析成资源事实注入模型上下文（前端不展示明细）。
-export type OpsRefKind = 'app' | 'site' | 'host' | 'dir'
+export type OpsRefKind = 'app' | 'site' | 'host' | 'dir' | 'file'
 export interface OpsRef {
   kind: OpsRefKind
   id?: number
@@ -169,7 +175,8 @@ export interface OpsRewindResult {
   session: OpsSession
 }
 
-export interface OpsEventDesc { topic: string; desc: string }
+// 可订阅事件：Key 是配置标识（细分事件为 topic.slug），Kind 非空表示只匹配载荷 kind。
+export interface OpsEventDesc { key: string; topic: string; kind?: string; group: string; desc: string }
 
 // 排队中的待发送消息：会话运行中继续输入 → 落库排队，当前任务结束后由后端逐条发送；
 // priority=true 是「立即发送」项（会打断当前任务优先下发）。刷新页面后由 /queue 回填。

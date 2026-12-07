@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 // 仅在 Linux + root/NET_ADMIN + ZJ_TEST_NFT=1 时运行，验证 apply/confirm/rollback/
 // 动态封禁保留/reboot 恢复/panic 的完整链路。CI 默认跳过。
 func TestFirewallManagedLifecycle(t *testing.T) {
-	if os.Getenv("ZJ_TEST_NFT") != "1" {
+	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
 		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
@@ -165,7 +166,7 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 // TestMultiSourceDrift 验证多来源（IPv4 + IPv6、相邻 CIDR）在 nft 合并区间后
 // 不会被误判为漂移：漂移基线取应用后的真实内核 dump，而不是生成脚本。
 func TestMultiSourceDrift(t *testing.T) {
-	if os.Getenv("ZJ_TEST_NFT") != "1" {
+	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
 		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
@@ -230,7 +231,7 @@ allow 2c0f:f248::/32;`
 
 // TestBanAndUnban 验证动态封禁从 nft 集合添加、读取剩余时间并在解封后真正移除。
 func TestBanAndUnban(t *testing.T) {
-	if os.Getenv("ZJ_TEST_NFT") != "1" {
+	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
 		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
@@ -279,7 +280,7 @@ func TestBanAndUnban(t *testing.T) {
 // 旧表只有 banned 集合且新执行器无状态文件时，封禁不能触发重建把旧规则放开；
 // 面板首次 apply 重建新表时，旧 banned 中的 IP 必须无损迁移到 ban_v4。
 func TestLegacyBanTableUpgrade(t *testing.T) {
-	if os.Getenv("ZJ_TEST_NFT") != "1" {
+	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
 		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
 	}
 	_ = os.MkdirAll(stateDir, 0o755)

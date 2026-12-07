@@ -54,8 +54,20 @@ type SshHost struct {
 	AgentLastSeen *time.Time `json:"agentLastSeen"`
 	RemoteIP      string     `gorm:"size:64" json:"remoteIp"`
 	OSArch        string     `gorm:"size:64" json:"osArch"`
-	TokenHash     string     `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里
-	Claimed       bool       `json:"claimed"`                // 命令安装的主机：回连后等待人工认领
+	// 富系统信息（Agent hello 上报）：Windows/macOS/Linux 统一存，HostsPage 与 AI 均可读。
+	OS          string `gorm:"size:16;not null;default:''" json:"os"`
+	OSName      string `gorm:"size:128;not null;default:''" json:"osName"`
+	OSVersion   string `gorm:"size:128;not null;default:''" json:"osVersion"`
+	Kernel      string `gorm:"size:128;not null;default:''" json:"kernel"`
+	DeviceModel string `gorm:"size:128;not null;default:''" json:"deviceModel"`
+	CPUModel    string `gorm:"size:128;not null;default:''" json:"cpuModel"`
+	Cores       int    `gorm:"not null;default:0" json:"cores"`
+	Hostname    string `gorm:"size:128;not null;default:''" json:"hostname"`
+	// Agent 能力位（逗号分隔）：metrics,transfer,upgrade,defense,audit,firewall,portfwd。
+	// 旧版 Linux Agent 不上报 caps，面板按 legacy 能力兜底。
+	AgentCaps string `gorm:"size:255;not null;default:''" json:"agentCaps"`
+	TokenHash string `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里
+	Claimed   bool   `json:"claimed"`                // 命令安装的主机：回连后等待人工认领
 
 	// ---- 端口转发控制面 ----
 	PortFwdRevision     int64 `gorm:"not null;default:0" json:"portFwdRevision"`
@@ -74,6 +86,26 @@ type AgentCommand struct {
 	Attempts  int        `json:"attempts"`
 	CreatedAt time.Time  `json:"createdAt"`
 	AckedAt   *time.Time `json:"ackedAt"`
+}
+
+// HostTransfer 主机间文件传输任务。文件内容不落面板磁盘，由面板 io.Pipe
+// 把源 Agent 的 POST 与目标 Agent 的 GET 直接对接；这里只存元数据/进度/校验值。
+type HostTransfer struct {
+	ID           uint       `gorm:"primaryKey" json:"id"`
+	SourceHostID uint       `gorm:"index" json:"sourceHostId"`
+	TargetHostID uint       `gorm:"index" json:"targetHostId"`
+	SourceName   string     `gorm:"size:64" json:"sourceName"`
+	TargetName   string     `gorm:"size:64" json:"targetName"`
+	SourcePath   string     `gorm:"size:1024" json:"sourcePath"`
+	TargetPath   string     `gorm:"size:1024" json:"targetPath"`
+	Size         int64      `gorm:"not null;default:0" json:"size"`
+	Transferred  int64      `gorm:"not null;default:0" json:"transferred"`
+	SHA256       string     `gorm:"size:64" json:"sha256"`
+	Status       string     `gorm:"size:16;index" json:"status"` // queued|running|verifying|success|failed|canceled
+	Error        string     `gorm:"type:text" json:"error"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	StartedAt    *time.Time `json:"startedAt"`
+	FinishedAt   *time.Time `json:"finishedAt"`
 }
 
 // HostCheck 主机防御检查的最近结果（按主机 + 检查类型唯一），
@@ -332,11 +364,20 @@ type OpsAgentSession struct {
 	HostID          *uint  `json:"hostId"` // 可选：会话绑定的主机上下文
 	Error           string `gorm:"type:text" json:"error"`
 	// ---- 子代理（subagent）会话关联 ----
-	// ParentID 非空表示这是子代理会话：不出现在会话列表、不占并发槽位，
-	// 由父会话的 subagent 工具同步执行；详情页通过 sessionId 直接读消息。
+	// ParentID 非空表示这是子代理会话：不出现在会话列表、不占父会话并发槽位；
+	// 默认后台执行，完成后以通知消息唤醒父会话；详情页通过 sessionId 直接读消息。
 	ParentID         *uint  `gorm:"index" json:"parentId,omitempty"`
 	ParentToolCallID string `gorm:"size:64" json:"parentToolCallId,omitempty"`
 	SubAgentType     string `gorm:"size:32" json:"subAgentType,omitempty"`
+	// Result 子代理最终报告：完成通知/subagent_wait 直接读取，避免再查消息表。
+	Result string `gorm:"type:text" json:"-"`
+	// 子代理用量快照（通知卡片展示）。
+	SubAgentTokens     int   `json:"-"`
+	SubAgentToolUses   int   `json:"-"`
+	SubAgentDurationMs int64 `json:"-"`
+	// ParentNotifiedAt 父会话是否已收到完成通知；nil=待通知。父会话忙时通知先挂起，
+	// 由父 runner 在轮次边界统一落库，避免插进 tool_calls/工具结果中间破坏协议。
+	ParentNotifiedAt *time.Time `gorm:"index" json:"-"`
 	// Todos 本会话的任务清单（JSON 数组，由内置 todo_write 工具维护；空串表示无清单）。
 	Todos string `gorm:"type:text" json:"-"`
 	// ViewedAt 用户最后一次打开会话的时间（前端打开会话/正查看的会话跑完时调用标记接口）。
@@ -397,15 +438,15 @@ type OpsAgentAttachment struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// OpsAgentRef 用户消息引用的面板资源（composer @ 选择器选中的「应用/网站/主机/主机目录」）。
+// OpsAgentRef 用户消息引用的面板资源（composer @ 选择器选中的「应用/网站/主机/主机文件或目录」）。
 // 只存身份（ID / hostId+path）与展示标签；模型上下文在消息发送时解析成 ReferenceContext 快照，
 // 避免每轮重建上下文时对历史消息重复查询数据库/主机目录（SFTP）。
 type OpsAgentRef struct {
-	Kind   string `json:"kind"`             // app | site | host | dir
+	Kind   string `json:"kind"`             // app | site | host | dir | file
 	ID     uint   `json:"id,omitempty"`     // app / site / host 的资源 ID
-	HostID uint   `json:"hostId,omitempty"` // dir：目录所属主机
-	Path   string `json:"path,omitempty"`   // dir：绝对路径
-	Label  string `json:"label,omitempty"`  // 服务端快照的展示名（应用名 / 域名 / 主机名 / 主机:目录）
+	HostID uint   `json:"hostId,omitempty"` // dir/file：所属主机
+	Path   string `json:"path,omitempty"`   // dir/file：绝对路径
+	Label  string `json:"label,omitempty"`  // 服务端快照的展示名（应用名 / 域名 / 主机名 / 主机:路径）
 }
 
 // OpsAgentMessage 会话消息。role=user|assistant|tool|event；tool 消息记录工具名/参数，

@@ -89,7 +89,7 @@ func (s *Server) registerLogmapRoutes() {
 	g.GET("/geoip", func(c *gin.Context) {
 		c.JSON(http.StatusOK, s.Logmap.GeoIPInfo())
 	})
-	// 展示屏蔽规则（国家 + 经纬度矩形）：只影响地图显示与统计口径，不拦截请求。
+	// 展示屏蔽规则（off/block/allow + 国家/矩形/多边形）：只影响地图显示与统计口径，不拦截请求。
 	// GET 读当前规则；POST 保存（空规则等同清除）；DELETE 清除全部。
 	g.GET("/mask", func(c *gin.Context) {
 		c.JSON(http.StatusOK, s.Logmap.Mask())

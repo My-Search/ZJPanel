@@ -29,7 +29,11 @@ func (s *Service) ExportMarkdown(sessionID uint) (string, error) {
 	fmt.Fprintf(&b, "- 来源：%s\n", sess.Source)
 	fmt.Fprintf(&b, "- 防御模式：%s\n", sess.DefenseMode)
 	if sess.ReasoningEffort != "" {
-		fmt.Fprintf(&b, "- 思考强度：%s\n", sess.ReasoningEffort)
+		effort := sess.ReasoningEffort
+		if effort == EffortModelDefault {
+			effort = "模型默认（不发送）"
+		}
+		fmt.Fprintf(&b, "- 思考强度：%s\n", effort)
 	}
 	if sess.HostID != nil {
 		fmt.Fprintf(&b, "- 绑定主机：#%d\n", *sess.HostID)
@@ -70,7 +74,7 @@ func (s *Service) ExportMarkdown(sessionID uint) (string, error) {
 	return strings.TrimSpace(b.String()) + "\n", nil
 }
 
-// writeExportReferences 资源引用清单（@ 应用/网站/主机/目录），与输入区展示的引用一致。
+// writeExportReferences 资源引用清单（@ 应用/网站/主机/文件或目录），与输入区展示的引用一致。
 func writeExportReferences(b *strings.Builder, refs []model.OpsAgentRef) {
 	if len(refs) == 0 {
 		return
@@ -96,6 +100,8 @@ func kindLabel(kind string) string {
 		return "主机"
 	case "dir":
 		return "目录"
+	case "file":
+		return "文件"
 	default:
 		return kind
 	}

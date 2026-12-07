@@ -1,5 +1,6 @@
 <template>
-  <a-space :size="6" wrap>
+  <!-- 不换行：按钮超出操作列宽时由表格横向滚动容纳 -->
+  <a-space :size="6" class="site-actions">
     <a-button v-if="site.enabled !== false && !site.maintenance" size="small" @click="setState('maintenance')">维护</a-button>
     <a-button v-if="site.maintenance" size="small" type="primary" ghost @click="setState('enable')">恢复</a-button>
     <a-button v-else-if="site.enabled !== false" size="small" @click="setState('disable')">停用</a-button>
@@ -149,5 +150,7 @@ const remove = async () => {
 </script>
 
 <style scoped>
+/* 按钮组强制单行，宽度不足时交给表格横向滚动 */
+.site-actions { white-space: nowrap; }
 .dim { color: var(--color-slate); font-size: 12px; }
 </style>

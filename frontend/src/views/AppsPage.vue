@@ -111,7 +111,7 @@
                 </template>
                 <a-alert v-if="orphanList.length" type="warning" show-icon style="margin-bottom: 8px"
                   :message="`面板存在但声明文件未包含：${orphanList.join('、')}（点击「按声明同步」或「立即写出声明文件」可修复）`" />
-                <a-table :data-source="projSites" :columns="siteCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 930 }"
+                <a-table :data-source="projSites" :columns="siteCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 990 }"
                   :expanded-row-keys="expandedKeys" :show-expand-column="false" :expand-icon="() => null" @expandedRowsChange="onExpandedRowsChange">
                   <template #emptyText>
                     <a-empty :description="selected?.disabled ? '应用已停用：其站点掉线不告警、不计入安全中心（探测仍按常规进行）' : runningCount(selected) === 0 ? '项目未运行，暂无关联网站数据（点上方「up」启动）' : projFiles.length > 1 ? `「${curFile}」还没有关联网站（上方可切换其它文件）` : '该项目还没有关联网站'" style="margin: 24px 0" />
@@ -615,7 +615,8 @@ const siteCols = [
   { title: 'SSL', key: 'ssl', width: 90 },
   { title: '状态', key: 'maint', width: 100 },
   { title: '探测', key: 'check', width: 110 },
-  { title: '操作', key: 'action', width: 300 },
+  // 操作列容纳全部按钮一行（含「取消关联」），超出视口时整表横向滚动而非折行
+  { title: '操作', key: 'action', width: 360 },
 ]
 const containerCols = [
   { title: '名称', key: 'name', width: 200 },

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/agent"
+	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -20,6 +21,48 @@ import (
 // hostListStatus 让列表里的 agentStatus 与 online 布尔值保持同一语义：
 // 连接已断时，即使 DB 还留着上一次 online，也必须返回 offline，否则前端标题
 // 会显示「在线」、防御页却按 online=false 禁用全部检查。
+// browserOS 按 User-Agent 猜当前浏览器所在系统，仅用于命令安装弹窗默认 Tab。
+func browserOS(ua string) string {
+	u := strings.ToLower(ua)
+	switch {
+	case strings.Contains(u, "windows"):
+		return "windows"
+	case strings.Contains(u, "macintosh"), strings.Contains(u, "mac os"):
+		return "darwin"
+	case strings.Contains(u, "linux"), strings.Contains(u, "x11"):
+		return "linux"
+	}
+	return ""
+}
+
+// hostGoosArch 解析主机平台：优先显式 os/arch 字段，旧库从 osArch（linux/amd64）回退。
+func hostGoosArch(h model.SshHost) (string, string) {
+	goos, arch := strings.TrimSpace(h.OS), ""
+	if p := strings.SplitN(strings.TrimSpace(h.OSArch), "/", 2); len(p) == 2 {
+		if goos == "" {
+			goos = p[0]
+		}
+		arch = p[1]
+	}
+	if arch == "" {
+		if strings.Contains(h.OSArch, "arm64") || strings.Contains(h.OSArch, "aarch64") {
+			arch = "arm64"
+		} else {
+			arch = "amd64"
+		}
+	}
+	if arch == "aarch64" {
+		arch = "arm64"
+	}
+	if arch == "x86_64" {
+		arch = "amd64"
+	}
+	if goos == "" {
+		goos = "linux"
+	}
+	return goos, arch
+}
+
 func hostListStatus(local, online bool, stored string) string {
 	switch {
 	case local:
@@ -59,6 +102,9 @@ func (s *Server) registerHostRoutes() {
 				"online":      online,
 				"agentStatus": status, "agentVersion": h.AgentVersion, "agentProto": h.AgentProto,
 				"osArch": h.OSArch, "remoteIp": h.RemoteIP, "lastSeen": h.AgentLastSeen,
+				"os": h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "kernel": h.Kernel,
+				"deviceModel": h.DeviceModel, "cpuModel": h.CPUModel, "cores": h.Cores,
+				"hostname": h.Hostname, "caps": h.AgentCaps,
 				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 				"panelVersion": buildinfo.Version,
 			})
@@ -161,6 +207,10 @@ func (s *Server) registerHostRoutes() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Agent 仍在线：请先卸载 Agent，确认后再删除记录"})
 			return
 		}
+		if s.Agent.ActiveForHost(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再删除"})
+			return
+		}
 		if err := s.db.Delete(&model.SshHost{}, id).Error; err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -207,6 +257,10 @@ func (s *Server) registerHostRoutes() {
 
 	g.POST("/:id/agent/uninstall", func(c *gin.Context) {
 		id := idParam(c)
+		if s.Agent.ActiveForHost(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再卸载"})
+			return
+		}
 		res, err := s.Agent.Exec(id, "uninstall", nil, 20*time.Second)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -224,7 +278,7 @@ func (s *Server) registerHostRoutes() {
 		if s.Agent.Online(id) {
 			c.JSON(http.StatusOK, gin.H{
 				"ok": true, "output": res.Output, "confirmed": false,
-				"warning": "卸载指令已下发，但 Agent 仍在线：请查看目标机 /tmp/zjagent-uninstall.log，或在该机执行 zjagent uninstall --purge 后再删除记录",
+				"warning": "卸载指令已下发，但 Agent 仍在线：请查看目标机 Agent 日志（Linux journalctl -u zjagent / macOS /var/log/zjagent.log / Windows %ProgramData%\\ZJPanel\\Agent\\agent.log），或在该机执行 zjagent uninstall --purge 后再删除记录",
 			})
 			return
 		}
@@ -234,23 +288,24 @@ func (s *Server) registerHostRoutes() {
 	})
 
 	g.POST("/:id/agent/upgrade", func(c *gin.Context) {
+		if s.Agent.ActiveForHost(idParam(c)) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再升级"})
+			return
+		}
 		var h model.SshHost
 		if err := s.db.First(&h, idParam(c)).Error; err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
 			return
 		}
-		arch := "amd64"
-		if strings.Contains(h.OSArch, "arm64") || strings.Contains(h.OSArch, "aarch64") {
-			arch = "arm64"
-		}
-		bin := agent.BinaryPath(s.cfg, arch)
-		if bin == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "面板未内置该架构的 Agent 二进制"})
+		goos, arch := hostGoosArch(h)
+		sha, _, ok := agentbin.SHA(s.cfg, goos, arch)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("面板未内置 %s/%s 的 Agent 二进制", goos, arch)})
 			return
 		}
 		res, err := s.Agent.Exec(idParam(c), "upgrade", map[string]any{
-			"path": "/api/agent/bin/" + arch, "sha256": agent.FileSHA256(bin), "version": buildinfo.Version,
-		}, 60*time.Second)
+			"path": "/api/agent/bin/os/" + goos + "/" + arch, "sha256": sha, "version": buildinfo.Version,
+		}, 180*time.Second)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -372,32 +427,58 @@ func (s *Server) registerHostRoutes() {
 		}
 		script := agent.InstallScript(agent.ScriptParams{
 			PanelURL: orPanelURL(c, c.Query("panel")), Token: tok, Version: buildinfo.Version,
+			SHAs: agent.InstallSHAs(s.cfg),
 		})
 		c.Header("Content-Type", "text/x-shellscript; charset=utf-8")
 		c.String(http.StatusOK, script)
 		_ = hostID
 	})
 
-	// Agent 二进制：token 鉴权；SHA 由面板即时计算，升级指令里带过去校验。
-	s.r.GET("/api/agent/bin/:arch", func(c *gin.Context) {
+	// Windows 安装脚本：管理员 PowerShell 执行（irm ... | iex）。
+	s.r.GET("/api/agent/install.ps1", func(c *gin.Context) {
 		tok := c.Query("token")
 		if _, _, ok := s.Agent.ResolveToken(tok); !ok {
 			c.String(http.StatusForbidden, "invalid token")
 			return
 		}
-		arch := c.Param("arch")
+		script := agent.InstallPowerShell(agent.ScriptParams{
+			PanelURL: orPanelURL(c, c.Query("panel")), Token: tok, Version: buildinfo.Version,
+			SHAs: agent.InstallSHAs(s.cfg),
+		})
+		c.Header("Content-Type", "text/plain; charset=utf-8")
+		c.String(http.StatusOK, script)
+	})
+
+	// Agent 二进制：token 鉴权；SHA 由面板即时计算，升级指令里带过去校验。
+	// 旧路由 :arch 固定 Linux，兼容老脚本/老 Agent；新路由 os/:goos/:arch 由面板生成。
+	serve := func(c *gin.Context, goos, arch string) {
+		tok := c.Query("token")
+		if _, _, ok := s.Agent.ResolveToken(tok); !ok {
+			c.String(http.StatusForbidden, "invalid token")
+			return
+		}
 		if arch != "amd64" && arch != "arm64" {
 			c.String(http.StatusBadRequest, "unsupported arch")
 			return
 		}
-		p := agent.BinaryPath(s.cfg, arch)
-		if p == "" {
-			c.String(http.StatusServiceUnavailable, "该架构 Agent 未内置（开发模式请先构建 cmd/zjagent 并放到 data/agent/）")
+		bin, err := agentbin.Get(s.cfg, goos, arch)
+		if err != nil {
+			c.String(http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		c.Header("Content-Type", "application/octet-stream")
-		c.Header("X-Agent-SHA256", agent.FileSHA256(p))
-		c.File(p)
+		c.Header("Content-Disposition", `attachment; filename="`+bin.Name+`"`)
+		c.Header("X-Agent-SHA256", bin.SHA256)
+		c.Header("X-Agent-Version", bin.Version)
+		c.Data(http.StatusOK, "application/octet-stream", bin.Data)
+	}
+	s.r.GET("/api/agent/bin/:arch", func(c *gin.Context) { serve(c, "linux", c.Param("arch")) })
+	s.r.GET("/api/agent/bin/os/:goos/:arch", func(c *gin.Context) {
+		goos := c.Param("goos")
+		if !agentbin.ValidTarget(goos, c.Param("arch")) {
+			c.String(http.StatusBadRequest, "unsupported platform")
+			return
+		}
+		serve(c, goos, c.Param("arch"))
 	})
 
 	// 反向连接：Agent 出站连面板。Origin 校验不适用（非浏览器），凭据在首帧 hello 里，
@@ -420,10 +501,10 @@ func (s *Server) registerHostRoutes() {
 			return
 		}
 		if haveTok {
-			s.Agent.Serve(hostID, conn, bootstrap)
+			s.Agent.Serve(hostID, conn, bootstrap, c.ClientIP())
 			return
 		}
-		s.Agent.ServeAuth(conn)
+		s.Agent.ServeAuth(conn, c.ClientIP())
 	})
 
 	// 命令安装：先建一条「待认领」记录，再给一行命令。
@@ -447,9 +528,23 @@ func (s *Server) registerHostRoutes() {
 		}
 		tok := s.Agent.IssueBootstrap(h.ID)
 		base := orPanelURL(c, req.PanelURL)
-		cmd := fmt.Sprintf(`curl -fsSL "%s/api/agent/install.sh?token=%s" | sh`, base, tok)
+		shURL := base + "/api/agent/install.sh?token=" + tok
+		psURL := base + "/api/agent/install.ps1?token=" + tok
+		commands := map[string]string{
+			"linux":   fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
+			"darwin":  fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
+			"windows": fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '%s' | iex"`, psURL),
+		}
+		defaultOS := browserOS(c.GetHeader("User-Agent"))
+		if defaultOS == "" {
+			defaultOS = "linux"
+		}
 		s.audit(c, "host.agent.register", fmt.Sprintf("%d", h.ID))
-		c.JSON(http.StatusOK, gin.H{"ok": true, "id": h.ID, "token": tok, "command": cmd, "scriptUrl": base + "/api/agent/install.sh?token=" + tok})
+		c.JSON(http.StatusOK, gin.H{
+			"ok": true, "id": h.ID, "token": tok,
+			"command": commands[defaultOS], "commands": commands, "defaultOS": defaultOS,
+			"scriptUrl": shURL, "psScriptUrl": psURL,
+		})
 	})
 }
 
@@ -462,28 +557,52 @@ func (s *Server) installAgent(hostID uint, panelURL string) (string, error) {
 	if h.Local {
 		return "", fmt.Errorf("内置本机不需要安装 Agent")
 	}
+	if s.Agent.ActiveForHost(hostID) {
+		return "", fmt.Errorf("该主机有进行中的文件传输，请等待完成或取消后再安装/修复 Agent")
+	}
 	client, err := terminal.DialHostByID(s.db, s.box, hostID)
 	if err != nil {
 		return "", err
 	}
 	defer client.Close()
 
-	// 探测架构：脚本虽能自检，但 SHA 校验需要面板先知道下哪个包
-	archOut, err := agent.RunScript(client, `uname -m`)
+	// 探测平台：脚本虽能自检，但面板要先确认该平台二进制已内置，并给出明确错误。
+	probe, err := agent.RunScript(client, `printf '__ZJ__%s %s\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"`)
 	if err != nil {
-		return archOut, err
+		return probe, fmt.Errorf("探测目标机平台失败（Windows 主机请使用「命令安装」中的 PowerShell 命令）: %w", err)
 	}
-	arch := "amd64"
-	if strings.Contains(archOut, "arm64") || strings.Contains(archOut, "aarch64") {
+	var goos, arch string
+	for _, line := range strings.Split(probe, "\n") {
+		if strings.HasPrefix(line, "__ZJ__") {
+			f := strings.Fields(strings.TrimPrefix(line, "__ZJ__"))
+			if len(f) == 2 {
+				goos, arch = strings.ToLower(f[0]), f[1]
+			}
+			break
+		}
+	}
+	if goos == "" || arch == "" {
+		return probe, fmt.Errorf("无法识别目标机平台（Windows 主机请使用「命令安装」中的 PowerShell 命令）")
+	}
+	switch goos {
+	case "linux", "darwin":
+	default:
+		return probe, fmt.Errorf("SSH 注入仅支持 Linux/macOS；Windows 主机请使用「命令安装」中的 PowerShell 命令")
+	}
+	switch arch {
+	case "x86_64", "amd64":
+		arch = "amd64"
+	case "aarch64", "arm64":
 		arch = "arm64"
+	default:
+		return probe, fmt.Errorf("不支持的架构: %s", arch)
 	}
-	bin := agent.BinaryPath(s.cfg, arch)
-	if bin == "" {
-		return "", fmt.Errorf("面板未内置 %s 架构的 Agent 二进制（请用正式镜像，或先构建 cmd/zjagent）", arch)
+	if _, _, ok := agentbin.SHA(s.cfg, goos, arch); !ok {
+		return "", fmt.Errorf("面板未内置 %s/%s 的 Agent 二进制（请用正式镜像，或先运行 scripts/build-agents.sh）", goos, arch)
 	}
 	tok := s.Agent.IssueBootstrap(hostID)
 	script := agent.InstallScript(agent.ScriptParams{
-		PanelURL: panelURL, Token: tok, Version: buildinfo.Version, SHA256: agent.FileSHA256(bin),
+		PanelURL: panelURL, Token: tok, Version: buildinfo.Version, SHAs: agent.InstallSHAs(s.cfg),
 	})
 	out, err := agent.RunScript(client, script)
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).

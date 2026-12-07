@@ -19,6 +19,9 @@
             </a-menu>
           </template>
         </a-dropdown>
+        <a-button class="transfer-btn" @click="transferOpen = true">
+          <SwapOutlined /> 跨主机传输
+        </a-button>
       </div>
       <div class="list-body">
         <div
@@ -101,7 +104,13 @@
                       <a-descriptions-item label="状态">{{ statusText(current) }}</a-descriptions-item>
                       <a-descriptions-item label="版本">{{ fmtVer(current.agentVersion) || '-' }}（面板 {{ fmtVer(current.panelVersion) || '-' }}）</a-descriptions-item>
                       <a-descriptions-item label="协议">{{ current.agentProto || '-' }}</a-descriptions-item>
-                      <a-descriptions-item label="系统">{{ current.osArch || '-' }}</a-descriptions-item>
+                      <a-descriptions-item label="系统">{{ osText }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.kernel" label="内核">{{ current.kernel }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.deviceModel" label="机型">{{ current.deviceModel }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.cpuModel" label="CPU">
+                        {{ current.cpuModel }}<template v-if="current.cores"> · {{ current.cores }} 核</template>
+                      </a-descriptions-item>
+                      <a-descriptions-item v-if="current.hostname" label="主机名">{{ current.hostname }}</a-descriptions-item>
                       <a-descriptions-item label="分组">{{ current.group || '-' }}</a-descriptions-item>
                       <a-descriptions-item label="最后心跳">{{ current.lastSeen ? fmtTime(current.lastSeen) : '-' }}</a-descriptions-item>
                     </a-descriptions>
@@ -115,7 +124,11 @@
             <template #tab><SafetyCertificateOutlined /><span class="tab-text">防御</span></template>
             <div class="pane defense-pane">
               <a-alert
-                v-if="!current.online || current.local" type="warning" show-icon
+                v-if="!current.local && !defenseSupported" type="warning" show-icon
+                message="当前系统暂不支持主机防御/防火墙托管：SSH 防御、基线审计与 nftables 规则仅由 Linux Agent 提供。"
+              />
+              <a-alert
+                v-else-if="!current.online || current.local" type="warning" show-icon
                 :message="current.local ? '内置主机不运行 Agent，无法执行主机防御检查。' : `主机防御需要 Agent 在线${current.lastSeen ? '（最后心跳 ' + fmtTime(current.lastSeen) + '）' : ''}；请检查 Agent 服务或等待回连。`"
               >
                 <template v-if="!current.local" #action>
@@ -290,9 +303,11 @@
             <template #tab><SafetyOutlined /><span class="tab-text">防火墙</span></template>
             <div class="pane fw-pane">
               <HostFirewall
+                v-if="firewallSupported"
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
                 :active="tab === 'firewall'"
               />
+              <a-empty v-else :image="simpleImage" description="当前系统暂不支持主机防火墙托管（仅 Linux Agent 提供 nftables）" />
             </div>
           </a-tab-pane>
 
@@ -300,9 +315,11 @@
             <template #tab><SwapOutlined /><span class="tab-text">端口转发</span></template>
             <div class="pane">
               <HostPortForward
+                v-if="portfwdSupported"
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
                 :active="tab === 'portforward'"
               />
+              <a-empty v-else :image="simpleImage" description="当前系统暂不支持端口转发（仅 Linux Agent 提供 nftables 放行）" />
             </div>
           </a-tab-pane>
 
@@ -422,10 +439,24 @@
         </a-form-item>
         <a-button type="primary" :loading="regLoading" @click="genCommand">生成安装命令</a-button>
         <template v-if="regCommand">
-          <div class="cmd-box mono">{{ regCommand }}</div>
+          <a-tabs v-model:activeKey="regOS" size="small" class="reg-tabs">
+            <a-tab-pane key="linux" tab="Linux">
+              <div class="cmd-box mono">{{ regCommands.linux || regCommand }}</div>
+            </a-tab-pane>
+            <a-tab-pane key="darwin" tab="macOS">
+              <div class="cmd-box mono">{{ regCommands.darwin || regCommand }}</div>
+            </a-tab-pane>
+            <a-tab-pane key="windows" tab="Windows">
+              <a-alert
+                type="warning" show-icon message="请以管理员身份打开 PowerShell 后执行；脚本会安装为 Windows 服务。"
+                style="margin-bottom: 8px"
+              />
+              <div class="cmd-box mono">{{ regCommands.windows || regCommand }}</div>
+            </a-tab-pane>
+          </a-tabs>
           <a-space style="margin-top: 8px">
-            <a-button size="small" @click="copyCmd">复制命令</a-button>
-            <a-button size="small" type="link" :href="regScriptUrl" target="_blank">查看脚本全文（可审阅）</a-button>
+            <a-button size="small" @click="copyCmd">复制当前命令</a-button>
+            <a-button size="small" type="link" :href="regActiveScriptUrl" target="_blank">查看脚本全文（可审阅）</a-button>
             <a-button size="small" type="link" @click="regOpen = false; load()">完成（回连后出现在列表）</a-button>
           </a-space>
         </template>
@@ -436,6 +467,9 @@
     <a-modal v-model:open="outOpen" title="安装输出" :footer="null" :width="narrow ? '94vw' : 760">
       <pre class="out-box mono">{{ output }}</pre>
     </a-modal>
+
+    <!-- 跨主机文件传输（面板中转，不开入站端口） -->
+    <HostTransfer v-model:open="transferOpen" :hosts="hosts" @changed="load" />
   </div>
 </template>
 
@@ -451,6 +485,7 @@ import {
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
+import HostTransfer from '../components/HostTransfer.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
@@ -473,6 +508,7 @@ const testing = ref(false)
 const saving = ref(false)
 const output = ref('')
 const outOpen = ref(false)
+const transferOpen = ref(false)
 
 // 防御：五类只读基线 + 主机层封禁
 const checkDefs = [
@@ -507,7 +543,11 @@ const regOpen = ref(false)
 const regLoading = ref(false)
 const reg = reactive<any>({ name: '', group: '', panelUrl: '' })
 const regCommand = ref('')
+const regCommands = ref<Record<string, string>>({})
+const regOS = ref('linux')
 const regScriptUrl = ref('')
+const regPsScriptUrl = ref('')
+const regActiveScriptUrl = computed(() => regOS.value === 'windows' ? regPsScriptUrl.value : regScriptUrl.value)
 
 const defaultPanelUrl = `${location.protocol}//${location.host}`
 
@@ -518,7 +558,27 @@ const filtered = computed(() => {
 })
 
 const canInstall = computed(() => current.value && !current.value.local && !current.value.online && current.value.agentStatus !== 'online')
-const canCheck = computed(() => !!(current.value && current.value.online && !current.value.local))
+
+// 能力位：新 Agent 上报 caps；旧 Linux Agent 无 caps，按 legacy 能力兜底。
+const capsOf = (h: any) => String(h?.caps || '').split(',').map(s => s.trim()).filter(Boolean)
+const hostOS = (h: any) => String(h?.os || h?.osArch || '').split('/')[0].toLowerCase()
+const legacyLinux = (h: any) => capsOf(h).length === 0 && (hostOS(h) === 'linux' || hostOS(h) === '')
+const defenseSupported = computed(() => !!current.value && !current.value.local &&
+  (capsOf(current.value).includes('defense') || legacyLinux(current.value)))
+const firewallSupported = computed(() => !!current.value && !current.value.local &&
+  (capsOf(current.value).includes('firewall') || legacyLinux(current.value)))
+const portfwdSupported = computed(() => !!current.value && !current.value.local &&
+  (capsOf(current.value).includes('portfwd') || legacyLinux(current.value)))
+const canCheck = computed(() => !!(current.value && current.value.online && !current.value.local && defenseSupported.value))
+const osText = computed(() => {
+  const h = current.value
+  if (!h) return '-'
+  const parts: string[] = []
+  if (h.osName) parts.push(h.osName)
+  if (h.osVersion) parts.push(h.osVersion)
+  if (h.osArch) parts.push(h.osArch)
+  return parts.join(' · ') || '-'
+})
 
 const allFindings = computed(() => checkDefs.flatMap(d =>
   (checks[d.kind].findings || []).map((f: any, i: number) => ({ ...f, _kind: d.kind, _title: d.short, _key: `${d.kind}-${i}-${f.key}` })),
@@ -951,22 +1011,29 @@ const openRegister = () => {
   reg.group = ''
   reg.panelUrl = ''
   regCommand.value = ''
+  regCommands.value = {}
+  regOS.value = 'linux'
   regScriptUrl.value = ''
+  regPsScriptUrl.value = ''
   regOpen.value = true
 }
 const genCommand = async () => {
   regLoading.value = true
   try {
     const r = await post<any>('/api/agent/register', reg)
-    regCommand.value = r.command
-    regScriptUrl.value = r.scriptUrl
+    regCommands.value = r.commands || {}
+    regOS.value = r.defaultOS || 'linux'
+    regCommand.value = r.command || regCommands.value[regOS.value] || ''
+    regScriptUrl.value = r.scriptUrl || ''
+    regPsScriptUrl.value = r.psScriptUrl || ''
     await load()
   } catch (e: any) {
     message.error(e?.response?.data?.error || '生成失败')
   } finally { regLoading.value = false }
 }
 const copyCmd = async () => {
-  try { await navigator.clipboard.writeText(regCommand.value); message.success('已复制') } catch { message.warning('复制失败，请手动选择') }
+  const cmd = regCommands.value[regOS.value] || regCommand.value
+  try { await navigator.clipboard.writeText(cmd); message.success('已复制') } catch { message.warning('复制失败，请手动选择') }
 }
 
 let unsub: (() => void) | null = null
@@ -1011,6 +1078,8 @@ watch(tab, (v) => {
 .host-search :deep(input) { font-size: 13px; }
 .search-icon { color: #94a3b8; }
 .add-host-btn { margin-top: 12px; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
+.transfer-btn { margin-top: 8px; height: 36px; width: 100%; border-radius: 10px; }
+.reg-tabs { margin-top: 12px; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .host-item {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px;
@@ -1155,6 +1224,7 @@ html[data-theme='dark'] .sep { color: #475569; }
   .search-wrap .host-search { width: 100%; }
   .host-search :deep(.ant-input-affix-wrapper) { height: 38px; }
   .add-host-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 14px; font-size: 13px; }
+  .transfer-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 12px; font-size: 13px; }
   /* 列表降级为横向滑动的「主机胶囊」：不占纵向空间，也不会把详情挤到屏幕外 */
   .list-body {
     flex-direction: row; overflow-x: auto; overflow-y: hidden;

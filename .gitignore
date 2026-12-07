@@ -1,7 +1,11 @@
 # Go
 backend/zjpanel
 backend/zjpanel.exe
+backend/zjagent.exe
 backend/dev-data/
+
+# Agent embed 产物（构建生成，保留 bin/.gitkeep 供空目录编译）
+backend/internal/agentbin/bin/*.gz
 
 # 前端
 frontend/node_modules/

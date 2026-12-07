@@ -15,8 +15,6 @@ import (
 	"zjpanel/backend/internal/firewall/runner"
 )
 
-const fwStatePath = stateDir + "/fw_state.json"
-
 // fwMu 仅用于防御模块的封禁与规则集重建互斥；runner 内部还有自己的锁。
 var fwMu sync.Mutex
 

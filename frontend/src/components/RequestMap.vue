@@ -36,59 +36,68 @@
       <template v-if="!compact">
         <!-- 地区屏蔽/开放：按国家/矩形/多边形隐藏或放行某地区（只影响地图显示与统计口径，不拦截请求） -->
         <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
-          <a-button size="small" :type="maskActive ? 'primary' : 'default'" :danger="maskActive && maskMode === 'block'">
+          <a-button size="small" :type="maskMode === 'off' ? 'default' : 'primary'" :danger="maskMode === 'block'">
             {{ maskMode === 'allow' ? '地区开放' : '地区屏蔽' }}<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
           </a-button>
           <template #content>
             <div class="mask-pop">
-              <!-- 模式切换：两种模式各存一套规则，切换不丢数据 -->
+              <!-- 模式切换：off=不使用（规则保留），block/allow 各存一套规则，切换不丢数据 -->
               <a-radio-group v-model:value="maskModeDraft" size="small" button-style="solid" class="mask-mode">
+                <a-radio-button value="off">不使用</a-radio-button>
                 <a-radio-button value="block">屏蔽模式</a-radio-button>
                 <a-radio-button value="allow">开放模式</a-radio-button>
               </a-radio-group>
               <div class="dim mask-mode-tip">
-                <template v-if="maskModeDraft === 'block'">
+                <template v-if="maskModeDraft === 'off'">
+                  当前不使用地区过滤，地图统计与实时流显示全部请求；已保存的两套规则会保留，切换模式即可恢复。
+                </template>
+                <template v-else-if="maskModeDraft === 'block'">
                   命中的请求不出现在地图统计里，实时流中以<span class="mask-red">红色</span>标出。只影响显示，不拦截访问。
                 </template>
                 <template v-else>
                   只显示命中规则（<span class="mask-green">绿色高亮</span>）的地区，其余地区不显示；白名单为空时不生效。两套规则独立保存，切换模式不会丢失。
                 </template>
               </div>
-              <div class="mask-section">
-                <div class="mask-label">按国家</div>
-                <a-select
-                  v-model:value="maskCountries"
-                  mode="multiple"
-                  allow-clear
-                  style="width: 100%"
-                  :placeholder="maskModeDraft === 'allow' ? '选择要放行的国家' : '选择要隐藏的国家'"
-                  :options="countryOptions"
-                  :filter-option="filterCountry"
-                />
-              </div>
-              <div class="mask-section">
-                <div class="mask-label">按地图区域（多点成形）</div>
-                <div v-for="(r, i) in maskRects" :key="'r' + i" class="mask-shape-row">
-                  <span class="mask-shape-text">
-                    矩形 {{ i + 1 }} · {{ r.west ?? '?' }},{{ r.south ?? '?' }} → {{ r.east ?? '?' }},{{ r.north ?? '?' }}
-                  </span>
-                  <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">删除</a-button>
+              <template v-if="maskModeDraft !== 'off'">
+                <div class="mask-section">
+                  <div class="mask-label">按国家</div>
+                  <a-select
+                    v-model:value="maskCountries"
+                    mode="multiple"
+                    allow-clear
+                    style="width: 100%"
+                    :placeholder="maskModeDraft === 'allow' ? '选择要放行的国家' : '选择要隐藏的国家'"
+                    :options="countryOptions"
+                    :filter-option="filterCountry"
+                  />
                 </div>
-                <div v-for="(p, i) in maskPolys" :key="'p' + i" class="mask-shape-row">
-                  <span class="mask-shape-text">多边形 {{ i + 1 }} · {{ p.points.length }} 个顶点</span>
-                  <a-button type="text" size="small" danger @click="maskPolys.splice(i, 1)">删除</a-button>
+                <div class="mask-section">
+                  <div class="mask-label">按地图区域（多点成形）</div>
+                  <div v-for="(r, i) in maskRects" :key="'r' + i" class="mask-shape-row">
+                    <span class="mask-shape-text">
+                      矩形 {{ i + 1 }} · {{ r.west ?? '?' }},{{ r.south ?? '?' }} → {{ r.east ?? '?' }},{{ r.north ?? '?' }}
+                    </span>
+                    <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">删除</a-button>
+                  </div>
+                  <div v-for="(p, i) in maskPolys" :key="'p' + i" class="mask-shape-row">
+                    <span class="mask-shape-text">多边形 {{ i + 1 }} · {{ p.points.length }} 个顶点</span>
+                    <a-button type="text" size="small" danger @click="maskPolys.splice(i, 1)">删除</a-button>
+                  </div>
+                  <a-button size="small" block type="dashed" @click="openDrawTool">
+                    {{ (maskRects.length + maskPolys.length) ? '+ 继续绘制地图区域' : '+ 绘制地图区域' }}
+                  </a-button>
+                  <div class="dim" style="margin-top: 4px">
+                    在地图上直接框选矩形或多点成形，绘制完点「保存」即生效。
+                  </div>
                 </div>
-                <a-button size="small" block type="dashed" @click="openDrawTool">
-                  {{ (maskRects.length + maskPolys.length) ? '+ 继续绘制地图区域' : '+ 绘制地图区域' }}
-                </a-button>
-                <div class="dim" style="margin-top: 4px">
-                  在地图上直接框选矩形或多点成形，绘制完点「保存」即生效。
-                </div>
-              </div>
+              </template>
               <a-space style="margin-top: 10px" wrap>
                 <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">保存</a-button>
                 <a-button size="small" :disabled="!maskActive" @click="clearMask">清空当前模式</a-button>
               </a-space>
+              <div class="dim mask-pop-note">
+                本功能只影响地图显示与统计口径，不拦截请求；需要真实封禁请到「安全中心 → 安全态势」按国家封禁。
+              </div>
             </div>
           </template>
         </a-popover>
@@ -413,25 +422,33 @@ const centroids: Record<string, [number, number]> = {
 
 // ---- 地区屏蔽/开放（展示层）：命中规则的请求不进地图统计，实时流里以红色标出 ----
 // 与「安全中心按国家封禁」不同：这里不拦截请求，只影响地图显示与统计口径。
-// 两种模式（block 屏蔽 / allow 开放）各存一套独立规则，切换模式不丢数据。
+// 三种模式（off 不使用 / block 屏蔽 / allow 开放）：两套规则独立保存，切换/关闭都不丢数据。
+type MaskMode = 'off' | 'block' | 'allow'
 type MaskRectForm = { west: number | null; south: number | null; east: number | null; north: number | null }
 type MaskPoly = { points: { lon: number; lat: number }[] }
 const maskPopOpen = ref(false)
 // GeoIP 管理弹层（状态标签即入口）：与地区屏蔽弹层互斥，避免两个面板同时挂在触发按钮下方互相盖住
 const geoPopOpen = ref(false)
 const maskSaving = ref(false)
-const maskModeDraft = ref<'block' | 'allow'>('block')
+const maskModeDraft = ref<MaskMode>('off')
 const maskCountries = ref<string[]>([])
 const maskRects = ref<MaskRectForm[]>([])
 const maskPolys = ref<MaskPoly[]>([])
-// 生效中的配置（来自 summary.mask）：{ mode, block:{...}, allow:{...} }
-const activeMaskCfg = computed(() => summary.value.mask || { mode: 'block', block: {}, allow: {} })
-const maskMode = computed<'block' | 'allow'>(() => (activeMaskCfg.value.mode === 'allow' ? 'allow' : 'block'))
-// 当前模式生效的规则（渲染用）
-const activeMask = computed<any>(() => (maskMode.value === 'allow' ? activeMaskCfg.value.allow : activeMaskCfg.value.block) || {})
+const emptyMaskRule = () => ({ countries: [], rects: [], polygons: [] })
+// 生效中的配置（来自 summary.mask）：{ mode, block:{...}, allow:{...} }；无配置时 = off
+const activeMaskCfg = computed(() => summary.value.mask || { mode: 'off', block: emptyMaskRule(), allow: emptyMaskRule() })
+const maskMode = computed<MaskMode>(() => {
+  const m = activeMaskCfg.value.mode
+  return m === 'allow' ? 'allow' : m === 'block' ? 'block' : 'off'
+})
+// 当前模式生效的规则（渲染用）；off 不使用任何规则
+const activeMask = computed<any>(() => {
+  if (maskMode.value === 'off') return {}
+  return (maskMode.value === 'allow' ? activeMaskCfg.value.allow : activeMaskCfg.value.block) || {}
+})
 const maskRuleCount = (r: any) => (r?.countries?.length || 0) + (r?.rects?.length || 0) + (r?.polygons?.length || 0)
-const maskActive = computed(() => maskRuleCount(activeMask.value) > 0)
-const maskCount = computed(() => maskRuleCount(activeMask.value))
+const maskActive = computed(() => maskMode.value !== 'off' && maskRuleCount(activeMask.value) > 0)
+const maskCount = computed(() => (maskMode.value === 'off' ? 0 : maskRuleCount(activeMask.value)))
 // 国家下拉选项：内置常见国家 + 当前统计里出现过的国家，去重后按中文名排序
 const countryOptions = computed(() => {
   const set = new Set<string>(Object.keys(names).filter((c) => c !== 'unknown'))
@@ -461,27 +478,32 @@ watch(maskPopOpen, (v) => {
   maskModeDraft.value = maskMode.value
   fillForm(activeMask.value)
 })
-// 切换模式草稿：立即用该模式已存的规则回填表单（两套规则独立，切换不丢）
+// 切换模式草稿：立即用该模式已存的规则回填表单（两套规则独立，切换不丢）；off 不使用任何规则
 watch(maskModeDraft, (m) => {
+  if (m === 'off') { fillForm({}); return }
   const rule = m === 'allow' ? activeMaskCfg.value.allow : activeMaskCfg.value.block
   fillForm(rule || {})
 })
 const saveMask = async () => {
   maskSaving.value = true
   try {
+    const off = maskModeDraft.value === 'off'
+    const empty = emptyMaskRule()
     const rects = maskRects.value
       .filter((r) => r.west != null && r.south != null && r.east != null && r.north != null)
       .map((r) => ({ west: r.west!, south: r.south!, east: r.east!, north: r.north! }))
     const polygons = maskPolys.value.map((p) => p.points).filter((p) => p.length >= 3)
     const rule = { countries: maskCountries.value, rects, polygons }
-    // 只更新当前模式的规则，另一模式的规则原样保留
-    const cfg = {
-      mode: maskModeDraft.value,
-      block: maskModeDraft.value === 'block' ? rule : (activeMaskCfg.value.block || { countries: [], rects: [], polygons: [] }),
-      allow: maskModeDraft.value === 'allow' ? rule : (activeMaskCfg.value.allow || { countries: [], rects: [], polygons: [] }),
-    }
+    // 只更新当前模式的规则，另一模式的规则原样保留；off 只改模式，两套规则全部保留
+    const cfg = off
+      ? { mode: 'off', block: activeMaskCfg.value.block || empty, allow: activeMaskCfg.value.allow || empty }
+      : {
+          mode: maskModeDraft.value,
+          block: maskModeDraft.value === 'block' ? rule : (activeMaskCfg.value.block || empty),
+          allow: maskModeDraft.value === 'allow' ? rule : (activeMaskCfg.value.allow || empty),
+        }
     await post('/api/logmap/mask', cfg)
-    message.success(maskModeDraft.value === 'allow' ? '已保存开放规则' : '已保存屏蔽规则')
+    message.success(off ? '已关闭地区过滤' : maskModeDraft.value === 'allow' ? '已保存开放规则' : '已保存屏蔽规则')
     await load()
     return true
   } catch { /* 拦截器提示 */ return false } finally {
@@ -557,7 +579,7 @@ const saveAndExitDraw = async () => {
 // 清空「当前草稿模式」的规则（另一模式保留）
 const clearMask = async () => {
   try {
-    const empty = { countries: [], rects: [], polygons: [] }
+    const empty = emptyMaskRule()
     const cfg = {
       mode: maskModeDraft.value,
       block: maskModeDraft.value === 'block' ? empty : (activeMaskCfg.value.block || empty),
@@ -1155,7 +1177,9 @@ const renderMap = async (force = false, reset = false) => {
       ? { name: f.label, coords: f.coords, lineStyle: { color: '#fbbf24', width: 2.6, opacity: 1, shadowBlur: 10, shadowColor: 'rgba(251,191,36,.5)' } }
       : { name: f.label, coords: f.coords }
   const normalFlows = flowSrc.filter((f: LiveFlow) => !f.masked)
-  const maskedFlows = flowSrc.filter((f: LiveFlow) => f.masked)
+  // 屏蔽模式：命中规则的请求以红色流线单独呈现，表示「来自屏蔽区域」。
+  // 开放模式：只显示白名单内的流向，白名单外的请求不显示（与模式说明一致）。
+  const maskedFlows = maskMode.value === 'block' ? flowSrc.filter((f: LiveFlow) => f.masked) : []
   const flows = normalFlows.map(mkFlowLine)
   const maskedFlowData = maskedFlows.map(mkFlowLine)
   // 来源点按「国家|城市|坐标桶」聚合：同一来源城市的一批请求只留一个点/一圈涟漪。
@@ -1659,6 +1683,7 @@ onUnmounted(() => {
 .mask-count { font-weight: 600; }
 .mask-mode { margin-bottom: 8px; }
 .mask-mode-tip { margin-bottom: 4px; }
+.mask-pop-note { margin-top: 10px; line-height: 1.6; }
 .mask-section { margin-top: 12px; }
 .mask-label { font-size: 12px; font-weight: 600; color: var(--color-ink); margin-bottom: 6px; }
 .mask-shape-row { display: flex; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 4px; }

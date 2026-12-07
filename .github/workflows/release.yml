@@ -72,6 +72,12 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run build
+      - name: Build embedded agents
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION_NUM="${VERSION#v}"
+          bash scripts/build-agents.sh "$VERSION_NUM"
       - name: Build backend binaries
         env:
           VERSION: ${{ github.ref_name }}

@@ -59,6 +59,8 @@
         </a-tooltip>
       </div>
     </div>
+    <!-- 子代理完成通知（后台子代理完成时后端写入 event 消息）：复用子代理卡，可点开详情 -->
+    <OpsSubAgentCard v-else-if="turn.input && subAgentOf(turn.input)" :msg="turn.input" />
     <div v-else-if="turn.input" class="om-turn-event">
       <ThunderboltOutlined class="om-turn-ev-icon" />
       <pre class="om-turn-ev-text">{{ turn.input.content }}</pre>
@@ -182,16 +184,20 @@ function preview(a: OpsAttachment) {
   window.open(isImageAttachment(a) ? attachmentUrl(a.id, false) : `${attachmentUrl(a.id, false)}?download=1`, '_blank', 'noopener')
 }
 
-// 资源引用 chips：应用/网站/主机/目录（与 composer 展示一致）
-const refKey = (r: OpsRef) => (r.kind === 'dir' ? `dir:${r.hostId}:${r.path}` : `${r.kind}:${r.id}`)
+// 资源引用 chips：应用/网站/主机/文件或目录（与 composer 展示一致）
+const refKey = (r: OpsRef) =>
+  r.kind === 'dir' || r.kind === 'file' ? `${r.kind}:${r.hostId}:${r.path}` : `${r.kind}:${r.id}`
 function refIcon(kind: OpsRefKind) {
   if (kind === 'app') return AppstoreOutlined
   if (kind === 'site') return GlobalOutlined
   if (kind === 'dir') return FolderOpenOutlined
+  if (kind === 'file') return FileOutlined
   return CloudServerOutlined
 }
 function refTitle(r: OpsRef) {
-  return r.kind === 'dir' ? `主机目录：${r.label}` : `引用：${r.label}`
+  if (r.kind === 'dir') return `主机目录：${r.label}`
+  if (r.kind === 'file') return `主机文件：${r.label}`
+  return `引用：${r.label}`
 }
 
 const workOpen = ref(props.defaultOpen ? true : (workOpenMap.get(props.turn.key) ?? turnWorkDefaultOpen(props.turn)))

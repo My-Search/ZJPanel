@@ -46,8 +46,6 @@ func defaultDefensePolicy() defensePolicy {
 	}
 }
 
-const defensePath = stateDir + "/defense.json"
-
 var (
 	polMu     sync.Mutex
 	polCur    defensePolicy

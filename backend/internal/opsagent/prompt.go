@@ -11,33 +11,79 @@ import (
 	"zjpanel/backend/internal/model"
 )
 
-// EventDesc 事件目录：智能体可订阅的 eventBus 主题（UI 勾选清单与订阅共用）。
-var EventCatalog = []EventDesc{
-	{Topic: "sitecheck.down", Desc: "站点探测失败（宕机/超时/异常状态码）"},
-	{Topic: "sitecheck.up", Desc: "站点探测恢复上线"},
-	{Topic: "cert.failed", Desc: "证书签发/续期失败"},
-	{Topic: "cert.expiring", Desc: "证书即将到期提醒"},
-	{Topic: "cert.issued", Desc: "证书签发成功"},
-	{Topic: "backup.done", Desc: "备份任务结束（成功或失败）"},
-	{Topic: "plugin.enabled", Desc: "插件启用"},
-	{Topic: "plugin.disabled", Desc: "插件停用"},
-	{Topic: "host.security", Desc: "主机防御事件（SSH 爆破/疑似爆破成功，主机 Agent 检测上报）"},
-	{Topic: "security.attack", Desc: "安全中心攻击事件（web 爆破/CC/敏感路径扫描/面板登录爆破等）"},
-}
-
-// securityTopics 攻击类事件主题：会话默认防御模式取 AgentConfig.AttackMode（默认自动处置），
-// 其余事件沿用 DefenseMode。AI 处置动作仍受三级防御门控与工具审计约束。
-var securityTopics = map[string]bool{
-	"host.security":   true,
-	"security.attack": true,
-}
-
-// IsSecurityTopic 判断事件主题是否为攻击类。
-func IsSecurityTopic(topic string) bool { return securityTopics[topic] }
-
+// EventDesc 事件目录：智能体可订阅、UI 可勾选的细分事件（订阅与配置门控共用）。
+//   - Key 是配置里的稳定标识（细分事件用 topic.slug 形式，旧版大类键由 expandLegacyEventKeys 展开）；
+//   - Topic 是事件总线主题（同一主题可拆成多个 Kind 细分事件）；
+//   - Kind 非空时只匹配载荷里的 kind 字段，空表示该主题下任意载荷；
+//   - Attack 标记真正的攻击事件：事件会话默认防御模式取 AgentConfig.AttackMode，
+//     站点失血/地区突变等异常类事件虽走 security.attack 总线，但仍沿用普通 DefenseMode；
+//   - Group 仅用于前端分组展示。
 type EventDesc struct {
-	Topic string `json:"topic"`
-	Desc  string `json:"desc"`
+	Key    string `json:"key"`
+	Topic  string `json:"topic"`
+	Kind   string `json:"kind,omitempty"`
+	Attack bool   `json:"attack,omitempty"`
+	Group  string `json:"group"`
+	Desc   string `json:"desc"`
+}
+
+var EventCatalog = []EventDesc{
+	{Key: "sitecheck.down", Topic: "sitecheck.down", Group: "站点可用性", Desc: "站点探测失败（宕机/超时/异常状态码）"},
+	{Key: "sitecheck.up", Topic: "sitecheck.up", Group: "站点可用性", Desc: "站点探测恢复上线"},
+	{Key: "cert.failed", Topic: "cert.failed", Group: "证书", Desc: "证书签发/续期失败"},
+	{Key: "cert.expiring", Topic: "cert.expiring", Group: "证书", Desc: "证书即将到期提醒"},
+	{Key: "cert.issued", Topic: "cert.issued", Group: "证书", Desc: "证书签发成功"},
+	{Key: "backup.done", Topic: "backup.done", Group: "备份与插件", Desc: "备份任务结束（成功或失败）"},
+	{Key: "plugin.enabled", Topic: "plugin.enabled", Group: "备份与插件", Desc: "插件启用"},
+	{Key: "plugin.disabled", Topic: "plugin.disabled", Group: "备份与插件", Desc: "插件停用"},
+	{Key: "host.security.ssh_bruteforce", Topic: "host.security", Kind: "ssh_bruteforce", Attack: true, Group: "主机安全", Desc: "SSH 爆破（短时间内多次登录失败）"},
+	{Key: "host.security.ssh_breakin", Topic: "host.security", Kind: "ssh_breakin", Attack: true, Group: "主机安全", Desc: "SSH 疑似爆破成功（异常来源登录成功）"},
+	{Key: "security.attack.scan", Topic: "security.attack", Kind: "扫描探测", Attack: true, Group: "Web 攻击", Desc: "敏感路径扫描探测"},
+	{Key: "security.attack.bruteforce", Topic: "security.attack", Kind: "暴力破解", Attack: true, Group: "Web 攻击", Desc: "Web 站点登录暴力破解"},
+	{Key: "security.attack.cc", Topic: "security.attack", Kind: "CC 攻击", Attack: true, Group: "Web 攻击", Desc: "CC 攻击（短时间内高频请求）"},
+	{Key: "security.attack.l4", Topic: "security.attack", Kind: "L4 攻击", Attack: true, Group: "Web 攻击", Desc: "L4 攻击（SYN 半连接堆积/accept 队列溢出）"},
+	{Key: "security.attack.panel_login", Topic: "security.attack", Kind: "面板登录爆破", Attack: true, Group: "Web 攻击", Desc: "面板登录暴力破解（登录限速触发）"},
+	{Key: "security.attack.site_bleed", Topic: "security.attack", Kind: "站点失血", Group: "站点异常", Desc: "站点失血（5xx 比例异常升高）"},
+	{Key: "security.attack.region_shift", Topic: "security.attack", Kind: "地区突变", Group: "站点异常", Desc: "地区突变（来源国家占比显著高于基线）"},
+}
+
+// expandLegacyEventKeys 把旧版「按大类订阅」的配置展开为细分事件 Key：
+// v1.x 只存 host.security / security.attack 两个主题，升级后若仍按旧键门控，
+// 用户会看到全部子事件都未勾选、实际却仍在触发。函数幂等（旧键删除，新键只增不减）。
+func expandLegacyEventKeys(events map[string]bool) {
+	for _, legacy := range []string{"host.security", "security.attack"} {
+		on, ok := events[legacy]
+		if !ok {
+			continue
+		}
+		delete(events, legacy)
+		if !on {
+			continue
+		}
+		for _, e := range EventCatalog {
+			if e.Topic == legacy && e.Key != legacy {
+				events[e.Key] = true
+			}
+		}
+	}
+}
+
+// matchEventEntry 在事件目录里找当前事件命中的已勾选条目：
+// 主题 + Kind 双重匹配；命中第一个即可（同一总线事件只会创建一个会话）。
+func matchEventEntry(events map[string]bool, topic string, payload map[string]any) (EventDesc, bool) {
+	kind, _ := payload["kind"].(string)
+	for _, e := range EventCatalog {
+		if e.Topic != topic {
+			continue
+		}
+		if e.Kind != "" && e.Kind != kind {
+			continue
+		}
+		if events[e.Key] {
+			return e, true
+		}
+	}
+	return EventDesc{}, false
 }
 
 // modeRules 三级防御模式在系统提示词中的规则说明。
@@ -87,7 +133,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- backup_admin：备份域。create 生成、status/jobs 看进度、restore 恢复、schedule_* 定时、remote_* 云存储、crypt_* 加密。\n")
 	b.WriteString("- portforward_admin：端口转发域。list/create/update/toggle/delete/sync。\n")
 	b.WriteString("- ask_user：向用户发起结构化提问（1-4 题、每题 2-4 选项，可多选）。仅在关键决策确实需要用户拍板时使用；能从上下文/默认值推断的自己决定并说明。\n")
-	b.WriteString("- subagent：把独立的只读调查任务交给子代理（有自己的上下文与工具轨迹，完成后返回报告）。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
+	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动用 <subagent_notification> 消息唤醒你并附报告。需要立刻拿结果时传 run_in_background=false，或用 subagent_wait 按 sessionIds 等待指定子代理；subagent_list 查看当前子代理状态。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 
@@ -180,27 +226,21 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	return b.String()
 }
 
-// renderEvent 把 eventBus 载荷渲染成首条会话消息。
-func renderEvent(topic string, payload map[string]any) string {
+// renderEvent 把 eventBus 载荷渲染成首条会话消息（entry 为命中目录项，描述更具体）。
+func renderEvent(entry EventDesc, payload map[string]any) string {
 	pj, _ := json.MarshalIndent(payload, "", "  ")
 	if len(pj) > 2000 {
 		pj = append(pj[:2000], []byte("\n…（截断）")...)
 	}
-	var desc string
-	for _, e := range EventCatalog {
-		if e.Topic == topic {
-			desc = e.Desc
-		}
-	}
 	guide := ""
-	if IsSecurityTopic(topic) {
+	if entry.Attack {
 		guide = `
 处置提示：这是攻击事件。主机类可先 firewall_admin action=status 查看封禁列表、host_admin action=check 做账号/持久化基线排查；
 确认攻击者 IP 未被封禁（或需要延长封禁时长）时可调用 firewall_admin action=ban（面板 nginx 层对应 action=security_block）；
 处置后用 panel_notify 发一条摘要通知（type 填 security.alert）。注意保护名单内的地址不能封禁也不要尝试绕过。`
 	}
 	return fmt.Sprintf("【系统事件】%s（%s）\n时间：%s\n数据：\n%s\n\n请分析该事件：先说明发生了什么、影响范围，再给出（或按模式执行）处置建议。%s",
-		topic, desc, time.Now().Format("2006-01-02 15:04:05"), string(pj), guide)
+		entry.Key, entry.Desc, time.Now().Format("2006-01-02 15:04:05"), string(pj), guide)
 }
 
 // eventTitle 事件会话的短标题。

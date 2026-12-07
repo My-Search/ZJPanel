@@ -17,7 +17,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -29,15 +28,19 @@ import (
 
 	"github.com/coder/websocket"
 
-	"zjpanel/backend/internal/agent"
+	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/portforward"
 )
 
 type config struct {
-	Panel   string `json:"panel"`
-	Token   string `json:"token"`
-	Version string `json:"version"`
+	Panel            string   `json:"panel"`
+	Token            string   `json:"token"`
+	Version          string   `json:"version"`
+	Log              string   `json:"log,omitempty"`
+	StateDir         string   `json:"stateDir,omitempty"`
+	FileRoots        []string `json:"fileRoots,omitempty"`
+	MaxTransferBytes int64    `json:"maxTransferBytes,omitempty"`
 }
 
 type cmdMsg struct {
@@ -55,41 +58,44 @@ type client struct {
 	seen    map[string]string // cmdID -> 上次结果（去重）
 	host    string
 	agentID string
+	rootCtx context.Context
+
+	transferMu sync.Mutex
+	sources    map[string]context.CancelFunc
+	sinks      map[string]*transferSinkSession
 }
-
-const (
-	confPath = "/etc/zjagent/agent.json"
-	stateDir = "/var/lib/zjagent"
-)
-
-// spoolPath 断网事件暂存文件（测试替换为临时目录）。
-var spoolPath = stateDir + "/events.jsonl"
 
 func main() {
 	if len(os.Args) < 2 {
 		usage()
 		return
 	}
+	initPathsFromArgs(os.Args[2:])
+	openLog()
 	switch os.Args[1] {
 	case "run":
-		run()
+		runAgent(os.Args[2:])
 	case "install":
-		fmt.Println("请使用面板生成的安装脚本（curl -fsSL ... | sh），或在面板「主机」页点安装")
+		fmt.Println("请使用面板生成的安装脚本：Linux/macOS 用 install.sh，Windows 用 install.ps1")
 	case "uninstall":
 		purge := hasFlag(os.Args[2:], "--purge")
-		script := agent.UninstallScript(purge)
-		out, err := exec.Command("sh", "-c", script).CombinedOutput()
-		fmt.Print(string(out))
-		if err != nil {
-			os.Exit(1)
-		}
+		startUninstall(purge)
+		fmt.Println("已开始卸载，服务即将停止")
 	case "version":
-		fmt.Printf("zjagent %s (proto %s, %s/%s)\n", buildinfo.Version, agent.Proto, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("zjagent %s (proto %s, %s/%s)\n", buildinfo.Version, agentproto.Proto, runtime.GOOS, runtime.GOARCH)
 	case "doctor":
 		doctor()
 	case "audit":
+		if !hasCap("audit") {
+			fmt.Println("当前系统不支持主机基线审计（仅 Linux）")
+			return
+		}
 		auditCLI()
 	case "firewall":
+		if !hasCap("firewall") {
+			fmt.Println("当前系统不支持主机防火墙托管（仅 Linux）")
+			return
+		}
 		firewallCLI()
 	case "update":
 		fmt.Println("请由面板下发升级指令（主机页 → 升级），或重新执行安装脚本")
@@ -100,10 +106,10 @@ func main() {
 
 func usage() {
 	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|firewall|update>")
-	fmt.Println("  run        前台运行（systemd 调用）")
-	fmt.Println("  uninstall  卸载（--purge 同时清理状态目录）")
-	fmt.Println("  audit      <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON")
-	fmt.Println("  firewall   <status|panic> 查看/应急清空面板托管防火墙")
+	fmt.Println("  run        [--config 文件] [--state-dir 目录] [--log 文件] [--service] 运行（systemd/launchd/Windows 服务调用）")
+	fmt.Println("  uninstall  [--purge] [--config 文件] 卸载（--purge 同时清理状态目录）")
+	fmt.Println("  audit      <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON（仅 Linux）")
+	fmt.Println("  firewall   <status|panic> 查看/应急清空面板托管防火墙（仅 Linux）")
 }
 
 // auditCLI 让运维可在目标机直接跑只读检查（与面板下发同一套实现）。
@@ -164,37 +170,66 @@ func saveConfig(c config) {
 	_ = os.WriteFile(confPath, b, 0o600)
 }
 
-func run() {
+func runAgent(args []string) {
 	cfg := loadConfig()
+	// 配置文件里也可声明 log/stateDir；命令行显式参数优先。
+	if cfg.StateDir != "" {
+		initPaths(confPath, cfg.StateDir, logPath)
+	}
+	if cfg.Log != "" && cfg.Log != logPath {
+		logPath = cfg.Log
+		openLog()
+	}
 	if cfg.Panel == "" {
-		fmt.Fprintln(os.Stderr, "缺少面板地址：请检查 /etc/zjagent/agent.json")
+		fmt.Fprintln(os.Stderr, "缺少面板地址：请检查 "+confPath)
 		os.Exit(1)
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
-	// 先恢复本机已确认的防火墙规则，再连面板：面板宕机 + 主机重启时不能裸奔。
-	restoreFirewallOnBoot()
-	restorePortForwardsOnBoot()
+
+	// Linux 才恢复内核防火墙/端口转发与主动防御；Windows/macOS 不做半套 Linux 动作。
+	if runtime.GOOS == "linux" {
+		// 先恢复本机已确认的防火墙规则，再连面板：面板宕机 + 主机重启时不能裸奔。
+		restoreFirewallOnBoot()
+		restorePortForwardsOnBoot()
+	}
+
 	c := &client{cfg: cfg, seen: map[string]string{}}
 	c.host, _ = os.Hostname()
 	c.agentID = readOrCreateID()
-	// 端口转发运行期事件走现有 event 通道，面板会写入主机事件流并发布 portfwd.* 总线事件。
-	setPortForwardEventReporter(func(ev portforward.Event) {
-		go func() {
-			_ = c.send(map[string]any{
-				"type": "event",
-				"event": map[string]any{
-					"kind": ev.Kind, "severity": "warning", "detail": ev.Detail,
-					"mappingId": ev.MappingID, "time": time.Now().Format(time.RFC3339),
-				},
-			})
-		}()
-	})
+	if hasCap("portfwd") {
+		// 端口转发运行期事件走现有 event 通道，面板会写入主机事件流并发布 portfwd.* 总线事件。
+		setPortForwardEventReporter(func(ev portforward.Event) {
+			go func() {
+				_ = c.send(map[string]any{
+					"type": "event",
+					"event": map[string]any{
+						"kind": ev.Kind, "severity": "warning", "detail": ev.Detail,
+						"mappingId": ev.MappingID, "time": time.Now().Format(time.RFC3339),
+					},
+				})
+			}()
+		})
+	}
+
+	runLoop := func(ctx context.Context) {
+		c.rootCtx = ctx
+		if hasCap("defense") {
+			// 主动防御：常驻攻击检测（SSH 爆破等），策略在面板、检测在本机。
+			go startDefense(ctx, c)
+		}
+		c.loop(ctx)
+	}
+
+	if hasFlag(args, "--service") {
+		if runServiceLoop(runLoop) {
+			return
+		}
+		logf("未由服务管理器拉起（或当前平台不支持 --service），回退控制台模式")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// 主动防御：常驻攻击检测（SSH 爆破等），策略在面板、检测在本机，断网按最后策略工作
-	go startDefense(ctx, c)
-	c.loop(ctx)
+	runLoop(ctx)
 }
 
 func readOrCreateID() string {
@@ -234,7 +269,7 @@ func (c *client) connect(ctx context.Context) error {
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer dialCancel()
 	url := wsURL(c.cfg.Panel)
-	conn, _, err := websocket.Dial(dialCtx, url, nil)
+	conn, _, err := websocket.Dial(dialCtx, url, &websocket.DialOptions{HTTPClient: panelHTTPClient()})
 	if err != nil {
 		return err
 	}
@@ -255,10 +290,14 @@ func (c *client) connect(ctx context.Context) error {
 	if t, err := httpGetInt(c.cfg.Panel); err == nil {
 		skew = t
 	}
+	hi := collectHostInfo()
 	c.send(map[string]any{
 		"type": "hello", "token": c.cfg.Token, "agentId": c.agentID,
-		"version": buildinfo.Version, "proto": agent.Proto,
-		"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": c.host,
+		"version": buildinfo.Version, "proto": agentproto.Proto,
+		"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": hi.Hostname,
+		"osName": hi.OSName, "osVersion": hi.OSVersion, "kernel": hi.Kernel,
+		"deviceModel": hi.DeviceModel, "cpuModel": hi.CPUModel, "cores": hi.Cores,
+		"caps":        agentCaps(),
 		"clockSkewMs": skew,
 	})
 	logf("已连接 %s", url)
@@ -349,6 +388,9 @@ func (c *client) handleCmd(cm cmdMsg) {
 }
 
 func (c *client) exec(kind string, p map[string]any) (bool, string) {
+	if ok, msg := unsupportedKind(kind); ok {
+		return false, msg
+	}
 	switch kind {
 	case "ping":
 		return true, "pong"
@@ -391,23 +433,26 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 	case "defense_policy":
 		return defensePolicyCmd(p)
 	case "uninstall":
-		// 先回 ack，再由脱离会话的子进程完成卸载（当前进程会被 systemctl stop 杀掉）
-		go func() {
-			time.Sleep(2 * time.Second)
-			_ = exec.Command("sh", "-c", "nohup /usr/local/bin/zjagent uninstall --purge >/tmp/zjagent-uninstall.log 2>&1 &").Start()
-		}()
-		purge := true
-		_ = purge
+		// 先回 ack，再由脱离会话的子进程完成卸载（当前进程会被服务管理器杀掉）
+		startUninstall(true)
 		return true, "已开始卸载，服务将停止"
 	case "upgrade":
 		return c.upgrade(p)
+	case "transfer_source":
+		return c.transferSourceCmd(p)
+	case "transfer_sink":
+		return c.transferSinkCmd(p)
+	case "transfer_commit":
+		return c.transferCommitCmd(p)
+	case "transfer_abort":
+		return c.transferAbortCmd(p)
 	default:
 		return false, "未知指令: " + kind
 	}
 }
 
-// upgrade 双槽切换：下载 → 校验 → 落到 versions/<v> → 切 symlink → 由 systemd 重启。
-// 失败不切 symlink，旧版本继续跑。
+// upgrade 下载 → 校验 → 落到 versions/<v> → 切 symlink（Windows 改 SCM binPath）→ 重启。
+// 失败不切换，旧版本继续跑；Windows 运行中的 exe 不原地覆盖。
 func (c *client) upgrade(p map[string]any) (bool, string) {
 	path, _ := p["path"].(string)
 	url, _ := p["url"].(string)
@@ -419,37 +464,70 @@ func (c *client) upgrade(p map[string]any) (bool, string) {
 	if url == "" || ver == "" {
 		return false, "缺少 url/version"
 	}
-	tmp := "/tmp/zjagent-upgrade"
-	if err := download(url, tmp); err != nil {
+	if !validVersion(ver) {
+		return false, "版本号非法: " + ver
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return false, err.Error()
+	}
+	tmp, err := os.CreateTemp(stateDir, "zjagent-upgrade-*")
+	if err != nil {
+		return false, err.Error()
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpName)
+	if err := download(url, tmpName); err != nil {
 		return false, "下载失败: " + err.Error()
 	}
 	if sum != "" {
-		if got := fileSum(tmp); got != sum {
+		if got := fileSum(tmpName); got != sum {
 			return false, "校验失败：期望 " + sum + "，实际 " + got
 		}
 	}
-	dst := "/usr/local/lib/zjagent/versions/" + ver
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+
+	dst := versionDir(ver)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false, err.Error()
 	}
-	if err := os.Rename(tmp, dst+"/zjagent"); err != nil {
-		if err := copyFile(tmp, dst+"/zjagent"); err != nil {
+	if runtime.GOOS == "windows" {
+		// Windows 不能覆盖运行中的 exe：先写同版本目录的 .new，由 detached PowerShell
+		// 停服务后再复制到目标路径并改 SCM binPath。
+		newPath := dst + ".new"
+		_ = os.Remove(newPath)
+		if err := os.Rename(tmpName, newPath); err != nil {
+			if err := copyFile(tmpName, newPath); err != nil {
+				return false, err.Error()
+			}
+		}
+		scheduleWindowsUpgrade(newPath, dst)
+		return true, "已切换到 " + ver + "，即将重启"
+	}
+
+	_ = os.Remove(dst)
+	if err := os.Rename(tmpName, dst); err != nil {
+		if err := copyFile(tmpName, dst); err != nil {
 			return false, err.Error()
 		}
 	}
-	_ = os.Chmod(dst+"/zjagent", 0o755)
-	if err := os.Symlink(dst+"/zjagent", "/usr/local/bin/zjagent.tmp"); err == nil {
-		_ = os.Rename("/usr/local/bin/zjagent.tmp", "/usr/local/bin/zjagent")
+	_ = os.Chmod(dst, 0o755)
+
+	link := installBinPath()
+	_ = os.MkdirAll(filepath.Dir(link), 0o755)
+	_ = os.Remove(link)
+	if err := os.Symlink(dst, link); err != nil {
+		// 某些文件系统不支持 symlink：退化为直接复制到固定路径。
+		if err := copyFile(dst, link); err != nil {
+			return false, "切换二进制失败: " + err.Error()
+		}
+		_ = os.Chmod(link, 0o755)
 	}
-	go func() {
-		time.Sleep(2 * time.Second)
-		_ = exec.Command("systemctl", "restart", "zjagent").Run()
-	}()
+	scheduleServiceRestart(dst)
 	return true, "已切换到 " + ver + "，即将重启"
 }
 
 func download(url, dst string) error {
-	resp, err := http.Get(url)
+	resp, err := panelHTTPClient().Get(url)
 	if err != nil {
 		return err
 	}
@@ -490,181 +568,6 @@ func fileSum(p string) string {
 	h := sha256.New()
 	_, _ = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// ---- 采集 ----
-
-func collect() agent.Metrics {
-	m := agent.Metrics{T: time.Now(), Ports: collectPorts()}
-	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
-		fs := strings.Fields(string(b))
-		if len(fs) >= 3 {
-			m.Load1, _ = strconv.ParseFloat(fs[0], 64)
-			m.Load5, _ = strconv.ParseFloat(fs[1], 64)
-			m.Load15, _ = strconv.ParseFloat(fs[2], 64)
-		}
-	}
-	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		sc := bufio.NewScanner(strings.NewReader(string(b)))
-		for sc.Scan() {
-			f := strings.Fields(sc.Text())
-			if len(f) < 2 {
-				continue
-			}
-			v, _ := strconv.ParseUint(f[1], 10, 64)
-			switch f[0] {
-			case "MemTotal:":
-				m.MemTotal = v * 1024
-			case "MemAvailable:":
-				m.MemAvailable = v * 1024
-			}
-		}
-	}
-	if b, err := os.ReadFile("/proc/uptime"); err == nil {
-		f := strings.Fields(string(b))
-		if len(f) > 0 {
-			u, _ := strconv.ParseFloat(f[0], 64)
-			m.Uptime = uint64(u)
-		}
-	}
-	m.Conns = countConns()
-	m.SSHSessions = countSSH()
-	m.DiskTotal, m.DiskUsed = diskUsage("/")
-	m.CPU = cpuPercent()
-	return m
-}
-
-func collectPorts() []agent.Port {
-	ports := []agent.Port{}
-	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		proto := "tcp"
-		if strings.HasSuffix(f, "tcp6") {
-			proto = "tcp6"
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		lines := strings.Split(string(b), "\n")
-		for _, line := range lines[1:] {
-			fld := strings.Fields(line)
-			if len(fld) < 4 || fld[3] != "0A" { // 0A = LISTEN
-				continue
-			}
-			parts := strings.Split(fld[1], ":")
-			if len(parts) != 2 {
-				continue
-			}
-			port, _ := strconv.ParseInt(parts[1], 16, 32)
-			addr := hexAddr(parts[0])
-			if addr == "00000000000000000000000000000000" || addr == "00000000" {
-				addr = "0.0.0.0"
-			}
-			ports = append(ports, agent.Port{Proto: proto, Addr: addr, Port: int(port)})
-		}
-	}
-	// 同端口 IPv4/IPv6 双栈只保留一条，避免表格刷屏。
-	// 若先出现的是回环地址、后出现的是非回环监听，优先保留后者（暴露面审计需要真实对外地址）。
-	idx := map[int]int{}
-	out := ports[:0]
-	for _, p := range ports {
-		if i, ok := idx[p.Port]; ok {
-			if isLoopbackAddr(out[i].Addr) && !isLoopbackAddr(p.Addr) {
-				out[i] = p
-			}
-			continue
-		}
-		idx[p.Port] = len(out)
-		out = append(out, p)
-	}
-	return out
-}
-
-func hexAddr(h string) string {
-	if strings.Contains(h, ":") || len(h) == 32 {
-		// IPv6 只展示后 8 位，避免表格过长
-		if len(h) >= 8 {
-			return "v6:" + strings.ToLower(h[len(h)-8:])
-		}
-	}
-	n, err := strconv.ParseUint(h, 16, 32)
-	if err != nil {
-		return h
-	}
-	return fmt.Sprintf("%d.%d.%d.%d", byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
-}
-
-func countConns() int {
-	n := 0
-	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		if b, err := os.ReadFile(f); err == nil {
-			n += len(strings.Split(string(b), "\n")) - 2
-		}
-	}
-	return n
-}
-
-func countSSH() int {
-	ents, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		cmdline := "/proc/" + e.Name() + "/cmdline"
-		b, err := os.ReadFile(cmdline)
-		if err != nil {
-			continue
-		}
-		s := strings.ReplaceAll(string(b), "\x00", " ")
-		if strings.HasPrefix(s, "sshd: ") || strings.Contains(s, "/sshd ") {
-			if strings.Contains(s, "@") {
-				n++
-			}
-		}
-	}
-	return n
-}
-
-func diskUsage(path string) (total, used uint64) { return diskUsageOS(path) }
-
-// cpuPercent 用 /proc/stat 两次采样差值近似瞬时占用（首次返回 0）。
-var (
-	cpuMu   sync.Mutex
-	cpuPrev struct{ idle, total uint64 }
-)
-
-func cpuPercent() float64 {
-	b, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0
-	}
-	line := strings.Split(string(b), "\n")[0]
-	f := strings.Fields(line)
-	if len(f) < 8 {
-		return 0
-	}
-	var idle, total uint64
-	for i, v := range f[1:] {
-		n, _ := strconv.ParseUint(v, 10, 64)
-		total += n
-		if i == 3 || i == 4 { // idle + iowait
-			idle += n
-		}
-	}
-	cpuMu.Lock()
-	defer cpuMu.Unlock()
-	prev := cpuPrev
-	cpuPrev = struct{ idle, total uint64 }{idle, total}
-	if prev.total == 0 || total <= prev.total {
-		return 0
-	}
-	dt := total - prev.total
-	di := idle - prev.idle
-	return float64(dt-di) * 100 / float64(dt)
 }
 
 // ---- SSH 基线审计（只读） ----
@@ -766,31 +669,48 @@ func (c *client) flushSpool() {
 
 func doctor() {
 	fmt.Println("环境自检：")
-	fmt.Printf("  版本: %s (proto %s)\n", buildinfo.Version, agent.Proto)
-	fmt.Printf("  OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("  版本: %s (proto %s)\n", buildinfo.Version, agentproto.Proto)
+	hi := collectHostInfo()
+	fmt.Printf("  系统: %s %s (%s/%s)\n", hi.OSName, hi.OSVersion, hi.OS, hi.Arch)
+	if hi.Kernel != "" {
+		fmt.Println("  内核: " + hi.Kernel)
+	}
+	if hi.DeviceModel != "" {
+		fmt.Println("  机型: " + hi.DeviceModel)
+	}
+	fmt.Println("  能力: " + strings.Join(agentCaps(), ","))
+	fmt.Println("  配置: " + confPath)
+	fmt.Println("  状态: " + stateDir)
+	if logPath != "" {
+		fmt.Println("  日志: " + logPath)
+	}
 	if !isRoot() {
-		fmt.Println("  [!] 非 root：封禁与加固动作将不可用")
+		fmt.Println("  [!] 非 root/非管理员：特权动作将不可用")
 	} else {
-		fmt.Println("  [ok] root")
+		fmt.Println("  [ok] root/管理员")
 	}
-	if _, err := os.Stat("/run/systemd/system"); err != nil {
-		fmt.Println("  [!] 未检测到 systemd")
-	} else {
-		fmt.Println("  [ok] systemd")
-	}
-	if _, err := os.Stat("/etc/ssh/sshd_config"); err == nil {
-		fmt.Println("  [ok] sshd_config 可读")
-	}
-	if pol := currentPolicy(); pol.Enabled {
-		fmt.Printf("  [ok] 主动防御已启用（SSH：%ds 内 ≥%d 次失败 → 封禁 %ds，自动封禁=%v）\n",
-			pol.SSH.WindowSecs, pol.SSH.MaxFails, pol.SSH.BanSeconds, pol.SSH.AutoBan)
-	} else {
-		fmt.Println("  [!] 主动防御未启用（等待面板下发策略）")
-	}
-	for _, p := range []string{"/var/log/auth.log", "/var/log/secure"} {
-		if _, err := os.Stat(p); err == nil {
-			fmt.Println("  [ok] 日志源 " + p)
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat("/run/systemd/system"); err != nil {
+			fmt.Println("  [!] 未检测到 systemd")
+		} else {
+			fmt.Println("  [ok] systemd")
 		}
+		if _, err := os.Stat("/etc/ssh/sshd_config"); err == nil {
+			fmt.Println("  [ok] sshd_config 可读")
+		}
+		if pol := currentPolicy(); pol.Enabled {
+			fmt.Printf("  [ok] 主动防御已启用（SSH：%ds 内 ≥%d 次失败 → 封禁 %ds，自动封禁=%v）\n",
+				pol.SSH.WindowSecs, pol.SSH.MaxFails, pol.SSH.BanSeconds, pol.SSH.AutoBan)
+		} else {
+			fmt.Println("  [!] 主动防御未启用（等待面板下发策略）")
+		}
+		for _, p := range []string{"/var/log/auth.log", "/var/log/secure"} {
+			if _, err := os.Stat(p); err == nil {
+				fmt.Println("  [ok] 日志源 " + p)
+			}
+		}
+	} else {
+		fmt.Println("  [i] 当前平台提供：指标、系统信息、文件传输、安装/卸载/自动升级")
 	}
 	cfg := loadConfig()
 	if cfg.Panel == "" {
@@ -814,7 +734,7 @@ func httpGetInt(panel string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", p+"/api/agent/time", nil)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := panelHTTPClient().Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -839,10 +759,6 @@ func wsURL(panel string) string {
 		p = "ws://" + p
 	}
 	return p + "/api/agent/ws"
-}
-
-func logf(format string, args ...any) {
-	fmt.Printf("[zjagent] "+format+"\n", args...)
 }
 
 // s 宽松取字符串，避免 Agent 侧 JSON 类型差异导致 panic。

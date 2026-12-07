@@ -1,6 +1,11 @@
 package logmap
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"zjpanel/backend/internal/pkg"
+)
 
 func TestMaskRuleMatch(t *testing.T) {
 	cases := []struct {
@@ -82,6 +87,14 @@ func TestMaskConfigModes(t *testing.T) {
 	if emptyAllow.masked(e) {
 		t.Error("开放模式白名单为空时不应屏蔽任何请求")
 	}
+	// 不使用：规则保留但不参与过滤
+	off := &MaskConfig{Mode: MaskModeOff, Block: MaskRule{Countries: []string{"US"}}}
+	if off.masked(e) {
+		t.Error("不使用模式：命中规则也不应屏蔽")
+	}
+	if !off.Active().Empty() {
+		t.Error("不使用模式：Active 应为空规则")
+	}
 }
 
 func TestMaskRuleNormalize(t *testing.T) {
@@ -121,5 +134,83 @@ func TestMaskConfigNormalize(t *testing.T) {
 	c.normalize()
 	if c.Mode != MaskModeBlock {
 		t.Fatalf("模式兜底错误: %s", c.Mode)
+	}
+	// off 必须保留，不能被兜底成 block
+	off := &MaskConfig{Mode: MaskModeOff}
+	off.normalize()
+	if off.Mode != MaskModeOff {
+		t.Fatalf("off 模式被改写: %s", off.Mode)
+	}
+}
+
+// TestMaskOffRoundTrip 验证「不使用」只关闭过滤、不丢规则，且重启后仍保持 off。
+func TestMaskOffRoundTrip(t *testing.T) {
+	cfg := &pkg.Config{DataDir: t.TempDir()}
+	s := &Service{cfg: cfg}
+	rule := MaskRule{Countries: []string{"US"}}
+	if err := s.SetMask(MaskConfig{Mode: MaskModeOff, Block: rule}); err != nil {
+		t.Fatalf("SetMask: %v", err)
+	}
+	if s.Masked(Entry{Country: "US", Lat: 40, Lon: -100}) {
+		t.Error("off 模式下命中规则不应被屏蔽")
+	}
+	got := s.Mask()
+	if got.Mode != MaskModeOff {
+		t.Fatalf("off 模式未生效: %s", got.Mode)
+	}
+	// 重启（重新 loadMask）后仍是 off，规则保留
+	s2 := &Service{cfg: cfg}
+	s2.loadMask()
+	got2 := s2.Mask()
+	if got2.Mode != MaskModeOff || len(got2.Block.Countries) != 1 || got2.Block.Countries[0] != "US" {
+		t.Fatalf("重启后配置丢失: %+v", got2)
+	}
+	// 切回屏蔽模式：规则立刻恢复生效
+	if err := s2.SetMask(MaskConfig{Mode: MaskModeBlock, Block: rule}); err != nil {
+		t.Fatalf("SetMask block: %v", err)
+	}
+	if !s2.Masked(Entry{Country: "US", Lat: 40, Lon: -100}) {
+		t.Error("屏蔽模式恢复后应重新屏蔽 US")
+	}
+}
+
+// TestSummaryMaskModes 验证摘要聚合按模式过滤：block/allow 只留下该显示的一侧，off 全部显示。
+func TestSummaryMaskModes(t *testing.T) {
+	summaryWith := func(cfg MaskConfig) *Summary {
+		s := &Service{
+			cfg: &pkg.Config{DataDir: t.TempDir()},
+			geo: NewGeoIP(t.TempDir()),
+			// 固定服务器位置，避免 Summary 触发出站 IP 探测/在线反查
+			locState: &serverLocState{Manual: &ServerLoc{Source: "manual"}},
+			ringN:    8, ring: make([]Entry, 8),
+		}
+		now := time.Now()
+		s.ring[0] = Entry{Country: "US", Lat: 40, Lon: -100, Site: "a", Status: 200, Time: now}
+		s.ring[1] = Entry{Country: "CN", Lat: 30, Lon: 110, Site: "a", Status: 200, Time: now}
+		s.head = 2
+		s.count = 2
+		s.mask = &cfg
+		return s.Summary(60, 10, false)
+	}
+	check := func(name string, sum *Summary, wantTotal, wantMasked int64, wantCountry string) {
+		t.Helper()
+		if sum.Total != wantTotal || sum.MaskedTotal != wantMasked {
+			t.Fatalf("%s: total=%d masked=%d，期望 total=%d masked=%d", name, sum.Total, sum.MaskedTotal, wantTotal, wantMasked)
+		}
+		if len(sum.Countries) != 1 || sum.Countries[0].Country != wantCountry {
+			t.Fatalf("%s: 国家聚合=%+v，期望只剩 %s", name, sum.Countries, wantCountry)
+		}
+		if len(sum.Recent) != 1 || sum.Recent[0].Country != wantCountry {
+			t.Fatalf("%s: recent=%+v，期望只剩 %s", name, sum.Recent, wantCountry)
+		}
+	}
+	// 屏蔽模式：US 不显示，只剩 CN
+	check("block", summaryWith(MaskConfig{Mode: MaskModeBlock, Block: MaskRule{Countries: []string{"US"}}}), 1, 1, "CN")
+	// 开放模式：白名单 CN，US 不显示
+	check("allow", summaryWith(MaskConfig{Mode: MaskModeAllow, Allow: MaskRule{Countries: []string{"CN"}}}), 1, 1, "CN")
+	// 不使用：规则保留但不生效，两条都显示
+	sum := summaryWith(MaskConfig{Mode: MaskModeOff, Block: MaskRule{Countries: []string{"US"}}})
+	if sum.Total != 2 || sum.MaskedTotal != 0 || len(sum.Countries) != 2 || len(sum.Recent) != 2 {
+		t.Fatalf("off: total=%d masked=%d countries=%d recent=%d，期望全部显示", sum.Total, sum.MaskedTotal, len(sum.Countries), len(sum.Recent))
 	}
 }

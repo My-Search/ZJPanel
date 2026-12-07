@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,15 @@ func TestIsLoopbackAddr(t *testing.T) {
 
 func TestExecDispatchDefense(t *testing.T) {
 	c := &client{}
+	if runtime.GOOS != "linux" {
+		// 非 Linux 平台显式返回 unsupported，而不是执行 Linux 专用命令。
+		for _, kind := range []string{"webshell_audit", "firewall_status", "exposure_audit"} {
+			if ok, out := c.exec(kind, nil); ok || !strings.Contains(out, "unsupported:") {
+				t.Fatalf("%s 在 %s 上应返回 unsupported，实际 ok=%v out=%s", kind, runtime.GOOS, ok, out)
+			}
+		}
+		return
+	}
 	for _, kind := range []string{"webshell_audit", "firewall_status", "exposure_audit"} {
 		ok, out := c.exec(kind, nil)
 		if !ok {

@@ -4,7 +4,7 @@
     <template v-if="stage === 'search'">
       <div class="orp-head">
         <span class="orp-title"><span class="orp-at">@</span> 引用资源</span>
-        <span class="orp-sub">应用 / 网站 / 主机</span>
+        <span class="orp-sub">应用 / 网站 / 主机 / 文件</span>
       </div>
       <div ref="scrollBox" class="orp-scroll">
         <template v-if="data.apps.length">
@@ -23,7 +23,7 @@
           <div class="orp-group">网站</div>
           <button
             v-for="(r, i) in data.sites" :key="'s' + r.id"
-            type="button" class="orp-item" :class="{ active: active === appOffset + i }"
+            type="button" class="orp-item" :class="{ active: active === siteOffset + i }"
             @mouseenter="active = siteOffset + i" @click="pickRef(r)"
           >
             <GlobalOutlined class="orp-ico site" />
@@ -41,7 +41,7 @@
             <CloudServerOutlined class="orp-ico host" />
             <span class="orp-name">{{ r.label }}</span>
             <span class="orp-hint">{{ r.hint }}</span>
-            <span class="orp-dir-btn" title="选择该主机下的目录" @click.stop="enterDirPath(r.id)"><FolderOpenOutlined /></span>
+            <span class="orp-dir-btn" title="浏览该主机下的文件/目录" @click.stop="enterDirPath(r.id)"><FolderOpenOutlined /></span>
           </button>
         </template>
         <button
@@ -49,19 +49,19 @@
           @mouseenter="active = dirActionIndex" @click="enterDirHosts"
         >
           <FolderOpenOutlined class="orp-ico dir" />
-          <span class="orp-name">主机目录…</span>
-          <span class="orp-hint">选择主机后自动补全路径</span>
+          <span class="orp-name">主机文件/目录…</span>
+          <span class="orp-hint">浏览并选择文件或文件夹</span>
         </button>
         <div v-if="loading" class="orp-empty"><LoadingOutlined spin /> 搜索中…</div>
         <div v-else-if="!hasAny" class="orp-empty">没有匹配的资源，可直接输入 @ 继续搜索</div>
       </div>
     </template>
 
-    <!-- 二、目录范围：先选主机 -->
+    <!-- 二、浏览主机：先选主机 -->
     <template v-else-if="stage === 'dirhosts'">
       <div class="orp-head">
         <button type="button" class="orp-back" title="返回资源搜索" @click="backToSearch"><LeftOutlined /></button>
-        <span class="orp-title">主机目录 · 选择主机</span>
+        <span class="orp-title">主机文件/目录 · 选择主机</span>
       </div>
       <input
         ref="hostInput"
@@ -86,50 +86,105 @@
       </div>
     </template>
 
-    <!-- 三、目录路径：输入 /opt/a 自动补全（父目录 + 前缀匹配） -->
+    <!-- 三、主机文件浏览器：逐层进入，勾选文件/文件夹，确认后引用 -->
     <template v-else>
       <div class="orp-head">
         <button type="button" class="orp-back" title="重新选择主机" @click="enterDirHosts"><LeftOutlined /></button>
-        <span class="orp-title">主机目录</span>
-        <select v-model.number="dirHostID" class="orp-host">
+        <span class="orp-title">主机文件/目录</span>
+        <select v-model.number="dirHostID" class="orp-host" @change="onHostChange">
           <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}</option>
         </select>
+        <LoadingOutlined v-if="dirLoading" class="orp-head-spin" spin />
+      </div>
+      <div class="orp-crumbs" :title="cwd">
+        <template v-for="(c, i) in crumbs" :key="c.path">
+          <button
+            type="button" class="orp-crumb" :class="{ cur: i === crumbs.length - 1 }"
+            :title="i === 0 ? '根目录' : c.path" @click="navigateTo(c.path)"
+          >
+            <HomeOutlined v-if="i === 0" />
+            <span v-else class="orp-crumb-txt">{{ c.label }}</span>
+          </button>
+          <span v-if="i < crumbs.length - 1" class="orp-crumb-sep">/</span>
+        </template>
       </div>
       <input
         ref="pathInput"
         v-model="dirPath"
         class="orp-input"
-        placeholder="/opt/a → 自动匹配 /opt 下 a 开头的目录"
+        placeholder="/opt/a → 打开或补全路径；完整文件路径可直接引用"
         @keydown.esc.stop="emit('close')"
-        @keydown.enter.prevent="selectActive"
+        @keydown.enter.prevent="onPathEnter"
         @keydown.up.prevent="moveActive(-1)"
         @keydown.down.prevent="moveActive(1)"
       />
       <div ref="scrollBox" class="orp-scroll">
-        <button
-          v-if="dirData?.exact && dirData.path"
-          type="button" class="orp-item exact" :class="{ active: active === 0 }"
-          @mouseenter="active = 0" @click="pickPath(dirData.path)"
-        >
-          <FolderOpenOutlined class="orp-ico dir" />
-          <span class="orp-name">引用当前目录</span>
-          <span class="orp-hint">{{ dirData.path }}</span>
-        </button>
-        <button
-          v-for="(e, i) in dirEntries" :key="e.path" type="button" class="orp-item"
-          :class="{ active: active === dirEntryOffset + i }"
-          @mouseenter="active = dirEntryOffset + i" @click="pickPath(e.path)"
-        >
-          <FolderOutlined class="orp-ico dir" />
-          <span class="orp-name">{{ e.name }}/</span>
-          <span class="orp-hint">{{ e.path }}</span>
-        </button>
-        <div v-if="dirLoading" class="orp-empty"><LoadingOutlined spin /> 读取目录…</div>
+        <template v-for="(row, i) in rows" :key="rowKey(row)">
+          <div
+            v-if="row.type === 'parent'"
+            class="orp-row parent" :class="{ active: active === i }"
+            @mouseenter="active = i" @click="goParent"
+          >
+            <span class="orp-check blank"></span>
+            <RollbackOutlined class="orp-ico dir" />
+            <span class="orp-name">上级目录</span>
+            <span class="orp-hint">{{ parentPath }}</span>
+          </div>
+          <div
+            v-else-if="row.type === 'exact'"
+            class="orp-row" :class="{ active: active === i, sel: isSelected(exactDirRef) }"
+            @mouseenter="active = i" @click="toggleRef(exactDirRef)"
+          >
+            <span class="orp-check" :class="{ on: isSelected(exactDirRef) }"><CheckOutlined v-if="isSelected(exactDirRef)" /></span>
+            <FolderOpenOutlined class="orp-ico dir" />
+            <span class="orp-name">引用当前目录</span>
+            <span class="orp-hint">{{ exactDirRef.path }}</span>
+          </div>
+          <div
+            v-else-if="row.type === 'exact-file'"
+            class="orp-row" :class="{ active: active === i, sel: isSelected(exactFileRef) }"
+            @mouseenter="active = i" @click="toggleRef(exactFileRef)"
+          >
+            <span class="orp-check" :class="{ on: isSelected(exactFileRef) }"><CheckOutlined v-if="isSelected(exactFileRef)" /></span>
+            <FileOutlined class="orp-ico file" />
+            <span class="orp-name">引用此文件</span>
+            <span class="orp-hint">{{ exactFileRef.path }} · {{ fmtBytes(dirData?.fileSize || 0) }}</span>
+          </div>
+          <div
+            v-else-if="row.type === 'entry'"
+            class="orp-row" :class="{ active: active === i, sel: isSelected(entryRef(row.entry)) }"
+            @mouseenter="active = i"
+            @click="toggleEntry(row.entry)"
+            @dblclick="row.entry.isDir && navigateTo(row.entry.path)"
+          >
+            <span class="orp-check" :class="{ on: isSelected(entryRef(row.entry)) }">
+              <CheckOutlined v-if="isSelected(entryRef(row.entry))" />
+            </span>
+            <FolderOutlined v-if="row.entry.isDir" class="orp-ico dir" />
+            <FileOutlined v-else class="orp-ico file" />
+            <span class="orp-name">{{ row.entry.name }}<template v-if="row.entry.isDir">/</template></span>
+            <span class="orp-hint">{{ row.entry.isDir ? '文件夹' : fmtBytes(row.entry.size || 0) }}</span>
+            <button
+              v-if="row.entry.isDir" type="button" class="orp-enter" title="进入文件夹"
+              @click.stop="navigateTo(row.entry.path)" @dblclick.stop
+            ><RightOutlined /></button>
+          </div>
+        </template>
+        <div v-if="dirLoading && !rows.length" class="orp-empty"><LoadingOutlined spin /> 读取目录…</div>
         <div v-else-if="dirError" class="orp-empty err">{{ dirError }}</div>
-        <div v-else-if="!dirData?.exact && !dirEntries.length" class="orp-empty">
-          没有以「{{ dirData?.prefix || dirPath }}」开头的目录；可继续输入完整路径
+        <div v-else-if="!rows.length" class="orp-empty">目录为空；可在上方继续输入路径</div>
+        <div class="orp-note">
+          勾选文件/文件夹（可跨目录多选），点「确认引用」随消息发送；双击文件夹或点 › 进入。
+          目录引用会让模型看到目录内容，文件引用可直接用 read_file 读取。
         </div>
-        <div class="orp-note">目录补全：输入 <code>/opt/a</code> 会列出 <code>/opt</code> 下 a 开头的目录；输入以 <code>/</code> 结尾列出其子目录</div>
+      </div>
+      <div class="orp-foot">
+        <span class="orp-sel-count" :title="selected.map(x => x.label).join('\n')">已选 {{ selected.length }} 项</span>
+        <button v-if="selected.length" type="button" class="orp-foot-link" @click="clearSelection">清空</button>
+        <span v-if="limitHint" class="orp-foot-hint">{{ limitHint }}</span>
+        <span class="orp-spacer"></span>
+        <button type="button" class="orp-foot-btn" @click="emit('close')">取消</button>
+        <button type="button" class="orp-foot-btn primary" :disabled="!selected.length" @click="confirmSelection">确认引用</button>
       </div>
     </template>
   </div>
@@ -137,27 +192,29 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { getQuiet } from '../../api'
+import { getQuiet, fmtBytes } from '../../api'
 import type { OpsRef } from '../../store/opsagent'
 import {
-  AppstoreOutlined, GlobalOutlined, CloudServerOutlined, FolderOpenOutlined, FolderOutlined,
-  LoadingOutlined, LeftOutlined,
+  AppstoreOutlined, GlobalOutlined, CloudServerOutlined, FolderOpenOutlined, FolderOutlined, FileOutlined,
+  LoadingOutlined, LeftOutlined, RightOutlined, CheckOutlined, RollbackOutlined, HomeOutlined,
 } from '@ant-design/icons-vue'
 
 interface RefOption { kind: 'app' | 'site' | 'host'; id: number; label: string; hint?: string }
 interface SearchResult { apps: RefOption[]; sites: RefOption[]; hosts: RefOption[] }
-interface DirEntry { name: string; path: string; isDir: boolean }
+interface DirEntry { name: string; path: string; isDir: boolean; size?: number }
 interface DirListing {
   hostId: number; hostName: string; path: string; parent: string; prefix: string
-  exact: boolean; entries: DirEntry[]
+  exact: boolean; isFile?: boolean; fileSize?: number; entries: DirEntry[]
 }
+type BrowseRow = { type: 'parent' } | { type: 'exact' } | { type: 'exact-file' } | { type: 'entry'; entry: DirEntry }
 
 const props = defineProps<{
   query: string
   hosts: { id: number; name: string }[]
   defaultHostId?: number
+  maxSelect?: number
 }>()
-const emit = defineEmits<{ pick: [ref: OpsRef]; close: []; search: [] }>()
+const emit = defineEmits<{ pick: [refs: OpsRef[]]; close: []; search: [] }>()
 
 const stage = ref<'search' | 'dirhosts' | 'dirpath'>('search')
 const active = ref(0)
@@ -165,7 +222,6 @@ const loading = ref(false)
 const data = ref<SearchResult>({ apps: [], sites: [], hosts: [] })
 const scrollBox = ref<HTMLElement | null>(null)
 
-const appOffset = computed(() => 0)
 const siteOffset = computed(() => data.value.apps.length)
 const hostOffset = computed(() => data.value.apps.length + data.value.sites.length)
 const dirActionIndex = computed(() => hostOffset.value + data.value.hosts.length)
@@ -192,21 +248,25 @@ function scheduleSearch() {
   clearTimeout(timer)
   timer = window.setTimeout(() => loadSearch(props.query), 120)
 }
-watch(() => props.query, () => { active.value = 0; scheduleSearch() })
+watch(() => props.query, () => {
+  if (stage.value !== 'search') return
+  active.value = 0
+  scheduleSearch()
+})
 watch(stage, s => {
   if (s === 'search') { active.value = 0; scheduleSearch() }
 })
 onMounted(scheduleSearch)
 
 function pickRef(r: RefOption) {
-  emit('pick', { kind: r.kind, id: r.id, label: r.label })
+  emit('pick', [{ kind: r.kind, id: r.id, label: r.label }])
 }
 
-// ---- 键盘导航（由 textarea 的 keydown 转发；本组件也处理内部输入框） ----
+// ---- 键盘导航（由 textarea 的 keydown 转发；本组件输入框也自行处理） ----
 function navSize() {
   if (stage.value === 'search') return dirActionIndex.value + 1
   if (stage.value === 'dirhosts') return filteredHosts.value.length
-  return (dirData.value?.exact ? 1 : 0) + dirEntries.value.length
+  return rows.value.length
 }
 function moveActive(delta: number) {
   const n = navSize()
@@ -227,13 +287,38 @@ function selectActive() {
     if (h) enterDirPath(h.id)
     return
   }
-  const exact = !!dirData.value?.exact
-  if (exact && active.value === 0) { pickPath(dirData.value!.path); return }
-  const e = dirEntries.value[active.value - (exact ? 1 : 0)]
-  if (e) pickPath(e.path)
+  const row = rows.value[active.value]
+  if (!row) return
+  if (row.type === 'parent') { goParent(); return }
+  if (row.type === 'exact') { toggleRef(exactDirRef.value); return }
+  if (row.type === 'exact-file') { toggleRef(exactFileRef.value); return }
+  if (row.entry.isDir) { navigateTo(row.entry.path); return }
+  toggleEntry(row.entry)
+}
+// textarea 上的按键转发：返回 true 表示已消费（父组件负责 preventDefault/stopPropagation）。
+// 浏览态下 Space 勾选、Ctrl/Cmd+Enter 确认；搜索态不拦截空格（输入会自然打断 @ 提及）。
+function handleKey(e: KeyboardEvent): boolean {
+  if (e.key === 'Escape' || e.isComposing || e.keyCode === 229) return false
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    moveActive(e.key === 'ArrowDown' ? 1 : -1)
+    return true
+  }
+  if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229) {
+    if (stage.value === 'dirpath' && (e.ctrlKey || e.metaKey)) {
+      confirmSelection()
+      return true
+    }
+    selectActive()
+    return true
+  }
+  if (e.key === ' ' && stage.value === 'dirpath') {
+    toggleActive()
+    return true
+  }
+  return false
 }
 function scrollActive() {
-  const el = scrollBox.value?.querySelector('.orp-item.active') as HTMLElement | null
+  const el = scrollBox.value?.querySelector('.orp-item.active, .orp-row.active') as HTMLElement | null
   el?.scrollIntoView({ block: 'nearest' })
 }
 
@@ -253,23 +338,129 @@ function enterDirHosts() {
   nextTick(() => hostInput.value?.focus())
 }
 
-// ---- 目录：路径补全 ----
+// ---- 目录：文件浏览器 ----
 const dirHostID = ref<number>(props.defaultHostId || props.hosts[0]?.id || 0)
 const dirPath = ref('/opt/')
 const dirData = ref<DirListing | null>(null)
 const dirLoading = ref(false)
 const dirError = ref('')
 const pathInput = ref<HTMLInputElement | null>(null)
-const dirEntries = computed(() => dirData.value?.entries || [])
-const dirEntryOffset = computed(() => (dirData.value?.exact ? 1 : 0))
+const pathInputWatch = () => { active.value = 0; clearTimeout(dirTimer); dirTimer = window.setTimeout(loadDirs, 180) }
+let dirTimer: number | undefined
+let dirSeq = 0
+
+const rows = computed<BrowseRow[]>(() => {
+  const d = dirData.value
+  if (!d) return []
+  const out: BrowseRow[] = []
+  if (cwd.value !== '/') out.push({ type: 'parent' })
+  if (d.exact && d.path) out.push({ type: 'exact' })
+  if (d.isFile && d.path) out.push({ type: 'exact-file' })
+  for (const e of d.entries || []) out.push({ type: 'entry', entry: e })
+  return out
+})
+// 浏览定位：exact 时当前路径就是目录；前缀补全/文件时用父目录做面包屑。
+const cwd = computed(() => {
+  const d = dirData.value
+  if (!d) return dirPath.value || '/'
+  return d.exact ? (d.path || '/') : (d.parent || '/')
+})
+const parentPath = computed(() => {
+  const p = cwd.value || '/'
+  if (p === '/') return '/'
+  const i = p.lastIndexOf('/')
+  return i <= 0 ? '/' : p.slice(0, i)
+})
+const crumbs = computed(() => {
+  const p = cwd.value || '/'
+  const parts = p.split('/').filter(Boolean)
+  const out = [{ label: '/', path: '/' }]
+  let acc = ''
+  for (const part of parts) {
+    acc += '/' + part
+    out.push({ label: part, path: acc })
+  }
+  return out
+})
+
+const maxSelect = computed(() => props.maxSelect ?? 8)
+const selected = ref<OpsRef[]>([])
+const limitHint = ref('')
+
+function hostName() {
+  return dirData.value?.hostName || props.hosts.find(x => x.id === dirHostID.value)?.name || '#' + dirHostID.value
+}
+function pathRef(kind: 'dir' | 'file', p: string): OpsRef {
+  return { kind, hostId: dirHostID.value, path: p, label: `${hostName()}:${p}` }
+}
+function entryRef(e: DirEntry): OpsRef {
+  return pathRef(e.isDir ? 'dir' : 'file', e.path)
+}
+const exactDirRef = computed(() => pathRef('dir', dirData.value?.path || ''))
+const exactFileRef = computed(() => pathRef('file', dirData.value?.path || ''))
+function refKey(r: OpsRef) {
+  return `${r.kind}:${r.hostId}:${r.path}`
+}
+function isSelected(r: OpsRef) {
+  return selected.value.some(x => refKey(x) === refKey(r))
+}
+function toggleRef(r: OpsRef) {
+  if (!r.path || !r.hostId) return
+  const key = refKey(r)
+  if (selected.value.some(x => refKey(x) === key)) {
+    selected.value = selected.value.filter(x => refKey(x) !== key)
+    limitHint.value = ''
+    return
+  }
+  const max = maxSelect.value
+  if (max <= 0 || selected.value.length >= max) {
+    limitHint.value = '引用数量已达上限'
+    return
+  }
+  limitHint.value = ''
+  selected.value = [...selected.value, r]
+}
+function toggleEntry(e: DirEntry) {
+  toggleRef(entryRef(e))
+}
+function toggleActive() {
+  if (stage.value !== 'dirpath') return
+  const row = rows.value[active.value]
+  if (!row) return
+  if (row.type === 'exact') { toggleRef(exactDirRef.value); return }
+  if (row.type === 'exact-file') { toggleRef(exactFileRef.value); return }
+  if (row.type === 'entry') toggleEntry(row.entry)
+}
+function clearSelection() {
+  selected.value = []
+  limitHint.value = ''
+}
+function confirmSelection() {
+  if (!selected.value.length) return
+  emit('pick', selected.value.slice())
+}
+function onHostChange() {
+  selected.value = []
+  limitHint.value = ''
+  active.value = 0
+  void loadDirs()
+}
+function rowKey(row: BrowseRow) {
+  if (row.type === 'entry') return 'e:' + row.entry.path
+  return row.type
+}
 
 function enterDirPath(hostID?: number) {
   if (hostID) dirHostID.value = hostID
+  else if (!props.hosts.some(h => h.id === dirHostID.value)) {
+    dirHostID.value = props.defaultHostId && props.hosts.some(h => h.id === props.defaultHostId)
+      ? props.defaultHostId
+      : (props.hosts[0]?.id || 0)
+  }
   if (!dirHostID.value) { enterDirHosts(); return }
   stage.value = 'dirpath'
   active.value = 0
-  const h = props.hosts.find(x => x.id === dirHostID.value)
-  if (h && (!dirPath.value || dirPath.value === '/')) dirPath.value = '/opt/'
+  if (!dirPath.value || !dirPath.value.startsWith('/')) dirPath.value = '/opt/'
   nextTick(() => { pathInput.value?.focus(); pathInput.value?.select() })
   void loadDirs()
 }
@@ -278,18 +469,57 @@ function backToSearch() {
   emit('search')
   nextTick(() => scrollBox.value?.scrollTo({ top: 0 }))
 }
-let dirTimer: number | undefined
-let dirSeq = 0
+function navigateTo(p: string) {
+  if (!p) return
+  const dir = p === '/' ? '/' : p.replace(/\/+$/, '') + '/'
+  if (dirPath.value === dir) {
+    void loadDirs()
+  } else {
+    dirPath.value = dir
+  }
+  nextTick(() => pathInput.value?.focus())
+}
+function goParent() {
+  navigateTo(parentPath.value || '/')
+}
+// 路径框回车：先取一次最新目录（避免 180ms 防抖期间按回车用到旧列表），再执行当前行动作。
+async function onPathEnter(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey) { confirmSelection(); return }
+  clearTimeout(dirTimer)
+  await loadDirs()
+  selectActive()
+}
+function defaultActiveIndex() {
+  const rs = rows.value
+  if (!rs.length) return 0
+  // 完整路径（目录/文件）默认落在「引用当前目录/此文件」行：回车=勾选，不误进第一个子项；
+  // 前缀补全则默认落在第一个候选，回车可直接进入。
+  if (dirData.value?.exact || dirData.value?.isFile) {
+    const exact = rs.findIndex(r => r.type === 'exact' || r.type === 'exact-file')
+    if (exact >= 0) return exact
+  }
+  const entry = rs.findIndex(r => r.type === 'entry')
+  if (entry >= 0) return entry
+  return 0
+}
 async function loadDirs() {
   if (!dirHostID.value) return
+  if (!dirPath.value.startsWith('/')) {
+    dirData.value = null
+    dirError.value = '请输入绝对路径（/ 开头）'
+    return
+  }
   dirLoading.value = true
   dirError.value = ''
   const my = ++dirSeq
   try {
-    const r = await getQuiet<DirListing>(`/api/opsagent/refs/dirs?hostId=${dirHostID.value}&path=${encodeURIComponent(dirPath.value)}`)
+    const r = await getQuiet<DirListing>(
+      `/api/opsagent/refs/dirs?hostId=${dirHostID.value}&path=${encodeURIComponent(dirPath.value)}&limit=300`,
+    )
     if (my !== dirSeq) return
     dirData.value = r
-    if (active.value >= navSize()) active.value = 0
+    active.value = defaultActiveIndex()
+    nextTick(() => { scrollBox.value?.scrollTo({ top: 0 }); scrollActive() })
   } catch (e: any) {
     if (my !== dirSeq) return
     dirData.value = null
@@ -298,22 +528,15 @@ async function loadDirs() {
     if (my === dirSeq) dirLoading.value = false
   }
 }
-watch(dirPath, () => { active.value = 0; clearTimeout(dirTimer); dirTimer = window.setTimeout(loadDirs, 180) })
-watch(dirHostID, () => { clearTimeout(dirTimer); dirTimer = window.setTimeout(loadDirs, 0) })
+watch(dirPath, pathInputWatch)
 
-function pickPath(p: string) {
-  // 主机名以服务端目录响应的规范名称为准（/api/hosts 的本地标记可能带重复后缀）
-  const name = dirData.value?.hostName || props.hosts.find(x => x.id === dirHostID.value)?.name || '#' + dirHostID.value
-  emit('pick', { kind: 'dir', hostId: dirHostID.value, path: p, label: `${name}:${p}` })
-}
-
-defineExpose({ moveActive, selectActive })
+defineExpose({ moveActive, selectActive, handleKey })
 </script>
 
 <style scoped>
 .orp {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 30;
-  display: flex; flex-direction: column; max-height: 340px;
+  display: flex; flex-direction: column; max-height: 400px;
   border: 1px solid var(--border-card, rgba(128,128,128,.28)); border-radius: 12px;
   background: var(--surface-card, #fff); box-shadow: 0 12px 32px rgba(0,0,0,.18);
   overflow: hidden;
@@ -330,18 +553,33 @@ defineExpose({ moveActive, selectActive })
   width: 22px; height: 22px; border-radius: 5px; display: inline-grid; place-items: center; padding: 0;
 }
 .orp-back:hover { background: rgba(128,128,128,.14); color: #1677ff; }
+.orp-head-spin { font-size: 12px; color: #1677ff; flex-shrink: 0; }
 .orp-host {
   margin-left: auto; max-width: 180px; font-size: 11.5px; font-family: inherit;
   border: 1px solid var(--border-card, rgba(128,128,128,.25)); border-radius: 6px;
   background: transparent; color: var(--color-ink); padding: 2px 4px;
 }
+.orp-crumbs {
+  display: flex; align-items: center; gap: 1px; padding: 6px 12px 0;
+  overflow-x: auto; flex-shrink: 0; white-space: nowrap;
+}
+.orp-crumb {
+  border: none; background: transparent; cursor: pointer; font-family: inherit;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 11.5px; color: var(--color-slate); padding: 2px 5px; border-radius: 5px;
+  max-width: 130px; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;
+}
+.orp-crumb:hover { background: rgba(22,119,255,.1); color: #1677ff; }
+.orp-crumb.cur { color: var(--color-ink); font-weight: 600; }
+.orp-crumb-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orp-crumb-sep { color: var(--color-slate); opacity: .5; font-size: 10px; flex-shrink: 0; }
 .orp-input {
-  margin: 8px 12px 0; padding: 7px 10px; font-size: 12.5px; font-family: ui-monospace, Consolas, monospace;
+  margin: 6px 12px 0; padding: 7px 10px; font-size: 12.5px; font-family: ui-monospace, Consolas, monospace;
   border: 1px solid var(--border-card, rgba(128,128,128,.28)); border-radius: 7px;
   background: transparent; color: var(--color-ink); outline: none; flex-shrink: 0;
 }
 .orp-input:focus { border-color: #1677ff; box-shadow: 0 0 0 2px rgba(22,119,255,.12); }
-.orp-scroll { overflow-y: auto; padding: 5px 6px 7px; }
+.orp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 5px 6px 7px; }
 .orp-group { font-size: 10.5px; color: var(--color-slate); padding: 6px 8px 3px; }
 .orp-item {
   width: 100%; display: flex; align-items: center; gap: 8px; text-align: left;
@@ -349,11 +587,28 @@ defineExpose({ moveActive, selectActive })
   cursor: pointer; font-family: inherit; color: var(--color-ink); min-width: 0;
 }
 .orp-item.active { background: rgba(22,119,255,.1); }
+.orp-row {
+  width: 100%; display: flex; align-items: center; gap: 7px; text-align: left;
+  border-radius: 7px; padding: 6px 8px; cursor: pointer; color: var(--color-ink);
+  min-width: 0; user-select: none;
+}
+.orp-row.active { background: rgba(22,119,255,.1); }
+.orp-row.sel { background: rgba(22,119,255,.06); }
+.orp-row.sel.active { background: rgba(22,119,255,.14); }
+.orp-row.parent { color: var(--color-slate); }
+.orp-check {
+  flex-shrink: 0; width: 14px; height: 14px; border-radius: 4px;
+  border: 1px solid var(--border-card, rgba(128,128,128,.4));
+  display: inline-grid; place-items: center; font-size: 9px; color: #fff;
+}
+.orp-check.on { background: #1677ff; border-color: #1677ff; }
+.orp-check.blank { border: none; background: transparent; }
 .orp-ico { flex-shrink: 0; font-size: 13px; color: var(--color-slate); }
 .orp-ico.app { color: #1677ff; }
 .orp-ico.site { color: #22c55e; }
 .orp-ico.host { color: #f59e0b; }
 .orp-ico.dir { color: #8b5cf6; }
+.orp-ico.file { color: #0ea5e9; }
 .orp-name { font-size: 12.5px; flex-shrink: 0; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orp-hint {
   flex: 1; min-width: 0; font-size: 11px; color: var(--color-slate);
@@ -364,8 +619,34 @@ defineExpose({ moveActive, selectActive })
   display: inline-grid; place-items: center; color: #8b5cf6; font-size: 12px;
 }
 .orp-dir-btn:hover { background: rgba(139,92,246,.16); }
-.orp-item.exact .orp-name { color: #1677ff; }
+.orp-enter {
+  flex-shrink: 0; width: 22px; height: 22px; border: none; border-radius: 5px; padding: 0;
+  background: transparent; display: inline-grid; place-items: center; cursor: pointer;
+  color: var(--color-slate); font-size: 11px;
+}
+.orp-enter:hover { background: rgba(139,92,246,.14); color: #8b5cf6; }
 .orp-action { border-top: 1px dashed var(--border-card, rgba(128,128,128,.2)); border-radius: 0; margin-top: 4px; }
+.orp-foot {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 8px 12px;
+  border-top: 1px solid var(--border-card, rgba(128,128,128,.16));
+  flex-shrink: 0; background: var(--surface-card, #fff);
+}
+.orp-sel-count { font-size: 11.5px; color: var(--color-ink); font-weight: 600; }
+.orp-foot-link {
+  border: none; background: transparent; color: #1677ff; cursor: pointer;
+  font-size: 11px; padding: 2px 4px; font-family: inherit;
+}
+.orp-foot-hint { font-size: 10.5px; color: #ef4444; }
+.orp-spacer { flex: 1; }
+.orp-foot-btn {
+  border: 1px solid var(--border-card, rgba(128,128,128,.28)); background: transparent;
+  color: var(--color-ink); border-radius: 7px; padding: 4px 11px; font-size: 12px;
+  cursor: pointer; font-family: inherit;
+}
+.orp-foot-btn:hover { border-color: #1677ff; color: #1677ff; }
+.orp-foot-btn.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
+.orp-foot-btn.primary:hover { background: #0e63e0; color: #fff; }
+.orp-foot-btn:disabled { opacity: .45; cursor: not-allowed; }
 .orp-empty {
   display: flex; align-items: center; justify-content: center; gap: 6px;
   padding: 16px 8px; font-size: 12px; color: var(--color-slate);
@@ -377,7 +658,7 @@ defineExpose({ moveActive, selectActive })
 }
 .orp-note code { background: rgba(128,128,128,.14); padding: 0 3px; border-radius: 3px; }
 @media (max-width: 720px) {
-  .orp { max-height: 300px; }
+  .orp { max-height: 320px; }
   .orp-hint { display: none; }
   .orp-name { max-width: 80%; }
 }

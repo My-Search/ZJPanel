@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
@@ -28,51 +29,19 @@ import (
 	"zjpanel/backend/internal/ws"
 )
 
-// Proto 面板与 Agent 的协议版本。任一侧不匹配时拒绝连接并提示升级。
-const Proto = "1"
+// 共享通信类型位于 internal/agentproto：cmd/zjagent 只依赖该包，
+// 避免把面板侧 GORM/WS/服务实现打进 Agent 二进制。
+const Proto = agentproto.Proto
 
 // ProtocolOK 协议兼容判断（当前只有一代，后续按主版本号比较）。
-func ProtocolOK(v string) bool { return v == Proto || v == "" }
+func ProtocolOK(v string) bool { return agentproto.ProtocolOK(v) }
 
-// Metrics Agent 上报的主机指标。
-type Metrics struct {
-	T            time.Time `json:"t"`
-	Load1        float64   `json:"load1"`
-	Load5        float64   `json:"load5"`
-	Load15       float64   `json:"load15"`
-	MemTotal     uint64    `json:"memTotal"`
-	MemAvailable uint64    `json:"memAvailable"`
-	DiskTotal    uint64    `json:"diskTotal"`
-	DiskUsed     uint64    `json:"diskUsed"`
-	Uptime       uint64    `json:"uptime"`
-	Conns        int       `json:"conns"`
-	SSHSessions  int       `json:"sshSessions"`
-	CPU          float64   `json:"cpu"` // 0~100，由 /proc/stat 两次采样差值计算（Agent 侧）
-	Ports        []Port    `json:"ports"`
-}
-
-// Port 监听端口。
-type Port struct {
-	Proto   string `json:"proto"`
-	Addr    string `json:"addr"`
-	Port    int    `json:"port"`
-	Process string `json:"process,omitempty"`
-}
-
-// Event 主机侧事件（SSH 爆破、登录成功等）。
-type Event struct {
-	ID        int64     `json:"id"`
-	Time      time.Time `json:"time"`
-	HostID    uint      `json:"hostId"`
-	Kind      string    `json:"kind"`
-	Severity  string    `json:"severity"`
-	IP        string    `json:"ip,omitempty"`
-	User      string    `json:"user,omitempty"`
-	Detail    string    `json:"detail"`
-	Count     int       `json:"count"`
-	Action    string    `json:"action,omitempty"` // banned/alert 等已采取的动作
-	MappingID uint      `json:"mappingId,omitempty"`
-}
+// Metrics / Port / Event 保留包内别名，避免面板侧大量调用点改动。
+type (
+	Metrics = agentproto.Metrics
+	Port    = agentproto.Port
+	Event   = agentproto.Event
+)
 
 // securityEventKinds 会发布到事件总线（host.security）供 AI 运维订阅的安全类事件。
 var securityEventKinds = map[string]bool{
@@ -138,10 +107,15 @@ type Service struct {
 	portFwdSync func(uint)
 	// portFwdRefresh 本机防火墙整表重建后刷新 pf_allow：由 boot 注入 local Manager。
 	portFwdRefresh func() error
+
+	// 主机间文件传输：活跃会话与一次性 ticket（内存态；任务元数据落 DB）。
+	transferMu sync.Mutex
+	transfers  map[uint]*transferSession
+	tickets    map[string]transferTicket
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
-	return &Service{
+	s := &Service{
 		cfg: cfg, db: db, box: box, hub: hub, bus: eventBus,
 		conns:        map[uint]*conn{},
 		boot:         map[string]bootEntry{},
@@ -151,7 +125,11 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		waiters:      map[string]chan result{},
 		upgrading:    map[uint]bool{},
 		upgradeFails: map[uint]int{},
+		transfers:    map[uint]*transferSession{},
+		tickets:      map[string]transferTicket{},
 	}
+	s.failStaleTransfers()
+	return s
 }
 
 // EnsureLocalHost 内置「本机」伪主机：承接面板容器内的本地 Shell，
@@ -244,13 +222,13 @@ func (s *Service) RecentEvents(hostID uint, limit int) []Event {
 
 // Serve 处理一条 Agent 长连接（阻塞到断开）。bootstrap=true 时签发长期 token。
 // 调用方需已完成 token 认证（如带 query token 的场景）。
-func (s *Service) Serve(hostID uint, c *websocket.Conn, bootstrap bool) {
-	s.serve(hostID, c, bootstrap, "", nil)
+func (s *Service) Serve(hostID uint, c *websocket.Conn, bootstrap bool, clientIP string) {
+	s.serve(hostID, c, bootstrap, "", nil, clientIP)
 }
 
 // ServeAuth 接受尚未认证的连接：从首帧 hello 里取 token 完成认证再进入会话。
 // 这样 token 不会出现在 URL/访问日志里，Agent 也只需在 hello 中携带凭据。
-func (s *Service) ServeAuth(c *websocket.Conn) {
+func (s *Service) ServeAuth(c *websocket.Conn, clientIP string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	mt, data, err := c.Read(ctx)
@@ -268,10 +246,10 @@ func (s *Service) ServeAuth(c *websocket.Conn) {
 		_ = c.Close(websocket.StatusPolicyViolation, "invalid token")
 		return
 	}
-	s.serve(hostID, c, bootstrap, str(msg["token"]), msg)
+	s.serve(hostID, c, bootstrap, str(msg["token"]), msg, clientIP)
 }
 
-func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok string, first map[string]any) {
+func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok string, first map[string]any, clientIP string) {
 	defer c.Close(websocket.StatusNormalClosure, "")
 	ac := &conn{c: c}
 
@@ -332,7 +310,7 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok 
 
 	// 认证阶段已经读过首帧 hello，直接用它完成上线登记并下发长期 token。
 	if first != nil {
-		s.onHello(hostID, ac, first, tokenToSend)
+		s.onHello(hostID, ac, first, tokenToSend, clientIP)
 		go s.flushQueued(hostID)
 	}
 
@@ -352,7 +330,7 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok 
 		}
 		switch str(msg["type"]) {
 		case "hello":
-			s.onHello(hostID, ac, msg, tokenToSend)
+			s.onHello(hostID, ac, msg, tokenToSend, clientIP)
 			go s.flushQueued(hostID)
 		case "heartbeat":
 			s.onHeartbeat(hostID, msg)
@@ -362,6 +340,8 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok 
 			s.onEvent(hostID, msg)
 		case "cmdResult":
 			s.onResult(hostID, msg)
+		case "transfer":
+			s.onTransfer(hostID, msg)
 		}
 	}
 }
@@ -398,11 +378,14 @@ func (s *Service) refreshPortForwardAllows() error {
 	return fn()
 }
 
-func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken string) {
+func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, clientIP string) {
 	version := str(msg["version"])
 	proto := str(msg["proto"])
 	name := str(msg["hostname"])
-	osarch := str(msg["os"]) + "/" + str(msg["arch"])
+	goos := str(msg["os"])
+	arch := str(msg["arch"])
+	osarch := goos + "/" + arch
+	caps := strList(msg["caps"])
 	if !ProtocolOK(proto) {
 		_ = ac.send(map[string]any{"type": "error", "message": "协议版本不兼容，请升级 Agent"})
 		return
@@ -413,8 +396,33 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken st
 	s.mu.Unlock()
 	upd := map[string]any{
 		"agent_id": str(msg["agentId"]), "agent_status": "online", "agent_version": version,
-		"agent_proto": proto, "agent_last_seen": &now, "remote_ip": str(msg["remoteIp"]),
-		"os_arch": osarch,
+		"agent_proto": proto, "agent_last_seen": &now, "os_arch": osarch,
+	}
+	if goos != "" {
+		upd["os"] = goos
+	}
+	if ip := strings.TrimSpace(clientIP); ip != "" {
+		upd["remote_ip"] = ip
+	} else if ip := str(msg["remoteIp"]); ip != "" {
+		upd["remote_ip"] = ip
+	}
+	// 只覆盖非空值：老版本 Agent 重连时不能把已存的新字段清空。
+	setStr := func(col, val string) {
+		if strings.TrimSpace(val) != "" {
+			upd[col] = strings.TrimSpace(val)
+		}
+	}
+	setStr("hostname", name)
+	setStr("os_name", str(msg["osName"]))
+	setStr("os_version", str(msg["osVersion"]))
+	setStr("kernel", str(msg["kernel"]))
+	setStr("device_model", str(msg["deviceModel"]))
+	setStr("cpu_model", str(msg["cpuModel"]))
+	if n := intVal(msg["cores"]); n > 0 {
+		upd["cores"] = n
+	}
+	if len(caps) > 0 {
+		upd["agent_caps"] = strings.Join(caps, ",")
 	}
 	if name != "" {
 		var cur model.SshHost
@@ -430,17 +438,53 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken st
 	}
 	_ = ac.send(welcome)
 	// 回连即检查：面板内置的 Agent 版本更新时立即自动升级（失败有冷却，不会刷屏重试）
-	go s.maybeAutoUpgrade(hostID, version, str(msg["os"]), str(msg["arch"]))
-	// 回连即下发主动防御策略（老版本 Agent 回「未知指令」，升级后自动具备检测能力）
-	go s.PushDefensePolicy(hostID)
-	s.mu.Lock()
-	pfSync := s.portFwdSync
-	s.mu.Unlock()
-	if pfSync != nil {
-		go pfSync(hostID)
+	go s.maybeAutoUpgrade(hostID, version, goos, arch)
+	// 回连即下发主动防御策略（仅具备能力的平台；老版本 Linux Agent 由 legacy 规则保留）
+	if supportsCaps(goos, caps, "defense") {
+		go s.PushDefensePolicy(hostID)
+	}
+	if supportsCaps(goos, caps, "portfwd") {
+		s.mu.Lock()
+		pfSync := s.portFwdSync
+		s.mu.Unlock()
+		if pfSync != nil {
+			go pfSync(hostID)
+		}
 	}
 	slog.Info("Agent 上线", "host", hostID, "version", version, "os", osarch)
 	s.emitSystem(hostID, "Agent 上线", "info", name+" "+version)
+}
+
+// supportsCaps 平台/能力位判断。旧版 Linux Agent 不上报 caps，按 legacy 能力
+// 保留 defense/audit/firewall/portfwd，但不含 transfer（需升级后才能传文件）。
+func supportsCaps(goos string, caps []string, cap string) bool {
+	if len(caps) > 0 {
+		for _, c := range caps {
+			if strings.TrimSpace(c) == cap {
+				return true
+			}
+		}
+		return false
+	}
+	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含 transfer。
+	return (goos == "linux" || goos == "") && cap != "transfer"
+}
+
+// Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。
+func (s *Service) Supports(hostID uint, cap string) bool {
+	var h model.SshHost
+	if err := s.db.First(&h, hostID).Error; err != nil {
+		return false
+	}
+	goos := h.OS
+	if goos == "" && strings.Contains(h.OSArch, "/") {
+		goos = strings.SplitN(h.OSArch, "/", 2)[0]
+	}
+	var caps []string
+	if h.AgentCaps != "" {
+		caps = strings.Split(h.AgentCaps, ",")
+	}
+	return supportsCaps(goos, caps, cap)
 }
 
 func (s *Service) onHeartbeat(hostID uint, msg map[string]any) {
@@ -672,6 +716,55 @@ func boolOf(v any) bool {
 		return b
 	}
 	return false
+}
+
+// strList 兼容 JSON 数组/逗号分隔字符串；Agent 上报 caps 用数组。
+func strList(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...)
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, it := range x {
+			if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, s := range strings.Split(x, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func intVal(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	case string:
+		n := 0
+		for _, c := range x {
+			if c < '0' || c > '9' {
+				return 0
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+	return 0
 }
 
 func firstLine(s string) string {

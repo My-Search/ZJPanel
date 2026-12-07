@@ -10,7 +10,8 @@ import (
 
 // 请求地图「展示屏蔽」规则：只影响地图展示与统计口径，不拦截、不丢弃任何请求。
 //
-// 两种模式，各自维护一套独立规则（切换模式不丢数据）：
+// 三种模式，两套规则各自独立维护（切换模式不丢数据）：
+//   - off（不使用）：保留两套规则但不生效，地图统计显示全部请求
 //   - block（屏蔽模式）：命中规则的国家/矩形/多边形 = 不显示（黑名单）
 //   - allow（开放模式）：命中规则 = 允许，其余 = 不显示（白名单）
 //
@@ -18,6 +19,7 @@ import (
 // 这里的屏蔽只是面板显示层的取舍，请求照常被 nginx 处理。
 
 const (
+	MaskModeOff   = "off"   // 不使用：规则保留但不参与过滤
 	MaskModeBlock = "block" // 黑名单：命中即屏蔽
 	MaskModeAllow = "allow" // 白名单：命中即放行，其余屏蔽
 )
@@ -48,16 +50,16 @@ func (m MaskRule) Empty() bool {
 	return len(m.Countries) == 0 && len(m.Rects) == 0 && len(m.Polygons) == 0
 }
 
-// MaskConfig 完整配置：模式 + 两套独立规则。
+// MaskConfig 完整配置：模式 + 两套独立规则（off 时规则保留但不生效）。
 type MaskConfig struct {
-	Mode  string   `json:"mode"`  // block / allow
+	Mode  string   `json:"mode"`  // off / block / allow
 	Block MaskRule `json:"block"` // 屏蔽模式的规则
 	Allow MaskRule `json:"allow"` // 开放模式的规则
 }
 
-// Active 当前生效的规则。
+// Active 当前生效的规则（off 模式没有生效规则）。
 func (c *MaskConfig) Active() MaskRule {
-	if c == nil {
+	if c == nil || c.Mode == MaskModeOff {
 		return MaskRule{}
 	}
 	if c.Mode == MaskModeAllow {
@@ -67,10 +69,11 @@ func (c *MaskConfig) Active() MaskRule {
 }
 
 // masked 判断一条请求是否「不显示」（被屏蔽）。
+//   - off：不屏蔽任何请求（规则保留但不生效）
 //   - block：命中规则 → 屏蔽
 //   - allow：未命中规则 → 屏蔽；白名单为空视为未启用（不屏蔽任何请求，避免误伤全站）
 func (c *MaskConfig) masked(e Entry) bool {
-	if c == nil {
+	if c == nil || c.Mode == MaskModeOff {
 		return false
 	}
 	if c.Mode == MaskModeAllow {
@@ -82,7 +85,7 @@ func (c *MaskConfig) masked(e Entry) bool {
 	return c.Block.match(e)
 }
 
-// Empty 两种模式都没配任何规则。
+// Empty 两套规则都没配任何规则（与当前模式无关）。
 func (c *MaskConfig) Empty() bool {
 	return c == nil || (c.Block.Empty() && c.Allow.Empty())
 }
@@ -196,9 +199,10 @@ func (m *MaskRule) normalize() {
 	m.Polygons = polys
 }
 
-// normalize 规范化整个配置：模式兜底为 block，两套规则各自规范化。
+// normalize 规范化整个配置：非法/缺失模式兜底为 block（旧客户端只传规则），
+// off/allow 原样保留；两套规则各自规范化。
 func (c *MaskConfig) normalize() {
-	if c.Mode != MaskModeAllow {
+	if c.Mode != MaskModeOff && c.Mode != MaskModeAllow {
 		c.Mode = MaskModeBlock
 	}
 	c.Block.normalize()
@@ -249,17 +253,21 @@ func (s *Service) loadMask() {
 }
 
 // Mask 返回当前配置（浅拷贝：切片不可变，SetMask 时整体替换指针）。
+// 从未配置时返回 off（不使用），前端据此显示正常颜色的入口按钮。
 func (s *Service) Mask() MaskConfig {
 	s.maskMu.RLock()
 	defer s.maskMu.RUnlock()
 	if s.mask == nil {
-		return MaskConfig{Mode: MaskModeBlock}
+		return MaskConfig{Mode: MaskModeOff}
 	}
 	return *s.mask
 }
 
-// SetMask 保存并生效配置；两套规则都空时等同清除。
+// SetMask 保存并生效配置；两套规则都空时等同清除（落盘为 off，不参与过滤）。
 func (s *Service) SetMask(cfg MaskConfig) error {
+	if cfg.Empty() {
+		cfg.Mode = MaskModeOff
+	}
 	cfg.normalize()
 	path := s.maskPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -286,7 +294,7 @@ func (s *Service) SetMask(cfg MaskConfig) error {
 	return nil
 }
 
-// ClearMask 清除全部规则（两种模式）。
+// ClearMask 清除全部规则（两套模式）并回到 off（不使用）。
 func (s *Service) ClearMask() error { return s.SetMask(MaskConfig{}) }
 
 // maskSnapshot 取当前配置指针（不可变），供热路径循环复用，避免逐条加锁。

@@ -124,8 +124,8 @@ type Service struct {
 	// 服务器位置状态（serverloc.go：手动指定/在线反查缓存，落盘 geoip/serverloc.json）
 	locMu    sync.Mutex
 	locState *serverLocState
-	// 展示屏蔽配置（mask.go：屏蔽/开放两种模式 + 国家/矩形/多边形，落盘 logmap/mask.json）。
-	// 只影响地图展示与统计口径，不拦截请求；nil = 未配置，热路径零判断。
+	// 展示屏蔽配置（mask.go：off/block/allow 三种模式 + 国家/矩形/多边形，落盘 logmap/mask.json）。
+	// 只影响地图展示与统计口径，不拦截请求；nil = 未配置（off），热路径零判断。
 	maskMu sync.RWMutex
 	mask   *MaskConfig
 }
@@ -437,7 +437,7 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	}
 	// 展示屏蔽配置：nil 时 masked 恒为 false，下面的判断退化为一次指针判空，无额外开销。
 	mask := s.maskSnapshot()
-	sum.Mask = MaskConfig{Mode: MaskModeBlock}
+	sum.Mask = MaskConfig{Mode: MaskModeOff}
 	if mask != nil {
 		sum.Mask = *mask
 	}
@@ -453,14 +453,18 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	sites := map[string]*SiteAgg{}
 	sitePaths := map[string]map[string]*PathAgg{} // 站点 → 路径 → 聚合（withPaths 时填充明细）
 	cities := map[string]*CityAgg{}
+	// 展示屏蔽：被屏蔽的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
+	// 只汇总到 Masked*。地图上这些来源以红色流线单独呈现（SSE 侧标记 Masked）。
+	// visible 单独收集「可显示」条目供 Recent 使用：此前直接把未过滤的 entries 截取给 Recent，
+	// 导致屏蔽规则对「最近请求」无效（悬停明细回填时又把屏蔽来源当普通请求喂回前端）。
+	visible := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		// 展示屏蔽：被屏蔽的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
-		// 只汇总到 Masked*。地图上这些来源以红色流线单独呈现（SSE 侧标记 Masked）。
 		if mask.masked(e) {
 			sum.MaskedTotal++
 			sum.MaskedBytes += e.Bytes
 			continue
 		}
+		visible = append(visible, e)
 		sum.Total++
 		sum.Bytes += e.Bytes
 		if e.Status >= 400 {
@@ -543,12 +547,12 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 			}
 		}
 	}
-	// 最近 N 条（新→旧）
+	// 最近 N 条（新→旧，只取未被屏蔽的可显示条目）
 	n := recent
-	if n > len(entries) {
-		n = len(entries)
+	if n > len(visible) {
+		n = len(visible)
 	}
-	sum.Recent = entries[:n]
+	sum.Recent = visible[:n]
 	return sum
 }
 

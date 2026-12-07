@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/agent"
+	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -37,8 +38,14 @@ func (s *Server) regHostAdmin() {
 		"policy":      map[string]any{"type": "object", "description": "defense_policy_save 的 HostDefensePolicy"},
 		"checkKind":   map[string]any{"type": "string", "description": "兼容字段，等同 kind"},
 		"description": map[string]any{"type": "string", "description": "备注"},
+		"srcHostId":   map[string]any{"type": "integer", "description": "文件传输源主机 ID"},
+		"dstHostId":   map[string]any{"type": "integer", "description": "文件传输目标主机 ID"},
+		"srcPath":     map[string]any{"type": "string", "description": "源主机绝对文件路径"},
+		"dstPath":     map[string]any{"type": "string", "description": "目标主机绝对路径（可为目录）"},
+		"overwrite":   map[string]any{"type": "boolean", "description": "目标文件已存在时是否覆盖"},
+		"transferId":  map[string]any{"type": "integer", "description": "文件传输任务 ID"},
 	}
-	s.regDomainTool("host_admin", "host", "主机运维：纳管/改配/删除主机、SSH 连通测试、认领、Agent 安装/卸载/升级、指标/事件/命令/基线检查、主动防御策略", props, []mcpDomainAction{
+	s.regDomainTool("host_admin", "host", "主机运维：纳管/改配/删除主机、SSH 连通测试、认领、Agent 安装/卸载/升级、指标/事件/命令/基线检查、主动防御策略、主机间文件传输", props, []mcpDomainAction{
 		{Name: "list", Desc: "列出全部主机与 Agent 状态"},
 		{Name: "get", Desc: "查看单台主机详情、指标与最近检查"},
 		{Name: "save", Desc: "新建/修改主机；install=true 时同步注入 Agent", Mut: true, Long: true},
@@ -55,6 +62,10 @@ func (s *Server) regHostAdmin() {
 		{Name: "check", Desc: "执行一次防御基线检查（只读审计）"},
 		{Name: "defense_policy_get", Desc: "读取主机主动防御策略"},
 		{Name: "defense_policy_save", Desc: "保存并下发主动防御策略", Mut: true},
+		{Name: "transfer_start", Desc: "在 A/B 主机间传输单个文件（面板中转）", Mut: true, Long: true},
+		{Name: "transfer_status", Desc: "查看文件传输任务进度"},
+		{Name: "transfer_list", Desc: "列出最近文件传输任务"},
+		{Name: "transfer_cancel", Desc: "取消进行中的文件传输", Mut: true},
 	}, func(action string, args map[string]any) (string, error) {
 		switch action {
 		case "list":
@@ -70,6 +81,9 @@ func (s *Server) regHostAdmin() {
 					"online": online, "claimed": h.Claimed,
 					"outdated": agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 					"lastSeen": h.AgentLastSeen,
+					"os":       h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "osArch": h.OSArch,
+					"kernel": h.Kernel, "deviceModel": h.DeviceModel, "cpuModel": h.CPUModel,
+					"cores": h.Cores, "hostname": h.Hostname, "caps": h.AgentCaps,
 				})
 			}
 			return mcpJSON(out)
@@ -169,6 +183,9 @@ func (s *Server) regHostAdmin() {
 			if s.Agent.Online(id) {
 				return "", fmt.Errorf("Agent 仍在线：请先 agent_uninstall 并确认断连后再删除")
 			}
+			if s.Agent.ActiveForHost(id) {
+				return "", fmt.Errorf("该主机有进行中的文件传输，请等待完成或取消后再删除")
+			}
 			if err := s.db.Delete(&model.SshHost{}, id).Error; err != nil {
 				return "", err
 			}
@@ -198,6 +215,9 @@ func (s *Server) regHostAdmin() {
 			return mcpJSON(map[string]any{"ok": true, "output": out})
 		case "agent_uninstall":
 			id := mcpUint(args, "hostId")
+			if s.Agent.ActiveForHost(id) {
+				return "", fmt.Errorf("该主机有进行中的文件传输，请等待完成或取消后再卸载")
+			}
 			res, err := s.Agent.Exec(id, "uninstall", nil, 20*time.Second)
 			if err != nil {
 				return "", err
@@ -211,27 +231,27 @@ func (s *Server) regHostAdmin() {
 			}
 			if s.Agent.Online(id) {
 				return mcpJSON(map[string]any{"ok": true, "confirmed": false, "output": res.Output,
-					"warning": "卸载指令已下发但 Agent 仍在线，请检查目标机 /tmp/zjagent-uninstall.log"})
+					"warning": "卸载指令已下发但 Agent 仍在线，请检查目标机 Agent 日志（Linux journalctl / macOS /var/log/zjagent.log / Windows %ProgramData%\\ZJPanel\\Agent\\agent.log）"})
 			}
 			s.Agent.MarkUninstalled(id)
 			return mcpJSON(map[string]any{"ok": true, "confirmed": true, "output": res.Output})
 		case "agent_upgrade":
 			id := mcpUint(args, "hostId")
+			if s.Agent.ActiveForHost(id) {
+				return "", fmt.Errorf("该主机有进行中的文件传输，请等待完成或取消后再升级")
+			}
 			var h model.SshHost
 			if err := s.db.First(&h, id).Error; err != nil {
 				return "", fmt.Errorf("主机不存在")
 			}
-			arch := "amd64"
-			if strings.Contains(h.OSArch, "arm64") || strings.Contains(h.OSArch, "aarch64") {
-				arch = "arm64"
-			}
-			bin := agent.BinaryPath(s.cfg, arch)
-			if bin == "" {
-				return "", fmt.Errorf("面板未内置 %s 架构的 Agent 二进制", arch)
+			goos, arch := hostGoosArch(h)
+			sha, _, ok := agentbin.SHA(s.cfg, goos, arch)
+			if !ok {
+				return "", fmt.Errorf("面板未内置 %s/%s 的 Agent 二进制", goos, arch)
 			}
 			res, err := s.Agent.Exec(id, "upgrade", map[string]any{
-				"path": "/api/agent/bin/" + arch, "sha256": agent.FileSHA256(bin), "version": buildinfo.Version,
-			}, 60*time.Second)
+				"path": "/api/agent/bin/os/" + goos + "/" + arch, "sha256": sha, "version": buildinfo.Version,
+			}, 180*time.Second)
 			if err != nil {
 				return "", err
 			}
@@ -281,6 +301,32 @@ func (s *Server) regHostAdmin() {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "pushed": n})
+		case "transfer_start":
+			overwrite := false
+			if v, ok := args["overwrite"].(bool); ok {
+				overwrite = v
+			}
+			job, err := s.Agent.StartTransfer(
+				mcpUint(args, "srcHostId"), mcpUint(args, "dstHostId"),
+				mcpStr(args, "srcPath"), mcpStr(args, "dstPath"), overwrite,
+			)
+			if err != nil {
+				return "", err
+			}
+			return mcpJSON(map[string]any{"ok": true, "transfer": job})
+		case "transfer_status":
+			job, err := s.Agent.GetTransfer(mcpUint(args, "transferId"))
+			if err != nil {
+				return "", fmt.Errorf("传输任务不存在")
+			}
+			return mcpJSON(job)
+		case "transfer_list":
+			return mcpJSON(map[string]any{"transfers": s.Agent.ListTransfers(50)})
+		case "transfer_cancel":
+			if err := s.Agent.CancelTransfer(mcpUint(args, "transferId")); err != nil {
+				return "", err
+			}
+			return mcpJSON(map[string]any{"ok": true})
 		default:
 			return "", fmt.Errorf("未知 action: %s", action)
 		}

@@ -1,6 +1,10 @@
 package opsagent
 
 import (
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -65,13 +69,119 @@ func TestNormalizeRefsLimitsAndDropsInvalid(t *testing.T) {
 		{Kind: "unknown", ID: 2},
 		{Kind: "dir", HostID: 1, Path: "relative"},
 		{Kind: "dir", HostID: 1, Path: "/opt/a/../b"},
+		{Kind: "file", HostID: 1, Path: "/opt/a/../b/app.conf"},
+		{Kind: "file", HostID: 0, Path: "/opt/app.conf"},
 	}
 	out := normalizeRefs(refs)
-	if len(out) != 2 {
-		t.Fatalf("应保留 2 个有效且去重后的引用，实际 %d: %+v", len(out), out)
+	if len(out) != 3 {
+		t.Fatalf("应保留 3 个有效且去重后的引用，实际 %d: %+v", len(out), out)
 	}
 	if out[1].Path != "/opt/b" {
 		t.Fatalf("目录路径应 clean，实际 %q", out[1].Path)
+	}
+	if out[2].Kind != "file" || out[2].Path != "/opt/b/app.conf" {
+		t.Fatalf("文件引用应保留并 clean，实际 %+v", out[2])
+	}
+}
+
+// unixAbsTemp 返回以 / 开头的临时目录：引用路径契约是 Unix 绝对路径（远程主机同样语义）。
+// Windows 下把 C:\... 转成 /... 并切到该盘根目录，保证 os.Stat 解析到同一位置。
+func unixAbsTemp(t *testing.T) string {
+	t.Helper()
+	p := filepath.ToSlash(t.TempDir())
+	if runtime.GOOS == "windows" {
+		if vol := filepath.VolumeName(p); vol != "" {
+			t.Chdir(vol + `\`)
+			p = strings.TrimPrefix(p, vol)
+		}
+	}
+	if !strings.HasPrefix(p, "/") {
+		t.Fatalf("临时目录无法转成 Unix 绝对路径: %q", p)
+	}
+	return p
+}
+
+func TestListRefDirsListsFilesAndDirs(t *testing.T) {
+	dir := unixAbsTemp(t)
+	native := filepath.FromSlash(dir)
+	if err := os.MkdirAll(filepath.Join(native, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(native, "app.conf"), []byte("server {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := testDB(t)
+	host := model.SshHost{Name: "本机", Host: "127.0.0.1", Port: 22, Local: true}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: db}
+
+	list, err := s.ListRefDirs(host.ID, dir+"/", 50)
+	if err != nil {
+		t.Fatalf("浏览目录失败: %v", err)
+	}
+	if !list.Exact || list.IsFile || list.HostName != "本机" {
+		t.Fatalf("目录浏览结果标记不符: %+v", list)
+	}
+	seen := map[string]bool{}
+	for _, e := range list.Entries {
+		seen[e.Name] = true
+		if e.IsDir != (e.Name == "logs") {
+			t.Fatalf("条目类型不符: %+v", e)
+		}
+	}
+	if !seen["logs"] || !seen["app.conf"] {
+		t.Fatalf("浏览结果应同时包含目录与文件: %+v", list.Entries)
+	}
+
+	prefix, err := s.ListRefDirs(host.ID, dir+"/ap", 50)
+	if err != nil {
+		t.Fatalf("前缀补全失败: %v", err)
+	}
+	if prefix.Exact || len(prefix.Entries) != 1 || prefix.Entries[0].Name != "app.conf" || prefix.Entries[0].IsDir {
+		t.Fatalf("前缀补全应返回 app.conf 文件: %+v", prefix)
+	}
+
+	file, err := s.ListRefDirs(host.ID, path.Join(dir, "app.conf"), 50)
+	if err != nil {
+		t.Fatalf("文件路径探测失败: %v", err)
+	}
+	if !file.IsFile || file.FileSize != int64(len("server {}\n")) || len(file.Entries) != 0 {
+		t.Fatalf("文件路径应回传文件自身信息: %+v", file)
+	}
+}
+
+func TestResolveFileRef(t *testing.T) {
+	dir := unixAbsTemp(t)
+	p := path.Join(dir, "nginx.conf")
+	if err := os.WriteFile(filepath.FromSlash(p), []byte("server {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := testDB(t)
+	host := model.SshHost{Name: "本机", Host: "127.0.0.1", Port: 22, Local: true}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{db: db}
+
+	clean, ctx := s.ResolveReferences([]model.OpsAgentRef{{Kind: "file", HostID: host.ID, Path: p}})
+	if len(clean) != 1 || clean[0].Kind != "file" || clean[0].Path != p {
+		t.Fatalf("文件引用未保留: %+v", clean)
+	}
+	for _, want := range []string{"<referenced_resources", "nginx.conf", "文本", "read_file", "hostId=" + itoa(host.ID)} {
+		if !strings.Contains(ctx, want) {
+			t.Fatalf("文件上下文缺少 %q:\n%s", want, ctx)
+		}
+	}
+}
+
+func TestFileKindHint(t *testing.T) {
+	if got := fileKindHint("/opt/a.PNG"); !strings.Contains(got, "图片") {
+		t.Fatalf(".PNG 应识别为图片，实际 %q", got)
+	}
+	if got := fileKindHint("/opt/a.yaml"); !strings.Contains(got, "文本") {
+		t.Fatalf(".yaml 应识别为文本，实际 %q", got)
 	}
 }
 

@@ -7,7 +7,7 @@
 
 **做**：主机清单统一、Agent 安装/更新/卸载、心跳与基础指标、主机防御动作（SSH 加固、账号与持久化检查、端口暴露、封禁）、事件统一、MCP 工具。
 
-**不做**：通用监控（历史曲线/告警阈值/图表缩放）、通用远程执行、eBPF 级 EDR、跨平台（先只支持 Linux + systemd，amd64/arm64）。
+**不做**：通用监控（历史曲线/告警阈值/图表缩放）、通用远程执行、eBPF 级 EDR。跨平台边界（2026-12 更新）：原始 P0 只支持 Linux + systemd；现在 Windows/macOS Agent 提供「指标 + 富系统信息 + 文件传输 + 安装/卸载/自动升级」，Linux 保留全部防火墙/防御/审计/端口转发特权能力，非 Linux 不做 nftables/pf 语义的伪装。
 
 ## 2. 总体架构
 
@@ -283,7 +283,7 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 | 白名单保护 | `ipProtected`：回环/未指定地址 + 面板地址（含 DNS 解析缓存，按地址键控失效）+ 私网段（`banPrivate` 默认关）+ 策略白名单；`banIP` 统一校验，手动 API 与 AI 处置两条路径都被保护 | `defense.go` |
 | 策略下发 | 全局一份存 Setting `agent.defense`；`GET/PUT /api/hosts/defense-policy`；Agent 上线（`onHello`）即推送 + 保存时推全部在线主机；Agent 持久化 `/var/lib/zjagent/defense.json`，老版本 Agent 收到 `defense_policy` 回「未知指令」无害，回连自动升级后具备能力 | `internal/agent/policy.go`、`routes_hosts.go`、`zjagent/main.go exec()` |
 | 事件上总线 | Agent `event` 消息 → 面板 `onEvent` → 环形缓存 + WS 广播 + **`bus.Publish("host.security")`**；安全中心五类判定 emit → **`bus.Publish("security.attack")`**；面板登录限速触发 → `PublishAttack("面板登录爆破")` | `agent/agent.go onEvent`、`security/security.go emit`、`http/auth.go` |
-| AI 强化处置 | opsagent 事件目录新增 `host.security`/`security.attack`；攻击类事件会话默认防御模式单独取 `AgentConfig.AttackMode`（默认 auto，与普通事件 DefenseMode 分离）；会话绑定事件主机；提示词附处置指引（查封禁/基线排查/延长封禁/通报） | `opsagent/prompt.go`、`service.go handleEvent` |
+| AI 强化处置 | opsagent 事件目录细分 `host.security`/`security.attack` 下的具体 kind（SSH 爆破/爆破成功、扫描/爆破/CC/L4/面板登录爆破/站点失血/地区突变），配置按细分 Key 门控，旧大类键加载时自动展开；攻击类事件会话默认防御模式单独取 `AgentConfig.AttackMode`（默认 auto，与普通事件 DefenseMode 分离）；会话绑定事件主机；提示词附处置指引（查封禁/基线排查/延长封禁/通报） | `opsagent/prompt.go`、`service.go handleEvent` |
 | 断网补传 | 检测事件断线写 `/var/lib/zjagent/events.jsonl`（≤200 条裁剪最旧一半，与既有 `flushSpool` 补传语义一致）——首次有了写入方 | `detect.go emitEvent/appendSpool` |
 | 前端 | 防御 Tab「主动防御（SSH 爆破）」卡片：启用/自动封禁/封私网/统计窗口/失败阈值/封禁时长/白名单，保存即下发并显示生效主机数；设置页 AI 事件目录自动多出两个主题 + 「攻击事件防御模式」 | `HostsPage.vue`、`SettingsAiTab.vue` |
 
@@ -317,3 +317,24 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 - 批量安装、灰度升级、`host_ports/processes` 等 MCP 工具。
 - 已知限制：Agent 指标采集依赖 `/proc`，Windows 仅用于协议联调，指标为 0。
 
+### 多平台 Agent 与主机间文件传输（2026-12）
+
+跨平台边界与实现：
+
+| 能力 | Linux | Windows | macOS |
+|---|---|---|---|
+| 反连/心跳/指标 | `/proc` 原生采集 | gopsutil（CPU/内存/磁盘/连接/监听端口） | gopsutil（组件同 Windows） |
+| 富系统信息 | `/etc/os-release` + DMI | 注册表 ProductName/DisplayVersion/Build/UBR + BIOS 厂商机型；Build≥22000 纠正 Windows 11 名称 | `sw_vers` + `sysctl hw.model` |
+| 常驻 | systemd | 原生 SCM 服务（`x/sys/windows/svc`，`sc failure` 自动恢复） | LaunchDaemon（`com.zjpanel.zjagent`） |
+| 安装 | `install.sh` + systemd | `install.ps1` + New-Service/`icacls` | `install.sh` + launchd |
+| 自动升级 | 版本目录 + symlink + `systemctl restart` | 版本目录 + detached PowerShell 改 `sc binPath` + 重启 | 版本目录 + symlink + `launchctl kickstart -k` |
+| 防火墙/防御/审计/端口转发 | 全量 | 不支持（面板按 caps 隐藏/禁用） | 不支持（面板按 caps 隐藏/禁用） |
+| 文件传输 | 支持 | 支持 | 支持 |
+
+Agent `hello` 新增 `osName/osVersion/kernel/deviceModel/cpuModel/cores/caps`；面板落 `os_*`、`kernel`、`device_model`、`cpu_model`、`cores`、`agent_caps`，并在 `onHello` 用面板观测到的 `ClientIP` 补 `remote_ip`。旧 Linux Agent 无 caps 时按 legacy 能力兜底（不含 transfer），回连自动升级后具备传输能力。
+
+**文件传输协议**：控制面仍走反向 WS（只传 `type=transfer` 的完成/校验消息与 `transfer_commit` 指令）；数据面是两次 HTTP 请求：源 Agent `POST /api/agent/transfer/source`，目标 Agent `GET /api/agent/transfer/sink`，面板用 `io.Pipe` 对接，不落盘。一次性 ticket 放 `X-Transfer-Ticket` 头（10 分钟、绑定 transferId/hostId/role）。源/目标各自计算 SHA256，面板比对一致后下发 commit，目标把同目录临时文件 rename 到最终路径；字节不一致、校验失败、取消、面板重启都会 fail 并清理临时文件。单文件上限 `ZJPANEL_TRANSFER_MAX_MB`（默认 10240）。完整设计见 `docs/design-host-transfer.md`。
+
+**分发**：`scripts/build-agents.sh` 交叉编译 5 个平台并 `gzip -9 -n` 到 `backend/internal/agentbin/bin`；Dockerfile 的 `agents` 阶段与 Release 在构建面板前执行，`agentbin` 用 `go:embed` 内置，运行时 `/api/agent/bin/os/:goos/:arch` 直接解压下发，旧 `/api/agent/bin/:arch` 固定 Linux 兼容老 Agent。面板自身更新仍走 `ZJPANEL_UPDATE_URL`，与 Agent 分发无关。
+
+验证：Windows 本机两端 Agent 控制台进程，5MB 文件 A→B 传输成功且 SHA256 一致；覆盖开关/目标已存在拒绝/embedded PE 下载 SHA 校验通过；`go test ./...` 与前端 `npm run build` 通过。

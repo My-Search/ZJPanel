@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/model"
 )
@@ -40,7 +41,7 @@ func (s *Service) markUpgradeOK(hostID uint) {
 	s.mu.Unlock()
 }
 
-func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, osName, arch string) {
+func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, goos, arch string) {
 	if s.cfg == nil || !s.cfg.AgentAutoUpdate {
 		return
 	}
@@ -48,12 +49,17 @@ func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, osName, arch string) {
 	if !versionNewer(panelVer, agentVer) {
 		return // 面板不是更新版本（含 dev 构建/降级场景）：不动
 	}
-	if osName != "" && osName != "linux" {
-		return // 目前只分发 linux 静态二进制
+	if s.ActiveForHost(hostID) {
+		return // 传输中重启 Agent 会中断文件，先不升级
 	}
+	g := normalizeOS(goos)
 	a := normalizeArch(arch)
-	if BinaryPath(s.cfg, a) == "" {
-		slog.Debug("Agent 自动升级跳过：面板未内置该架构二进制", "host", hostID, "arch", a)
+	if g == "" || a == "" {
+		return
+	}
+	sha, _, ok := agentbin.SHA(s.cfg, g, a)
+	if !ok {
+		slog.Debug("Agent 自动升级跳过：面板未内置该平台二进制", "host", hostID, "os", g, "arch", a)
 		return
 	}
 
@@ -90,16 +96,12 @@ func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, osName, arch string) {
 			return
 		}
 
-		bin := BinaryPath(s.cfg, a)
-		if bin == "" {
-			return
-		}
-		slog.Info("Agent 回连检测到新版本，自动升级", "host", hostID, "from", agentVer, "to", panelVer, "arch", a)
+		slog.Info("Agent 回连检测到新版本，自动升级", "host", hostID, "from", agentVer, "to", panelVer, "os", g, "arch", a)
 		res, err := s.Exec(hostID, "upgrade", map[string]any{
-			"path":    "/api/agent/bin/" + a,
-			"sha256":  FileSHA256(bin),
+			"path":    "/api/agent/bin/os/" + g + "/" + a,
+			"sha256":  sha,
 			"version": panelVer,
-		}, 90*time.Second)
+		}, 180*time.Second)
 		if err != nil {
 			s.markUpgradeFail(hostID)
 			slog.Warn("Agent 自动升级失败", "host", hostID, "err", err)
@@ -115,6 +117,19 @@ func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, osName, arch string) {
 		s.markUpgradeOK(hostID)
 		s.emitSystem(hostID, "Agent 自动升级", "info", agentVer+" → "+panelVer+"，等待 Agent 重启回连")
 	}()
+}
+
+// normalizeOS 把 Agent 上报的 GOOS 规范化为分发目录名；空值按 Linux 兼容老 Agent。
+func normalizeOS(osName string) string {
+	switch strings.ToLower(strings.TrimSpace(osName)) {
+	case "", "linux":
+		return "linux"
+	case "darwin":
+		return "darwin"
+	case "windows":
+		return "windows"
+	}
+	return ""
 }
 
 // normalizeArch 把 Agent 上报的架构名映射到二进制文件名后缀。

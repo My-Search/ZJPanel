@@ -288,7 +288,7 @@
               <span>{{ uploading }}</span>
             </div>
           </div>
-          <!-- 资源引用 chips：@ 选择器选中的应用/网站/主机/目录，随消息发送给后端解析成事实上下文 -->
+          <!-- 资源引用 chips：@ 选择器选中的应用/网站/主机/文件或目录，随消息发送给后端解析成事实上下文 -->
           <div v-if="composerRefs.length" class="om-ref-list">
             <span
               v-for="r in composerRefs" :key="refKey(r)" class="om-ref-chip" :class="'kind-' + r.kind"
@@ -300,13 +300,14 @@
             </span>
           </div>
           <div class="om-input-wrap" ref="inputWrapEl">
-            <!-- 资源引用选择器：@ 触发（query 为 @ 后输入）；目录模式在组件内部完成主机/路径补全 -->
+            <!-- 资源引用选择器：@ 触发（query 为 @ 后输入）；主机文件浏览器在组件内部完成主机/路径/文件选择 -->
             <OpsRefPicker
               v-if="refPickerOpen"
               ref="refPickerRef"
               :query="refQuery"
               :hosts="hosts"
               :default-host-id="curSession?.hostId ?? hostId"
+              :max-select="Math.max(0, MAX_REFS - composerRefs.length)"
               @pick="onRefPick"
               @close="closeRefPicker"
               @search="focusComposer"
@@ -316,7 +317,7 @@
               v-model="input"
               class="om-input"
               rows="3"
-              placeholder="描述任务…（@ 引用应用/网站/主机目录；可直接粘贴文件或图片）"
+              placeholder="描述任务…（@ 引用应用/网站/主机文件或目录；可直接粘贴文件或图片）"
               @input="onComposerInput"
               @keydown="onComposerKeydown"
               @paste="onComposerPaste"
@@ -332,7 +333,7 @@
             @change="onPickFiles"
           />
           <div class="om-composer-bar">
-            <a-tooltip title="引用资源（应用/网站/主机/目录），也可在输入框直接打 @">
+            <a-tooltip title="引用资源（应用/网站/主机/文件/目录），也可在输入框直接打 @">
               <button type="button" class="om-plus om-ref-btn" :class="{ on: refPickerOpen }" @click="triggerRefPicker">
                 <span class="om-at-glyph">@</span>
               </button>
@@ -375,10 +376,10 @@
               </button>
               <template #overlay>
                 <a-menu class="om-pill-menu om-effort-menu" :selected-keys="[effortValue]" @click="onEffortMenu">
-                  <a-menu-item v-for="e in effortList" :key="e">
+                  <a-menu-item v-for="e in effortMenu" :key="e">
                     <div class="om-effort-opt">
                       <span class="om-effort-name">{{ effortLabel(e) }}</span>
-                      <small class="om-effort-raw">{{ e }}</small>
+                      <small class="om-effort-raw">{{ e === EFFORT_MODEL_DEFAULT ? '不发送' : e }}</small>
                       <CheckOutlined v-if="e === effortValue" class="om-mode-check" />
                     </div>
                   </a-menu-item>
@@ -544,7 +545,7 @@ import {
   AppstoreOutlined, GlobalOutlined, FolderOpenOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -582,9 +583,9 @@ const uploading = ref(0)
 const fileInput = ref<HTMLInputElement | null>(null)
 const canSend = computed(() => !!input.value.trim() || composerAttachments.value.length > 0)
 
-// ---- 资源引用（@ 应用/网站/主机/目录）----
+// ---- 资源引用（@ 应用/网站/主机/文件/目录）----
 // 交互：输入框打 @ 打开选择器；@ 后的文字实时过滤应用/网站/主机；
-// 选择「主机目录」进入两级补全（先主机、再路径，后端按父目录+前缀列目录）。
+// 选择「主机文件/目录」进入文件浏览器（先主机、再逐层浏览），勾选文件/文件夹后统一确认引用。
 const MAX_REFS = 8
 const composerEl = ref<HTMLElement | null>(null)
 const inputWrapEl = ref<HTMLElement | null>(null)
@@ -596,16 +597,19 @@ const refPickerRef = ref<InstanceType<typeof OpsRefPicker> | null>(null)
 let refRange: { start: number; end: number } | null = null
 
 function refKey(r: OpsRef) {
-  return r.kind === 'dir' ? `dir:${r.hostId}:${r.path}` : `${r.kind}:${r.id}`
+  if (r.kind === 'dir' || r.kind === 'file') return `${r.kind}:${r.hostId}:${r.path}`
+  return `${r.kind}:${r.id}`
 }
 function refIcon(kind: OpsRefKind) {
   if (kind === 'app') return AppstoreOutlined
   if (kind === 'site') return GlobalOutlined
   if (kind === 'dir') return FolderOpenOutlined
+  if (kind === 'file') return FileOutlined
   return CloudServerOutlined
 }
 function refTitle(r: OpsRef) {
-  if (r.kind === 'dir') return `目录引用：${r.label}（发送后模型可读取该目录）`
+  if (r.kind === 'dir') return `目录引用：${r.label}（发送后模型可读取该目录内容）`
+  if (r.kind === 'file') return `文件引用：${r.label}（发送后模型可用 read_file 读取）`
   if (r.kind === 'app') return `应用引用：${r.label}（发送后模型获得应用目录/服务/站点信息）`
   if (r.kind === 'site') return `网站引用：${r.label}`
   return `主机引用：${r.label}`
@@ -672,18 +676,18 @@ function dismissRefPickerOutside() {
   refPickerOpen.value = false
   refQuery.value = ''
 }
-function onRefPick(r: OpsRef) {
+function onRefPick(refs: OpsRef[]) {
   stripMention()
   refPickerOpen.value = false
   refQuery.value = ''
-  const key = refKey(r)
-  if (!composerRefs.value.some(x => refKey(x) === key)) {
-    if (composerRefs.value.length >= MAX_REFS) {
-      message.warning(`最多引用 ${MAX_REFS} 个资源`)
-    } else {
-      composerRefs.value.push(r)
-    }
+  let skipped = 0
+  for (const r of refs) {
+    const key = refKey(r)
+    if (composerRefs.value.some(x => refKey(x) === key)) continue
+    if (composerRefs.value.length >= MAX_REFS) { skipped++; continue }
+    composerRefs.value.push(r)
   }
+  if (skipped > 0) message.warning(`最多引用 ${MAX_REFS} 个资源，已忽略超出部分`)
   nextTick(() => taRef.value?.focus())
 }
 function triggerRefPicker() {
@@ -1054,6 +1058,8 @@ const effortList = computed(() => {
   const list = ops.settings?.llm.reasoningEfforts
   return list && list.length ? list : DEFAULT_REASONING_EFFORTS
 })
+// 菜单首位固定「模型默认（不发送）」：不预设档位，交给模型/网关自身决定
+const effortMenu = computed(() => [EFFORT_MODEL_DEFAULT, ...effortList.value.filter(e => e !== EFFORT_MODEL_DEFAULT)])
 const defaultEffort = computed(() => ops.settings?.llm.defaultReasoningEffort || DEFAULT_REASONING_EFFORT)
 const effortValue = computed(() => resolveEffort(
   effortList.value,
@@ -1065,7 +1071,7 @@ const effortTip = computed(() => {
   if (curSession.value) {
     return effortLocked.value ? '会话运行中不可切换思考强度，停止后可改' : '切换本会话的思考强度（下一轮对话生效）'
   }
-  return '本次新会话的思考强度，默认取设置中的默认值'
+  return '本次新会话的思考强度，默认取设置中的默认值（可为「模型默认」，此时不发送 reasoning_effort）'
 })
 function onEffortMenu(info: { key: string | number }) {
   const v = String(info.key)
@@ -1250,14 +1256,9 @@ const fillExample = (t: string) => {
 // 回车发送；Shift/Ctrl/Cmd+回车在光标处换行。isComposing 守卫：中文输入法里按回车是
 // 确认候选词，不能当成发送（keyCode 229 = 输入法组合中的按键）。
 const onComposerKeydown = (e: KeyboardEvent) => {
-  // 资源选择器打开时接管导航键：上下选择、Enter 拾取、Esc 收起（避免 Enter 直接发消息）
+  // 资源选择器打开时接管导航键：上下选择、Enter 拾取/进入、Space 勾选、Ctrl+Enter 确认、Esc 收起。
+  // 只消费本组件返回 true 的按键，普通文字输入（含搜索过滤）仍落在 textarea 里。
   if (refPickerOpen.value) {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      e.stopPropagation()
-      refPickerRef.value?.moveActive(e.key === 'ArrowDown' ? 1 : -1)
-      return
-    }
     if (e.key === 'Escape') {
       // 必须 stopPropagation：否则 Ant Modal 的 Esc 关闭逻辑会顺带把整个工作台关掉
       e.preventDefault()
@@ -1265,10 +1266,9 @@ const onComposerKeydown = (e: KeyboardEvent) => {
       closeRefPicker()
       return
     }
-    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229) {
+    if (refPickerRef.value?.handleKey(e)) {
       e.preventDefault()
       e.stopPropagation()
-      refPickerRef.value?.selectActive()
       return
     }
   }
@@ -1676,10 +1676,12 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .om-ref-chip.kind-site { background: rgba(34,197,94,.08); border-color: rgba(34,197,94,.3); }
 .om-ref-chip.kind-host { background: rgba(245,158,11,.09); border-color: rgba(245,158,11,.32); }
 .om-ref-chip.kind-dir { background: rgba(139,92,246,.09); border-color: rgba(139,92,246,.32); }
+.om-ref-chip.kind-file { background: rgba(14,165,233,.09); border-color: rgba(14,165,233,.32); }
 .om-ref-ico { flex-shrink: 0; font-size: 11.5px; color: #1677ff; }
 .om-ref-chip.kind-site .om-ref-ico { color: #22c55e; }
 .om-ref-chip.kind-host .om-ref-ico { color: #f59e0b; }
 .om-ref-chip.kind-dir .om-ref-ico { color: #8b5cf6; }
+.om-ref-chip.kind-file .om-ref-ico { color: #0ea5e9; }
 .om-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .om-ref-del {
   flex-shrink: 0; width: 15px; height: 15px; padding: 0; border: 0; border-radius: 50%;

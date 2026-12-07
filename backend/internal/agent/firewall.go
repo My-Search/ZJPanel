@@ -121,6 +121,9 @@ func (s *Service) hostLocal(hostID uint) (bool, error) {
 const firewallMinAgentVersion = "1.0.66"
 
 func (s *Service) checkFirewallAgentVersion(hostID uint) error {
+	if !s.Supports(hostID, "firewall") {
+		return fmt.Errorf("当前系统暂不支持主机防火墙托管（仅 Linux Agent）")
+	}
 	// 开发版（buildinfo 未注入 x.y.z）不做闸门，避免本地开发被自己拦住。
 	if !strings.Contains(buildinfo.Version, ".") {
 		return nil

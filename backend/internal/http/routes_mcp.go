@@ -683,6 +683,8 @@ func (s *Server) registerMCPTools() {
 					"online": s.Agent.Online(h.ID), "claimed": h.Claimed,
 					"outdated": agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 					"lastSeen": h.AgentLastSeen,
+					"os":       h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "osArch": h.OSArch,
+					"kernel": h.Kernel, "deviceModel": h.DeviceModel, "caps": h.AgentCaps,
 				})
 			}
 			return jstr(out), nil

@@ -88,6 +88,10 @@ type Service struct {
 	// 子代理并发闸门（全局）：子代理不占父会话 runs 槽位，但仍要防止一次批量派发把上游模型打爆。
 	subAgentMu      sync.Mutex
 	subAgentRunning int
+	subAgents       map[uint]*subAgentTask // 子会话 ID -> 运行任务（取消/父会话归属）
+	// 完成通知的领取互斥：父会话忙时通知先挂库，由 runner 轮次边界领取落库。
+	subAgentNoticeMu  sync.Mutex
+	subAgentSweepOnce sync.Once
 
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入
 	inspectMu      sync.Mutex
@@ -107,6 +111,12 @@ type Service struct {
 type eventJob struct {
 	topic   string
 	payload map[string]any
+}
+
+// subAgentTask 一个后台子代理的运行句柄：父会话停止时按 parentID 级联取消。
+type subAgentTask struct {
+	parentID uint
+	cancel   context.CancelFunc
 }
 
 // sessionRun 一个运行中的会话执行器：cancel 用于手动停止，confirmCh 用于确认门控。
@@ -137,6 +147,7 @@ func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *m
 		db: db, box: box, hub: hub, bus: eventBus, reg: reg, notify: notifySvc,
 		sftp: sftpMgr, dataDir: dataDir,
 		llm: llm.NewClient(), runs: map[uint]*sessionRun{},
+		subAgents:      map[uint]*subAgentTask{},
 		inspectEntries: map[string]any{},
 		eventCh:        make(chan eventJob, 256),
 		stopCh:         make(chan struct{}),
@@ -169,7 +180,15 @@ func (s *Service) Start() {
 	s.db.Model(&model.OpsAgentMessage{}).Where("role = ? AND meta = ?", "assistant", metaStreamingJSON()).
 		Update("meta", "")
 	s.ensureEventRuntime()
+	// 子代理守护：补齐「子代理完成但通知没送达/父会话状态没保持 running」的漏唤醒。
+	s.subAgentSweepOnce.Do(func() { go s.subAgentSweeper() })
+	// 每个总线主题只订阅一次：目录里同一主题可能有多个细分事件，逐个订阅会重复建会话。
+	subscribed := map[string]bool{}
 	for _, e := range EventCatalog {
+		if subscribed[e.Topic] {
+			continue
+		}
+		subscribed[e.Topic] = true
 		topic := e.Topic
 		s.bus.Subscribe(topic, func(payload map[string]any) { s.enqueueEvent(topic, payload) })
 	}
@@ -224,6 +243,7 @@ func (s *Service) eventWorker() {
 
 // Close 释放外部 MCP 会话/子进程并停止事件协程（进程退出时调用）。
 func (s *Service) Close() {
+	s.cancelSubAgents(0)
 	if s.ext != nil {
 		s.ext.CloseAll()
 	}
@@ -250,7 +270,8 @@ type llmSetting struct {
 	// ReasoningEfforts 可选思考强度（OpenAI reasoning_effort 取值，按强度升序）。
 	// 首次安装为 none/minimal/low/medium/high/xhigh/max 七档，用户可在设置页增删。
 	ReasoningEfforts []string `json:"reasoningEfforts"`
-	// DefaultReasoningEffort 默认思考强度（新会话/事件/巡检默认使用）。
+	// DefaultReasoningEffort 默认思考强度（新会话/事件/巡检/子代理默认使用）。
+	// 可取 EffortModelDefault（不发送 reasoning_effort，由模型/网关自身默认决定）；
 	// 该值被用户从列表移除时，加载/保存时自动回落到「更高」档，没有更高再回落到「更低」档。
 	DefaultReasoningEffort string `json:"defaultReasoningEffort"`
 	// EffortVersion 思考强度配置版本：0/缺省 = v1.3.0 的旧四档（加载时升级到新预设），
@@ -262,8 +283,13 @@ type llmSetting struct {
 // 用户可在此基础上增删，也可添加网关支持的自定义值。
 var defaultReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-// 首次安装（配置里没有该字段）的默认档位：取 high（复杂运维任务质量与成本的均衡点）。
-const defaultReasoningEffort = "high"
+// EffortModelDefault 思考强度的特殊档位：不发送 reasoning_effort，
+// 由模型/网关自身配置的默认思考强度决定（面板不预设档位）。会话快照与默认值都可取它。
+const EffortModelDefault = "default"
+
+// 首次安装（配置里没有该字段）的默认档位：跟随模型自身默认（不发送 effort），
+// 避免面板一刀切指定 high 覆盖用户模型网关的默认配置。
+const defaultReasoningEffort = EffortModelDefault
 
 // presetEffortRank 预设强度的固定排名；自定义值按列表位置排在预设之后（越靠后越强）。
 var presetEffortRank = map[string]int{"none": -1, "minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
@@ -283,6 +309,9 @@ func normalizeEfforts(in []string) ([]string, error) {
 		}
 		if strings.ContainsAny(v, " \t\r\n") {
 			return nil, fmt.Errorf("思考强度名称不能包含空白: %s", v)
+		}
+		if strings.EqualFold(v, EffortModelDefault) {
+			return nil, fmt.Errorf("%s 是保留值（表示模型默认、不发送 reasoning_effort），不能作为强度名", EffortModelDefault)
 		}
 		lk := strings.ToLower(v)
 		if seen[lk] {
@@ -315,11 +344,15 @@ func effortRank(name string, list []string) int {
 }
 
 // resolveEffort 从可用列表里解析一个有效强度：
+//   - EffortModelDefault 是合法特殊值：表示不发送 reasoning_effort、由模型自身默认决定；
 //   - want 在列表内直接用；
 //   - want 不在列表时（例如被用户移除）：先回落到比它「更高」的最近一档；
 //     没有更高档再回落到「更低」的最近一档；
 //   - want 为空时用 def；def 也不可用时同样按上述规则回落。
 func resolveEffort(list []string, want, def string) string {
+	if want == EffortModelDefault {
+		return EffortModelDefault
+	}
 	if len(list) == 0 {
 		return ""
 	}
@@ -339,6 +372,9 @@ func resolveEffort(list []string, want, def string) string {
 	}
 	if want == "" {
 		want = def
+	}
+	if want == EffortModelDefault {
+		return EffortModelDefault
 	}
 	if contains(want) {
 		return want
@@ -367,12 +403,21 @@ func resolveEffort(list []string, want, def string) string {
 	return list[len(list)-1]
 }
 
+// effortForRequest 把内部思考强度快照转成请求值：模型默认 = 不发送（空字符串 + omitempty）。
+// 仅用于构造 llm.Config；会话/配置里保留 EffortModelDefault 以便前端回显。
+func effortForRequest(v string) string {
+	if v == EffortModelDefault {
+		return ""
+	}
+	return v
+}
+
 // AgentConfig 全局配置：事件订阅 + SSH 执行总开关 + 事件会话的防御模式。
 // 防御模式是会话级属性（会话创建时确定、可在空闲时切换）：
 //   - 手动会话：工作台创建时选择（SettingsAiTab 不再提供全局模式开关）
 //   - 巡检会话：由巡检任务自带的 defenseMode 决定
 //   - 事件会话：自动创建、无法逐个选择——普通事件沿用 DefenseMode，
-//     攻击类事件（host.security/security.attack）时效性强，单独取 AttackMode 默认
+//     目录里标记 Attack 的攻击事件时效性强，单独取 AttackMode 默认
 type AgentConfig struct {
 	DefenseMode string `json:"defenseMode"` // 普通事件会话默认防御模式：observe | confirm | auto
 	// AttackMode 攻击事件会话默认防御模式（独立于 DefenseMode：攻击响应要求及时性，默认 auto）
@@ -432,8 +477,23 @@ func (s *Service) loadLLMSetting() llmSetting {
 	if len(st.ReasoningEfforts) == 0 {
 		st.ReasoningEfforts = append([]string(nil), defaultReasoningEfforts...)
 	}
+	// 保留值 default 不能作为强度名（早期版本可能误存为自定义档）：加载时剔除，
+	// 避免与「模型默认」在 UI/菜单里重复；只剩它时回落到预设列表。
+	if len(st.ReasoningEfforts) > 0 {
+		kept := st.ReasoningEfforts[:0]
+		for _, e := range st.ReasoningEfforts {
+			if !strings.EqualFold(e, EffortModelDefault) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == 0 {
+			kept = append([]string(nil), defaultReasoningEfforts...)
+		}
+		st.ReasoningEfforts = kept
+	}
 	// v1.3.0 发过的默认是「四档 + medium」：只有配置版本仍为旧版时才升级到新预设
-	// （补 none/xhigh/max、默认改 high）。用户保存过配置（EffortVersion>=2）后一律尊重现状，
+	// （补 none/xhigh/max、默认改为「模型默认」＝不发送 effort，跟随模型自身配置）。
+	// 用户保存过配置（EffortVersion>=2）后一律尊重现状，
 	// 即使他刻意保存了与旧默认完全相同的列表也不会被再次改写。
 	if st.EffortVersion < 2 && isLegacyDefaultEffortConfig(st.ReasoningEfforts, st.DefaultReasoningEffort) {
 		st.ReasoningEfforts = append([]string(nil), defaultReasoningEfforts...)
@@ -553,6 +613,9 @@ func (s *Service) AgentConfig() AgentConfig {
 	if cfg.Events == nil {
 		cfg.Events = map[string]bool{}
 	}
+	// 旧版配置按大类（host.security/security.attack）订阅：展开为细分事件，避免升级后
+	// 界面显示未勾选、后台却仍按旧键触发（或反之丢失订阅）。幂等，保存后落库为新键。
+	expandLegacyEventKeys(cfg.Events)
 	return cfg
 }
 
@@ -569,6 +632,8 @@ func (s *Service) SaveAgentConfig(cfg AgentConfig) error {
 	if cfg.Events == nil {
 		cfg.Events = map[string]bool{}
 	}
+	// 兼容旧版前端/旧配置提交的大类键：落库前统一展开为细分事件 Key。
+	expandLegacyEventKeys(cfg.Events)
 	// 局部保存：未显式携带保留天数字段时沿用现值（0 只有在 SessionRetentionSet=true 时才表示"永久"）。
 	if cfg.SessionRetentionDays == 0 && !cfg.SessionRetentionSet {
 		cfg.SessionRetentionDays = s.AgentConfig().SessionRetentionDays
@@ -727,7 +792,7 @@ func (s *Service) CreateSessionWithRefs(title, source string, hostID *uint, firs
 }
 
 // resolveEffortForSession 把会话请求的思考强度解析为有效值：
-// 空 → 配置默认；不在可选列表 → 先回落到更高档，没有更高再回落更低档。
+// 空 → 配置默认；EffortModelDefault 原样保留（请求期不发送）；不在可选列表 → 先回落到更高档，没有更高再回落更低档。
 func (s *Service) resolveEffortForSession(want string) string {
 	st := s.loadLLMSetting()
 	return resolveEffort(st.ReasoningEfforts, strings.TrimSpace(want), st.DefaultReasoningEffort)
@@ -1166,15 +1231,21 @@ func drainConfirm(ch chan confirmReply) {
 	}
 }
 
-// Stop 停止运行中的会话。
+// Stop 停止运行中的会话（含后台子代理）。父轮次已结束但子代理仍在跑时也允许停止。
 func (s *Service) Stop(sessionID uint) error {
 	s.mu.Lock()
 	run := s.runs[sessionID]
 	s.mu.Unlock()
-	if run == nil {
+	canceledChildren := s.cancelSubAgents(sessionID)
+	if run == nil && canceledChildren == 0 {
 		return fmt.Errorf("会话不在运行中")
 	}
-	run.cancel()
+	if run != nil {
+		run.cancel()
+	}
+	// 无 runner 但仍有子代理时，runLoop 不会再来写终态，这里直接落 interrupted；
+	// 有 runner 时重复写一次无害，且能让前端立即看到停止。
+	s.setStatus(sessionID, "interrupted", "已手动停止")
 	return nil
 }
 
@@ -1186,6 +1257,12 @@ func (s *Service) DeleteSession(sessionID uint) error {
 		return fmt.Errorf("会话正在运行，请先停止")
 	}
 	// 子代理会话是父会话的附属记录：随父会话一起删除（消息/附件/队列都不保留）。
+	// 有子代理仍在后台跑时拒绝删除，避免 goroutine 与级联删除竞争。
+	var liveChildren int64
+	s.db.Model(&model.OpsAgentSession{}).Where("parent_id = ? AND status = ?", sessionID, "running").Count(&liveChildren)
+	if liveChildren > 0 || s.hasRunningSubAgents(sessionID) {
+		return fmt.Errorf("会话有子代理正在运行，请先停止")
+	}
 	var children []model.OpsAgentSession
 	s.db.Where("parent_id = ?", sessionID).Find(&children)
 	for _, c := range children {
@@ -1239,11 +1316,13 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 		// 兜底终态：runLoop 任何 return 路径都必须离开 running/waiting_confirm，
 		// 否则前端会把已停止的会话一直显示为「正在思考」。
+		// 例外：仍有后台子代理在跑——父会话有意保持 running（无 runner），
+		// 由子代理完成通知重新拉起（见 subagent.go 的 wakeSubAgentParent）。
 		var stillRunning int64
 		s.db.Model(&model.OpsAgentSession{}).
 			Where("id = ? AND status IN ?", id, []string{"running", "waiting_confirm"}).
 			Count(&stillRunning)
-		if stillRunning > 0 {
+		if stillRunning > 0 && !s.hasRunningSubAgents(id) {
 			s.finish(id, "error", "会话执行器异常退出")
 		}
 		s.mu.Lock()
@@ -1266,6 +1345,9 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %s 上限，已中断；发送消息可继续", runWallClockLimit))
 			return
 		}
+		// 轮次边界领取已完成子代理的通知（写成 event 消息）；只在工具协议完整时插入，
+		// 不会出现在 tool_calls 与工具结果之间。
+		s.drainSubAgentNotices(id)
 		sess, err := s.GetSession(id)
 		if err != nil {
 			return
@@ -1277,7 +1359,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 		// 思考强度只用于本轮对话调用；上下文压缩（摘要）保持服务端默认，避免摘要也烧高思考。
 		chatCfg := cfg
-		chatCfg.ReasoningEffort = s.resolveEffortForSession(sess.ReasoningEffort)
+		chatCfg.ReasoningEffort = effortForRequest(s.resolveEffortForSession(sess.ReasoningEffort))
 		hosts, siteDomains, _ := s.panelContext()
 		messages := s.buildContext(sess, hosts, siteDomains)
 		limit := s.contextLimit()
@@ -1373,16 +1455,27 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
-			// 本轮正常完成：若还有排队消息，只取队首一条转成用户消息继续下一轮
-			// （逐条发送；不会把整队一次性灌给模型，也不会重启 runner 造成中断闪烁）
+			// 本轮正常完成：先领取子代理完成通知（有通知就让模型继续下一轮看到报告）；
+			// 若还有排队消息，只取队首一条继续；仍有子代理在跑则保持 running 等唤醒。
 			if ctx.Err() != nil { // 恰好此刻被停止/打断：不要消费排队消息，交给 defer 的优先项逻辑
 				s.finish(id, "interrupted", "已手动停止")
 				return
+			}
+			if n := s.drainSubAgentNotices(id); n > 0 {
+				continue
 			}
 			if _, ok, err := s.takeQueueItem(id); err != nil {
 				s.fail(id, fmt.Errorf("排队消息落库失败: %w", err))
 				return
 			} else if ok {
+				continue
+			}
+			if s.hasRunningSubAgents(id) {
+				slog.Info("父会话保持 running，等待子代理完成", "session", id)
+				return
+			}
+			// 收尾前再领一次：子代理可能恰好在「检查运行中」与 idle 之间完成，避免漏唤醒。
+			if n := s.drainSubAgentNotices(id); n > 0 {
 				continue
 			}
 			s.finish(id, "idle", "")
@@ -1461,6 +1554,9 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	}
 	if call.Name == "subagent" {
 		return s.execSubAgent(id, sess, ctx, call)
+	}
+	if call.Name == "subagent_wait" {
+		return s.execSubAgentWait(id, sess, ctx, call)
 	}
 	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
 		// 进入等待前清空迟到确认：上一个动作的批准/拒绝绝不能落到这个动作上。
@@ -1546,6 +1642,8 @@ func fileChangeSucceeded(text string) bool {
 // fail 模型调用失败：助手消息留痕 + 会话置 error。
 func (s *Service) fail(id uint, err error) {
 	slog.Warn("智能体会话失败", "session", id, "err", err)
+	// 模型不可用时继续跑后台子代理没有意义（还会占到并发槽位），随失败一并取消。
+	s.cancelSubAgents(id)
 	s.addMessage(id, "assistant", "⚠ 调用模型失败："+err.Error(), "", "", "")
 	s.finish(id, "error", err.Error())
 }
@@ -1862,7 +1960,7 @@ func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHos
 			out = append(out, m)
 		case "tool":
 			content := r.Content
-			if strings.Contains(r.Meta, `"pending":true`) {
+			if strings.Contains(r.Meta, `"pending":true`) && !strings.Contains(r.Meta, `"pendingActive":true`) {
 				content = "（面板重启中断，该操作未执行）"
 			}
 			out = append(out, llm.Message{Role: "tool", ToolCallID: metaString(r.Meta, "callId"), Content: content})
@@ -1931,7 +2029,12 @@ func (s *Service) panelContext() ([]model.SshHost, []string, int64) {
 // handleEvent 事件主题回调：按配置门控 + 去重 + 并发上限，命中即建会话并启动分析。
 func (s *Service) handleEvent(topic string, payload map[string]any) {
 	cfg := s.AgentConfig()
-	if !cfg.EventEnabled || !cfg.Events[topic] {
+	if !cfg.EventEnabled {
+		return
+	}
+	// 主题可能对应多个细分事件（如 security.attack 下的扫描/爆破/CC），按载荷 kind 精确匹配
+	entry, ok := matchEventEntry(cfg.Events, topic, payload)
+	if !ok {
 		return
 	}
 	if _, err := s.LLMDetail(); err != nil {
@@ -1952,14 +2055,14 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 	if s.backgroundRunCount() >= maxBackgroundConcurrent {
 		if s.notify != nil {
 			s.notify.Send("opsagent", notify.Input{Type: "opsagent", Level: "warn",
-				Title: "事件触发被限流", Body: fmt.Sprintf("事件 %s 触发时后台会话已达上限（%d），未创建分析会话。", topic, maxBackgroundConcurrent)})
+				Title: "事件触发被限流", Body: fmt.Sprintf("事件 %s 触发时后台会话已达上限（%d），未创建分析会话。", entry.Key, maxBackgroundConcurrent)})
 		}
 		return
 	}
 	s.lastEvent.Store(key, time.Now())
-	// 攻击类事件时效性强，防御模式单独取 AttackMode（默认 auto）；其余事件沿用 DefenseMode
+	// 攻击类事件时效性强，防御模式单独取 AttackMode（默认 auto）；站点失血/地区突变等异常事件沿用 DefenseMode
 	mode := cfg.DefenseMode
-	if IsSecurityTopic(topic) {
+	if entry.Attack {
 		mode = cfg.AttackMode
 	}
 	// 攻击事件载荷带 hostId：把会话绑定到对应主机（AI 的 host_* 操作默认作用于它）
@@ -1968,9 +2071,9 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 		id := uint(hid)
 		hostID = &id
 	}
-	sess, err := s.CreateSession(eventTitle(topic, payload), "event:"+topic, hostID, "event", renderEvent(topic, payload), mode)
+	sess, err := s.CreateSession(eventTitle(topic, payload), "event:"+entry.Key, hostID, "event", renderEvent(entry, payload), mode)
 	if err != nil {
-		slog.Error("事件触发会话创建失败", "topic", topic, "err", err)
+		slog.Error("事件触发会话创建失败", "topic", topic, "event", entry.Key, "err", err)
 		return
 	}
 	sess.SourceKey = sourceKey

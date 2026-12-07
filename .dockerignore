@@ -2,6 +2,7 @@
 backend/dev-data/
 backend/zjpanel
 backend/zjpanel.exe
+backend/internal/agentbin/bin/*.gz
 backend/internal/http/dist/assets/
 backend/internal/http/dist/map/
 **/node_modules/

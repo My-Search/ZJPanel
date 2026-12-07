@@ -103,8 +103,11 @@ func TestExecAskAnswerFlow(t *testing.T) {
 
 func TestSubAgentParseAndReadonlyToolset(t *testing.T) {
 	args, err := parseSubAgentArgs(`{"description":"排查日志","prompt":"检查 /opt/app 的 nginx 日志并给出结论"}`)
-	if err != nil || args.Type != SubAgentGeneral || args.Description != "排查日志" {
+	if err != nil || args.Type != SubAgentGeneral || args.Description != "排查日志" || !args.RunInBackground {
 		t.Fatalf("默认子代理参数解析不符: %v / %+v", err, args)
+	}
+	if syncArgs, err := parseSubAgentArgs(`{"description":"x","prompt":"y","run_in_background":false}`); err != nil || syncArgs.RunInBackground {
+		t.Fatalf("run_in_background=false 解析不符: %v / %+v", err, syncArgs)
 	}
 	if _, err := parseSubAgentArgs(`{"description":"x","prompt":"y","subagent_type":"Unknown"}`); err == nil {
 		t.Fatal("未知子代理类型应报错")
@@ -115,7 +118,7 @@ func TestSubAgentParseAndReadonlyToolset(t *testing.T) {
 		for _, tool := range s.buildSubAgentToolset(typ) {
 			names[tool.Name] = true
 		}
-		for _, forbidden := range []string{"ask_user", "subagent", "memory_save", "memory_forget", "todo_write", "host_exec"} {
+		for _, forbidden := range []string{"ask_user", "subagent", "subagent_wait", "subagent_list", "memory_save", "memory_forget", "todo_write", "host_exec"} {
 			if names[forbidden] {
 				t.Fatalf("%s 工具集不应包含 %s", typ, forbidden)
 			}
