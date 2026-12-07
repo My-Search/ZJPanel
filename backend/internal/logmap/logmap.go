@@ -73,6 +73,9 @@ type Summary struct {
 	Mask        MaskConfig `json:"mask"`
 	MaskedTotal int64      `json:"maskedTotal"`
 	MaskedBytes uint64     `json:"maskedBytes"`
+	// MaskWarning 勾选了「真实拦截」但实际未生效的原因（GeoIP 缺失、图形未覆盖任何国家等）。
+	// 由安全中心同步拦截状态时回填，前端据此显示「拦截未生效」而不是误导性的「拦截中」。
+	MaskWarning string `json:"maskWarning,omitempty"`
 }
 
 type SiteAgg struct {
@@ -125,9 +128,12 @@ type Service struct {
 	locMu    sync.Mutex
 	locState *serverLocState
 	// 展示屏蔽配置（mask.go：off/block/allow 三种模式 + 国家/矩形/多边形，落盘 logmap/mask.json）。
-	// 只影响地图展示与统计口径，不拦截请求；nil = 未配置（off），热路径零判断。
-	maskMu sync.RWMutex
-	mask   *MaskConfig
+	// 默认只影响地图展示与统计口径；开启 Enforce 后由安全中心同步为 nginx 真实拦截。
+	maskMu       sync.RWMutex
+	mask         *MaskConfig
+	maskEnforcer func(MaskConfig) error
+	// maskWarnFn 读取「真实拦截未生效原因」（安全中心持有 GeoIP/nginx 状态，logmap 不反向依赖它）。
+	maskWarnFn func() string
 }
 
 // fileStat 用于判断日志文件是否发生变化（append 必然改变 size；轮转必然改变 size/mtime 之一）。
@@ -440,6 +446,13 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	sum.Mask = MaskConfig{Mode: MaskModeOff}
 	if mask != nil {
 		sum.Mask = *mask
+	}
+	// 真实拦截未生效原因由安全中心提供（GeoIP 缺失/规则未覆盖国家）；未装配时为空。
+	s.maskMu.RLock()
+	warnFn := s.maskWarnFn
+	s.maskMu.RUnlock()
+	if warnFn != nil {
+		sum.MaskWarning = warnFn()
 	}
 	// 服务器位置：手动指定 > GeoIP 城市级 > 在线反查（出口 IP，落盘缓存）> GeoIP 原始坐标
 	// （可能是国家质心，仅大致位置）。数组按 [经度, 纬度] 输出（GeoJSON/echarts 惯例，

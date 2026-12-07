@@ -38,6 +38,7 @@
         <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
           <a-button size="small" :type="maskMode === 'off' ? 'default' : 'primary'" :danger="maskMode === 'block'">
             {{ maskMode === 'allow' ? '地区开放' : '地区屏蔽' }}<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
+            <span v-if="maskActive && maskEnforceWanted" class="mask-state" :class="{ warn: !maskEnforced }">{{ maskEnforced ? '拦截中' : '拦截未生效' }}</span>
           </a-button>
           <template #content>
             <div class="mask-pop">
@@ -52,7 +53,7 @@
                   当前不使用地区过滤，地图统计与实时流显示全部请求；已保存的两套规则会保留，切换模式即可恢复。
                 </template>
                 <template v-else-if="maskModeDraft === 'block'">
-                  命中的请求不出现在地图统计里，实时流中以<span class="mask-red">红色</span>标出。只影响显示，不拦截访问。
+                  命中的请求不出现在地图统计里，实时流中以<span class="mask-red">红色</span>标出。勾选「同时真实拦截」后由 nginx 直接拒绝访问。
                 </template>
                 <template v-else>
                   只显示命中规则（<span class="mask-green">绿色高亮</span>）的地区，其余地区不显示；白名单为空时不生效。两套规则独立保存，切换模式不会丢失。
@@ -99,9 +100,21 @@
                 <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">保存</a-button>
                 <a-button size="small" :disabled="!maskActive" @click="clearMask">清空当前模式</a-button>
               </a-space>
-              <div class="dim mask-pop-note">
-                本功能只影响地图显示与统计口径，不拦截请求；需要真实封禁请到「安全中心 → 安全态势」按国家封禁。
+              <div v-if="maskModeDraft !== 'off'" class="mask-enforce">
+                <a-checkbox v-model:checked="maskEnforceDraft">同时真实拦截（nginx 直接返回 444/403）</a-checkbox>
+                <div class="dim">
+                  勾选后由 nginx 按 GeoIP 国家下发拦截：按国家选择直接生效，画出的矩形/多边形会与国界求交，
+                  覆盖到的国家整体拦截（GeoIP 只有国家级精度）。不勾选则只影响地图显示与统计，不影响访问。
+                  <template v-if="maskModeDraft === 'allow'">开放模式会拒绝所有未放行国家，请确认放行列表完整。</template>
+                </div>
               </div>
+              <div class="dim mask-pop-note">
+                真实拦截复用「安全中心 → 安全态势」的 nginx geo 规则，白名单地址始终放行。
+              </div>
+              <a-alert
+                v-if="maskWarn" type="warning" show-icon style="margin-top: 8px"
+                :message="'真实拦截未生效：' + maskWarn"
+              />
             </div>
           </template>
         </a-popover>
@@ -352,6 +365,7 @@ import { message } from 'ant-design-vue'
 import { get, post, sseTopic, fmtBytes, fmtTime, upload } from '../api'
 import { useTheme } from '../store/theme'
 import { countryZh, mapNameOf, COUNTRY_CENTROIDS, COUNTRY_ZH, isoOfMapName } from '../utils/countries'
+import { countriesInMask } from '../utils/maskEnforce'
 
 /** 请求地图（地图 + 流向 + 详细统计）。仪表盘与「请求地图」页共用，避免两套逻辑。 */
 const props = withDefaults(defineProps<{ compact?: boolean; height?: number; fill?: boolean }>(), { compact: false, height: 480 })
@@ -454,6 +468,7 @@ const closeMaskPopoverSoon = () => {
 const geoPopOpen = ref(false)
 const maskSaving = ref(false)
 const maskModeDraft = ref<MaskMode>('off')
+const maskEnforceDraft = ref(false)
 const maskCountries = ref<string[]>([])
 const maskRects = ref<MaskRectForm[]>([])
 const maskPolys = ref<MaskPoly[]>([])
@@ -471,6 +486,11 @@ const activeMask = computed<any>(() => {
 })
 const maskRuleCount = (r: any) => (r?.countries?.length || 0) + (r?.rects?.length || 0) + (r?.polygons?.length || 0)
 const maskActive = computed(() => maskMode.value !== 'off' && maskRuleCount(activeMask.value) > 0)
+// 勾选了「真实拦截」且模式生效。注意：勾选≠一定生效——GeoIP 缺失/图形未覆盖任何国家时后端会返回
+// maskWarning，前端据此显示「拦截未生效」，避免用户以为已经拦住了。
+const maskWarn = computed(() => String(summary.value?.maskWarning || ''))
+const maskEnforceWanted = computed(() => !!activeMaskCfg.value.enforce && maskMode.value !== 'off')
+const maskEnforced = computed(() => maskEnforceWanted.value && !maskWarn.value)
 const maskCount = computed(() => (maskMode.value === 'off' ? 0 : maskRuleCount(activeMask.value)))
 // 国家下拉选项：全部国家（与 GeoIP/质心表同一集合）+ 当前统计里出现过的国家，去重后按中文名排序。
 // 以前只列内置十几个国家，其它国家的请求明明在统计里，下拉却选不到——只能靠画区域。
@@ -501,6 +521,7 @@ watch(maskPopOpen, (v) => {
   countryPick.value = false // 重新打开弹层即结束地图点选（避免遮罩状态残留）
   if (keepFormOnOpen) { keepFormOnOpen = false; return }
   maskModeDraft.value = maskMode.value
+  maskEnforceDraft.value = !!activeMaskCfg.value.enforce
   fillForm(activeMask.value)
 })
 // 切换模式草稿：立即用该模式已存的规则回填表单（两套规则独立，切换不丢）；off 不使用任何规则
@@ -518,12 +539,25 @@ const saveMask = async () => {
       .filter((r) => r.west != null && r.south != null && r.east != null && r.north != null)
       .map((r) => ({ west: r.west!, south: r.south!, east: r.east!, north: r.north! }))
     const polygons = maskPolys.value.map((p) => p.points).filter((p) => p.length >= 3)
-    const rule = { countries: maskCountries.value, rects, polygons }
+    // 真实拦截只有国家级精度：把画出的图形与 world.json 国界求交，得到要拦截的国家集合，
+    // 一起提交给后端（否则后端只能按「国家质心落在图形内」近似，画了区域却漏拦/误拦）。
+    let enforceCountries: string[] = []
+    if (!off && maskEnforceDraft.value) {
+      const geo = preloadGeo ? await preloadGeo.catch(() => null) : null
+      enforceCountries = countriesInMask(geo, { countries: maskCountries.value, rects, polygons })
+      if (!enforceCountries.length) {
+        // 图形没有与任何国家相交（或底图数据没加载到）：提前拦下，避免「保存成功但实际不拦截」。
+        message.warning('当前图形未与任何国家相交，真实拦截需要至少覆盖一个国家；已改为仅影响地图显示')
+        maskEnforceDraft.value = false
+      }
+    }
+    const rule = { countries: maskCountries.value, rects, polygons, enforceCountries }
     // 只更新当前模式的规则，另一模式的规则原样保留；off 只改模式，两套规则全部保留
     const cfg = off
-      ? { mode: 'off', block: activeMaskCfg.value.block || empty, allow: activeMaskCfg.value.allow || empty }
+      ? { mode: 'off', enforce: false, block: activeMaskCfg.value.block || empty, allow: activeMaskCfg.value.allow || empty }
       : {
           mode: maskModeDraft.value,
+          enforce: !!maskEnforceDraft.value,
           block: maskModeDraft.value === 'block' ? rule : (activeMaskCfg.value.block || empty),
           allow: maskModeDraft.value === 'allow' ? rule : (activeMaskCfg.value.allow || empty),
         }
@@ -627,6 +661,7 @@ const clearMask = async () => {
     const empty = emptyMaskRule()
     const cfg = {
       mode: maskModeDraft.value,
+      enforce: !!activeMaskCfg.value.enforce,
       block: maskModeDraft.value === 'block' ? empty : (activeMaskCfg.value.block || empty),
       allow: maskModeDraft.value === 'allow' ? empty : (activeMaskCfg.value.allow || empty),
     }
@@ -1789,6 +1824,9 @@ onUnmounted(() => {
 .mask-mode { margin-bottom: 8px; }
 .mask-mode-tip { margin-bottom: 4px; }
 .mask-pop-note { margin-top: 10px; line-height: 1.6; }
+.mask-enforce { margin-top: 10px; line-height: 1.6; }
+.mask-state { margin-left: 6px; font-size: 11px; opacity: .75; }
+.mask-state.warn { opacity: 1; color: #faad14; }
 .mask-section { margin-top: 12px; }
 .mask-label { font-size: 12px; font-weight: 600; color: var(--color-ink); margin-bottom: 6px; }
 .mask-shape-row { display: flex; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 4px; }

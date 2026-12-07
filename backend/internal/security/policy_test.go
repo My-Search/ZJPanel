@@ -4,8 +4,34 @@ import (
 	"strings"
 	"testing"
 
+	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/pkg"
 )
+
+func TestSetMaskState(t *testing.T) {
+	s := &Service{}
+	s.SetMaskState(logmap.MaskConfig{
+		Mode: logmap.MaskModeBlock, Enforce: true,
+		Block: logmap.MaskRule{Countries: []string{"RU"}},
+	})
+	mode, countries := s.maskSnapshot()
+	if mode != logmap.MaskModeBlock || len(countries) != 1 || countries[0] != "RU" {
+		t.Fatalf("block 拦截状态错误: mode=%s countries=%v", mode, countries)
+	}
+	// 开放模式空规则 = 不启用，避免默认拦截全站
+	s.SetMaskState(logmap.MaskConfig{Mode: logmap.MaskModeAllow, Enforce: true})
+	if mode, _ := s.maskSnapshot(); mode != logmap.MaskModeOff {
+		t.Fatalf("空 allow 规则应视为未启用，实际 mode=%s", mode)
+	}
+	// 未勾选真实拦截时始终 off
+	s.SetMaskState(logmap.MaskConfig{
+		Mode: logmap.MaskModeBlock, Enforce: false,
+		Block: logmap.MaskRule{Countries: []string{"US"}},
+	})
+	if mode, _ := s.maskSnapshot(); mode != logmap.MaskModeOff {
+		t.Fatalf("Enforce=false 应视为未启用，实际 mode=%s", mode)
+	}
+}
 
 func TestRenderRealIP(t *testing.T) {
 	p := &Policy{

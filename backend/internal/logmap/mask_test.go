@@ -214,3 +214,38 @@ func TestSummaryMaskModes(t *testing.T) {
 		t.Fatalf("off: total=%d masked=%d countries=%d recent=%d，期望全部显示", sum.Total, sum.MaskedTotal, len(sum.Countries), len(sum.Recent))
 	}
 }
+
+func TestMaskEnforcedCountries(t *testing.T) {
+	jp := Centroids["JP"]
+	rect := MaskRect{West: jp[0] - 1, East: jp[0] + 1, South: jp[1] - 1, North: jp[1] + 1}
+	has := func(list []string, code string) bool {
+		for _, c := range list {
+			if c == code {
+				return true
+			}
+		}
+		return false
+	}
+	// block：显式国家 + 矩形质心命中的国家
+	block := MaskConfig{Mode: MaskModeBlock, Enforce: true, Block: MaskRule{
+		Countries: []string{"US"}, Rects: []MaskRect{rect},
+	}}
+	got := block.EnforcedCountries()
+	if !has(got, "US") || !has(got, "JP") {
+		t.Fatalf("block 模式应包含 US/JP，实际 %v", got)
+	}
+	// allow：同样按当前放行规则取国家；未启用（off）时返回空
+	allow := MaskConfig{Mode: MaskModeAllow, Enforce: true, Allow: MaskRule{Countries: []string{"CN"}}}
+	if got := allow.EnforcedCountries(); len(got) != 1 || got[0] != "CN" {
+		t.Fatalf("allow 模式应只含 CN，实际 %v", got)
+	}
+	off := MaskConfig{Mode: MaskModeOff, Enforce: true, Block: MaskRule{Countries: []string{"US"}}}
+	if got := off.EnforcedCountries(); len(got) != 0 {
+		t.Fatalf("off 模式不应产生拦截国家，实际 %v", got)
+	}
+	// 关闭模式时必须清除 Enforce，避免规则保留但状态误导
+	off.normalize()
+	if off.Enforce {
+		t.Fatal("off 模式 normalize 后应清除 Enforce")
+	}
+}

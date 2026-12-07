@@ -160,6 +160,13 @@ type Service struct {
 	applyMu       sync.Mutex
 	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 polMu 保护）
 
+	// 请求地图「地区屏蔽」真实拦截：由 logmap.SetMaskEnforcer 注入。
+	// block 模式 = 这些国家全部拦截；allow 模式 = 只放行这些国家（default 拦截）。
+	maskMu        sync.Mutex
+	maskMode      string
+	maskCountries []string
+	maskWarning   string // 未生效原因（GeoIP 缺失等），供 UI 提示
+
 	// autoBanOn 自动封禁总开关的原子视图：WAF 热路径逐条查询，不能每次抢策略锁。
 	autoBanOn atomic.Bool
 

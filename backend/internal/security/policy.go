@@ -14,6 +14,7 @@ import (
 
 	maxminddb "github.com/oschwald/maxminddb-golang"
 
+	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
 )
@@ -64,7 +65,13 @@ type PolicyView struct {
 	RealIPFrom       int       `json:"realIpFrom"`
 	RealIPSupported  bool      `json:"realIpSupported"` // nginx 是否编译了 http_realip_module
 	RealIPWarning    string    `json:"realIpWarning,omitempty"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	// 请求地图地区屏蔽的真实拦截叠加状态（不改变用户手动封禁列表）。
+	MaskMode      string `json:"maskMode,omitempty"` // off | block | allow
+	MaskCountries int    `json:"maskCountries"`
+	MaskEnforced  bool   `json:"maskEnforced"`
+	// MaskWarning 未生效原因（GeoIP 缺失/nginx 不可用等）：前端据此提示，避免「显示拦截中但不生效」。
+	MaskWarning string    `json:"maskWarning,omitempty"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func defaultPolicy() *Policy {
@@ -91,7 +98,116 @@ func policyViewOf(p *Policy) PolicyView {
 // withRealIPSupport 补上运行态能力标记：模块缺失时前端明确提示，而不是静默不生效。
 func (s *Service) withRealIPSupport(v PolicyView) PolicyView {
 	v.RealIPSupported = s.nginx != nil && s.nginx.RealIPSupported()
+	return s.withMaskView(v)
+}
+
+// withMaskView 叠加请求地图地区屏蔽的拦截状态（供安全态势页展示）。
+func (s *Service) withMaskView(v PolicyView) PolicyView {
+	s.maskMu.Lock()
+	defer s.maskMu.Unlock()
+	v.MaskMode = s.maskMode
+	v.MaskCountries = len(s.maskCountries)
+	v.MaskEnforced = s.maskMode != "" && s.maskMode != logmap.MaskModeOff
+	v.MaskWarning = s.maskWarning
 	return v
+}
+
+func (s *Service) maskSnapshot() (string, []string) {
+	s.maskMu.Lock()
+	defer s.maskMu.Unlock()
+	return s.maskMode, append([]string(nil), s.maskCountries...)
+}
+
+// MaskWarning 真实拦截未生效原因（供请求地图摘要展示）。已生效或无拦截意图时返回空串。
+func (s *Service) MaskWarning() string {
+	s.maskMu.Lock()
+	defer s.maskMu.Unlock()
+	return s.maskWarning
+}
+
+// SetMaskState 只更新内存中的地区拦截状态，不立即下发（启动装配时先设置、再 Start）。
+func (s *Service) SetMaskState(cfg logmap.MaskConfig) {
+	rule := cfg.Active()
+	// 拦截维度为空（含 EnforceCountries）等同未启用，避免把全站默认拦截。
+	enabled := cfg.Enforce && cfg.Mode != logmap.MaskModeOff && !rule.Empty()
+	codes := cfg.EnforcedCountries()
+	if enabled && len(codes) == 0 {
+		enabled = false
+	}
+	warning := ""
+	if enabled {
+		// GeoIP 缺失时无法展开国家 CIDR：视为未启用，避免状态显示误导。
+		if s.cfg == nil {
+			// 单测/未装配完整依赖时不做 GeoIP 预检（cidrsFor 依赖 cfg.DataDir）。
+		} else if _, err := s.cidrsFor(codes[0]); err != nil {
+			enabled = false
+			warning = "GeoIP 库不可用，无法按国家生成拦截规则：" + err.Error()
+		}
+	}
+	if cfg.Enforce && cfg.Mode != logmap.MaskModeOff && !enabled && warning == "" {
+		warning = "当前规则未匹配到任何国家（GeoIP 为国家级精度），无法真实拦截"
+	}
+	s.maskMu.Lock()
+	if !enabled {
+		s.maskMode, s.maskCountries, s.maskWarning = logmap.MaskModeOff, nil, warning
+	} else {
+		s.maskMode, s.maskCountries, s.maskWarning = cfg.Mode, codes, ""
+	}
+	s.maskMu.Unlock()
+}
+
+// SetMaskEnforcement 更新地区拦截状态并立即下发（请求地图保存规则时调用）。
+// 仅当拦截状态/国家集合实际变化时才 reload nginx：纯展示规则（未开启拦截）不打扰线上。
+func (s *Service) SetMaskEnforcement(cfg logmap.MaskConfig) error {
+	// 先预检：GeoIP 库缺失/规则匹配不到国家时国家无法展开成 CIDR，明确报错，
+	// 避免 UI 显示「拦截中」但实际没下发。预检失败不改内存状态。
+	if cfg.Enforce && cfg.Mode != logmap.MaskModeOff && !cfg.Active().Empty() {
+		codes := cfg.EnforcedCountries()
+		if len(codes) == 0 {
+			return fmt.Errorf("当前规则未匹配到任何国家，无法真实拦截（GeoIP 为国家级精度，请改用按国家选择或让前端提交 enforceCountries）")
+		}
+		if s.cfg != nil {
+			if _, err := s.cidrsFor(codes[0]); err != nil {
+				return fmt.Errorf("GeoIP 库不可用，无法按国家拦截: %w", err)
+			}
+		}
+	}
+
+	s.maskMu.Lock()
+	oldMode := s.maskMode
+	oldCountries := append([]string(nil), s.maskCountries...)
+	oldWarning := s.maskWarning
+	s.maskMu.Unlock()
+
+	s.SetMaskState(cfg)
+
+	s.maskMu.Lock()
+	newMode := s.maskMode
+	newCountries := append([]string(nil), s.maskCountries...)
+	s.maskMu.Unlock()
+	if oldMode == newMode && equalStrings(oldCountries, newCountries) {
+		return nil
+	}
+	if _, err := s.applyPolicy(); err != nil {
+		// 下发失败：回滚内存状态，避免 UI 显示「拦截中」而 nginx 实际未生效。
+		s.maskMu.Lock()
+		s.maskMode, s.maskCountries, s.maskWarning = oldMode, oldCountries, oldWarning
+		s.maskMu.Unlock()
+		return fmt.Errorf("真实拦截下发失败（已回滚状态）: %w", err)
+	}
+	return nil
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) policyPath() string {
@@ -632,8 +748,16 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 	realIP, realIPWarns := s.realIPConfig(p)
 	b.WriteString(realIP)
 	warnings = append(warnings, realIPWarns...)
-	b.WriteString("geo $zjp_blocked {\n    default 0;\n")
-	// 封禁在前、白名单在后：同前缀重复时白名单覆盖；更具体的前缀始终优先
+	maskMode, maskCountries := s.maskSnapshot()
+	b.WriteString("geo $zjp_blocked {\n")
+	if maskMode == logmap.MaskModeAllow {
+		// 开放模式：默认拦截，只有下方显式放行的国家/白名单地址返回 0。
+		b.WriteString("    default 1;\n")
+	} else {
+		b.WriteString("    default 0;\n")
+	}
+	// 封禁始终生效（含开放模式）：nginx geo 取最长前缀匹配，手动封禁的具体 IP/CIDR
+	// 比国家网段更精确，因此即使「地区开放」把默认设为拦截，手动封禁仍能盖住被放行国家里的坏 IP。
 	for _, blk := range p.BlockIPs {
 		b.WriteString("    " + geoEntry(blk.Value) + " 1;\n")
 	}
@@ -648,6 +772,28 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 			b.WriteString("    " + c + " 1;\n")
 		}
 	}
+	// 请求地图「地区屏蔽/开放」真实拦截：国家码或图形质心落在规则内的国家。
+	if maskMode == logmap.MaskModeBlock {
+		b.WriteString("    # 请求地图地区屏蔽（真实拦截）\n")
+	}
+	if len(maskCountries) > 0 {
+		action := "1"
+		if maskMode == logmap.MaskModeAllow {
+			action = "0"
+			b.WriteString("    # 请求地图地区开放（仅放行以下国家）\n")
+		}
+		for _, code := range maskCountries {
+			cidrs, err := s.cidrsFor(code)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("地区屏蔽国家 %s 无法生成规则：%v", code, err))
+				continue
+			}
+			for _, c := range cidrs {
+				b.WriteString("    " + c + " " + action + ";\n")
+			}
+		}
+	}
+	// 白名单最后写入：同前缀时后者覆盖，且白名单地址始终放行（哪怕落在封禁国家/地区内）。
 	wl := append([]string{"127.0.0.1", "::1"}, p.Whitelist...)
 	seen := map[string]bool{}
 	for _, w := range wl {
@@ -700,6 +846,9 @@ func (s *Service) applyPolicy() (string, error) {
 	for _, w := range warnings {
 		slog.Warn("安全策略下发告警", "warn", w)
 	}
+	// 兜底把 include 注入所有已存在站点 conf：外部手工新增/迁移的站点也能被策略覆盖，
+	// 否则会出现「安全中心显示已封禁，但某个站点 conf 没 include，仍可访问」。
+	s.ensureIncludes()
 	out, err := s.nginx.SaveFilesAndReload(map[string]string{
 		"conf.d/zjp-security.conf": conf,
 		nginx.SecurityIncludeRel:   inc,

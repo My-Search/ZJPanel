@@ -2,9 +2,11 @@ package logmap
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -43,6 +45,11 @@ type MaskRule struct {
 	Countries []string      `json:"countries"`
 	Rects     []MaskRect    `json:"rects"`
 	Polygons  [][]MaskPoint `json:"polygons"`
+
+	// EnforceCountries 真实拦截时使用的国家码集合（由前端按 world.json 国界与图形求交后给出）。
+	// GeoIP 只有国家级精度：矩形/多边形无法精确到任意形状，前端算出「与图形相交的国家」写在这里，
+	// 拦截按这些国家精确下发，而不是只靠质心近似。仅参与拦截，不影响地图展示。
+	EnforceCountries []string `json:"enforceCountries,omitempty"`
 }
 
 // Empty 无任何规则：调用方据此走「零判断」快路径。
@@ -50,11 +57,20 @@ func (m MaskRule) Empty() bool {
 	return len(m.Countries) == 0 && len(m.Rects) == 0 && len(m.Polygons) == 0
 }
 
+// enforceEmpty 拦截维度是否为空（EnforceCountries 只参与拦截，不参与展示判定）。
+func (m MaskRule) enforceEmpty() bool {
+	return m.Empty() && len(m.EnforceCountries) == 0
+}
+
 // MaskConfig 完整配置：模式 + 两套独立规则（off 时规则保留但不生效）。
 type MaskConfig struct {
 	Mode  string   `json:"mode"`  // off / block / allow
 	Block MaskRule `json:"block"` // 屏蔽模式的规则
 	Allow MaskRule `json:"allow"` // 开放模式的规则
+
+	// Enforce 真实拦截：把国家规则同步到安全中心 nginx geo（命中返回 444/403）。
+	// 矩形/多边形按国家质心近似转换为国家；仅影响面板展示的旧行为保持不变（默认 false）。
+	Enforce bool `json:"enforce"`
 }
 
 // Active 当前生效的规则（off 模式没有生效规则）。
@@ -86,8 +102,11 @@ func (c *MaskConfig) masked(e Entry) bool {
 }
 
 // Empty 两套规则都没配任何规则（与当前模式无关）。
+// EnforceCountries 不单独构成「已配置」：它是展示规则的派生拦截集合，
+// 前端画区域时展示规则同时存在，两者不会只有其一的正常情况。
+// 但为防误清（例如前端只提交了 enforceCountries），这里把它也算作有效配置。
 func (c *MaskConfig) Empty() bool {
-	return c == nil || (c.Block.Empty() && c.Allow.Empty())
+	return c == nil || (c.Block.enforceEmpty() && c.Allow.enforceEmpty())
 }
 
 // match 判断请求是否落在规则范围内。
@@ -156,6 +175,17 @@ func (m *MaskRule) normalize() {
 		countries = append(countries, c)
 	}
 	m.Countries = countries
+	enforce := make([]string, 0, len(m.EnforceCountries))
+	seenEnforce := map[string]bool{}
+	for _, c := range m.EnforceCountries {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if len(c) != 2 || seenEnforce[c] {
+			continue
+		}
+		seenEnforce[c] = true
+		enforce = append(enforce, c)
+	}
+	m.EnforceCountries = enforce
 	rects := make([]MaskRect, 0, len(m.Rects))
 	for _, r := range m.Rects {
 		if r.West > r.East {
@@ -205,8 +235,55 @@ func (c *MaskConfig) normalize() {
 	if c.Mode != MaskModeOff && c.Mode != MaskModeAllow {
 		c.Mode = MaskModeBlock
 	}
+	if c.Mode == MaskModeOff {
+		c.Enforce = false // off 时不拦截；规则保留，重新启用模式后需再次开启拦截
+	}
 	c.Block.normalize()
 	c.Allow.normalize()
+}
+
+// EnforcedCountries 返回真实拦截需要下发的国家码。
+// 优先用前端按国界求交得到的 EnforceCountries（精确）；缺失时退回：
+// country 规则直接使用 + 矩形/多边形按国家质心近似（GeoIP Country 库没有请求级坐标，
+// 无法在 nginx 精确到任意图形）。返回排序去重后的 ISO 代码。
+func (c MaskConfig) EnforcedCountries() []string {
+	if c.Mode == MaskModeOff {
+		return nil
+	}
+	rule := c.Active()
+	if rule.enforceEmpty() {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, code := range rule.Countries {
+		if code != "" {
+			seen[code] = true
+		}
+	}
+	// 前端求交结果最精确，优先并入（同时保留显式国家）。
+	for _, code := range rule.EnforceCountries {
+		if code != "" {
+			seen[code] = true
+		}
+	}
+	// 只有在没有前端求交结果时才用质心近似，避免两套口径叠加导致误伤邻国。
+	if len(rule.EnforceCountries) == 0 {
+		for code, ll := range Centroids {
+			if code == "" || seen[code] {
+				continue
+			}
+			// Centroids 值为 [经度, 纬度]
+			if rule.match(Entry{Lat: ll[1], Lon: ll[0]}) {
+				seen[code] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for code := range seen {
+		out = append(out, code)
+	}
+	sort.Strings(out)
+	return out
 }
 func clampF(v, lo, hi float64) float64 {
 	if v < lo {
@@ -263,7 +340,23 @@ func (s *Service) Mask() MaskConfig {
 	return *s.mask
 }
 
+// SetMaskEnforcer 注入真实拦截实现（安全中心 nginx geo）。SetMask/ClearMask 保存后立即调用。
+func (s *Service) SetMaskEnforcer(fn func(MaskConfig) error) {
+	s.maskMu.Lock()
+	s.maskEnforcer = fn
+	s.maskMu.Unlock()
+}
+
+// SetMaskWarningSource 注入「真实拦截未生效原因」读取函数（安全中心持有 GeoIP/nginx 状态）。
+// 返回空串表示已生效或无拦截意图。
+func (s *Service) SetMaskWarningSource(fn func() string) {
+	s.maskMu.Lock()
+	s.maskWarnFn = fn
+	s.maskMu.Unlock()
+}
+
 // SetMask 保存并生效配置；两套规则都空时等同清除（落盘为 off，不参与过滤）。
+// 真实拦截同步失败时回滚（内存 + 落盘），避免「文件里存了拦截规则但实际没下发」的状态漂移。
 func (s *Service) SetMask(cfg MaskConfig) error {
 	if cfg.Empty() {
 		cfg.Mode = MaskModeOff
@@ -277,6 +370,8 @@ func (s *Service) SetMask(cfg MaskConfig) error {
 	if err != nil {
 		return err
 	}
+	// 记录旧状态用于回滚（旧文件可能不存在）。
+	oldBytes, oldErr := os.ReadFile(path)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
@@ -289,8 +384,24 @@ func (s *Service) SetMask(cfg MaskConfig) error {
 		ptr = &cfg
 	}
 	s.maskMu.Lock()
+	oldMask := s.mask
 	s.mask = ptr
+	enforcer := s.maskEnforcer
 	s.maskMu.Unlock()
+	if enforcer != nil {
+		if err := enforcer(cfg); err != nil {
+			// 回滚：规则文件与内存都恢复原样，前端据错误提示调整后重试。
+			if oldErr == nil {
+				_ = os.WriteFile(path, oldBytes, 0o644)
+			} else {
+				_ = os.Remove(path)
+			}
+			s.maskMu.Lock()
+			s.mask = oldMask
+			s.maskMu.Unlock()
+			return fmt.Errorf("规则已保存，但同步真实拦截失败: %w", err)
+		}
+	}
 	return nil
 }
 

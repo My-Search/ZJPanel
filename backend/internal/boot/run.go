@@ -142,6 +142,12 @@ func Run() {
 
 	// 安全中心：订阅日志做秒级判定（P0 观测）+ 策略下发（P1 处置）+ 自动封禁告警（P2）
 	securitySvc := security.New(cfg, logmapSvc, nginxSvc, hub, eventBus)
+	// 请求地图「地区屏蔽/开放」开启真实拦截时，同步为安全中心 nginx geo 规则；
+	// 启动前先灌入状态，随 Start 的首次 applyPolicy 一次下发。
+	logmapSvc.SetMaskEnforcer(securitySvc.SetMaskEnforcement)
+	// 「拦截未生效」原因反向供给请求地图摘要（GeoIP 缺失等），避免前端显示误导性的「拦截中」。
+	logmapSvc.SetMaskWarningSource(securitySvc.MaskWarning)
+	securitySvc.SetMaskState(logmapSvc.Mask())
 	// 停用应用关联网站：其流量/5xx/探测异常不计入安全中心（人工关停不属于「安全事件」）。
 	securitySvc.SetIgnoredSites(composeSvc.DisabledSiteDomains)
 	securitySvc.Start()
