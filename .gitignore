@@ -1,8 +1,11 @@
 # Go
 backend/zjpanel
 backend/zjpanel.exe
+backend/zjagent
 backend/zjagent.exe
 backend/dev-data/
+# 在仓库根误运行 ./backend/zjp-dev.exe 会以相对路径生成 ./dev-data 与 ./dev-data/nginx
+/dev-data/
 
 # Agent embed 产物（构建生成，保留 bin/.gitkeep 供空目录编译）
 backend/internal/agentbin/bin/*.gz

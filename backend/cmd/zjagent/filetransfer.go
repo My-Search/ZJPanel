@@ -76,9 +76,23 @@ func (c *client) transferSourceCmd(p map[string]any) (bool, string) {
 	go c.runSource(ctx, id, path, url, ticket, size, maxBytes, cancel)
 
 	out, _ := json.Marshal(map[string]any{
-		"size": size, "mode": mode, "name": filepath.Base(path),
+		"size": size, "mode": mode, "name": baseNameAny(path),
 	})
 	return true, string(out)
+}
+
+// baseNameAny 跨平台取文件名：filepath.Base 只认当前 OS 的分隔符，
+// Windows 源 → Linux 目标时 "D:\a\b.txt" 在 Linux Agent 上会原样返回整串路径。
+// 这里两种分隔符都切，确保目标端拿到的是纯文件名。
+func baseNameAny(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		p = p[i+1:]
+	}
+	p = strings.TrimSpace(p)
+	if p == "" || p == "." || p == ".." {
+		return "file"
+	}
+	return p
 }
 
 func (c *client) runSource(ctx context.Context, id, path, url, ticket string, size, maxBytes int64, cancel context.CancelFunc) {
@@ -392,8 +406,10 @@ func resolveSinkPath(dest, name string) (string, error) {
 	if !filepath.IsAbs(dest) {
 		return "", fmt.Errorf("目标路径必须是绝对路径")
 	}
-	name = filepath.Base(strings.TrimSpace(name))
-	if name == "" || name == "." || name == string(os.PathSeparator) {
+	// 目标端也要按两种分隔符切：源是 Windows、目标可能是 Linux（反之亦然），
+	// 只切本机分隔符会把 "a\b.txt" 当整个文件名写进目录。
+	name = baseNameAny(name)
+	if name == "" || name == "." || name == ".." || name == string(os.PathSeparator) {
 		return "", fmt.Errorf("缺少源文件名")
 	}
 	if st, err := os.Stat(dest); err == nil && st.IsDir() {

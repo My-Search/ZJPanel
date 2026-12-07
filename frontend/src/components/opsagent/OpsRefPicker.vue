@@ -132,7 +132,7 @@
           </div>
           <div
             v-else-if="row.type === 'exact'"
-            class="orp-row" :class="{ active: active === i, sel: isSelected(exactDirRef) }"
+            class="orp-row clickable" :class="{ active: active === i, sel: isSelected(exactDirRef) }"
             @mouseenter="active = i" @click="toggleRef(exactDirRef)"
           >
             <span class="orp-check" :class="{ on: isSelected(exactDirRef) }"><CheckOutlined v-if="isSelected(exactDirRef)" /></span>
@@ -142,7 +142,7 @@
           </div>
           <div
             v-else-if="row.type === 'exact-file'"
-            class="orp-row" :class="{ active: active === i, sel: isSelected(exactFileRef) }"
+            class="orp-row clickable" :class="{ active: active === i, sel: isSelected(exactFileRef) }"
             @mouseenter="active = i" @click="toggleRef(exactFileRef)"
           >
             <span class="orp-check" :class="{ on: isSelected(exactFileRef) }"><CheckOutlined v-if="isSelected(exactFileRef)" /></span>
@@ -152,12 +152,15 @@
           </div>
           <div
             v-else-if="row.type === 'entry'"
-            class="orp-row" :class="{ active: active === i, sel: isSelected(entryRef(row.entry)) }"
+            class="orp-row" :class="{ active: active === i, sel: isSelected(entryRef(row.entry)), navigable: row.entry.isDir }"
             @mouseenter="active = i"
-            @click="toggleEntry(row.entry)"
-            @dblclick="row.entry.isDir && navigateTo(row.entry.path)"
+            @click="onEntryRowClick(row.entry)"
           >
-            <span class="orp-check" :class="{ on: isSelected(entryRef(row.entry)) }">
+            <span
+              class="orp-check" :class="{ on: isSelected(entryRef(row.entry)) }"
+              :title="isSelected(entryRef(row.entry)) ? '取消勾选' : '勾选引用'"
+              @click.stop="toggleEntry(row.entry)"
+            >
               <CheckOutlined v-if="isSelected(entryRef(row.entry))" />
             </span>
             <FolderOutlined v-if="row.entry.isDir" class="orp-ico dir" />
@@ -174,7 +177,7 @@
         <div v-else-if="dirError" class="orp-empty err">{{ dirError }}</div>
         <div v-else-if="!rows.length" class="orp-empty">目录为空；可在上方继续输入路径</div>
         <div class="orp-note">
-          勾选文件/文件夹（可跨目录多选），点「确认引用」随消息发送；双击文件夹或点 › 进入。
+          点左侧复选框勾选文件/文件夹（可跨目录多选），点「确认引用」随消息发送；单击文件夹或点 › 进入目录。
           目录引用会让模型看到目录内容，文件引用可直接用 read_file 读取。
         </div>
       </div>
@@ -423,6 +426,10 @@ function toggleRef(r: OpsRef) {
 function toggleEntry(e: DirEntry) {
   toggleRef(entryRef(e))
 }
+// 行点击不勾选（勾选只认复选框）：文件夹行=进入该目录，文件行不响应。
+function onEntryRowClick(e: DirEntry) {
+  if (e.isDir) navigateTo(e.path)
+}
 function toggleActive() {
   if (stage.value !== 'dirpath') return
   const row = rows.value[active.value]
@@ -589,20 +596,23 @@ defineExpose({ moveActive, selectActive, handleKey })
 .orp-item.active { background: rgba(22,119,255,.1); }
 .orp-row {
   width: 100%; display: flex; align-items: center; gap: 7px; text-align: left;
-  border-radius: 7px; padding: 6px 8px; cursor: pointer; color: var(--color-ink);
+  border-radius: 7px; padding: 6px 8px; color: var(--color-ink);
   min-width: 0; user-select: none;
 }
+.orp-row.parent, .orp-row.navigable, .orp-row.clickable { cursor: pointer; }
 .orp-row.active { background: rgba(22,119,255,.1); }
 .orp-row.sel { background: rgba(22,119,255,.06); }
 .orp-row.sel.active { background: rgba(22,119,255,.14); }
 .orp-row.parent { color: var(--color-slate); }
 .orp-check {
-  flex-shrink: 0; width: 14px; height: 14px; border-radius: 4px;
+  flex-shrink: 0; width: 14px; height: 14px; border-radius: 4px; cursor: pointer;
   border: 1px solid var(--border-card, rgba(128,128,128,.4));
   display: inline-grid; place-items: center; font-size: 9px; color: #fff;
 }
+.orp-check:hover { border-color: #1677ff; }
+.orp-check.on:hover { border-color: #1677ff; background: #0e63e0; }
 .orp-check.on { background: #1677ff; border-color: #1677ff; }
-.orp-check.blank { border: none; background: transparent; }
+.orp-check.blank { border: none; background: transparent; cursor: default; }
 .orp-ico { flex-shrink: 0; font-size: 13px; color: var(--color-slate); }
 .orp-ico.app { color: #1677ff; }
 .orp-ico.site { color: #22c55e; }
