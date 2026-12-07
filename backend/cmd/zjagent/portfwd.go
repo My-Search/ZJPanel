@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
@@ -36,12 +35,8 @@ func reportPortForwardEvent(ev portforward.Event) {
 
 type pfAllowSyncer struct{}
 
-func (pfAllowSyncer) SyncPortForwardAllows(ctx context.Context, rules []portforward.AllowRule) error {
-	script := portforward.PFAllowScript(rules)
-	if err := firewallRunner().SyncPFAllow(script); err != nil {
-		return fmt.Errorf("刷新 pf_allow 失败: %w", err)
-	}
-	return nil
+func (pfAllowSyncer) SyncPortForwardAllows(_ context.Context, rules []portforward.AllowRule) error {
+	return syncPortForwardFirewall(rules)
 }
 
 func portForwardManager() *portforward.Manager {

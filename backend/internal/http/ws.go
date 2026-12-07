@@ -209,6 +209,8 @@ func (s *Server) createTerminalSession(tc *termConn, msg map[string]any) *termin
 	switch kind {
 	case "ssh":
 		newSess, err = s.Term.CreateSSH(uint(numOf(msg["hostId"])))
+	case "agent":
+		newSess, err = s.Term.CreateAgent(uint(numOf(msg["hostId"])))
 	case "local":
 		newSess, err = s.Term.CreateLocal()
 	default:

@@ -164,6 +164,8 @@ func Run() {
 
 	// 主机 Agent 控制面：反向 WS 注册表 + token + 指令队列。
 	agentSvc := agent.New(cfg, db, box, hub, eventBus)
+	// 主机页「终端」在无 SSH 凭据时走 Agent 交互 shell（Windows/macOS/Linux 通用）。
+	termMgr.SetAgentShell(agentSvc)
 	agentSvc.EnsureLocalHost()
 	// 本机（单容器）前置云防火墙：进程重启后先回滚未确认变更，再恢复已确认规则。
 	agentSvc.RestoreLocalFirewall()

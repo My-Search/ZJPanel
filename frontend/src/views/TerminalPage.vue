@@ -503,6 +503,8 @@ const restoreSessions = async () => {
   // 清理 localStorage 中不再有对应后端会话的孤立快照
   cleanOrphanSnapshots((list || []).map((s: any) => s.id))
   for (const s of list || []) {
+    // Agent 交互终端会话归属主机页「终端」Tab，多标签 SSH 页不接管（也没有 SFTP 文件面板）。
+    if (s.kind === 'agent') continue
     const t = addTab(s.label)
     t.sessionId = s.id // 关键：attach 必须带会话 ID——此前遗漏导致刷新恢复永远报「会话不存在」
     t.down = !!s.disconnected

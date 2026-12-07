@@ -36,7 +36,7 @@
               <a-tag v-if="h.local" class="mini-tag">内置</a-tag>
               <a-tag v-else-if="!h.claimed" class="mini-tag" color="orange">待认领</a-tag>
             </div>
-            <div class="host-addr mono">{{ h.local ? '面板所在机器' : (h.host ? `${h.username}@${h.host}:${h.port}` : '待回连，地址未上报') }}</div>
+            <div class="host-addr mono">{{ addrText(h) }}</div>
           </div>
           <div class="host-right">
             <a-tag v-if="h.outdated" color="orange" class="mini-tag">可升级</a-tag>
@@ -58,7 +58,7 @@
               <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
             </div>
             <div class="dh-sub">
-              <span class="mono">{{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username}@${current.host}:${current.port}` : '等待 Agent 回连后上报地址') }}</span>
+              <span class="mono">{{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username ? current.username + '@' : ''}${current.host}${current.port ? ':' + current.port : ''}` : (current.hostname ? current.hostname + (current.remoteIp ? ' · ' + current.remoteIp : '') : '等待 Agent 回连后上报地址')) }}</span>
               <template v-if="current.remoteIp"><span class="sep">|</span><span>回连 IP <span class="mono">{{ current.remoteIp }}</span></span></template>
               <template v-if="current.lastSeen"><span class="sep">|</span><span>最后在线 {{ fmtTime(current.lastSeen) }}</span></template>
             </div>
@@ -319,7 +319,21 @@
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
                 :active="tab === 'portforward'"
               />
-              <a-empty v-else :image="simpleImage" description="当前系统暂不支持端口转发（仅 Linux Agent 提供 nftables 放行）" />
+              <a-empty v-else :image="simpleImage">
+                <template #description>
+                  <div v-if="current.online && missingCaps.length">
+                    该 Agent 缺少能力：{{ missingCaps.join('、') }}。通常是 Agent 版本落后于面板，
+                    点下方「重新安装 Agent」即可升级并重启。
+                  </div>
+                  <div v-else>当前系统暂不支持端口转发（需 Linux/Windows Agent v1.0.69+，且 Agent 在线）</div>
+                </template>
+                <a-button
+                  v-if="current.online && !current.local" size="small" :loading="reinstalling"
+                  @click="reinstallAgent"
+                >
+                  <SyncOutlined /> 重新安装 Agent
+                </a-button>
+              </a-empty>
             </div>
           </a-tab-pane>
 
@@ -348,6 +362,7 @@
               <HostTerminal
                 :host-id="current.local ? null : current.id"
                 :local="current.local"
+                :transport="current.authType === 'password' || current.authType === 'key' ? 'ssh' : 'agent'"
                 :name="current.name"
                 :active="tab === 'terminal'"
               />
@@ -569,6 +584,18 @@ const firewallSupported = computed(() => !!current.value && !current.value.local
   (capsOf(current.value).includes('firewall') || legacyLinux(current.value)))
 const portfwdSupported = computed(() => !!current.value && !current.value.local &&
   (capsOf(current.value).includes('portfwd') || legacyLinux(current.value)))
+// 缺能力位：Agent 在线但没上报 portfwd/shell（典型是升级前面板时装的旧 Agent）。
+// 这种情况「重新安装 Agent」就能修好，UI 要明确给入口，而不是只说「当前系统暂不支持」。
+const missingCaps = computed(() => {
+  const h = current.value
+  if (!h || h.local || !h.online) return [] as string[]
+  const caps = capsOf(h)
+  if (!caps.length) return [] as string[] // 无 caps = 旧 Linux Agent，按 legacy 兜底
+  const out: string[] = []
+  if (!caps.includes('portfwd')) out.push('端口转发')
+  if (!caps.includes('shell')) out.push('交互终端')
+  return out
+})
 const canCheck = computed(() => !!(current.value && current.value.online && !current.value.local && defenseSupported.value))
 const osText = computed(() => {
   const h = current.value
@@ -653,6 +680,19 @@ const savePolicy = async () => {
 const statusClass = (h: any) => h.local ? 'dot-local' : h.online ? 'dot-on' : h.agentStatus === 'pending' ? 'dot-pending' : h.agentStatus === 'uninstalled' ? 'dot-off' : 'dot-off'
 const statusText = (h: any) => h.local ? '内置' : h.agentStatus === 'local' ? '内置' : h.online ? '在线' : h.agentStatus === 'pending' ? '待回连' : h.agentStatus === 'uninstalled' ? '已卸载' : h.agentStatus === 'none' || !h.agentStatus ? '未安装' : '离线'
 const statusTone = (h: any) => h.local ? 'info' : h.online ? 'ok' : h.agentStatus === 'pending' ? 'warn' : 'off'
+
+// 主机地址展示：SSH 主机显示 user@host:port；命令安装（无 SSH 地址）显示 Agent 回连上报的
+// hostname 与回连 IP，而不是永远一句「待回连，地址未上报」——Windows 命令安装的主机从来
+// 没有 host 字段，用户因此以为 Agent 没连上。
+const addrText = (h: any) => {
+  if (h.local) return '面板所在机器'
+  if (h.host) return `${h.username ? h.username + '@' : ''}${h.host}${h.port ? ':' + h.port : ''}`
+  const parts: string[] = []
+  if (h.hostname) parts.push(h.hostname)
+  if (h.remoteIp) parts.push(h.remoteIp)
+  if (parts.length) return parts.join(' · ')
+  return h.agentStatus === 'pending' ? '等待 Agent 回连' : '地址未上报'
+}
 
 const portCols = [
   { title: '协议', dataIndex: 'proto', key: 'proto', width: 70 },

@@ -112,6 +112,10 @@ type Service struct {
 	transferMu sync.Mutex
 	transfers  map[uint]*transferSession
 	tickets    map[string]transferTicket
+
+	// 交互式终端：面板侧会话与 Agent shell 的桥接（按 hostID + 会话 ID 索引）。
+	shellMu sync.Mutex
+	shells  map[string]*ShellStream
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
@@ -127,6 +131,7 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		upgradeFails: map[uint]int{},
 		transfers:    map[uint]*transferSession{},
 		tickets:      map[string]transferTicket{},
+		shells:       map[string]*ShellStream{},
 	}
 	s.failStaleTransfers()
 	return s
@@ -312,7 +317,9 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			removed = true
 		}
 		s.mu.Unlock()
-		// 被新连接替换时旧 serve 也会走到这里，不能把新连接的状态标成离线
+		// 被新连接替换时旧 serve 也会走到这里，不能把新连接的状态标成离线；
+		// 但旧连接上打开的 shell 已经随连接断开，必须逐个通知关闭。
+		s.closeShellsForConn(ac, "Agent 连接断开")
 		if removed {
 			s.markOffline(hostID)
 		}
@@ -362,6 +369,10 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			s.onResult(hostID, msg)
 		case "transfer":
 			s.onTransfer(hostID, msg)
+		case "shell_output":
+			s.onShellOutput(hostID, msg)
+		case "shell_exit":
+			s.onShellExit(hostID, msg)
 		}
 	}
 }
@@ -480,7 +491,7 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 }
 
 // supportsCaps 平台/能力位判断。旧版 Linux Agent 不上报 caps，按 legacy 能力
-// 保留 defense/audit/firewall/portfwd，但不含 transfer（需升级后才能传文件）。
+// 保留 defense/audit/firewall/portfwd，但不含 transfer/shell（需升级后才能用）。
 func supportsCaps(goos string, caps []string, cap string) bool {
 	if len(caps) > 0 {
 		for _, c := range caps {
@@ -490,8 +501,8 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 		}
 		return false
 	}
-	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含 transfer。
-	return (goos == "linux" || goos == "") && cap != "transfer"
+	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
+	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。

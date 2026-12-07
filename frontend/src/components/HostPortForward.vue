@@ -27,8 +27,8 @@
           <span class="rev mono">rev {{ view.revision || 0 }} / 已应用 {{ view.appliedRevision || 0 }}</span>
         </div>
         <div class="hint">
-          TCP/UDP 用户态 L4 转发，目标支持 127.0.0.1；防火墙只在 <span class="mono">inet zjpanel</span> 的
-          <span class="mono">pf_allow</span> 子链放行监听端口，来源 CIDR 在内核态过滤。
+          TCP/UDP 用户态 L4 转发，目标支持 127.0.0.1；Linux 由 <span class="mono">nftables pf_allow</span> 放行监听端口，
+          Windows 自动写入 <span class="mono">Windows 防火墙</span>入站规则，来源 CIDR 同样参与过滤。
         </div>
       </div>
       <a-space wrap>
@@ -204,7 +204,7 @@
             v-model:value="form.sourceText" :rows="3"
             placeholder="10.0.0.0/8&#10;192.168.1.0/24&#10;2001:db8::/32"
           />
-          <div class="hint">会下沉到 nftables 内核态过滤；IPv4 监听只能填 IPv4 来源，IPv6 具体地址只能填 IPv6 来源，<span class="mono">::</span> 可混合。</div>
+          <div class="hint">Linux 会下沉到 nftables 内核态过滤，Windows 写入防火墙 remoteip；IPv4 监听只能填 IPv4 来源，IPv6 具体地址只能填 IPv6 来源，<span class="mono">::</span> 可混合。</div>
         </a-form-item>
         <a-form-item>
           <a-checkbox v-model:checked="form.dropExistingOnTargetChange">目标变更时断开存量连接</a-checkbox>

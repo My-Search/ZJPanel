@@ -262,10 +262,11 @@ func (s *Session) viewSize() (int, int) {
 // Manager 会话注册表：多会话并发；会话常驻直到用户手动关闭，
 // SSH 会话断线后自动重连而非销毁。
 type Manager struct {
-	db       *gorm.DB
-	box      *pkg.SecretBox
-	mu       sync.RWMutex
-	sessions map[string]*Session
+	db         *gorm.DB
+	box        *pkg.SecretBox
+	mu         sync.RWMutex
+	sessions   map[string]*Session
+	agentShell AgentShell
 }
 
 func NewManager(db *gorm.DB, box *pkg.SecretBox) *Manager {
@@ -347,8 +348,90 @@ func (m *Manager) ptyGone(sess *Session) {
 		m.markDisconnected(sess)
 		return
 	}
+	// Agent 交互终端同理：Agent 重启/升级/网络抖动时 shell 会断，但主机还在。
+	// 直接销毁会话会让前端在 Tab 里看到「会话已关闭」，用户必须重新打开；
+	// 保留会话并后台重连，体验与 SSH 一致（Agent 侧 shell 是全新进程，属于可接受代价）。
+	if sess.Kind == "agent" && !sess.isClosed() {
+		m.markAgentDisconnected(sess)
+		return
+	}
 	sess.Close()
 	m.remove(sess.ID)
+}
+
+// markAgentDisconnected Agent 交互终端断开：保留会话并后台重连。
+func (m *Manager) markAgentDisconnected(sess *Session) {
+	sess.mu.Lock()
+	if sess.closed || sess.reconn {
+		sess.mu.Unlock()
+		return
+	}
+	sess.reconn, sess.down = true, true
+	sess.mu.Unlock()
+	sess.broadcast([]byte("\r\n\x1b[33m[Agent 终端断开，后台自动重连中…]\x1b[0m\r\n"))
+	sess.notifyEvent("disconnected")
+	slog.Info("agent 终端断开，转入后台重连", "session", sess.ID, "label", sess.Label)
+	go m.agentReconnectLoop(sess)
+}
+
+// agentReconnectLoop 周期重试重开 Agent shell，直到成功或会话被手动关闭。
+func (m *Manager) agentReconnectLoop(sess *Session) {
+	defer func() {
+		sess.mu.Lock()
+		sess.reconn = false
+		sess.mu.Unlock()
+	}()
+	delay := 3 * time.Second
+	for {
+		time.Sleep(delay)
+		if sess.isClosed() {
+			return
+		}
+		m.mu.Lock()
+		as := m.agentShell
+		m.mu.Unlock()
+		if as == nil {
+			return
+		}
+		cols, rows := sess.viewSize()
+		// 先显式关掉 Agent 侧可能残留的同 ID shell：Agent 对重复 id 的 shell_open 会静默忽略，
+		// 残留时重连会「成功」但收不到任何输出（画面卡死）。
+		as.CloseShell(sess.HostID, sess.ID)
+		var ph ptyHandle
+		p := &agentPty{shell: as, hostID: sess.HostID, id: sess.ID}
+		err := as.OpenShell(sess.HostID, sess.ID, cols, rows,
+			func(out []byte) { sess.broadcast(out) },
+			func(code int, errMsg string) {
+				if errMsg != "" {
+					sess.broadcast([]byte("\r\n\x1b[31m[" + errMsg + "]\x1b[0m\r\n"))
+				}
+				m.ptyGoneIfCurrent(sess, ph)
+			})
+		ph = p
+		if err != nil {
+			if delay < 15*time.Second {
+				delay *= 2
+			}
+			continue
+		}
+		sess.mu.Lock()
+		if sess.closed { // 重连成功瞬间被手动关闭：直接丢弃新 shell
+			sess.mu.Unlock()
+			p.Close()
+			return
+		}
+		old := sess.pty
+		sess.pty = p
+		sess.down = false
+		sess.mu.Unlock()
+		if old != nil {
+			old.Close()
+		}
+		sess.broadcast([]byte("\r\n\x1b[32m[已重新连接 " + time.Now().Format("15:04:05") + "]\x1b[0m\r\n"))
+		sess.notifyEvent("reconnected")
+		slog.Info("agent 终端重连成功", "session", sess.ID, "label", sess.Label)
+		return
+	}
 }
 
 // markDisconnected SSH 网络断开：会话保留（常驻直到手动关闭），后台周期重连。

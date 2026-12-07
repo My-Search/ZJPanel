@@ -277,8 +277,11 @@ func (m *Manager) Apply(ctx context.Context, revision int64, specs []Spec, force
 	if err := m.persistLocked(); err != nil {
 		return m.statusLocked(), fmt.Errorf("持久化端口转发状态失败: %w", err)
 	}
+	// 防火墙放行是「附加动作」：监听器已经建立，放行规则同步失败不应把整条映射判为失败
+	// （Windows 上 netsh 语法/权限问题会让数据面完全不可用）。失败只记事件，由面板提示用户。
 	if err := m.syncAllowsLocked(ctx); err != nil {
-		return m.statusLocked(), fmt.Errorf("同步防火墙 pf_allow 失败: %w", err)
+		slog.Warn("端口转发防火墙放行同步失败（数据面仍可用）", "err", err)
+		m.emitEvent("portfwd.firewall_sync_failed", 0, "防火墙放行规则同步失败，监听已生效但可能需要手动放行："+err.Error())
 	}
 	if len(failures) > 0 {
 		return m.statusLocked(), summarizeFailures(failures)

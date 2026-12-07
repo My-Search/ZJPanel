@@ -93,12 +93,17 @@ func flagValue(args []string, name string) string {
 // ---- 能力位 ----
 
 // agentCaps 当前平台实际能执行的指令类别。面板据此隐藏/禁用入口。
+//
+// portfwd 在 Windows 上同样可用：数据面是纯用户态 TCP/UDP 转发，不依赖 nftables；
+// 内核放行改为 Windows 防火墙入站规则（见 portfwd_firewall_windows.go）。
 func agentCaps() []string {
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "transfer", "upgrade", "defense", "audit", "firewall", "portfwd"}
+		return []string{"metrics", "transfer", "upgrade", "defense", "audit", "firewall", "portfwd", "shell"}
+	case "windows":
+		return []string{"metrics", "transfer", "upgrade", "portfwd", "shell"}
 	default:
-		return []string{"metrics", "transfer", "upgrade"}
+		return []string{"metrics", "transfer", "upgrade", "shell"}
 	}
 }
 
@@ -122,7 +127,6 @@ var linuxOnlyKinds = map[string]bool{
 	"firewall_rollback": true, "fw.rollback": true,
 	"firewall_takeover": true, "fw.takeover": true,
 	"firewall_panic": true, "fw.panic": true,
-	"portfwd_apply": true, "portfwd_status": true,
 	"ban_ip": true, "unban_ip": true, "defense_policy": true,
 }
 

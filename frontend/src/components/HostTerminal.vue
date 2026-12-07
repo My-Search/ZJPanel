@@ -32,24 +32,24 @@
             <a-button size="small" danger><PoweroffOutlined /> 关闭终端</a-button>
           </a-popconfirm>
           <a-button
-            v-if="!isLocal" size="small" :type="fileOpen ? 'primary' : 'default'"
+            v-if="!isLocal && !isAgent" size="small" :type="fileOpen ? 'primary' : 'default'"
             @click="toggleFile"
           >
             <FolderOpenOutlined /> 文件管理
           </a-button>
-          <a-button size="small" type="link" @click="openFull">
+          <a-button v-if="!isAgent" size="small" type="link" @click="openFull">
             多标签终端 <ExportOutlined />
           </a-button>
-          <span class="dim">{{ isLocal ? '面板容器内 Shell' : '文件面板支持拖拽上传 / 在线编辑' }}</span>
+          <span class="dim">{{ isLocal ? '面板容器内 Shell' : isAgent ? 'Agent 交互终端（无需 SSH）' : '文件面板支持拖拽上传 / 在线编辑' }}</span>
         </a-space>
       </div>
 
       <div class="ht-body">
         <div class="ht-main">
           <div ref="termEl" class="ht-term" @click="focusTerm" />
-          <StatusStrip :stats="stats" />
+          <StatusStrip v-if="!isAgent" :stats="stats" />
         </div>
-        <template v-if="fileOpen && !isLocal">
+        <template v-if="fileOpen && !isLocal && !isAgent">
           <div class="ht-side">
             <TermFilePanel :host-id="hostId" />
           </div>
@@ -74,11 +74,14 @@ const props = defineProps<{
   local?: boolean
   name?: string
   active?: boolean
+  // ssh：用主机保存的 SSH 凭据；agent：走 Agent 交互 shell（无 SSH 凭据的 Windows/macOS/Linux 主机）
+  transport?: 'ssh' | 'agent'
 }>()
 
 const { ui, current: termTheme } = useTermTheme()
 const router = useRouter()
 const isLocal = computed(() => !!props.local)
+const isAgent = computed(() => !isLocal.value && props.transport === 'agent')
 const hostId = computed(() => props.hostId)
 
 const termEl = ref<HTMLElement>()
@@ -267,7 +270,7 @@ const connect = (fresh: boolean) => {
     if (fresh || !sessionId) {
       sock.send(JSON.stringify(props.local || !hostId.value
         ? { type: 'create', kind: 'local' }
-        : { type: 'create', kind: 'ssh', hostId: hostId.value }))
+        : { type: 'create', kind: isAgent.value ? 'agent' : 'ssh', hostId: hostId.value }))
     } else {
       attached = true
       sock.send(JSON.stringify({ type: 'attach', sessionId, since: consumed > 0 ? consumed : undefined }))
@@ -357,10 +360,12 @@ const connect = (fresh: boolean) => {
     clearReconnect()
     reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(false) }, 3000)
   }
-  // 与完整终端页一致：建立连接后每 5s 拉一次资源采样
-  const pull = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' })) }
-  setTimeout(pull, 800)
-  statsTimer = setInterval(pull, 5000)
+  // 与完整终端页一致：建立连接后每 5s 拉一次资源采样（Agent 终端无 SSH stats 通道，跳过）
+  if (!isAgent.value) {
+    const pull = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' })) }
+    setTimeout(pull, 800)
+    statsTimer = setInterval(pull, 5000)
+  }
 }
 
 const reset = async (deleteOld: boolean) => {

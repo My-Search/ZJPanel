@@ -1,7 +1,8 @@
 // zjagent 主机 Agent：单静态二进制，子命令 install/run/uninstall/version/doctor/update。
 //
 // 设计边界：
-//   - 只提供结构化动作（采集、审计、卸载、升级），永不提供通用 exec；
+//   - 只提供结构化动作（采集、审计、卸载、升级）与受控交互终端（shell_*，仅面板认证连接可用），
+//     不提供任意命令的通用 exec 接口；
 //   - 出站连接面板，不在目标机开放入站端口；
 //   - 断线时事件进本地 spool，恢复后补传；指令按 ID 去重，重复下发回放上次结果。
 package main
@@ -63,6 +64,10 @@ type client struct {
 	transferMu sync.Mutex
 	sources    map[string]context.CancelFunc
 	sinks      map[string]*transferSinkSession
+
+	// 交互式终端：一个 Agent 可同时承载少量 shell 会话。
+	shellMu sync.Mutex
+	shells  map[string]*agentShellSession
 }
 
 func main() {
@@ -186,10 +191,13 @@ func runAgent(args []string) {
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
 
-	// Linux 才恢复内核防火墙/端口转发与主动防御；Windows/macOS 不做半套 Linux 动作。
+	// Linux 才恢复内核防火墙与主动防御；端口转发是用户态转发，Windows 也支持。
 	if runtime.GOOS == "linux" {
 		// 先恢复本机已确认的防火墙规则，再连面板：面板宕机 + 主机重启时不能裸奔。
 		restoreFirewallOnBoot()
+	}
+	if hasCap("portfwd") {
+		// 端口映射不能随 Agent 进程重启一起消失。
 		restorePortForwardsOnBoot()
 	}
 
@@ -282,6 +290,8 @@ func (c *client) connect(ctx context.Context) error {
 	c.conn = conn
 	defer func() {
 		cancel()
+		// 连接断开后 shell 已无人消费输出：立即结束本地进程，避免留下孤儿终端。
+		c.closeAllShells()
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 		c.conn = nil
 	}()
@@ -349,6 +359,14 @@ func (c *client) connect(ctx context.Context) error {
 			var cm cmdMsg
 			_ = json.Unmarshal(data, &cm)
 			go c.handleCmd(cm)
+		case "shell_open":
+			c.shellOpen(msg)
+		case "shell_input":
+			c.shellInput(msg)
+		case "shell_resize":
+			c.shellResize(msg)
+		case "shell_close":
+			c.shellClose(msg)
 		}
 	}
 }
@@ -710,7 +728,7 @@ func doctor() {
 			}
 		}
 	} else {
-		fmt.Println("  [i] 当前平台提供：指标、系统信息、文件传输、安装/卸载/自动升级")
+		fmt.Println("  [i] 当前平台提供：指标、系统信息、文件传输、端口转发、交互终端、安装/卸载/自动升级")
 	}
 	cfg := loadConfig()
 	if cfg.Panel == "" {

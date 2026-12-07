@@ -580,9 +580,10 @@ func (s *Server) registerSshRoutes() {
 	g := s.r.Group("/api/ssh", s.auth.Require())
 	g.GET("/hosts", func(c *gin.Context) {
 		var list []model.SshHost
-		// 内置「本机」只服务主机页的本地 Shell，不进终端页的 SSH 清单（它没有 SSH 凭据）。
-		// OR local IS NULL 兼容早于 local 列的老库：迁移前这些老主机是 NULL，不能漏掉。
-		s.db.Where("local = ? OR local IS NULL", false).Order("id").Find(&list)
+		// 终端页只列真正可用 SSH 的主机：Agent 命令安装的主机 authType=none，
+		// 走主机页的「Agent 终端」，列到这里只会点开即失败。
+		s.db.Where("(local = ? OR local IS NULL) AND auth_type IN ?", false, []string{"password", "key"}).
+			Order("id").Find(&list)
 		items := []map[string]any{}
 		for _, h := range list {
 			items = append(items, map[string]any{
