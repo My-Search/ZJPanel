@@ -6,6 +6,7 @@
 package webhooks
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
@@ -29,6 +30,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -50,7 +52,7 @@ type RunLog struct {
 	HookID     string `json:"hookId"`
 	StartAt    string `json:"startAt"`
 	ExitCode   int    `json:"exitCode"`
-	Status     string `json:"status,omitempty"` // running | success | failed | timeout（旧记录为空按退出码判定）
+	Status     string `json:"status,omitempty"` // running | success | failed | timeout | stopped（旧记录为空按退出码判定）
 	DurationMs int64  `json:"durationMs,omitempty"`
 	Target     string `json:"target,omitempty"` // 执行目标：空=本机；ssh:<主机ID>
 	Output     string `json:"output"`
@@ -68,6 +70,7 @@ type liveRun struct {
 	status   string
 	exitCode int
 	durMs    int64
+	cancel   context.CancelFunc         // 面板「停止」用；结束后置 nil
 	subs     map[chan struct{}]struct{} // 实时订阅者（每连接一个缓冲信号）
 	done     chan struct{}              // 执行结束关闭，供同步等待方（MCP）使用
 	closed   bool
@@ -94,8 +97,8 @@ func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:          "webhooks",
 		Name:        "Webhooks 服务",
-		Version:     "0.3.3",
-		Description: "Webhook 接收端（GitHub 签名校验）+ 部署执行 + 运行日志（执行中实时输出）+ 邮件通知 + 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
+		Version:     "0.3.4",
+		Description: "Webhook 接收端（GitHub 签名校验）+ 部署执行 + 运行日志（执行中实时输出，默认不限时、可手动停止）+ 邮件通知 + 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
 		Permissions: []string{"http", "exec"},
 		Menu:        []sdk.Menu{{Title: "Webhooks", Icon: "thunderbolt", Path: "/"}},
 		Settings: []sdk.SettingDef{
@@ -120,6 +123,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	ctx.RegisterRoute("GET", "/active", p.apiActive)
 	// 注意顺序：/runs/* 是尾通配，会吞掉 /runs/x/stream，流式路由必须先注册。
 	ctx.RegisterRoute("GET", "/runs/*/stream", p.apiRunStream)
+	ctx.RegisterRoute("POST", "/runs/*/stop", p.apiRunStop)
 	ctx.RegisterRoute("GET", "/runs/*", p.apiRunGet)
 	ctx.RegisterRoute("POST", "/hooks/*/run", p.apiRun)
 
@@ -307,6 +311,14 @@ func (p *Plugin) apiRunGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, *found)
+}
+
+// apiRunStop 停止进行中的执行：本机按进程组回收，远端断开 SSH 会话；已结束则返回 ok=false（幂等）。
+func (p *Plugin) apiRunStop(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(pluginPath(r), "/runs/"), "/"), "/stop")
+	ok := p.stopRun(runID)
+	p.ctx.Logf("停止执行 run=%s ok=%v", runID, ok)
+	writeJSON(w, http.StatusOK, ginH("ok", ok))
 }
 
 // apiRunStream SSE 实时输出：连接建立先补发缓冲全量，之后增量推送，结束发 done 事件。
@@ -599,9 +611,11 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	}
 	hc := *h
 	now := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
 	run := &liveRun{
 		RunID: genRunID(), HookID: id, StartAt: now.Format("2006-01-02 15:04:05"),
-		started: now, status: "running", subs: map[chan struct{}]struct{}{},
+		started: now, status: "running", cancel: cancel,
+		subs: map[chan struct{}]struct{}{},
 		done: make(chan struct{}),
 	}
 	if hc.SSHHostID > 0 {
@@ -611,8 +625,25 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.runOrder = append(p.runOrder, run.RunID)
 	p.trimRunsLocked()
 	p.mu.Unlock()
-	go p.execute(hc, run)
+	go p.execute(ctx, cancel, hc, run)
 	return run, nil
+}
+
+// stopRun 停止进行中的执行（面板「停止」）：取消 ctx，本机进程按进程组回收，远端断开 SSH 会话。
+// 返回 false 表示执行已结束或不存在（幂等，重复点击不报错）。
+func (p *Plugin) stopRun(runID string) bool {
+	p.mu.Lock()
+	run, ok := p.runs[runID]
+	if !ok || run.status != "running" || run.closed {
+		p.mu.Unlock()
+		return false
+	}
+	cancel := run.cancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
 }
 
 // trimRunsLocked 淘汰已结束的旧 run（保留最近 40 条；进行中的永不淘汰）。需持 p.mu。
@@ -635,37 +666,50 @@ func (p *Plugin) trimRunsLocked() {
 }
 
 // execute 真正执行命令：输出边到边写入 run.buf（SSE/轮询据此读取）。
-// 绑定 SSH 主机（sshHostId>0）→ 远端登录 shell 执行（默认超时 3600s）；否则面板本机 bash -c。
-func (p *Plugin) execute(h Hook, run *liveRun) {
+// 绑定 SSH 主机（sshHostId>0）→ 远端登录 shell 执行（不设超时，只能由面板「停止」结束）；否则面板本机 bash -c。
+func (p *Plugin) execute(ctx context.Context, cancel context.CancelFunc, h Hook, run *liveRun) {
+	defer cancel()
 	var (
 		exitCode int
 		err      error
+		stopped  bool
 	)
 	if h.SSHHostID > 0 {
 		cmdStr := h.DeployCmd
 		if h.ProjectPath != "" {
 			cmdStr = "cd " + shellQuote(h.ProjectPath) + " && " + cmdStr
 		}
-		exitCode, err = p.ctx.SSHExecStream(h.SSHHostID, cmdStr, 3600, func(b []byte) { p.appendOut(run, b) })
+		// timeoutSec=0 → 不设超时；ctx 取消即断开 SSH 会话。
+		exitCode, err = p.ctx.SSHExecStreamCtx(ctx, h.SSHHostID, cmdStr, 0, func(b []byte) { p.appendOut(run, b) })
+		stopped = errors.Is(err, sdk.ErrExecStopped)
 	} else {
 		cmd := exec.Command("bash", "-c", h.DeployCmd)
 		cmd.Dir = h.ProjectPath
 		cmd.Env = append(os.Environ(), "HOME=/root")
 		cmd.Stdout = runOutput{p: p, run: run}
 		cmd.Stderr = runOutput{p: p, run: run}
-		err = cmd.Run()
-		exitCode = 0
-		if err != nil {
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				exitCode = ee.ExitCode()
-			} else {
-				exitCode = -1
+		// 独立进程组：停止时按组回收 bash 派生的 npm/docker 等子进程，避免只杀 shell 留下孤儿。
+		pkg.SetProcessGroup(cmd)
+		if startErr := cmd.Start(); startErr != nil {
+			err = startErr
+			exitCode = -1
+		} else {
+			err, _, stopped = pkg.WaitProcess(ctx, cmd, 0)
+			exitCode = 0
+			if err != nil {
+				var ee *exec.ExitError
+				if errors.As(err, &ee) {
+					exitCode = ee.ExitCode()
+				} else {
+					exitCode = -1
+				}
 			}
 		}
 	}
 	status := "success"
 	switch {
+	case stopped:
+		status, exitCode = "stopped", -1
 	case errors.Is(err, sdk.ErrExecTimeout):
 		status, exitCode = "timeout", -1
 	case exitCode != 0:
@@ -673,9 +717,12 @@ func (p *Plugin) execute(h Hook, run *liveRun) {
 	}
 	// 连接失败/超时/本机无 bash 等“没有输出”的失败，补一条面板侧说明，避免日志空白。
 	if err != nil && exitCode <= 0 {
-		if status == "timeout" {
+		switch {
+		case stopped:
+			p.appendOut(run, []byte("[面板] 已被手动停止\n"))
+		case status == "timeout":
 			p.appendOut(run, []byte("[面板] 执行超时，已中断: "+err.Error()+"\n"))
-		} else {
+		default:
 			p.appendOut(run, []byte("[面板] 执行失败: "+err.Error()+"\n"))
 		}
 	}
@@ -683,7 +730,7 @@ func (p *Plugin) execute(h Hook, run *liveRun) {
 	p.ctx.Logf("hook %s 执行完成 run=%s status=%s exit=%d", run.HookID, run.RunID, status, exitCode)
 	if status == "success" {
 		p.notify(&h, fmt.Sprintf("Webhook 成功: %s", run.HookID), rl)
-	} else {
+	} else if status != "stopped" { // 手动停止不告警
 		p.notify(&h, fmt.Sprintf("Webhook 失败: %s (%s, exit %d)", run.HookID, status, exitCode), rl)
 	}
 }
@@ -726,6 +773,7 @@ func (p *Plugin) finishRun(run *liveRun, status string, exitCode int) RunLog {
 	}
 	run.status, run.exitCode = status, exitCode
 	run.durMs = time.Since(run.started).Milliseconds()
+	run.cancel = nil
 	run.closed = true
 	rl := run.snapshot()
 	p.logs[run.HookID] = append([]RunLog{rl}, p.logs[run.HookID]...)

@@ -59,6 +59,7 @@
   .badge.success { background: transparent; border: 1px solid var(--green); color: var(--green); }
   .badge.failed { background: transparent; border: 1px solid var(--red); color: var(--red); }
   .badge.timeout { background: transparent; border: 1px solid var(--orange); color: var(--orange); }
+  .badge.stopped { background: transparent; border: 1px solid var(--dim); color: var(--dim); }
   .btn:disabled { opacity: .5; cursor: not-allowed; }
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .log-modal { width: 900px; }
@@ -118,6 +119,7 @@
     <pre class="log-pre live" id="logPre"></pre>
     <div class="modal-foot">
       <span class="log-hint" id="logHint"></span>
+      <button class="btn danger" id="stopBtn" onclick="stopRun()" style="display:none">停止执行</button>
       <button class="btn" onclick="closeRunLog()">关闭</button>
     </div>
   </div>
@@ -140,7 +142,7 @@ const api = (p, opt) => fetch('/api/plugin/webhooks' + p, opt).then(r => r.json(
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2200); }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
-const STATUS_TEXT = { running: '运行中', success: '成功', failed: '失败', timeout: '超时' };
+const STATUS_TEXT = { running: '运行中', success: '成功', failed: '失败', timeout: '超时', stopped: '已停止' };
 let hooks = [];
 let hosts = [];
 let allHosts = [];
@@ -348,7 +350,7 @@ async function showLogs(id) {
       ${logs.map((l, i) => `<tr>
         <td>${esc(l.startAt)}</td>
         <td>${targetLabel(l.target)}</td>
-        <td class="${l.status === 'running' ? '' : (l.exitCode === 0 ? 'ok' : 'fail')}">${l.status === 'running' ? '<span class="badge running">运行中</span>' : esc(l.exitCode)}</td>
+        <td class="${l.status === 'running' ? '' : (l.exitCode === 0 ? 'ok' : 'fail')}">${l.status === 'running' ? '<span class="badge running">运行中</span>' : (l.status === 'stopped' ? '<span class="badge stopped">已停止</span>' : esc(l.exitCode))}</td>
         <td>${l.durationMs ? fmtDur(l.durationMs) : '—'}</td>
         <td><button class="btn small" onclick="openLogByIndex('${esc(id)}',${i})">${l.status === 'running' ? '实时查看' : '查看输出'}</button></td>
       </tr>`).join('')}
@@ -374,9 +376,12 @@ function setLogHead(hookId, target, startAt) {
 }
 function setLogStatus(status, exitCode) {
   const b = $('#logStatus');
-  const cls = status === 'success' ? 'success' : status === 'timeout' ? 'timeout' : status === 'failed' ? 'failed' : 'running';
+  const cls = status === 'success' ? 'success' : status === 'timeout' ? 'timeout' : status === 'stopped' ? 'stopped' : status === 'failed' ? 'failed' : 'running';
   b.className = 'badge ' + cls;
   b.textContent = (STATUS_TEXT[status] || '运行中') + (status !== 'running' && exitCode != null && exitCode >= 0 ? ' · exit ' + exitCode : '');
+  // 「停止执行」只在运行中可用
+  const btn = $('#stopBtn');
+  if (btn) btn.style.display = status === 'running' ? '' : 'none';
 }
 function nearBottom(pre) { return pre.scrollHeight - pre.scrollTop - pre.clientHeight < 60; }
 function appendLog(text) {
@@ -473,6 +478,22 @@ function stopLive() {
   live = null;
 }
 function closeRunLog() { stopLive(); $('#logMask').classList.remove('open'); }
+
+// 面板「停止执行」：请求后端中断（本机杀进程组 / 远端断开 SSH 会话），结果由流/轮询的 done 帧定稿。
+async function stopRun() {
+  if (!live) return;
+  const w = live;
+  const btn = $('#stopBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '停止中…'; }
+  try {
+    const r = await api('/runs/' + encodeURIComponent(w.runId) + '/stop', { method: 'POST' });
+    if (!r.ok) toast('执行已结束');
+  } catch (e) {
+    toast('停止请求失败');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '停止执行'; }
+  }
+}
 
 // 每秒刷新实时日志的运行时长
 setInterval(() => {

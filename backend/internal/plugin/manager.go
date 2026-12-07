@@ -508,6 +508,7 @@ func sdkExports() interp.Exports {
 			"DeployArgs":  reflect.ValueOf((*sdk.DeployArgs)(nil)),
 			// 哨兵错误变量：Yaegi 惯例用可寻址的 Elem 值导出
 			"ErrExecTimeout": reflect.ValueOf(&sdk.ErrExecTimeout).Elem(),
+			"ErrExecStopped": reflect.ValueOf(&sdk.ErrExecStopped).Elem(),
 		},
 	}
 }

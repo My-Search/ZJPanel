@@ -25,6 +25,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -37,7 +38,7 @@ type Task struct {
 	Command   string `json:"command"`
 	WorkDir   string `json:"workDir,omitempty"`
 	SSHHostID uint   `json:"sshHostId,omitempty"` // >0 = 绑定主机页中的 SSH 主机远端执行；0 = 面板本机
-	Timeout   int    `json:"timeout"`             // 秒；0/负数 = 3600
+	Timeout   int    `json:"timeout"`             // 秒；0/负数 = 不设超时（执行中可在面板手动停止）
 	Enabled   bool   `json:"enabled"`
 	CreatedAt string `json:"createdAt"`
 }
@@ -50,7 +51,7 @@ type RunLog struct {
 	DurationMs int64  `json:"durationMs,omitempty"`
 	ExitCode   int    `json:"exitCode"`
 	Timeout    bool   `json:"timeout"`
-	Status     string `json:"status,omitempty"` // running | success | failed | timeout（旧记录为空按退出码判定）
+	Status     string `json:"status,omitempty"` // running | success | failed | timeout | stopped（旧记录为空按退出码判定）
 	Target     string `json:"target,omitempty"` // 执行目标：空=本机；ssh:<主机ID>
 	Output     string `json:"output"`
 }
@@ -67,6 +68,7 @@ type liveRun struct {
 	status   string
 	exitCode int
 	timeout  bool
+	cancel   context.CancelFunc // 面板「停止」用；结束后置 nil
 	subs     map[chan struct{}]struct{}
 	done     chan struct{}
 	closed   bool
@@ -112,8 +114,8 @@ func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:          "cronjobs",
 		Name:        "定时任务",
-		Version:     "0.3.1",
-		Description: "定时任务管理：cron 调度 / 手动执行 / 执行中实时日志（SSE + 轮询降级）/ 超时控制 / 历史记录 / 绑定主机页中的 SSH 主机远端执行；替代独立 crontab 管理",
+		Version:     "0.3.2",
+		Description: "定时任务管理：cron 调度 / 手动执行 / 执行中实时日志（SSE + 轮询降级）/ 可选超时（默认不限时，执行中可手动停止）/ 历史记录 / 绑定主机页中的 SSH 主机远端执行；替代独立 crontab 管理",
 		Permissions: []string{"exec"},
 		Menu:        []sdk.Menu{{Title: "定时任务", Icon: "clock-circle", Path: "/"}},
 	}
@@ -135,6 +137,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	api("GET", "/active", p.apiActive)
 	// /runs/* 是尾通配，会吞掉 /runs/x/stream，流式路由必须先注册。
 	api("GET", "/runs/*/stream", p.apiRunStream)
+	api("POST", "/runs/*/stop", p.apiRunStop)
 	api("GET", "/runs/*", p.apiRunGet)
 
 	ctx.RegisterMCPToolWithOptions("cronjobs_list", "列出定时任务插件中的全部任务（名称/表达式/启停/下次执行时间）",
@@ -432,6 +435,16 @@ func (p *Plugin) apiRunGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, *found)
 }
 
+// apiRunStop 停止进行中的执行：本机按进程组回收，远端断开 SSH 会话；已结束则返回 ok=false（幂等）。
+func (p *Plugin) apiRunStop(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(pluginPath(r), "/runs/"), "/"), "/stop")
+	ok := p.stopRun(runID)
+	if p.ctx != nil {
+		p.ctx.Logf("停止执行 run=%s ok=%v", runID, ok)
+	}
+	writeJSON(w, http.StatusOK, ginH("ok", ok))
+}
+
 // apiRunStream SSE 实时输出：连接建立先补发缓冲全量，之后增量推送，结束发 done 事件。
 func (p *Plugin) apiRunStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
@@ -590,9 +603,11 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	}
 	hc := *t
 	now := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
 	run := &liveRun{
 		RunID: genRunID(), TaskID: id, StartAt: now.Format("2006-01-02 15:04:05"),
-		started: now, status: "running", subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+		started: now, status: "running", cancel: cancel,
+		subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
 	}
 	if hc.SSHHostID > 0 {
 		run.Target = fmt.Sprintf("ssh:%d", hc.SSHHostID)
@@ -601,8 +616,25 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.runOrder = append(p.runOrder, run.RunID)
 	p.trimRunsLocked()
 	p.mu.Unlock()
-	go p.execute(hc, run)
+	go p.execute(ctx, cancel, hc, run)
 	return run, nil
+}
+
+// stopRun 停止进行中的执行（面板「停止」）：取消 ctx，本机进程按进程组回收，远端断开 SSH 会话。
+// 返回 false 表示执行已结束或不存在（幂等，重复点击不报错）。
+func (p *Plugin) stopRun(runID string) bool {
+	p.mu.Lock()
+	run, ok := p.runs[runID]
+	if !ok || run.status != "running" || run.closed {
+		p.mu.Unlock()
+		return false
+	}
+	cancel := run.cancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
 }
 
 // trimRunsLocked 淘汰已结束的旧 run（保留最近 40 条；进行中的永不淘汰）。需持 p.mu。
@@ -642,45 +674,55 @@ func (p *Plugin) runTask(id string) (string, error) {
 
 // execute 真正执行任务命令：输出边到边写入 run.buf（SSE/轮询据此读取）。
 // 绑定 SSH 主机（sshHostId>0）→ 远端登录 shell 执行；否则面板本机 bash -c。
-func (p *Plugin) execute(t Task, run *liveRun) {
+// Timeout<=0 不设超时，只能由面板「停止」（cancel）结束。
+func (p *Plugin) execute(ctx context.Context, cancel context.CancelFunc, t Task, run *liveRun) {
+	defer cancel()
 	timeout := t.Timeout
-	if timeout <= 0 {
-		timeout = 3600
-	}
 	var (
 		err      error
 		exitCode int
 		timedOut bool
+		stopped  bool
 	)
 	if t.SSHHostID > 0 {
 		cmdStr := t.Command
 		if t.WorkDir != "" {
 			cmdStr = "cd '" + strings.ReplaceAll(t.WorkDir, "'", `'\''`) + "' && " + cmdStr
 		}
-		exitCode, err = p.ctx.SSHExecStream(t.SSHHostID, cmdStr, timeout, func(b []byte) { p.appendOut(run, b) })
+		exitCode, err = p.ctx.SSHExecStreamCtx(ctx, t.SSHHostID, cmdStr, timeout, func(b []byte) { p.appendOut(run, b) })
 		timedOut = errors.Is(err, sdk.ErrExecTimeout)
+		stopped = errors.Is(err, sdk.ErrExecStopped)
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "bash", "-c", t.Command)
+		cmd := exec.Command("bash", "-c", t.Command)
 		if t.WorkDir != "" {
 			cmd.Dir = t.WorkDir
 		}
 		cmd.Env = append(os.Environ(), "HOME=/root")
 		cmd.Stdout = runOutput{p: p, run: run}
 		cmd.Stderr = runOutput{p: p, run: run}
-		err = cmd.Run()
-		timedOut = ctx.Err() == context.DeadlineExceeded
-		if err != nil {
-			exitCode = 1
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				exitCode = ee.ExitCode()
+		// 独立进程组：停止时按组回收 bash 派生的 npm/docker 等子进程，避免只杀 shell 留下孤儿。
+		pkg.SetProcessGroup(cmd)
+		if startErr := cmd.Start(); startErr != nil {
+			err = startErr
+		} else {
+			var waitTimeout time.Duration
+			if timeout > 0 {
+				waitTimeout = time.Duration(timeout) * time.Second
+			}
+			err, timedOut, stopped = pkg.WaitProcess(ctx, cmd, waitTimeout)
+			if err != nil {
+				exitCode = 1
+				var ee *exec.ExitError
+				if errors.As(err, &ee) {
+					exitCode = ee.ExitCode()
+				}
 			}
 		}
 	}
 	status := "success"
 	switch {
+	case stopped:
+		status, exitCode = "stopped", -1
 	case timedOut:
 		status, exitCode = "timeout", -1
 	case err != nil:
@@ -693,16 +735,22 @@ func (p *Plugin) execute(t Task, run *liveRun) {
 	}
 	// 连接失败/超时/本机无 bash 等“没有输出”的失败，补一条面板侧说明，避免日志空白。
 	if err != nil && exitCode <= 0 {
-		if timedOut {
+		switch {
+		case stopped:
+			p.appendOut(run, []byte("[面板] 已被手动停止\n"))
+		case timedOut:
 			p.appendOut(run, []byte("[面板] 执行超时，已中断: "+err.Error()+"\n"))
-		} else {
+		default:
 			p.appendOut(run, []byte("[面板] 执行失败: "+err.Error()+"\n"))
 		}
 	}
 	rl := p.finishRun(run, status, exitCode, timedOut)
+	if p.ctx == nil { // 单元测试直接调用 execute 时没有运行时上下文
+		return
+	}
 	p.ctx.Logf("任务 %s(%s) 执行完成 status=%s exit=%d", t.Name, t.ID, status, exitCode)
-	// 失败 → 统一通知（站内信 + 按订阅邮件）；成功不通知，避免刷屏
-	if status != "success" {
+	// 失败 → 统一通知（站内信 + 按订阅邮件）；成功与手动停止不通知，避免刷屏
+	if status != "success" && status != "stopped" {
 		detail := ""
 		if err != nil {
 			detail = err.Error()
@@ -761,6 +809,7 @@ func (p *Plugin) finishRun(run *liveRun, status string, exitCode int, timedOut b
 	}
 	run.status, run.exitCode, run.timeout = status, exitCode, timedOut
 	run.closed = true
+	run.cancel = nil
 	rl := run.snapshot()
 	p.logs[run.TaskID] = append([]RunLog{rl}, p.logs[run.TaskID]...)
 	if len(p.logs[run.TaskID]) > 20 {

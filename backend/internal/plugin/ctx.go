@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -187,10 +188,17 @@ func (w sinkWriter) Write(p []byte) (int, error) {
 
 // SSHExecStream 同 SSHExec，但输出边到边回调，供插件实时展示执行日志。
 // 与 CombinedOutput 的“全部收齐再返回”不同，这里 Stdout/Stderr 直接接到 sink；
-// 超时后关闭会话/连接，sink 可能仍收到少量迟到数据（调用方按 run 状态丢弃即可）。
+// timeoutSec<=0 表示不设超时；超时后关闭会话/连接，sink 可能仍收到少量迟到数据
+// （调用方按 run 状态丢弃即可）。
 func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sink func([]byte)) (int, error) {
-	if timeoutSec <= 0 {
-		timeoutSec = 3600
+	return c.SSHExecStreamCtx(context.Background(), hostID, command, timeoutSec, sink)
+}
+
+// SSHExecStreamCtx 同 SSHExecStream，但 ctx 取消时立即中断远端命令（面板「停止执行」）。
+// 中断后同样关闭会话/连接，返回包装 ErrExecStopped 的错误。
+func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func([]byte)) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	client, err := terminal.DialHostByID(c.mgr.db, c.mgr.box, hostID)
 	if err != nil {
@@ -211,6 +219,13 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 	}
 	done := make(chan error, 1)
 	go func() { done <- sess.Wait() }()
+	// 超时通道：timeoutSec<=0 时永不触发。
+	var timeoutC <-chan time.Time
+	if timeoutSec > 0 {
+		t := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+		defer t.Stop()
+		timeoutC = t.C
+	}
 	select {
 	case err := <-done:
 		_ = sess.Close()
@@ -223,7 +238,7 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 			return ee.ExitStatus(), err
 		}
 		return -1, err
-	case <-time.After(time.Duration(timeoutSec) * time.Second):
+	case <-timeoutC:
 		_ = sess.Close()
 		_ = client.Close() // 断开底层连接，解除输出读取阻塞
 		select {
@@ -231,6 +246,14 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 		case <-time.After(5 * time.Second):
 		}
 		return -1, fmt.Errorf("%w（>%ds）", sdk.ErrExecTimeout, timeoutSec)
+	case <-ctx.Done():
+		_ = sess.Close()
+		_ = client.Close() // 断开底层连接，解除输出读取阻塞
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		return -1, fmt.Errorf("%w（%v）", sdk.ErrExecStopped, ctx.Err())
 	}
 }
 

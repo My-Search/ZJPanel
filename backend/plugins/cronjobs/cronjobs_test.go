@@ -1,9 +1,12 @@
 package cronjobs
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -105,5 +108,71 @@ func TestRunStreamSSE(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("SSE 响应缺少 %q：%s", want, body)
 		}
+	}
+}
+
+// 停止接口：进行中的执行返回 ok=true 并触发取消；已结束的执行返回 ok=false（幂等）。
+func TestApiRunStop(t *testing.T) {
+	p := New().(*Plugin)
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &liveRun{
+		RunID: "r9", TaskID: "t", StartAt: "2026-01-01 00:00:00", started: time.Now(),
+		status: "running", cancel: cancel, subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+	}
+	p.runs[run.RunID] = run
+
+	req := httptest.NewRequest(http.MethodPost, "/runs/r9/stop", nil)
+	req.Header.Set("X-Plugin-Path", "/runs/r9/stop")
+	rec := httptest.NewRecorder()
+	p.apiRunStop(rec, req)
+	if !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("进行中的执行应停止成功，got %s", rec.Body.String())
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("停止后 ctx 应被取消")
+	}
+
+	// 再次点击：执行已结束语义（此处直接标记 closed 模拟）
+	p.finishRun(run, "stopped", -1, false)
+	req2 := httptest.NewRequest(http.MethodPost, "/runs/r9/stop", nil)
+	req2.Header.Set("X-Plugin-Path", "/runs/r9/stop")
+	rec = httptest.NewRecorder()
+	p.apiRunStop(rec, req2)
+	if !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Fatalf("已结束的执行重复停止应返回 ok=false，got %s", rec.Body.String())
+	}
+}
+
+// 本机命令：Timeout=0 不设超时，可由 ctx 取消结束，状态记为 stopped。
+func TestExecuteStopLocalCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("本机执行依赖 bash")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("环境缺少 bash")
+	}
+	p := New().(*Plugin)
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &liveRun{
+		RunID: "r10", TaskID: "t", StartAt: "2026-01-01 00:00:00", started: time.Now(),
+		status: "running", subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+	}
+	p.runs[run.RunID] = run
+	go p.execute(ctx, cancel, Task{ID: "t", Name: "t", Command: "sleep 30", Timeout: 0}, run)
+
+	time.Sleep(300 * time.Millisecond)
+	if !p.stopRun("r10") {
+		t.Fatal("进行中的执行应可停止")
+	}
+	select {
+	case <-run.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("停止后执行应在宽限期内结束")
+	}
+	rl := run.snapshot()
+	if rl.Status != "stopped" {
+		t.Fatalf("停止后状态应为 stopped，got %q", rl.Status)
 	}
 }

@@ -69,6 +69,7 @@ try {
   .badge.success { background: transparent; border: 1px solid var(--green); color: var(--green); }
   .badge.failed { background: transparent; border: 1px solid var(--red); color: var(--red); }
   .badge.timeout { background: transparent; border: 1px solid var(--orange); color: var(--orange); }
+  .badge.stopped { background: transparent; border: 1px solid var(--dim); color: var(--dim); }
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .log-modal { width: 900px; }
   .log-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -112,7 +113,7 @@ try {
           <button class="btn" onclick="$('#f_cron').value='0 3 * * 1'">每周一3点</button>
         </div>
       </div>
-      <div><label>超时（秒，默认 3600）</label><input id="f_timeout" type="number" placeholder="3600"></div>
+      <div><label>超时（秒；留空/0 = 不设超时，可在执行中手动停止）</label><input id="f_timeout" type="number" placeholder="不设超时"></div>
       <div style="grid-column:1/-1"><label>命令（bash 执行）</label><input id="f_cmd" placeholder="bash /opt/backup/backup.sh"></div>
       <div><label>执行位置（关联主机）</label><select id="f_target"></select></div>
       <div><label>工作目录（可选，远端主机时先 cd 到该目录）</label><input id="f_dir" placeholder="/opt/backup"></div>
@@ -136,6 +137,7 @@ try {
     <pre class="log-pre live" id="logPre"></pre>
     <div class="modal-foot">
       <span class="log-hint" id="logHint"></span>
+      <button class="btn danger" id="stopBtn" onclick="stopRun()" style="display:none">停止执行</button>
       <button class="btn" onclick="closeRunLog()">关闭</button>
     </div>
   </div>
@@ -155,7 +157,7 @@ let activeRuns = [];
 let lastActive = [];
 let logsCache = {};
 let live = null; // 当前实时订阅：{runId, taskId, startedMs, es, pollTimer, pollMode}
-const STATUS_TEXT = { running: '运行中', success: '成功', failed: '失败', timeout: '超时' };
+const STATUS_TEXT = { running: '运行中', success: '成功', failed: '失败', timeout: '超时', stopped: '已停止' };
 function fmtDur(ms) {
   if (ms == null || isNaN(ms) || ms < 0) return '—';
   if (ms < 1000) return Math.round(ms) + 'ms';
@@ -222,7 +224,7 @@ function render() {
       </div>
       <div class="meta">表达式：<code>${esc(t.cron)}</code> · 命令：<code>${esc(t.command)}</code>
         · 执行位置：${targetMeta(t.sshHostId, t.id)}
-        ${t.workDir ? ' · 目录：' + esc(t.workDir) : ''} · 超时：${t.timeout > 0 ? t.timeout + 's' : '3600s'}
+        ${t.workDir ? ' · 目录：' + esc(t.workDir) : ''} · 超时：${t.timeout > 0 ? t.timeout + 's' : '不设超时'}
         ${t.enabled && t.nextRun ? ' · <span class="ok">下次执行：' + esc(t.nextRun) + '</span>' : ''}</div>
       <div id="logs-${esc(t.id)}"></div>
     </div>`).join('');
@@ -328,7 +330,7 @@ async function showLogs(id) {
         return `<tr>
         <td>${esc(l.startAt)}</td>
         <td>${targetLabel(l.target)}</td>
-        <td>${running ? '<span class="badge running">运行中</span>' : esc(l.exitCode) + (l.timeout ? ' <span class="warn">超时</span>' : '')}</td>
+        <td>${running ? '<span class="badge running">运行中</span>' : (st === 'stopped' ? '<span class="badge stopped">已停止</span>' : esc(l.exitCode) + (l.timeout ? ' <span class="warn">超时</span>' : ''))}</td>
         <td>${l.durationMs ? fmtDur(l.durationMs) : (l.duration || '—')}</td>
         <td><button class="btn small" onclick="openLogByIndex('${esc(id)}',${i})">${running ? '实时查看' : '查看输出'}</button></td>
       </tr>`;
@@ -358,9 +360,12 @@ function setLogHead(taskId, target, startAt) {
 }
 function setLogStatus(status, exitCode) {
   const b = $('#logStatus');
-  const cls = status === 'success' ? 'success' : status === 'timeout' ? 'timeout' : status === 'failed' ? 'failed' : 'running';
+  const cls = status === 'success' ? 'success' : status === 'timeout' ? 'timeout' : status === 'stopped' ? 'stopped' : status === 'failed' ? 'failed' : 'running';
   b.className = 'badge ' + cls;
   b.textContent = (STATUS_TEXT[status] || '运行中') + (status !== 'running' && exitCode != null && exitCode >= 0 ? ' · exit ' + exitCode : '');
+  // 「停止执行」只在运行中可用
+  const btn = $('#stopBtn');
+  if (btn) btn.style.display = status === 'running' ? '' : 'none';
 }
 function nearBottom(pre) { return pre.scrollHeight - pre.scrollTop - pre.clientHeight < 60; }
 function appendLog(text) {
@@ -457,6 +462,22 @@ function stopLive() {
   live = null;
 }
 function closeRunLog() { stopLive(); $('#logMask').classList.remove('open'); }
+
+// 面板「停止执行」：请求后端中断（本机杀进程组 / 远端断开 SSH 会话），结果由流/轮询的 done 帧定稿。
+async function stopRun() {
+  if (!live) return;
+  const w = live;
+  const btn = $('#stopBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '停止中…'; }
+  try {
+    const r = await api('/runs/' + encodeURIComponent(w.runId) + '/stop', { method: 'POST' });
+    if (!r.ok) toast('执行已结束');
+  } catch (e) {
+    toast('停止请求失败');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '停止执行'; }
+  }
+}
 
 // 每秒刷新实时日志的运行时长
 setInterval(() => {

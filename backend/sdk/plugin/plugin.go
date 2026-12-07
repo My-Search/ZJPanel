@@ -13,6 +13,9 @@ import (
 // ErrExecTimeout 命令执行超时哨兵错误（SSHExec 超时返回包装此错误，用 errors.Is 判定）。
 var ErrExecTimeout = errors.New("执行超时")
 
+// ErrExecStopped 命令被调用方主动停止的哨兵错误（可取消执行被 ctx 取消时返回包装此错误）。
+var ErrExecStopped = errors.New("执行已停止")
+
 // Plugin 插件入口接口。
 type Plugin interface {
 	Meta() Meta
@@ -130,6 +133,12 @@ type Context interface {
 	// SSHExecStream 与 SSHExec 相同，但把 stdout+stderr 合并输出分块实时回调给 sink，
 	// 供插件展示进行中的执行日志。sink 可能被并发调用（stdout/stderr 各一路），
 	// 且可能在函数返回后仍收到尾部数据，回调内需自行加锁并容忍迟到写入。
-	// 超时/连接失败 exitCode=-1，超时错误可用 errors.Is(err, ErrExecTimeout) 判定。
+	// timeoutSec<=0 表示不设超时。超时/连接失败 exitCode=-1，超时错误可用
+	// errors.Is(err, ErrExecTimeout) 判定。
 	SSHExecStream(hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
+
+	// SSHExecStreamCtx 与 SSHExecStream 相同，但额外接受 ctx：ctx 取消时立即中断远端命令，
+	// 错误可用 errors.Is(err, ErrExecStopped) 判定（用于面板「停止执行」）。
+	// ctx 为 nil 时等价于 SSHExecStream。
+	SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
 }
