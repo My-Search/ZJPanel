@@ -83,11 +83,13 @@ func (s *Server) regDomainTool(name, category, summary string, props map[string]
 }
 
 // markLegacyMCPTools 旧核心工具标记为 Legacy：/mcp 仍可用，内置 Agent 不再注入。
-// 保留少量无域替代或 Agent 基础能力所需的工具（文件、通知、面板概览、指标、更新检查）。
+// 保留少量无域替代或 Agent 基础能力所需的工具（文件、通知、面板概览、指标、更新检查、插件管理）。
 func (s *Server) markLegacyMCPTools() {
 	keep := map[string]bool{
 		"read_file": true, "write_file": true, "edit_file": true,
 		"panel_info": true, "panel_notify": true, "get_metrics": true, "update_check": true,
+		// 插件管理没有域级替代工具：这是用户明确要求的「通用插件 MCP」，必须对 AI 运维可见。
+		"plugin_manage": true,
 	}
 	for _, t := range s.MCPReg.List() {
 		if t.Owner != "core" || keep[t.Name] {

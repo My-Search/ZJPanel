@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -306,74 +307,24 @@ func (s *Server) registerPluginRoutes() {
 		c.JSON(http.StatusOK, s.Plugins.MenuItems())
 	})
 	g.GET("/:id/settings", func(c *gin.Context) {
-		id := c.Param("id")
-		if !plugin.ValidID(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "非法插件 ID"})
+		defs, values, err := s.pluginSettingsView(c.Param("id"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
-		}
-		// 直接返回 sdk.SettingDef（自带小写 json tag）；password 类型仅返回掩码占位，不明文回显
-		defs := []sdk.SettingDef{}
-		values := map[string]string{}
-		for _, p := range s.Plugins.List() {
-			if p.ID != id {
-				continue
-			}
-			for _, sd := range p.Settings {
-				defs = append(defs, sd)
-				var rec model.PluginSetting
-				if err := s.db.Where("plugin_id = ? AND key = ?", id, sd.Key).First(&rec).Error; err == nil {
-					if sd.Type == "password" && rec.Value != "" {
-						values[sd.Key] = pluginPasswordMask
-					} else {
-						values[sd.Key] = rec.Value
-					}
-				} else if sd.Default != "" {
-					values[sd.Key] = sd.Default
-				}
-			}
 		}
 		c.JSON(http.StatusOK, gin.H{"settings": defs, "values": values})
 	})
 	savePluginSettings := func(c *gin.Context) {
 		id := c.Param("id")
-		if !plugin.ValidID(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "非法插件 ID"})
-			return
-		}
 		var req map[string]string
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		pwdKeys := map[string]bool{}
-		for _, p := range s.Plugins.List() {
-			if p.ID == id {
-				for _, sd := range p.Settings {
-					if sd.Type == "password" {
-						pwdKeys[sd.Key] = true
-					}
-				}
-			}
+		if err := s.savePluginSettingsValues(id, req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
 		}
-		for k, v := range req {
-			if pwdKeys[k] {
-				if v == pluginPasswordMask {
-					continue // 未修改密码：保留既有密文
-				}
-				if v != "" && s.box != nil {
-					v = s.box.SealCtx(pkg.CtxPluginSetting(id, k), v)
-				}
-			}
-			var rec model.PluginSetting
-			if err := s.db.Where("plugin_id = ? AND key = ?", id, k).First(&rec).Error; err != nil {
-				s.db.Create(&model.PluginSetting{PluginID: id, Key: k, Value: v})
-			} else {
-				s.db.Model(&rec).Update("value", v)
-			}
-		}
-		// 设置变更：重启插件以生效
-		_ = s.Plugins.Disable(id)
-		_ = s.Plugins.Enable(id)
 		s.audit(c, "plugin.settings", id)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
@@ -395,6 +346,84 @@ func (s *Server) registerPluginRoutes() {
 	s.r.GET("/plugin-assets/:id", s.auth.Require(), func(c *gin.Context) {
 		s.Plugins.ServeAsset(c.Writer, c.Request, c.Param("id"), "/index.html")
 	})
+}
+
+// pluginSettingsView 读取插件设置定义与当前值（password 类型只返回掩码，不明文回显）。
+// HTTP 设置页与 MCP 插件管理工具共用，保证两边行为一致。
+func (s *Server) pluginSettingsView(id string) ([]sdk.SettingDef, map[string]string, error) {
+	if !plugin.ValidID(id) {
+		return nil, nil, fmt.Errorf("非法插件 ID")
+	}
+	defs := []sdk.SettingDef{}
+	values := map[string]string{}
+	found := false
+	for _, p := range s.Plugins.List() {
+		if p.ID != id {
+			continue
+		}
+		found = true
+		for _, sd := range p.Settings {
+			defs = append(defs, sd)
+			var rec model.PluginSetting
+			if err := s.db.Where("plugin_id = ? AND key = ?", id, sd.Key).First(&rec).Error; err == nil {
+				if sd.Type == "password" && rec.Value != "" {
+					values[sd.Key] = pluginPasswordMask
+				} else {
+					values[sd.Key] = rec.Value
+				}
+			} else if sd.Default != "" {
+				values[sd.Key] = sd.Default
+			}
+		}
+	}
+	if !found {
+		return nil, nil, fmt.Errorf("插件不存在: %s", id)
+	}
+	return defs, values, nil
+}
+
+// savePluginSettingsValues 保存插件设置并重启插件使其生效。
+// password 字段收到掩码占位时保留既有密文；空字符串表示清空。
+func (s *Server) savePluginSettingsValues(id string, req map[string]string) error {
+	if !plugin.ValidID(id) {
+		return fmt.Errorf("非法插件 ID")
+	}
+	pwdKeys := map[string]bool{}
+	found := false
+	for _, p := range s.Plugins.List() {
+		if p.ID != id {
+			continue
+		}
+		found = true
+		for _, sd := range p.Settings {
+			if sd.Type == "password" {
+				pwdKeys[sd.Key] = true
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("插件不存在: %s", id)
+	}
+	for k, v := range req {
+		if pwdKeys[k] {
+			if v == pluginPasswordMask {
+				continue // 未修改密码：保留既有密文
+			}
+			if v != "" && s.box != nil {
+				v = s.box.SealCtx(pkg.CtxPluginSetting(id, k), v)
+			}
+		}
+		var rec model.PluginSetting
+		if err := s.db.Where("plugin_id = ? AND key = ?", id, k).First(&rec).Error; err != nil {
+			s.db.Create(&model.PluginSetting{PluginID: id, Key: k, Value: v})
+		} else {
+			s.db.Model(&rec).Update("value", v)
+		}
+	}
+	// 设置变更：重启插件以生效
+	_ = s.Plugins.Disable(id)
+	_ = s.Plugins.Enable(id)
+	return nil
 }
 
 // registerMCPTools 注册核心 MCP 工具（与插件工具聚合在同一注册表，经唯一 /mcp 对外暴露）。
@@ -1102,6 +1131,161 @@ func (s *Server) registerMCPTools() {
 			}
 			return jstr(res), nil
 		})
+
+	// ---- 插件管理（通用）：列插件、读写配置 JSON、启停、安装/卸载 ----
+	if s.Plugins != nil {
+		_ = s.MCPReg.Register(&mcp.Tool{
+			Name:        "plugin_manage",
+			Description: "管理插件：action=list 列出插件（含设置定义）；get_config 读取插件配置 JSON；set_config 提交配置 JSON（password 留 ******** 表示不修改）；enable/disable 启停；install_github 从 GitHub 安装；uninstall 卸载外部插件",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type": "string",
+						"enum": []string{"list", "get_config", "set_config", "enable", "disable", "install_github", "uninstall"},
+						"description": "操作类型",
+					},
+					"id":     map[string]any{"type": "string", "description": "插件 ID（list 之外必填）"},
+					"values": map[string]any{"type": "object", "description": "set_config 的配置键值 JSON（也可用 config 字段）"},
+					"config": map[string]any{"type": "object", "description": "values 的别名"},
+					"url":    map[string]any{"type": "string", "description": "install_github 的 GitHub 仓库地址/归档 zip 直链"},
+					"confirm": map[string]any{
+						"type": "boolean", "description": "危险操作（install_github/uninstall）必须显式传 true",
+					},
+				},
+				"required": []string{"action"},
+			},
+			Owner: "core", Category: "plugin", Mutating: true,
+			Actions: map[string]mcp.ActionSpec{
+				"list":           {Desc: "列出全部插件及运行状态"},
+				"get_config":     {Desc: "读取插件设置定义与当前值（password 掩码）"},
+				"set_config":     {Mutating: true, Scope: "write", Desc: "保存插件配置并重启插件"},
+				"enable":         {Mutating: true, Scope: "write", Desc: "启用插件"},
+				"disable":        {Mutating: true, Scope: "write", Desc: "停用插件"},
+				"install_github": {Mutating: true, Destructive: true, LongRunning: true, Scope: "admin", Desc: "从 GitHub 安装插件（会执行插件代码）"},
+				"uninstall":      {Mutating: true, Destructive: true, Scope: "admin", Desc: "卸载外部插件（内置插件不可卸载）"},
+			},
+			Handler: func(args map[string]any) (string, error) {
+				action, _ := args["action"].(string)
+				action = strings.TrimSpace(action)
+				id, _ := args["id"].(string)
+				id = strings.TrimSpace(id)
+				needID := func() error {
+					if id == "" {
+						return fmt.Errorf("action=%s 需要 id", action)
+					}
+					return nil
+				}
+				// 危险动作必须显式 confirm=true：Schema 里已声明，这里强制校验，
+				// 否则 AI 可以不经用户确认直接安装（会执行插件代码）或卸载插件。
+				needConfirm := func() error {
+					if !pfBool(args["confirm"]) {
+						return fmt.Errorf("action=%s 是危险操作，必须显式传 confirm=true（安装会执行插件代码，卸载不可逆）", action)
+					}
+					return nil
+				}
+				switch action {
+				case "list":
+					return jstr(map[string]any{"plugins": s.Plugins.List()}), nil
+				case "get_config":
+					if err := needID(); err != nil {
+						return "", err
+					}
+					defs, values, err := s.pluginSettingsView(id)
+					if err != nil {
+						return "", err
+					}
+					return jstr(map[string]any{"id": id, "settings": defs, "values": values}), nil
+				case "set_config":
+					if err := needID(); err != nil {
+						return "", err
+					}
+					raw, _ := args["values"].(map[string]any)
+					if raw == nil {
+						raw, _ = args["config"].(map[string]any)
+					}
+					if raw == nil {
+						return "", fmt.Errorf("set_config 需要 values/config 对象")
+					}
+					values := make(map[string]string, len(raw))
+					for k, v := range raw {
+						switch x := v.(type) {
+						case nil:
+							values[k] = ""
+						case string:
+							values[k] = x
+						case float64:
+							values[k] = strconv.FormatFloat(x, 'f', -1, 64)
+						case bool:
+							values[k] = strconv.FormatBool(x)
+						default:
+							values[k] = fmt.Sprint(x)
+						}
+					}
+					if err := s.savePluginSettingsValues(id, values); err != nil {
+						return "", err
+					}
+					s.auditMCP("plugin.settings", id+" (via MCP)")
+					defs, current, err := s.pluginSettingsView(id)
+					if err != nil {
+						return "", err
+					}
+					return jstr(map[string]any{"ok": true, "id": id, "settings": defs, "values": current}), nil
+				case "enable":
+					if err := needID(); err != nil {
+						return "", err
+					}
+					if err := s.Plugins.Enable(id); err != nil {
+						return "", err
+					}
+					s.auditMCP("plugin.enable", id+" (via MCP)")
+					return jstr(map[string]any{"ok": true, "id": id, "enabled": true}), nil
+				case "disable":
+					if err := needID(); err != nil {
+						return "", err
+					}
+					if err := s.Plugins.Disable(id); err != nil {
+						return "", err
+					}
+					s.auditMCP("plugin.disable", id+" (via MCP)")
+					return jstr(map[string]any{"ok": true, "id": id, "enabled": false}), nil
+				case "install_github":
+					if err := needConfirm(); err != nil {
+						return "", err
+					}
+					url, _ := args["url"].(string)
+					url = strings.TrimSpace(url)
+					if url == "" {
+						return "", fmt.Errorf("install_github 需要 url")
+					}
+					data, source, err := plugin.DownloadGitHubZip(url)
+					if err != nil {
+						return "", err
+					}
+					newID, err := s.Plugins.InstallZip(data)
+					if err != nil {
+						return "", err
+					}
+					s.auditMCP("plugin.install", newID+" <- "+source+" (via MCP)")
+					return jstr(map[string]any{"ok": true, "id": newID, "source": source, "hint": "已安装但未启用；用 action=enable 启用"}), nil
+				case "uninstall":
+					if err := needID(); err != nil {
+						return "", err
+					}
+					if err := needConfirm(); err != nil {
+						return "", err
+					}
+					if err := s.Plugins.Uninstall(id); err != nil {
+						return "", err
+					}
+					s.auditMCP("plugin.uninstall", id+" (via MCP)")
+					return jstr(map[string]any{"ok": true, "id": id}), nil
+				default:
+					return "", fmt.Errorf("未知 action: %s", action)
+				}
+			},
+		})
+	}
 
 	// v1.2：旧工具保留 /mcp 兼容入口，内置 Agent 切换到 7 个域级 action 工具。
 	s.markLegacyMCPTools()
