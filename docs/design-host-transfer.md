@@ -32,6 +32,7 @@
   ```
   以及目标端 `phase:"staged"|"committed"|"error"`。
 - 新指令：`transfer_source`、`transfer_sink`、`transfer_commit`、`transfer_abort`。前两者同步返回 `{size,mode,name}` / `{path}` 后启动异步 HTTP 流；不占用 `Exec` 30s 等待窗口。
+- 路径选择：`fs_list` 只读列目录（能力位 `browse`，全平台），面板经 `GET /api/hosts/:id/fs/browse` 转发，返回 `{path,parent,roots,sep,entries,truncated}`；`roots` 是 Windows 盘符或 Agent `fileRoots`，与传输路径校验同一约束。面板本机路径选择走 `GET /api/fs/browse`，两边共用 `internal/fsbrowse`。旧 Agent 无 `browse` 能力位时前端只允许手填。
 
 ## 4. 任务流程
 
@@ -58,6 +59,8 @@
 - macOS 的 TCC 会对「桌面/文稿/下载」等受保护目录限制即使是 root 的 LaunchDaemon；传这些目录需要在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里授权 Agent，否则会返回权限错误。
 - Windows 未签名 exe 可能被 SmartScreen/杀毒软件拦截；服务安装后由 SCM 自动重启，长期分发建议代码签名。
 - 面板中转占用面板带宽；P0 不落盘、不支持断点续传/目录；失败需重新发起。
+- 「不落盘」的前提是面板前面的 nginx 关掉了请求缓冲，见 §7.1。默认 `proxy_request_buffering on`
+  会把整个上传体先写进 `client_body_temp_path`（容器可写层 = 宿主机磁盘），等于传输时占用一份等量空间。
 
 ## 6. 前端
 
@@ -67,17 +70,39 @@
 
 ## 7. 部署注意
 
-若面板通过 nginx 反代，需要为面板 location 增加：
+### 7.1 反代到面板的站点（自动处理）
+
+面板自己生成的站点 conf 会判断反代目标是否为面板自身（回环地址 + 面板端口，`site.isPanelUpstream`）。
+命中时自动注入流式数据面指令：
 
 ```nginx
-client_max_body_size 0;
 proxy_request_buffering off;
 proxy_buffering off;
+client_max_body_size 0;
 proxy_read_timeout 3600s;
 proxy_send_timeout 3600s;
 ```
 
-否则大文件会被 nginx 缓冲到磁盘或按默认 512m 截断。Agent 直连 9000 时无此限制。
+原因：nginx 默认 `proxy_request_buffering on` 会把整个上传请求体先落到 `client_body_temp_path`
+（Alpine 镜像里是 `/var/lib/nginx/tmp/client_body`，compose 未挂载 → 落在容器可写层 = 宿主机磁盘）。
+传 100 MiB 文件就白占 100 MiB，磁盘紧张时传输直接失败。全局 `client_max_body_size 512m`
+还会把更大的文件截成 413。
+
+普通业务站点不注入这些指令，保持默认缓冲与 512m 兜底。
+
+模板升级后，面板启动时会用 `site.RefreshPanelProxyConfs()` 对账一次（只处理非高级模式站点），
+自动重写旧的 conf 并 reload，不需要手工重新保存站点。
+
+### 7.2 手工维护的 conf
+
+若你绕过面板手写了反代到面板的站点，需自己补上上面那段指令，否则仍会被缓冲到磁盘。
+
+### 7.3 Agent 侧超时
+
+Agent 的数据面上传/下载共用 `panelStreamHTTPClient`（`ResponseHeaderTimeout = 0`）。
+不能用默认的 60s 响应头超时：源端是「先把整个文件推给面板，面板收完才回 200」，
+响应头必然在传输结束后才到，任何超过一分钟的大文件都会在源端被判失败
+（面板侧表现为 `io: read/write on closed pipe`，日志里正好 1m0s 断开）。
 
 ## 8. 验证
 

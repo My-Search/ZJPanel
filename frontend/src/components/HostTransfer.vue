@@ -17,7 +17,16 @@
             />
           </a-form-item>
           <a-form-item label="源文件绝对路径" required>
-            <a-input v-model:value="form.sourcePath" :placeholder="pathPlaceholder(sourceHost, false)" />
+            <a-input-group compact class="path-input-group">
+              <a-input v-model:value="form.sourcePath" :placeholder="pathPlaceholder(sourceHost, false)" />
+              <a-button
+                :disabled="!supportsBrowse(sourceHost)"
+                :title="supportsBrowse(sourceHost) ? '在源主机上选择文件' : '源主机 Agent 版本过旧，升级后可选目录'"
+                @click="pick('source')"
+              >
+                <FolderOpenOutlined /> 浏览
+              </a-button>
+            </a-input-group>
           </a-form-item>
         </a-col>
         <a-col :xs="24" :md="12">
@@ -28,7 +37,16 @@
             />
           </a-form-item>
           <a-form-item label="目标路径" required>
-            <a-input v-model:value="form.targetPath" :placeholder="pathPlaceholder(targetHost, true)" />
+            <a-input-group compact class="path-input-group">
+              <a-input v-model:value="form.targetPath" :placeholder="pathPlaceholder(targetHost, true)" />
+              <a-button
+                :disabled="!supportsBrowse(targetHost)"
+                :title="supportsBrowse(targetHost) ? '在目标主机上选择目录或文件' : '目标主机 Agent 版本过旧，升级后可选目录'"
+                @click="pick('target')"
+              >
+                <FolderOpenOutlined /> 浏览
+              </a-button>
+            </a-input-group>
           </a-form-item>
         </a-col>
       </a-row>
@@ -40,6 +58,12 @@
         <SwapOutlined /> 开始传输
       </a-button>
     </a-form>
+
+    <!-- 路径选择：源选文件，目标既可选目录也可选文件（目录则按源文件名落盘） -->
+    <FileBrowserModal
+      v-model:open="pickerOpen" :mode="pickerSide === 'source' ? 'file' : 'dir'"
+      :host-id="pickerHostId" :title="pickerTitle" @picked="onPicked"
+    />
 
     <a-card v-if="active" size="small" title="当前传输" class="active-card">
       <div class="transfer-route mono">
@@ -89,8 +113,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { ArrowRightOutlined, StopOutlined, SwapOutlined } from '@ant-design/icons-vue'
+import { ArrowRightOutlined, FolderOpenOutlined, StopOutlined, SwapOutlined } from '@ant-design/icons-vue'
 import { fmtBytes, fmtTime, getQuiet, post, wsTopic } from '../api'
+import FileBrowserModal from './FileBrowserModal.vue'
 
 const props = defineProps<{ open: boolean; hosts: any[] }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'changed'): void }>()
@@ -118,6 +143,8 @@ let historyBusy = false
 
 const capsOf = (h: any) => String(h?.caps || '').split(',').map(s => s.trim()).filter(Boolean)
 const supportsTransfer = (h: any) => !!h && !h.local && !!h.online && capsOf(h).includes('transfer')
+// 目录浏览能力（Agent 侧 fs_list）。旧 Agent 没有 browse 位，只能手填路径。
+const supportsBrowse = (h: any) => !!h && !h.local && !!h.online && capsOf(h).includes('browse')
 
 const hostOptions = computed(() => (props.hosts || []).map(h => {
   const ok = supportsTransfer(h)
@@ -146,6 +173,22 @@ const pathPlaceholder = (h: any, target: boolean) => {
   const win = String(h?.os || '').toLowerCase() === 'windows' || String(h?.osArch || '').startsWith('windows')
   if (win) return target ? 'D:\\incoming\\ 或 D:\\incoming\\file.bin' : 'C:\\path\\to\\file.bin'
   return target ? '/data/incoming/ 或 /data/incoming/file.bin' : '/path/to/file.bin'
+}
+
+// ---- 路径选择器 ----
+const pickerOpen = ref(false)
+const pickerSide = ref<'source' | 'target'>('source')
+const pickerHostId = computed(() => pickerSide.value === 'source' ? form.sourceHostId : form.targetHostId)
+const pickerTitle = computed(() => pickerSide.value === 'source'
+  ? '选择源文件'
+  : '选择目标目录（也可选中文件作为完整目标路径）')
+const pick = (side: 'source' | 'target') => {
+  pickerSide.value = side
+  pickerOpen.value = true
+}
+const onPicked = (path: string) => {
+  if (pickerSide.value === 'source') form.sourcePath = path
+  else form.targetPath = path
 }
 
 const isRunning = (t: any) => !!t && ['queued', 'running', 'verifying'].includes(t.status)
@@ -295,6 +338,8 @@ onUnmounted(() => {
 
 <style scoped>
 .transfer-form { margin-top: 12px; }
+.path-input-group { display: flex; width: 100%; }
+.path-input-group .ant-input { flex: 1; }
 .form-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .form-row .hint { color: #64748b; font-size: 12px; }
 .active-card { margin-top: 14px; }

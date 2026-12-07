@@ -1,8 +1,14 @@
 <template>
   <a-modal :open="open" :title="title || (mode === 'dir' ? '选择目录' : '选择文件')" :width="640" :footer="null" @cancel="close">
+    <div v-if="roots.length > 1" class="fb-roots">
+      <a-tag
+        v-for="r in roots" :key="r" class="fb-root" :class="{ active: r === currentPath }"
+        @click="browse(r)"
+      >{{ r }}</a-tag>
+    </div>
     <a-breadcrumb style="margin-bottom: 10px">
       <a-breadcrumb-item>
-        <a @click="browse('/')">根目录</a>
+        <a @click="browse(rootLabel)">{{ rootLabel }}</a>
       </a-breadcrumb-item>
       <a-breadcrumb-item v-for="(seg, i) in segments" :key="i">
         <a @click="browse(seg.path)">{{ seg.name }}</a>
@@ -12,7 +18,7 @@
     <a-spin :spinning="loading">
       <div class="fb-list">
         <div v-if="!entries.length && !loading && !error" class="dim" style="padding: 16px; text-align: center">空目录</div>
-        <div v-if="currentPath !== '/'" class="fb-item" @click="browse(parentPath)">
+        <div v-if="upTarget" class="fb-item" @click="browse(upTarget)">
           <ArrowUpOutlined />
           <span style="margin-left: 8px">..（上级目录）</span>
         </div>
@@ -28,28 +34,30 @@
           <span style="margin-left: 8px">{{ e.name }}</span>
           <span v-if="!e.isDir" class="dim fb-meta">{{ fmtBytes(e.size) }} · {{ e.modTime }}</span>
         </div>
+        <div v-if="truncated" class="dim" style="padding: 10px 12px; text-align: center">
+          条目过多，仅显示前 {{ entries.length }} 项，请直接输入路径定位
+        </div>
       </div>
     </a-spin>
     <div style="margin-top: 12px; display: flex; gap: 8px">
-      <a-input v-model:value="manualPath" placeholder="或直接输入路径（面板所在主机/容器内路径）" size="small" @press-enter="browse(manualPath)" />
+      <a-input v-model:value="manualPath" :placeholder="manualPlaceholder" size="small" @press-enter="browse(manualPath)" />
       <a-button size="small" @click="browse(manualPath)">前往</a-button>
     </div>
     <div style="margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px">
       <span class="dim fb-current">当前：{{ currentPath }}</span>
       <a-space>
         <a-button @click="close">取消</a-button>
-        <a-button type="primary" :disabled="mode === 'file' && !selected" @click="confirmPick">
-          {{ mode === 'dir' ? '选择此目录' : '确定' }}
-        </a-button>
+        <a-button type="primary" @click="confirmPick">{{ confirmLabel }}</a-button>
       </a-space>
     </div>
   </a-modal>
 </template>
 
 <script setup lang="ts">
-// FileBrowserModal 面板本机文件/目录选择弹窗（GET /api/fs/browse，只读浏览，登录保护）。
+// FileBrowserModal 只读文件/目录选择弹窗。
+// hostId 为空 → 浏览面板本机（GET /api/fs/browse）；hostId 非空 → 浏览该 Agent 主机
+// （GET /api/hosts/:id/fs/browse，受 Agent fileRoots 约束）。
 // mode=file：点选文件后「确定」回传完整文件路径；mode=dir：直接回传当前目录。
-// 预留 hostId prop：将来可接 SFTP 浏览 SSH 主机路径（当前仅面板本机）。
 import { ref, computed, watch } from 'vue'
 import { getQuiet, fmtBytes } from '../api'
 import { FolderOutlined, FileOutlined, ArrowUpOutlined } from '@ant-design/icons-vue'
@@ -60,49 +68,79 @@ const props = withDefaults(defineProps<{ open: boolean; mode?: 'file' | 'dir'; t
 })
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'picked', path: string): void }>()
 
-const currentPath = ref('/')
+const currentPath = ref('')
+const roots = ref<string[]>([])
+const sep = ref('/')
 const entries = ref<any[]>([])
+const truncated = ref(false)
 const loading = ref(false)
 const error = ref('')
 const selected = ref('')
 const manualPath = ref('')
 
-// 分段兼容 Windows 反斜杠路径：按 / 与 \ 统一切分，盘符（如 C:）单独成根段
+const firstRoot = computed(() => roots.value[0] || (sep.value === '\\' ? 'C:\\' : '/'))
+// 根面包屑代表「当前所在的可浏览起点」：fileRoots 场景下就是最近的那个根，
+// 而不是列表里的第一个（可能根本不包含当前路径）。
+const rootLabel = computed(() => {
+  const p = String(currentPath.value || '')
+  const hit = roots.value.filter(r => p === r || p.startsWith(r.replace(/[\\/]+$/, '') + sep.value))
+  return hit.sort((a, b) => b.length - a.length)[0] || firstRoot.value
+})
+const manualPlaceholder = computed(() =>
+  props.hostId ? '或直接输入主机上的绝对路径' : '或直接输入路径（面板所在主机/容器内路径）'
+)
+
+// 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示，
+// 否则点上去只会得到一个「目录不在允许范围内」的错误。
+const upTarget = computed(() => {
+  const p = String(currentPath.value || '')
+  const root = rootLabel.value
+  if (!p || !root) return ''
+  const rootClean = root.replace(/[\\/]+$/, '')
+  if (p === root || p === rootClean) return ''
+  const parentPath = p.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')
+  if (!parentPath || parentPath === sep.value) return ''
+  // 直接上级就是起点时返回带分隔符的根（如 C:\），否则服务端会收到非绝对路径 "C:"
+  if (parentPath === rootClean) return root
+  if (!parentPath.startsWith(rootClean + sep.value)) return ''
+  return parentPath
+})
+
+// 分段：按 / 与 \ 统一切分，盘符（C:\）由根面包屑承担，避免出现非绝对路径的 "C:" 段
 const segments = computed(() => {
-  const p = (currentPath.value || "").replace(/\\/g, "/")
-  if (!p || p === "/") return []
-  const parts = p.split("/").filter(Boolean)
+  const raw = String(currentPath.value || '')
+  const winDrive = /^[A-Za-z]:/.test(raw)
+  const parts = raw.split(/[\\/]+/).filter(Boolean)
+  let acc = ''
+  if (winDrive) acc = (parts.shift() || '') + sep.value
   const segs: { name: string; path: string }[] = []
-  let acc = ""
   for (const name of parts) {
-    if (!acc) {
-      acc = /^[A-Za-z]:$/.test(name) ? name : "/" + name
-    } else {
-      acc = acc.replace(/\/$/, "") + "/" + name
-    }
+    acc = acc ? acc.replace(/[\\/]+$/, '') + sep.value + name : sep.value + name
     segs.push({ name, path: acc })
   }
-  return segs
-})
-const parentPath = computed(() => {
-  const segs = segments.value
-  if (segs.length > 1) return segs[segs.length - 2].path
-  return "/"
+  // Agent fileRoots 场景根可能是 /data/incoming 这类多级路径：根标签已代表它，
+  // 其自身及更上层的段都要去掉，否则点它们会落到 fileRoots 之外被拒。
+  return segs.filter(seg => !roots.value.some(r => seg.path === r || r.startsWith(seg.path + sep.value)))
 })
 
 const joinPath = (dir: string, name: string) => {
-  if (dir.endsWith("/") || dir.endsWith("\\")) return dir + name
-  return (dir.includes("\\") ? dir + "\\" : dir + "/") + name
+  if (!dir) return name
+  if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name
+  return dir + sep.value + name
 }
 
 const browse = async (p?: string) => {
-  const target = (p || '').trim() || '/'
+  const target = (p || '').trim()
   loading.value = true
   error.value = ''
   try {
-    const r = await getQuiet<any>('/api/fs/browse', { path: target })
+    const url = props.hostId ? `/api/hosts/${props.hostId}/fs/browse` : '/api/fs/browse'
+    const r = await getQuiet<any>(url, { path: target })
     currentPath.value = r.path || target
+    sep.value = r.sep || (String(r.path || '').includes('\\') ? '\\' : '/')
+    if (Array.isArray(r.roots) && r.roots.length) roots.value = r.roots
     entries.value = Array.isArray(r.entries) ? r.entries : []
+    truncated.value = !!r.truncated
     selected.value = ''
     manualPath.value = currentPath.value
   } catch (e: any) {
@@ -120,8 +158,14 @@ const onEntryClick = (e: any) => {
   }
 }
 
+const confirmLabel = computed(() => {
+  if (props.mode === 'file') return '确定'
+  // 目标路径既可以是目录也可以是文件：选中了文件就用文件完整路径
+  return selected.value ? '用选中文件' : '选择此目录'
+})
+
 const confirmPick = () => {
-  if (props.mode === 'dir') {
+  if (props.mode === 'dir' && !selected.value) {
     emit('picked', currentPath.value)
   } else {
     if (!selected.value) return
@@ -132,18 +176,25 @@ const confirmPick = () => {
 
 const close = () => emit('update:open', false)
 
-// 每次打开从根目录重新开始，避免上次的深层路径让用户迷失
+// 每次打开从起点重新开始，避免上次的深层路径让用户迷失
 watch(() => props.open, (v) => {
   if (v) {
     error.value = ''
     selected.value = ''
     manualPath.value = ''
-    browse('/')
+    entries.value = []
+    truncated.value = false
+    roots.value = []
+    sep.value = '/'
+    browse('')
   }
 })
 </script>
 
 <style scoped>
+.fb-roots { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.fb-root { cursor: pointer; user-select: none; }
+.fb-root.active { border-color: var(--color-corporate-blue); color: var(--color-corporate-blue); }
 .fb-list {
   max-height: 320px;
   overflow: auto;

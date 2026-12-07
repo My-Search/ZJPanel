@@ -120,7 +120,8 @@ func (c *client) runSource(ctx context.Context, id, path, url, ticket string, si
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set(transferTicketHeader, ticket)
-	resp, err := panelHTTPClient().Do(req)
+	// 数据面两个方向都用长连接客户端：不限制响应头等待时间。
+	resp, err := panelStreamHTTPClient().Do(req)
 	if err != nil {
 		c.reportTransfer(id, "source", "error", 0, "", "上传失败: "+err.Error())
 		return
@@ -209,7 +210,8 @@ func (c *client) runSink(ctx context.Context, sess *transferSinkSession, url, ti
 		return
 	}
 	req.Header.Set(transferTicketHeader, ticket)
-	resp, err := panelHTTPClient().Do(req)
+	// 数据面两个方向都用长连接客户端：不限制响应头等待时间。
+	resp, err := panelStreamHTTPClient().Do(req)
 	if err != nil {
 		cleanup()
 		c.reportTransfer(sess.id, "sink", "error", 0, "", "下载失败: "+err.Error())
