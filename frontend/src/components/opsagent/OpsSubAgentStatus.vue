@@ -5,8 +5,8 @@
       v-for="a in running" :key="'run-' + a.info.sessionId" type="button"
       class="oss-pill" :title="`查看子代理详情：${a.info.description}`" @click="openDetail(a)"
     >
-      <span class="oss-face" :class="a.info.type === 'Explore' ? 'explore' : 'general'">
-        <RobotOutlined />
+      <span class="oss-face">
+        <OpsSubAgentGlyph :size="20" running />
       </span>
       <span class="oss-label">子代理运行中</span>
       <span class="oss-desc">{{ a.info.description }}</span>
@@ -18,7 +18,7 @@
       v-if="completed.length === 1" type="button" class="oss-pill done"
       :title="`查看子代理详情：${completed[0].info.description}`" @click="openDetail(completed[0])"
     >
-      <span class="oss-face done"><CheckOutlined /></span>
+      <span class="oss-face"><OpsSubAgentGlyph :size="20" /></span>
       <span class="oss-label done">已完成</span>
       <span class="oss-desc">{{ completed[0].info.description }}</span>
     </button>
@@ -45,10 +45,10 @@
       <button type="button" class="oss-pill done" title="查看本回合完成的子代理">
         <span class="oss-faces">
           <span
-            v-for="(a, i) in completed.slice(0, 3)" :key="a.info.sessionId" class="oss-face done"
+            v-for="(a, i) in completed.slice(0, 3)" :key="a.info.sessionId" class="oss-face"
             :style="{ marginLeft: i ? '-6px' : '0' }"
           >
-            <CheckOutlined />
+            <OpsSubAgentGlyph :size="20" />
           </span>
         </span>
         <span class="oss-label done">已完成 {{ completed.length }}</span>
@@ -65,8 +65,9 @@
 
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
-import { RobotOutlined, CheckOutlined, CloseOutlined, RightOutlined } from '@ant-design/icons-vue'
+import { CheckOutlined, CloseOutlined, RightOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage, OpsSubAgentInfo } from '../../store/opsagent'
+import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsSubAgentModal from './OpsSubAgentModal.vue'
 
 interface RecentAgent { msg: OpsMessage; info: OpsSubAgentInfo }
@@ -130,21 +131,7 @@ function openDetail(a: RecentAgent) {
 .oss-pill.done { padding-left: 8px; }
 .oss-pill.done:hover { border-color: rgba(34,197,94,.5); box-shadow: 0 5px 18px rgba(34,197,94,.14); }
 .oss-face {
-  position: relative; flex-shrink: 0; width: 20px; height: 20px; border-radius: 50%;
-  display: grid; place-items: center; color: #fff; font-size: 10px;
-}
-.oss-face.general { background: linear-gradient(135deg, #1677ff, #6a5cff); }
-.oss-face.explore { background: linear-gradient(135deg, #8b5cf6, #22c55e); }
-.oss-face.done { background: #22c55e; font-size: 9px; }
-/* 呼吸光环：表示该子代理仍在跑 */
-.oss-pill:not(.done) .oss-face::before {
-  content: ''; position: absolute; inset: -2px; border-radius: 50%;
-  border: 1.5px solid rgba(22,119,255,.55);
-  animation: oss-pulse 1.5s ease-out infinite;
-}
-@keyframes oss-pulse {
-  0% { transform: scale(.85); opacity: .75; }
-  100% { transform: scale(1.55); opacity: 0; }
+  position: relative; flex-shrink: 0; width: 20px; height: 20px; display: grid; place-items: center;
 }
 .oss-faces { display: inline-flex; align-items: center; flex-shrink: 0; }
 .oss-label { flex-shrink: 0; font-weight: 650; color: #1677ff; }

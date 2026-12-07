@@ -1,0 +1,375 @@
+// Package cloudflare 内置插件：Cloudflare 域名与 Workers 管理。
+//
+// 在插件设置中配置 Cloudflare API Token（推荐）或 Global API Key 后：
+//   - 管理域名：域名列表（多账号/搜索）+ DNS 记录增删改查（代理开关、TTL、MX/SRV/CAA 数据字段）
+//   - 查看 Workers：账号下已部署的 Worker 脚本、绑定路由与 workers.dev 子域
+//
+// API 挂 /api/plugin/cloudflare/*（面板登录态），前端页 /plugin-assets/cloudflare/。
+// 同时提供 MCP 工具（cloudflare_ 前缀），聚合到面板唯一 /mcp 端点。
+package cloudflare
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	sdk "zjpanel/backend/sdk/plugin"
+)
+
+const (
+	maxZonePages    = 30 // 域名列表分页上限（每页 50，最多 1500 个域名）
+	zoneCacheTTL    = 30 * time.Second
+	accountCacheTTL = time.Minute
+)
+
+// apiBase Cloudflare API 根地址（测试时替换为 httptest 服务器）。
+var apiBase = "https://api.cloudflare.com/client/v4"
+
+// Plugin Cloudflare 管理插件。凭证在 OnInit 时从声明式设置读取，
+// 设置保存会触发插件重启，因此运行期凭证不会变化。
+type Plugin struct {
+	ctx sdk.Context
+
+	token     string
+	email     string
+	globalKey string
+	accountID string
+	base      string // API 根地址（默认官方，可由设置覆盖）
+
+	client *http.Client
+
+	mu        sync.Mutex
+	zoneCache map[string]zoneCache
+	accCache  map[string]accountCache
+}
+
+type zoneCache struct {
+	zones []map[string]any
+	at    time.Time
+}
+
+type accountCache struct {
+	accounts []accountInfo
+	at       time.Time
+}
+
+type accountInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func New() sdk.Plugin {
+	return &Plugin{
+		client:    &http.Client{Timeout: 20 * time.Second},
+		zoneCache: map[string]zoneCache{},
+		accCache:  map[string]accountCache{},
+	}
+}
+
+func (p *Plugin) Meta() sdk.Meta {
+	return sdk.Meta{
+		ID:          "cloudflare",
+		Name:        "Cloudflare 管理",
+		Version:     "0.1.0",
+		Description: "配置 Cloudflare API Token 后管理域名与 DNS 记录（增删改查、代理/TTL），并查看账号下已部署的 Workers 脚本与路由",
+		Permissions: []string{"http"},
+		Menu:        []sdk.Menu{{Title: "Cloudflare", Icon: "cloud", Path: "/"}},
+		Settings: []sdk.SettingDef{
+			{Key: "api_token", Title: "Cloudflare API Token", Type: "password",
+				Help: "推荐。在 https://dash.cloudflare.com/profile/api-tokens 创建；权限需包含 Zone.Zone Read、Zone.DNS Edit、Account.Workers Scripts Read（查看 Workers 需要）"},
+			{Key: "email", Title: "账号邮箱（仅 Global API Key 方式）", Type: "text",
+				Help: "仅使用 Global API Key 时填写（请求头 X-Auth-Email）；已填 API Token 时忽略"},
+			{Key: "api_key", Title: "Global API Key（可选）", Type: "password",
+				Help: "仅旧式 Global API Key 方式需要（X-Auth-Key）；已填 API Token 时优先使用 Token"},
+			{Key: "account_id", Title: "Account ID（可选）", Type: "text",
+				Help: "查看 Workers 使用的账号 ID；留空自动选择第一个可访问账号（多账号时建议填写）"},
+			{Key: "api_base", Title: "API 端点（可选）", Type: "text",
+				Help: "留空使用官方 https://api.cloudflare.com/client/v4；如经反代/加速访问可改为自己的地址"},
+		},
+	}
+}
+
+func (p *Plugin) OnInit(ctx sdk.Context) error {
+	p.ctx = ctx
+	p.token, _ = ctx.SettingGet("api_token")
+	p.email, _ = ctx.SettingGet("email")
+	p.globalKey, _ = ctx.SettingGet("api_key")
+	p.accountID, _ = ctx.SettingGet("account_id")
+	p.base = apiBase
+	if v, err := ctx.SettingGet("api_base"); err == nil && strings.TrimSpace(v) != "" {
+		p.base = strings.TrimRight(strings.TrimSpace(v), "/")
+	}
+
+	// 路由：管理面全部挂 /api/plugin/cloudflare/*（面板登录态）。
+	// 注意注册顺序：/zones/*/dns_records 系尾通配最后注册，先注册具体路径。
+	ctx.RegisterRoute("GET", "/status", p.apiStatus)
+	ctx.RegisterRoute("GET", "/accounts", p.apiAccounts)
+	ctx.RegisterRoute("GET", "/zones", p.apiZones)
+	ctx.RegisterRoute("GET", "/zones/*/dns_records", p.apiDnsList)
+	ctx.RegisterRoute("POST", "/zones/*/dns_records", p.apiDnsSave)
+	ctx.RegisterRoute("PUT", "/zones/*/dns_records/*", p.apiDnsUpdate)
+	ctx.RegisterRoute("PATCH", "/zones/*/dns_records/*", p.apiDnsPatch)
+	ctx.RegisterRoute("DELETE", "/zones/*/dns_records/*", p.apiDnsDelete)
+	ctx.RegisterRoute("GET", "/workers", p.apiWorkers)
+
+	registerMCP(ctx, p)
+
+	if !p.authed() {
+		p.ctx.Logf("未配置 Cloudflare API 凭证，请在插件设置中填写 API Token")
+	} else {
+		p.ctx.Logf("初始化完成（授权方式: %s）", p.authMode())
+	}
+	return nil
+}
+
+func (p *Plugin) OnShutdown() {}
+
+// ---- 授权 ----
+
+func (p *Plugin) authed() bool {
+	return p.token != "" || (p.email != "" && p.globalKey != "")
+}
+
+func (p *Plugin) authMode() string {
+	switch {
+	case p.token != "":
+		return "API Token"
+	case p.email != "" && p.globalKey != "":
+		return "Global API Key"
+	}
+	return "未配置"
+}
+
+// ---- Cloudflare API 客户端 ----
+
+type apiError struct {
+	Success bool `json:"success"`
+	Errors  []struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"errors"`
+	Messages []struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"messages"`
+	Result     json.RawMessage `json:"result"`
+	ResultInfo *resultInfo     `json:"result_info"`
+}
+
+type resultInfo struct {
+	Page       int `json:"page"`
+	PerPage    int `json:"per_page"`
+	Total      int `json:"total"`
+	Count      int `json:"count"`
+	TotalPages int `json:"total_pages"`
+}
+
+// cfError Cloudflare 返回的错误，携带 HTTP 状态码，便于 handler 选择响应码。
+type cfError struct {
+	status int
+	hint   string
+	msg    string
+}
+
+func (e *cfError) Error() string { return e.msg }
+
+// do 调用 Cloudflare API。body 为 nil 时 GET/DELETE，否则以 JSON 发送。
+// 返回 result 原始 JSON 与分页信息；失败返回带状态码的 *cfError。
+func (p *Plugin) do(method, path string, query url.Values, body any) (json.RawMessage, *resultInfo, error) {
+	if !p.authed() {
+		return nil, nil, &cfError{status: http.StatusBadRequest, msg: "未配置 Cloudflare API 凭证（请在插件设置中填写 API Token）"}
+	}
+
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, nil, &cfError{status: http.StatusInternalServerError, msg: "构造请求体失败: " + err.Error()}
+		}
+		rdr = bytes.NewReader(b)
+	}
+	base := p.base
+	if base == "" {
+		base = apiBase
+	}
+	req, err := http.NewRequest(method, base+path, rdr)
+	if err != nil {
+		return nil, nil, &cfError{status: http.StatusInternalServerError, msg: "构造请求失败: " + err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if p.token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.token)
+	} else {
+		req.Header.Set("X-Auth-Email", p.email)
+		req.Header.Set("X-Auth-Key", p.globalKey)
+	}
+	if len(query) > 0 {
+		req.URL.RawQuery = query.Encode()
+	}
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, nil, &cfError{status: http.StatusBadGateway, msg: "请求 Cloudflare 失败: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	bodyBuf, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, nil, &cfError{status: http.StatusBadGateway, msg: "读取 Cloudflare 响应失败: " + err.Error()}
+	}
+
+	var e apiError
+	if err := json.Unmarshal(bodyBuf, &e); err != nil {
+		return nil, nil, &cfError{
+			status: resp.StatusCode,
+			msg:    fmt.Sprintf("Cloudflare 返回非 JSON 响应（HTTP %d）", resp.StatusCode),
+		}
+	}
+	if resp.StatusCode >= 400 || !e.Success {
+		msgs := make([]string, 0, len(e.Errors)+len(e.Messages))
+		for _, er := range e.Errors {
+			msgs = append(msgs, fmt.Sprintf("[%d] %s", er.Code, er.Message))
+		}
+		for _, m := range e.Messages {
+			msgs = append(msgs, fmt.Sprintf("[%d] %s", m.Code, m.Message))
+		}
+		msg := strings.Join(msgs, "；")
+		if msg == "" {
+			msg = fmt.Sprintf("Cloudflare 请求失败（HTTP %d）", resp.StatusCode)
+		}
+		return nil, nil, &cfError{status: resp.StatusCode, msg: msg}
+	}
+	return e.Result, e.ResultInfo, nil
+}
+
+// ---- 通用响应辅助 ----
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var ce *cfError
+	if errors.As(err, &ce) {
+		if ce.hint != "" {
+			ce.msg += "（" + ce.hint + "）"
+		}
+		writeJSON(w, ce.status, map[string]string{"error": ce.msg})
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
+func ginH(kv ...any) map[string]any {
+	m := map[string]any{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	return m
+}
+
+// pluginPath 派发层注入的剥离前缀后的子路径（handler 不能用 r.URL.Path，那是完整原始路径）。
+func pluginPath(r *http.Request) string {
+	if p := r.Header.Get("X-Plugin-Path"); p != "" {
+		return p
+	}
+	return r.URL.Path
+}
+
+// pathSegments 把插件子路径拆成段，供 /zones/<id>/dns_records/<recordID> 这类路由取参。
+func pathSegments(r *http.Request) []string {
+	p := strings.Trim(pluginPath(r), "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
+
+// ---- 缓存 ----
+
+func (p *Plugin) cachedZones(account string) ([]map[string]any, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.zoneCache[account]
+	if !ok || time.Since(c.at) > zoneCacheTTL {
+		return nil, false
+	}
+	return c.zones, true
+}
+
+func (p *Plugin) storeZones(account string, zones []map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.zoneCache[account] = zoneCache{zones: zones, at: time.Now()}
+}
+
+func (p *Plugin) cachedAccounts() ([]accountInfo, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.accCache[""]
+	if !ok || time.Since(c.at) > accountCacheTTL {
+		return nil, false
+	}
+	return c.accounts, true
+}
+
+func (p *Plugin) storeAccounts(accounts []accountInfo) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accCache[""] = accountCache{accounts: accounts, at: time.Now()}
+}
+
+// fetchAccounts 拉取凭证可访问的账号列表（分页聚合）。
+func (p *Plugin) fetchAccounts() ([]accountInfo, error) {
+	if cached, ok := p.cachedAccounts(); ok {
+		return cached, nil
+	}
+	var all []accountInfo
+	for page := 1; page <= maxZonePages; page++ {
+		q := url.Values{}
+		q.Set("page", strconv.Itoa(page))
+		q.Set("per_page", "50")
+		raw, _, err := p.do("GET", "/accounts", q, nil)
+		if err != nil {
+			return nil, err
+		}
+		var list []accountInfo
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, fmt.Errorf("解析账号列表失败: %v", err)
+		}
+		if len(list) == 0 {
+			break
+		}
+		all = append(all, list...)
+		if len(list) < 50 {
+			break
+		}
+	}
+	p.storeAccounts(all)
+	return all, nil
+}
+
+// resolveAccount 取配置的 Account ID；未配置时取第一个可访问账号。
+func (p *Plugin) resolveAccount() (string, error) {
+	if p.accountID != "" {
+		return p.accountID, nil
+	}
+	accs, err := p.fetchAccounts()
+	if err != nil {
+		return "", err
+	}
+	if len(accs) == 0 {
+		return "", errors.New("未找到可访问的账号，请在插件设置中配置 Account ID")
+	}
+	return accs[0].ID, nil
+}

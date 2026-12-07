@@ -38,6 +38,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	repairLegacyComposeIDs(db)
 	if err := db.AutoMigrate(
 		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
+		&model.AgentBootstrap{},
 		&model.Site{}, &model.ComposeProject{},
 		&model.AcmeAccount{}, &model.DnsCredential{}, &model.CertTask{}, &model.CertInfo{}, &model.CertRun{},
 		&model.PluginRecord{}, &model.PluginSetting{}, &model.MetricSample{}, &model.AuditLog{},
@@ -59,6 +60,9 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// 旧库没有 local 列时，AutoMigrate 加列后历史主机该值为 NULL；
 	// 而 /api/ssh/hosts 用 `local = false` 过滤，会把老主机全部漏掉（主机页却能看到）。
 	migrateSSHHostLocal(db)
+	// 早期版本只有 POST /:id/claim 会置 claimed，前端又没有认领入口，
+	// 存量里「Agent 已在线/已装」的主机仍停留在 claimed=0。这里一次性纠正。
+	migrateSSHHostClaimed(db)
 	seedQuickCmds(db)
 	migrateQuickCmdColors(db)
 	slog.Info("数据库就绪", "path", cfg.DataDir+"/zjpanel.db")
@@ -138,6 +142,29 @@ func migrateSSHHostLocal(db *gorm.DB) {
 	}
 	if res.RowsAffected > 0 {
 		slog.Info("历史主机 local 字段已修复", "rows", res.RowsAffected)
+	}
+}
+
+// migrateSSHHostClaimed 纠正存量「假待认领」。
+// claimed 原本表示「命令安装后等人工认领」，但只有 POST /:id/claim 会置真，
+// 前端又没提供入口，导致 Agent 已经连上来的主机一直显示「待认领」。
+// 现在回连即自动认领；这里把历史遗留的已装 Agent（有版本或已连过）一次性置真，
+// 只保留真正还没回连过（无版本、状态 pending）的记录继续显示待认领。
+func migrateSSHHostClaimed(db *gorm.DB) {
+	if !db.Migrator().HasTable("ssh_hosts") || !db.Migrator().HasColumn("ssh_hosts", "claimed") {
+		return
+	}
+	res := db.Exec(`UPDATE ssh_hosts SET claimed = 1
+		WHERE (claimed IS NULL OR claimed = 0)
+		  AND (local = 1
+		       OR (agent_version IS NOT NULL AND TRIM(agent_version) <> '')
+		       OR agent_status IN ('online', 'offline', 'uninstalled'))`)
+	if res.Error != nil {
+		slog.Warn("历史主机认领状态修复失败", "err", res.Error)
+		return
+	}
+	if res.RowsAffected > 0 {
+		slog.Info("历史主机认领状态已修复", "rows", res.RowsAffected)
 	}
 }
 

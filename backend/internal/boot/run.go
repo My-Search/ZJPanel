@@ -42,6 +42,7 @@ import (
 	"zjpanel/backend/internal/update"
 	"zjpanel/backend/internal/waf"
 	"zjpanel/backend/internal/ws"
+	"zjpanel/backend/plugins/cloudflare"
 	"zjpanel/backend/plugins/cronjobs"
 	"zjpanel/backend/plugins/dbadmin"
 	"zjpanel/backend/plugins/notifywebhook"
@@ -208,6 +209,7 @@ func Run() {
 	pluginMgr.RegisterBuiltin(webhooks.New())
 	pluginMgr.RegisterBuiltin(dbadmin.New())
 	pluginMgr.RegisterBuiltin(cronjobs.New())
+	pluginMgr.RegisterBuiltin(cloudflare.New())
 	pluginMgr.StartAll()
 
 	updater := update.New(cfg)

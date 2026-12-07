@@ -1,8 +1,8 @@
 <template>
   <div class="osa-wrap">
     <button type="button" class="osa" :class="'st-' + info.status" @click="detailOpen = true">
-      <span class="osa-face" :class="info.type === 'Explore' ? 'explore' : 'general'">
-        <RobotOutlined />
+      <span class="osa-face">
+        <OpsSubAgentGlyph :size="30" :running="info.status === 'running'" />
       </span>
       <span class="osa-main">
         <span class="osa-line1">
@@ -37,10 +37,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  RobotOutlined, RightOutlined, LoadingOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleFilled,
+  RightOutlined, LoadingOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleFilled,
 } from '@ant-design/icons-vue'
 import type { OpsMessage, OpsSubAgentInfo } from '../../store/opsagent'
 import { subAgentOf } from './meta'
+import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsSubAgentModal from './OpsSubAgentModal.vue'
 
 const props = defineProps<{ msg: OpsMessage }>()
@@ -74,12 +75,7 @@ function fmtDuration(ms: number) {
 .osa:hover { border-color: rgba(22,119,255,.5); box-shadow: 0 3px 12px rgba(22,119,255,.12); }
 .osa.st-failed { border-color: rgba(239,68,68,.35); }
 .osa.st-interrupted { border-color: rgba(245,158,11,.35); }
-.osa-face {
-  flex-shrink: 0; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-size: 15px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22);
-}
-.osa-face.general { background: linear-gradient(135deg, #1677ff, #6a5cff); }
-.osa-face.explore { background: linear-gradient(135deg, #8b5cf6, #22c55e); }
+.osa-face { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; }
 .osa-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .osa-line1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .osa-type {

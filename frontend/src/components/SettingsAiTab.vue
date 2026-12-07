@@ -117,6 +117,20 @@
         </a-radio-group>
         <p class="ai-hint">攻击类事件（SSH 爆破、web 爆破/CC、面板登录爆破等）时效性强，默认单独用「自动处置」：Agent 直接执行封禁延长、基线排查等动作并全程留痕，不受上方「事件会话防御模式」影响。</p>
       </a-form-item>
+      <a-form-item label="事件会话思考强度">
+        <a-select v-model:value="agent.reasoningEffort" class="ai-eff-select" :options="eventEffortOptions" />
+        <p class="ai-hint">
+          事件自动创建的会话（含攻击事件）使用的模型思考强度：「跟随模型配置默认」取上方模型配置的默认值；
+          选「模型默认」则不发送 reasoning_effort，由模型自身决定。手动会话用下方「自定义会话思考强度」作默认，仍可在工作台逐个切换。
+        </p>
+      </a-form-item>
+      <a-form-item label="自定义会话思考强度">
+        <a-select v-model:value="agent.customEffort" class="ai-eff-select" :options="eventEffortOptions" />
+        <p class="ai-hint">
+          工作台手动新建会话的默认思考强度（在输入框上方仍可逐个切换）：「跟随模型配置默认」= 用上方模型配置的默认值；
+          选「模型默认」则不发送 reasoning_effort。与事件会话分开配：事件是无人值守的自动响应，手动会话是人工排查场景。
+        </p>
+      </a-form-item>
       <a-form-item>
         <a-switch v-model:checked="agent.allowSSHExec" />
         <span class="ai-switch-hint">允许 Agent 通过 SSH 在主机上执行任意命令（高危总开关，默认关闭；仍受会话防御模式约束：仅观察不提供该工具，执行前确认需人工放行）</span>
@@ -591,6 +605,11 @@ const effortOptions = computed(() => [
   { value: EFFORT_MODEL_DEFAULT, label: '模型默认（不发送）' },
   ...llm.value.reasoningEfforts.filter(e => e !== EFFORT_MODEL_DEFAULT).map(e => ({ value: e, label: e })),
 ])
+// 事件会话思考强度：空 = 跟随模型配置的默认值（不额外覆盖），其余档位与模型配置一致
+const eventEffortOptions = computed(() => [
+  { value: '', label: '跟随模型配置默认' },
+  ...effortOptions.value,
+])
 function addEffort() {
   const v = newEffort.value.trim()
   if (!v) return
@@ -608,8 +627,8 @@ function removeEffort(v: string) {
   // 移除的是默认值：立刻按「先高后低」回落到一个有效档，保存时后端还会再兜底一次
   if (wasDefault) llm.value.defaultReasoningEffort = resolveEffort(llm.value.reasoningEfforts, '', v)
 }
-const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }>({
-  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 30,
+const agent = ref<{ defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number; reasoningEffort: string; customEffort: string }>({
+  defenseMode: 'observe', attackMode: 'auto', eventEnabled: false, events: {}, allowSSHExec: false, allowDestructive: false, sessionRetentionDays: 30, reasoningEffort: '', customEffort: '',
 })
 // 事件目录按 group 分组展示；组头支持全选/半选
 interface EventGroup { group: string; events: OpsEventDesc[] }
@@ -1008,6 +1027,8 @@ const load = async () => {
       allowSSHExec: !!settings.value.agent.allowSSHExec,
       allowDestructive: !!settings.value.agent.allowDestructive,
       sessionRetentionDays: settings.value.agent.sessionRetentionDays || 0,
+      reasoningEffort: settings.value.agent.reasoningEffort || '',
+      customEffort: settings.value.agent.customEffort || '',
     }
     api.loadMemories()
     api.loadKnowledge()

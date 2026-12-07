@@ -428,6 +428,20 @@ type AgentConfig struct {
 	// AllowDestructive 自动处置模式是否允许 destructive 动作（默认关闭）。
 	// 关闭时 restore/delete/apply/panic 等危险动作仍可在 confirm 模式经人工确认执行。
 	AllowDestructive bool `json:"allowDestructive"`
+	// ReasoningEffort 事件会话思考强度（事件自动创建的会话使用，含攻击事件）。
+	// 空 = 跟随模型配置默认；EffortModelDefault = 模型默认（不发送 reasoning_effort）；
+	// 其他值须在模型配置的可选列表内，不在列表时按「先高后低」回落到有效档。
+	ReasoningEffort string `json:"reasoningEffort"`
+	// ReasoningEffortSet 请求体是否显式携带了 reasoningEffort（json 标记为 -，仅服务端局部保存用）：
+	// 只有显式携带才允许把值清空回「跟随模型配置默认」。
+	ReasoningEffortSet bool `json:"-"`
+	// CustomEffort 自定义（手动）会话思考强度：工作台新建会话未显式选档时使用。
+	// 空 = 跟随模型配置默认；EffortModelDefault = 模型默认；其余值同 ReasoningEffort 归一规则。
+	// 与事件会话分开配置的原因：事件是无人值守的自动响应（通常要更稳/更省），
+	// 手动会话是人在盯着的排查场景，思考档位诉求不同。
+	CustomEffort string `json:"customEffort"`
+	// CustomEffortSet 请求体是否显式携带了 customEffort（局部保存用，同 ReasoningEffortSet）。
+	CustomEffortSet bool `json:"-"`
 	// SessionRetentionDays 会话保留天数：到期会话由全局定时清理任务删除（含消息），0=永久。
 	// 新安装/旧配置未带该字段时默认保留 30 天，避免默认永久把库撑大。
 	SessionRetentionDays int `json:"sessionRetentionDays"`
@@ -639,6 +653,31 @@ func (s *Service) SaveAgentConfig(cfg AgentConfig) error {
 		cfg.SessionRetentionDays = s.AgentConfig().SessionRetentionDays
 	}
 	cfg.SessionRetentionSet = false
+	// 事件会话思考强度：未显式携带时沿用现值；显式空串表示回到「跟随模型配置默认」。
+	// 显式值按当前候选列表归一（不在列表时先高后低回落），避免落库一个永远解析不到的档位。
+	if !cfg.ReasoningEffortSet {
+		cfg.ReasoningEffort = s.AgentConfig().ReasoningEffort
+	} else {
+		want := strings.TrimSpace(cfg.ReasoningEffort)
+		if want == "" || want == EffortModelDefault {
+			cfg.ReasoningEffort = want
+		} else {
+			cfg.ReasoningEffort = s.resolveEffortForSession(want)
+		}
+	}
+	cfg.ReasoningEffortSet = false
+	// 自定义（手动）会话思考强度：与事件会话同一套「显式携带才覆盖、空串即清空」规则。
+	if !cfg.CustomEffortSet {
+		cfg.CustomEffort = s.AgentConfig().CustomEffort
+	} else {
+		want := strings.TrimSpace(cfg.CustomEffort)
+		if want == "" || want == EffortModelDefault {
+			cfg.CustomEffort = want
+		} else {
+			cfg.CustomEffort = s.resolveEffortForSession(want)
+		}
+	}
+	cfg.CustomEffortSet = false
 	b, _ := json.Marshal(cfg)
 	return s.db.Save(&model.Setting{Key: settingAgentKey, Value: string(b)}).Error
 }
@@ -796,6 +835,12 @@ func (s *Service) CreateSessionWithRefs(title, source string, hostID *uint, firs
 func (s *Service) resolveEffortForSession(want string) string {
 	st := s.loadLLMSetting()
 	return resolveEffort(st.ReasoningEfforts, strings.TrimSpace(want), st.DefaultReasoningEffort)
+}
+
+// ManualSessionEffort 手动会话未显式选档时的默认思考强度（「事件与防御 → 自定义会话思考强度」）。
+// 返回原始配置值（可能是空 = 跟随模型配置默认，或 default = 模型默认），由 CreateSession 统一归一。
+func (s *Service) ManualSessionEffort() string {
+	return strings.TrimSpace(s.AgentConfig().CustomEffort)
 }
 
 // SetReasoningEffort 切换会话思考强度（会话级；运行中/待确认不可切换，避免一轮内变化）。
@@ -2071,7 +2116,8 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 		id := uint(hid)
 		hostID = &id
 	}
-	sess, err := s.CreateSession(eventTitle(topic, payload), "event:"+entry.Key, hostID, "event", renderEvent(entry, payload), mode)
+	// 事件会话思考强度取「事件与防御」配置（空 = 跟随模型配置默认；default = 模型默认不发送）
+	sess, err := s.CreateSessionWithRefs(eventTitle(topic, payload), "event:"+entry.Key, hostID, "event", renderEvent(entry, payload), mode, cfg.ReasoningEffort, nil, nil)
 	if err != nil {
 		slog.Error("事件触发会话创建失败", "topic", topic, "event", entry.Key, "err", err)
 		return

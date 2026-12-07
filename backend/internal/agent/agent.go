@@ -151,16 +151,28 @@ func (s *Service) EnsureLocalHost() {
 
 // IssueBootstrap 生成一次性引导 token（30 分钟），绑定到指定主机。
 // 该 token 只用于首次回连换取长期 host token，泄露面比长期凭据小。
+// 明文返回给调用方拼安装命令，落库的只有哈希：面板重启后命令仍在有效期内可用。
 func (s *Service) IssueBootstrap(hostID uint) string {
 	tok := randomHex(20)
+	now := time.Now()
+	exp := now.Add(30 * time.Minute)
 	s.mu.Lock()
 	for k, v := range s.boot {
-		if time.Now().After(v.expires) {
+		if now.After(v.expires) {
 			delete(s.boot, k)
 		}
 	}
-	s.boot[tok] = bootEntry{hostID: hostID, expires: time.Now().Add(30 * time.Minute)}
+	s.boot[tok] = bootEntry{hostID: hostID, expires: exp}
 	s.mu.Unlock()
+
+	if s.db != nil {
+		// 顺手清理过期行，避免这张表无限增长
+		_ = s.db.Where("expires_at < ?", now).Delete(&model.AgentBootstrap{}).Error
+		if err := s.db.Create(&model.AgentBootstrap{TokenHash: hashToken(tok), HostID: hostID, ExpiresAt: exp}).Error; err != nil {
+			// 落库失败不影响本次安装：内存里仍然有效，只是面板重启后失效。
+			slog.Warn("引导 token 落库失败", "host", hostID, "err", err)
+		}
+	}
 	return tok
 }
 
@@ -176,11 +188,22 @@ func (s *Service) ResolveToken(tok string) (hostID uint, bootstrap bool, ok bool
 		return e.hostID, true, true
 	}
 	s.mu.Unlock()
-	var host model.SshHost
-	if err := s.db.Where("token_hash = ?", h).First(&host).Error; err != nil {
-		return 0, false, false
+	// 内存没有时查落库的引导 token：面板重启后用户手里的安装命令不能立刻失效。
+	if s.db != nil {
+		var b model.AgentBootstrap
+		if err := s.db.Where("token_hash = ? AND expires_at > ?", h, time.Now()).First(&b).Error; err == nil {
+			s.mu.Lock()
+			s.boot[tok] = bootEntry{hostID: b.HostID, expires: b.ExpiresAt}
+			s.mu.Unlock()
+			return b.HostID, true, true
+		}
+		var host model.SshHost
+		if err := s.db.Where("token_hash = ?", h).First(&host).Error; err != nil {
+			return 0, false, false
+		}
+		return host.ID, false, true
 	}
-	return host.ID, false, true
+	return 0, false, false
 }
 
 // Online 主机当前是否有活跃连接。
@@ -223,7 +246,7 @@ func (s *Service) RecentEvents(hostID uint, limit int) []Event {
 // Serve 处理一条 Agent 长连接（阻塞到断开）。bootstrap=true 时签发长期 token。
 // 调用方需已完成 token 认证（如带 query token 的场景）。
 func (s *Service) Serve(hostID uint, c *websocket.Conn, bootstrap bool, clientIP string) {
-	s.serve(hostID, c, bootstrap, "", nil, clientIP)
+	s.serve(hostID, c, bootstrap, nil, clientIP)
 }
 
 // ServeAuth 接受尚未认证的连接：从首帧 hello 里取 token 完成认证再进入会话。
@@ -246,10 +269,10 @@ func (s *Service) ServeAuth(c *websocket.Conn, clientIP string) {
 		_ = c.Close(websocket.StatusPolicyViolation, "invalid token")
 		return
 	}
-	s.serve(hostID, c, bootstrap, str(msg["token"]), msg, clientIP)
+	s.serve(hostID, c, bootstrap, msg, clientIP)
 }
 
-func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok string, first map[string]any, clientIP string) {
+func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first map[string]any, clientIP string) {
 	defer c.Close(websocket.StatusNormalClosure, "")
 	ac := &conn{c: c}
 
@@ -298,13 +321,10 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok 
 	tokenToSend := ""
 	if bootstrap {
 		tokenToSend = randomHex(32)
-		s.mu.Lock()
-		if bootTok != "" {
-			delete(s.boot, bootTok)
-		} else {
-			delete(s.boot, tokenOf(s, hostID))
-		}
-		s.mu.Unlock()
+		// 引导 token 不做「用一次即删」：安装脚本每次都会把它写进目标机 config，
+		// 重复执行同一条安装命令（重装/修复 Agent）时若已失效，Agent 会拿着死
+		// token 永久连不上。改为在 30 分钟有效期内可重复换取长期 token（幂等），
+		// 过期由 IssueBootstrap/ResolveToken 的 expires_at 清理；卸载与删主机仍会显式清除。
 		s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Update("token_hash", hashToken(tokenToSend))
 	}
 
@@ -346,16 +366,6 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, bootTok 
 	}
 }
 
-// tokenOf 仅用于清理 bootstrap 表：按 hostID 反查（同一主机同时只允许一个引导 token）。
-func tokenOf(s *Service, hostID uint) string {
-	for k, v := range s.boot {
-		if v.hostID == hostID {
-			return k
-		}
-	}
-	return ""
-}
-
 func (s *Service) SetPortForwardSyncHook(fn func(uint)) {
 	s.mu.Lock()
 	s.portFwdSync = fn
@@ -378,25 +388,17 @@ func (s *Service) refreshPortForwardAllows() error {
 	return fn()
 }
 
-func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, clientIP string) {
+// helloUpdates 根据 hello 帧生成主机记录更新字段（不写库，便于单测）。
+func (s *Service) helloUpdates(hostID uint, msg map[string]any, clientIP string, now time.Time) map[string]any {
 	version := str(msg["version"])
 	proto := str(msg["proto"])
 	name := str(msg["hostname"])
 	goos := str(msg["os"])
 	arch := str(msg["arch"])
-	osarch := goos + "/" + arch
 	caps := strList(msg["caps"])
-	if !ProtocolOK(proto) {
-		_ = ac.send(map[string]any{"type": "error", "message": "协议版本不兼容，请升级 Agent"})
-		return
-	}
-	now := time.Now()
-	s.mu.Lock()
-	s.alive[hostID] = now
-	s.mu.Unlock()
 	upd := map[string]any{
 		"agent_id": str(msg["agentId"]), "agent_status": "online", "agent_version": version,
-		"agent_proto": proto, "agent_last_seen": &now, "os_arch": osarch,
+		"agent_proto": proto, "agent_last_seen": &now, "os_arch": goos + "/" + arch,
 	}
 	if goos != "" {
 		upd["os"] = goos
@@ -424,13 +426,35 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	if len(caps) > 0 {
 		upd["agent_caps"] = strings.Join(caps, ",")
 	}
+	// 回连即认领：命令安装建的记录是 claimed=false，等的是「Agent 真的连上来」
+	// 而不是人工点一下。原来只有 POST /:id/claim 会置真，前端又没有认领入口，
+	// 导致 Linux/Windows/macOS 三平台命令安装后永远显示「待认领」。
+	// 这里以 Agent 首次成功 hello 作为认领依据（已认证，token 绑定该主机）。
+	upd["claimed"] = true
 	if name != "" {
 		var cur model.SshHost
 		if err := s.db.First(&cur, hostID).Error; err == nil && (cur.Name == "" || cur.Name == "待认领主机") {
 			upd["name"] = name
 		}
 	}
-	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Updates(upd)
+	return upd
+}
+
+func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, clientIP string) {
+	version := str(msg["version"])
+	proto := str(msg["proto"])
+	goos := str(msg["os"])
+	arch := str(msg["arch"])
+	caps := strList(msg["caps"])
+	if !ProtocolOK(proto) {
+		_ = ac.send(map[string]any{"type": "error", "message": "协议版本不兼容，请升级 Agent"})
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	s.alive[hostID] = now
+	s.mu.Unlock()
+	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Updates(s.helloUpdates(hostID, msg, clientIP, now))
 
 	welcome := map[string]any{
 		"type": "welcome", "hostId": hostID, "proto": Proto,
@@ -451,8 +475,8 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 			go pfSync(hostID)
 		}
 	}
-	slog.Info("Agent 上线", "host", hostID, "version", version, "os", osarch)
-	s.emitSystem(hostID, "Agent 上线", "info", name+" "+version)
+	slog.Info("Agent 上线", "host", hostID, "version", version, "os", goos+"/"+arch)
+	s.emitSystem(hostID, "Agent 上线", "info", str(msg["hostname"])+" "+version)
 }
 
 // supportsCaps 平台/能力位判断。旧版 Linux Agent 不上报 caps，按 legacy 能力
@@ -671,6 +695,15 @@ func (s *Service) emitSystem(hostID uint, kind, severity, detail string) {
 func (s *Service) MarkUninstalled(hostID uint) {
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
 		Updates(map[string]any{"agent_status": "uninstalled", "agent_id": "", "token_hash": ""})
+	// 卸载后残留的引导 token 不应还能换到新凭据。
+	_ = s.db.Where("host_id = ?", hostID).Delete(&model.AgentBootstrap{}).Error
+	s.mu.Lock()
+	for k, v := range s.boot {
+		if v.hostID == hostID {
+			delete(s.boot, k)
+		}
+	}
+	s.mu.Unlock()
 }
 
 // Claim 认领命令安装的主机（补名字）。

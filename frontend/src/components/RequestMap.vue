@@ -70,6 +70,10 @@
                     :options="countryOptions"
                     :filter-option="filterCountry"
                   />
+                  <!-- 地图点选：比在下拉里翻 200 个国家直观，点一下就加入当前模式的列表 -->
+                  <a-button size="small" block :type="countryPick ? 'primary' : 'default'" style="margin-top: 6px" @click="toggleCountryPick">
+                    {{ countryPick ? '点选中…（在地图上点国家，Esc 退出）' : '+ 在地图上点选国家' }}
+                  </a-button>
                 </div>
                 <div class="mask-section">
                   <div class="mask-label">按地图区域（多点成形）</div>
@@ -112,16 +116,19 @@
         :class="{ 'box-selecting': boxSelecting || polyDrawing }"
         :style="{ '--map-height': height + 'px' }"
       ></div>
-      <!-- 绘制遮罩：矩形工具拖拽框选；多点成形工具单击加点。独占鼠标事件，zrender 收不到拖动就不会平移地图。 -->
+      <!-- 绘制遮罩：矩形工具拖拽框选；多点成形工具单击加点。独占鼠标事件，zrender 收不到拖动就不会平移地图。
+           按住 Ctrl（或 Cmd）时不拦截事件：滚轮缩放、拖拽平移交给地图自己处理，方便先放大再画。 -->
       <div
         v-if="drawOpen && drawTool === 'rect'"
         class="box-select-mask"
+        :class="{ 'nav-mode': drawNavMode }"
         @mousedown="onBoxDown"
       ></div>
       <!-- 多点成形遮罩：单击加点、双击/回车闭合；SVG 覆盖层实时画顶点、已连线与到鼠标的虚线预览 -->
       <div
         v-if="drawOpen && drawTool === 'poly'"
         class="box-select-mask"
+        :class="{ 'nav-mode': drawNavMode }"
         @click="onPolyClick"
         @dblclick="onPolyDblClick"
         @mousemove="onPolyHover"
@@ -164,10 +171,22 @@
             已选 {{ polyScreenPts.length }} 点{{ polyScreenPts.length >= 3 ? '，双击或回车闭合' : '（至少 3 点）' }}
           </template>
           <span v-if="drawDirty" class="bsh-added">· 已添加 {{ drawAddedRects + drawAddedPolys }} 个</span>
+          <span class="bsh-nav">{{ drawNavMode ? '导航中：拖动平移 / 滚轮缩放' : '按住 Ctrl 拖动平移、滚轮缩放' }}</span>
         </span>
         <span class="draw-actions">
           <a-button type="link" size="small" @click="cancelDraw">取消（Esc）</a-button>
           <a-button type="primary" size="small" :loading="maskSaving" :disabled="!drawDirty" @click="saveAndExitDraw">保存</a-button>
+        </span>
+      </div>
+
+      <!-- 地图点选国家工具条：点选期间弹层已收起，用这条浮条提示进度并可直接回到弹层保存 -->
+      <div v-if="countryPick" class="draw-bar">
+        <span class="bsh-text">
+          点击地图上的国家加入<span :class="maskModeDraft === 'allow' ? 'mask-green' : 'mask-red'">{{ maskModeDraft === 'allow' ? '放行' : '屏蔽' }}</span>列表
+          · 已选 {{ maskCountries.length }} 个
+        </span>
+        <span class="draw-actions">
+          <a-button type="link" size="small" @click="exitCountryPick">完成（Esc）</a-button>
         </span>
       </div>
 
@@ -332,6 +351,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, next
 import { message } from 'ant-design-vue'
 import { get, post, sseTopic, fmtBytes, fmtTime, upload } from '../api'
 import { useTheme } from '../store/theme'
+import { countryZh, mapNameOf, COUNTRY_CENTROIDS, COUNTRY_ZH, isoOfMapName } from '../utils/countries'
 
 /** 请求地图（地图 + 流向 + 详细统计）。仪表盘与「请求地图」页共用，避免两套逻辑。 */
 const props = withDefaults(defineProps<{ compact?: boolean; height?: number; fill?: boolean }>(), { compact: false, height: 480 })
@@ -408,17 +428,13 @@ const siteCols = [
   { title: '流量', key: 'bytes', width: 100 },
 ]
 
-const names: Record<string, string> = { CN: '中国', US: '美国', JP: '日本', KR: '韩国', SG: '新加坡', HK: '香港', TW: '台湾', DE: '德国', GB: '英国', FR: '法国', RU: '俄罗斯', IN: '印度', CA: '加拿大', AU: '澳大利亚', BR: '巴西', NL: '荷兰', unknown: '未知' }
-const countryName = (c: string) => names[c] || (c || '未知')
+// 国家中文名与地图地区名统一走 utils/countries（242 个国家/地区，与后端 Centroids 对齐）；
+// 以前这里只有十几国，其余国家在表格/下拉里显示原始 ISO 码，且地图着色拿不到地区名。
+const countryName = (c: string) => countryZh(c)
+const mapName = (c: string) => mapNameOf(c)
 
-// 国家质心（与后端 Centroids 一致的主要国家）：GeoIP 缺坐标时回退
-const centroids: Record<string, [number, number]> = {
-  CN: [104.19, 35.86], US: [-95.71, 37.09], JP: [138.25, 36.2], KR: [127.86, 36.5], SG: [103.82, 1.35],
-  HK: [114.17, 22.32], TW: [120.96, 23.7], DE: [10.45, 51.16], GB: [-3.43, 55.37], FR: [46.22, 2.21],
-  RU: [105.31, 61.52], IN: [78.96, 20.59], CA: [-106.34, 56.13], AU: [133.77, -25.27], BR: [-51.92, -10.8],
-  NL: [5.29, 52.13], ID: [113.92, -0.79], TH: [100.99, 15.87], VN: [108.27, 14.05], MY: [101.97, 4.21],
-  PH: [121.77, 12.87], IT: [12.56, 41.87], ES: [-3.74, 40.46], TR: [35.24, 38.96], UA: [31.16, 48.37],
-}
+// 国家质心：与后端同一份数据（utils/countries），GeoIP 缺坐标时回退
+const centroids: Record<string, [number, number]> = COUNTRY_CENTROIDS
 
 // ---- 地区屏蔽/开放（展示层）：命中规则的请求不进地图统计，实时流里以红色标出 ----
 // 与「安全中心按国家封禁」不同：这里不拦截请求，只影响地图显示与统计口径。
@@ -427,6 +443,13 @@ type MaskMode = 'off' | 'block' | 'allow'
 type MaskRectForm = { west: number | null; south: number | null; east: number | null; north: number | null }
 type MaskPoly = { points: { lon: number; lat: number }[] }
 const maskPopOpen = ref(false)
+// 点选国家/绘制期间弹层必须收起来（遮住地图就没法点选了）。antd Popover 在内容区按钮点击后
+// 会再 emit 一次 open=true，同步赋值与 requestAnimationFrame 都压不住，这里延后一小段时间关第二次。
+const closeMaskPopoverSoon = () => {
+  maskPopOpen.value = false
+  setTimeout(() => { maskPopOpen.value = false }, 60)
+  requestAnimationFrame(() => { maskPopOpen.value = false })
+}
 // GeoIP 管理弹层（状态标签即入口）：与地区屏蔽弹层互斥，避免两个面板同时挂在触发按钮下方互相盖住
 const geoPopOpen = ref(false)
 const maskSaving = ref(false)
@@ -449,9 +472,10 @@ const activeMask = computed<any>(() => {
 const maskRuleCount = (r: any) => (r?.countries?.length || 0) + (r?.rects?.length || 0) + (r?.polygons?.length || 0)
 const maskActive = computed(() => maskMode.value !== 'off' && maskRuleCount(activeMask.value) > 0)
 const maskCount = computed(() => (maskMode.value === 'off' ? 0 : maskRuleCount(activeMask.value)))
-// 国家下拉选项：内置常见国家 + 当前统计里出现过的国家，去重后按中文名排序
+// 国家下拉选项：全部国家（与 GeoIP/质心表同一集合）+ 当前统计里出现过的国家，去重后按中文名排序。
+// 以前只列内置十几个国家，其它国家的请求明明在统计里，下拉却选不到——只能靠画区域。
 const countryOptions = computed(() => {
-  const set = new Set<string>(Object.keys(names).filter((c) => c !== 'unknown'))
+  const set = new Set<string>(Object.keys(COUNTRY_ZH).filter((c) => c !== 'unknown'))
   for (const c of summary.value.countries || []) if (c.country && c.country !== 'unknown') set.add(c.country)
   for (const c of activeMask.value.countries || []) set.add(c)
   return [...set]
@@ -474,6 +498,7 @@ let keepFormOnOpen = false
 watch(maskPopOpen, (v) => {
   if (!v) return
   geoPopOpen.value = false
+  countryPick.value = false // 重新打开弹层即结束地图点选（避免遮罩状态残留）
   if (keepFormOnOpen) { keepFormOnOpen = false; return }
   maskModeDraft.value = maskMode.value
   fillForm(activeMask.value)
@@ -526,6 +551,24 @@ const drawDirty = computed(() => drawAddedRects.value + drawAddedPolys.value > 0
 const boxLive = ref<{ west: string; east: string; south: string; north: string } | null>(null)
 // 绘制配色跟随模式：屏蔽红、开放绿
 const drawColor = computed(() => (maskModeDraft.value === 'allow' ? '#22c55e' : '#ef4444'))
+// 绘制期间的「导航模式」：按住 Ctrl/Cmd 时遮罩让出鼠标事件，滚轮缩放 + 拖拽平移交给地图自己处理，
+// 否则遮罩独占 mousedown 后地图永远动不了，区域稍大就没法精细框选。
+const drawNavMode = ref(false)
+const syncNavMode = (ev: KeyboardEvent | MouseEvent) => {
+  drawNavMode.value = !!ev.ctrlKey || !!ev.metaKey
+}
+// 地图点选国家：开启后在地图上单击某个国家即把它加入当前模式的规则列表。
+const countryPick = ref(false)
+const toggleCountryPick = () => {
+  countryPick.value = !countryPick.value
+  if (countryPick.value) {
+    closeMaskPopoverSoon() // 收起弹层，露出地图（延后一帧，避免被 antd 内部的 open=true 覆盖）
+    renderMap(true) // 进入草稿态：按表单规则渲染，点选结果立即着色
+    message.info('在地图上点击国家即可加入规则；按 Esc 退出点选')
+  } else {
+    renderMap(true)
+  }
+}
 // 记录会话开始时的表单快照：取消时还原到快照，丢弃本次新增
 let sessionRects: MaskRectForm[] = []
 let sessionPolys: MaskPoly[] = []
@@ -538,13 +581,14 @@ const resetDrawSession = () => {
 }
 // 打开绘制工具：收起弹窗露出地图，默认矩形工具
 const openDrawTool = () => {
-  maskPopOpen.value = false
+  closeMaskPopoverSoon()
   resetDrawSession()
   polyPoints.value = []
   polyScreenPts.value = []
   polyHover.value = null
   drawTool.value = 'rect'
   drawOpen.value = true
+  renderMap(true) // 进入草稿态：用表单里的现有规则渲染（与保存后的服务端配置一致）
 }
 // 切换工具时丢弃未闭合的多边形，避免残留
 watch(drawTool, (t) => {
@@ -562,6 +606,7 @@ const cancelDraw = () => {
   boxLive.value = null
   keepFormOnOpen = true
   maskPopOpen.value = true
+  renderMap(true) // 丢弃草稿后按还原后的规则重绘
 }
 // 保存并退出绘制：先闭合未完成的多边形，再保存当前模式规则，回到弹窗
 const saveAndExitDraw = async () => {
@@ -661,6 +706,7 @@ const onBoxUp = (ev: MouseEvent) => {
   maskRects.value.push({ west: +west.toFixed(2), south: +south.toFixed(2), east: +east.toFixed(2), north: +north.toFixed(2) })
   drawAddedRects.value++
   boxLive.value = null
+  renderMap(true) // 立刻把刚框的矩形画到地图上（草稿态渲染），不用等保存
   // 不退出框选：可继续框选多个矩形，点「保存」一次生效（截图工具式连续框选）
 }
 const cleanupBox = () => {
@@ -683,6 +729,32 @@ watch(boxSelecting, (v) => {
     window.removeEventListener('keydown', onBoxEsc)
     cleanupBox()
   }
+})
+// 绘制期间按住 Ctrl/Cmd = 导航模式：遮罩设 pointer-events:none 让事件穿透到画布，
+// 滚轮缩放、按住拖动平移都交给 ECharts 的 geo roam 自己处理（否则遮罩独占事件，地图动不了）。
+// 用 keydown/keyup 同步而非只在 mousedown 判断：按住 Ctrl 的瞬间就要让出事件，
+// 否则滚轮事件先被遮罩吃掉，缩放没反应。
+watch(drawOpen, (v) => {
+  if (v) {
+    window.addEventListener('keydown', syncNavMode)
+    window.addEventListener('keyup', syncNavMode)
+  } else {
+    window.removeEventListener('keydown', syncNavMode)
+    window.removeEventListener('keyup', syncNavMode)
+    drawNavMode.value = false
+  }
+})
+// 点选国家期间：Esc 退出；鼠标按下时清掉 Ctrl 状态，避免遮罩仍处于导航模式
+const onPickKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') exitCountryPick() }
+const exitCountryPick = () => {
+  if (!countryPick.value) return
+  countryPick.value = false
+  keepFormOnOpen = true
+  maskPopOpen.value = true // 回到弹层，可直接点保存
+}
+watch(countryPick, (v) => {
+  if (v) window.addEventListener('keydown', onPickKey)
+  else window.removeEventListener('keydown', onPickKey)
 })
 
 // ---- 多边形绘制（多点成形）：逐点单击加点，双击/回车闭合 ----
@@ -759,6 +831,7 @@ const closePolygon = () => {
   polyPoints.value = []
   polyScreenPts.value = []
   polyHover.value = null
+  renderMap(true) // 闭合后立即画出该多边形（草稿态渲染）
 }
 
 // 服务器位置：后端探测的出口 IP 坐标优先（[lon,lat]），回退本地缓存；从未探测到则不渲染红点
@@ -1096,8 +1169,6 @@ const startSweep = () => {
   }, 500)
 }
 
-const enNames: Record<string, string> = { CN: 'China', US: 'United States', JP: 'Japan', KR: 'Korea', SG: 'Singapore', HK: 'Hong Kong', TW: 'Taiwan', DE: 'Germany', GB: 'United Kingdom', FR: 'France', RU: 'Russia', IN: 'India', CA: 'Canada', AU: 'Australia', BR: 'Brazil', NL: 'Netherlands', ID: 'Indonesia', TH: 'Thailand', VN: 'Vietnam', MY: 'Malaysia', PH: 'Philippines', IT: 'Italy', ES: 'Spain', TR: 'Turkey', UA: 'Ukraine' }
-const mapName = (c: string) => enNames[c] || c
 
 // 预加载：echarts（1.1MB chunk）与世界地图数据（1MB）在模块加载时即并行拉起，
 // 不等组件挂载——串行懒加载是「地图迟迟不出来」的另一根因。结果缓存复用。
@@ -1152,6 +1223,14 @@ const ensureChart = async () => {
     chart = echarts.init(mapBox.value, null, { renderer: 'canvas', devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2) })
     // 悬停流星线 → 暂停流向并展开该来源的请求树（点击空处/继续按钮恢复）
     chart.on('mouseover', onChartOver)
+    // 地图点选国家：geo 的点击事件带 name（world.json 里的地区名），换回 ISO 码加入规则
+    chart.on('click', onGeoClick)
+    // 绘制期间的 Ctrl+滚轮/拖动会改变 geo 视窗：把多边形预览的像素坐标重算一遍，
+    // 否则顶点还停在缩放前的屏幕位置上（画着画着就和地图形变对不上）。
+    chart.on('georoam', () => {
+      if (polyDrawing.value) refreshPolyScreen()
+      if (boxLive.value) boxLive.value = null // 缩放中旧的经纬度读数已失效
+    })
   })().finally(() => { initPromise = null })
   return initPromise
 }
@@ -1234,8 +1313,13 @@ const renderMap = async (force = false, reset = false) => {
     },
   }
   // 当前生效规则与模式：block=命中即屏蔽（红），allow=命中即放行（绿，其余不显示）
-  const curRule = activeMask.value || {}
-  const allowMode = maskMode.value === 'allow'
+  // 草稿优先：弹层/绘制/点选进行中时，用「正在编辑的表单」渲染（刚画的矩形、刚点的国家立刻可见），
+  // 否则要等保存后刷新才能看到，用户会以为「画了没反应」。未编辑时用服务端生效配置。
+  const editing = maskPopOpen.value || drawOpen.value || countryPick.value
+  const curRule = editing
+    ? { countries: maskCountries.value, rects: maskRects.value, polygons: maskPolys.value.map((p) => p.points) }
+    : (activeMask.value || {})
+  const allowMode = editing ? maskModeDraft.value === 'allow' : maskMode.value === 'allow'
   const markColor = allowMode ? '#22c55e' : '#ef4444'
   const markAreaDark = allowMode ? 'rgba(22,101,52,.5)' : 'rgba(153,35,35,.55)'
   const markAreaLight = allowMode ? 'rgba(34,197,94,.35)' : 'rgba(239,68,68,.4)'
@@ -1365,7 +1449,8 @@ const renderMap = async (force = false, reset = false) => {
       data: serverLocKnown.value ? [{ value: serverPoint.value, name: serverLabel.value }] : [],
     },
   ]
-  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}|m:${maskMode.value}:${(curRule.countries || []).join(',')}`
+  // geoKey 要把草稿模式与规则国家一起算进去：否则点选/切换模式后 regions 不刷新（着色停在旧规则）
+  const geoKey = `${ui.isDark ? 'd' : 'l'}|${countries.map((c: any) => `${c.country}:${c.count}`).join(',')}|m:${allowMode ? 'allow' : 'block'}:${(curRule.countries || []).join(',')}`
   if (!chartReady.value || reset) {
     // 首次/手动复位：整图替换（不带 center/zoom）回到默认全球视角
     chart.setOption({ tooltip, geo, series }, { notMerge: true })
@@ -1440,6 +1525,7 @@ const closeInspect = () => {
 
 // ECharts 的 lines 系列可命中（默认非 silent）：params.dataIndex 对应当前渲染数组（实时/冻结快照二选一）
 const onChartOver = (p: any) => {
+  if (countryPick.value || drawOpen.value) return // 点选/绘制期间不触发悬停冻结，否则鼠标扫过流向就冻住画面
   if (p?.seriesType !== 'lines') return
   const list = inspectRoute.value ? frozenFlows.value : liveFlows.value
   const f = list[p.dataIndex]
@@ -1482,6 +1568,25 @@ const downloadGeo = async () => {
 }
 const uploadGeo = async (opt: any) => {
   try { await upload('/api/logmap/geoip/upload', opt.file); message.success('已上传并加载'); load() } catch { /* ignore */ }
+}
+
+// 地图点选国家：geo 的 click 事件给出 world.json 地区名（如 "United States"），换回 ISO 后加入规则。
+// 点选期间不打开弹层（弹层会盖住地图），点完可再打开弹层确认/保存。
+const onGeoClick = (p: any) => {
+  if (!countryPick.value) return
+  if (p?.componentType !== 'geo') return // 只认底图区域，忽略点在线/点上的点击
+  const iso = isoOfMapName(p.name || '')
+  if (!iso) { message.warning(`未识别的地区：${p.name || '未知'}`); return }
+  const list = maskCountries.value
+  const idx = list.indexOf(iso)
+  if (idx >= 0) {
+    list.splice(idx, 1)
+    message.info(`已从规则移除 ${countryName(iso)}（${iso}）`)
+  } else {
+    list.push(iso)
+    message.success(`已加入规则 ${countryName(iso)}（${iso}）`)
+  }
+  renderMap(true) // 立即重绘：规则国家变红/绿，点选结果当场可见
 }
 
 // 服务器位置手动指定：GeoIP 弹层打开时拉取当前配置（手动值 + 实际生效值/来源），保存/清除后刷新摘要
@@ -1697,6 +1802,11 @@ onUnmounted(() => {
   cursor: crosshair;
   background: rgba(120, 120, 120, .03);
 }
+/* 绘制期间的导航模式（按住 Ctrl/Cmd）：让出鼠标事件，滚轮缩放 / 拖拽平移交给 ECharts 地图 */
+.box-select-mask.nav-mode {
+  pointer-events: none;
+  cursor: grab;
+}
 /* 绘制工具条（仿截图工具）：浮在地图上方，左工具切换、中进度、右取消+保存 */
 .draw-bar {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
@@ -1710,6 +1820,7 @@ onUnmounted(() => {
 .draw-actions { display: inline-flex; align-items: center; gap: 4px; }
 .bsh-text { display: inline-flex; align-items: center; gap: 4px; color: var(--color-slate); }
 .bsh-added { color: #d97706; font-weight: 600; }
+.bsh-nav { color: var(--color-slate); font-size: 11px; }
 /* 多边形绘制实时预览层（顶点/连线/到鼠标的虚线），不拦截事件（事件由遮罩层处理） */
 .poly-preview { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 </style>

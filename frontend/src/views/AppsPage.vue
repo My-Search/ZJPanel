@@ -103,9 +103,10 @@
               <a-card size="small" :title="projFiles.length > 1 ? `网站 · ${curFile}` : '网站'" style="margin-bottom: 12px">
                 <template #extra>
                   <a-space :size="6">
-                    <a-tooltip v-if="adoptHint" title="面板里有疑似属于本应用、但还没有归属的网站，可一键关联">
-                      <a-tag color="orange" style="cursor: default">疑似可关联 {{ adoptHint }}</a-tag>
-                    </a-tooltip>
+                    <!-- 疑似项一键关联：不再只是提示角标，直接作为按钮把疑似网站全部挂到本项目 -->
+                    <a-button v-if="adoptHint" size="small" :loading="quickAdopting" @click="quickAdopt">
+                      快速添加（疑似有 {{ adoptHint }} 个）
+                    </a-button>
                     <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> 添加网站</a-button>
                   </a-space>
                 </template>
@@ -290,8 +291,12 @@
       </template>
     </a-modal>
 
-    <!-- 添加网站：新建 / 关联面板里已有的网站 -->
+    <!-- 添加网站：新建 / 关联面板里已有的网站。
+         「关联已有网站」页签固定 58vh 高度、内容区内部滚动：候选网站多时表格不会把弹框顶出屏幕；
+         新建页签内容本来就短，用自适应高度，避免留一大片空白。 -->
     <a-modal v-model:open="addOpen" :title="'添加网站 · ' + (selected?.name || '')" :width="addMode === 'adopt' ? 780 : 520"
+      :body-style="{ height: addMode === 'adopt' ? '58vh' : 'auto', overflowY: 'auto', overflowX: 'hidden' }"
+      wrap-class-name="add-site-modal"
       :ok-text="addMode === 'adopt' ? `关联所选（${adoptSelected.length}）` : '添加'"
       :ok-button-props="{ disabled: addMode === 'adopt' && !adoptSelected.length }"
       @ok="addMode === 'adopt' ? doAdopt() : doAddSite()">
@@ -1105,6 +1110,36 @@ const doAdopt = async () => {
   addOpen.value = false
   scan()
   if (selected.value?.id) void refreshAdoptHint(selected.value.id)
+}
+
+// 快速添加（疑似有 N 个）：把面板里疑似属于本项目、但还没有应用归属的网站一次性挂过来，
+// 不打开弹窗、不用逐个勾选。仍走 adoptable → adopt 两步，保持与弹窗里的关联逻辑一致。
+const quickAdopting = ref(false)
+const quickAdopt = async () => {
+  if (!selected.value?.id) return
+  quickAdopting.value = true
+  try {
+    const r = await get<any>(`/api/compose/${selected.value.id}/adoptable`)
+    const suspects = (r?.sites || []).filter((s: any) => s.suspected)
+    const ids = suspects.map((s: any) => s.siteId)
+    if (!ids.length) {
+      message.info('当前没有可快速添加的疑似网站')
+      await refreshAdoptHint(selected.value.id)
+      return
+    }
+    // 多 compose 文件的项目：归属写进「该网站端口所在文件」更合理，但 adopt 接口一次只能指定一个文件。
+    // 这里按当前选中文件写入（与网站卡片上下文一致），跳过的部分会由后端在 skipped 里返回。
+    const res = await post<any>(`/api/compose/${selected.value.id}/adopt`, {
+      siteIds: ids, file: projFiles.value.length > 1 ? curFile.value : '',
+    })
+    const adopted = Number(res?.adopted) || 0
+    message.success(res?.message || `已快速关联 ${adopted} 个疑似网站（zjpanel.json 已写出）`)
+    if (res?.skipped?.length) message.warning(`已跳过归属其它应用的网站：${res.skipped.join('、')}`)
+    scan()
+    await refreshAdoptHint(selected.value.id)
+  } catch { /* 拦截器提示 */ } finally {
+    quickAdopting.value = false
+  }
 }
 
 const openAddSite = () => {

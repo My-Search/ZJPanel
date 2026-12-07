@@ -174,6 +174,11 @@ func (s *Server) registerHostRoutes() {
 		if h.AgentStatus == "" {
 			h.AgentStatus = "none"
 		}
+		// SSH 手工录入的主机由用户自己创建，不存在「待认领」：claimed 只对
+		// 命令安装（无 SSH 凭据、等 Agent 回连）有意义。更新时不覆盖已有值。
+		if req.ID == 0 {
+			h.Claimed = true
+		}
 		if err := s.db.Save(&h).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -216,6 +221,7 @@ func (s *Server) registerHostRoutes() {
 			return
 		}
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
+		_ = s.db.Where("host_id = ?", id).Delete(&model.AgentBootstrap{}).Error
 		s.audit(c, "host.delete", fmt.Sprintf("%s(%s)", h.Name, h.Host))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
@@ -473,12 +479,15 @@ func (s *Server) registerHostRoutes() {
 	}
 	s.r.GET("/api/agent/bin/:arch", func(c *gin.Context) { serve(c, "linux", c.Param("arch")) })
 	s.r.GET("/api/agent/bin/os/:goos/:arch", func(c *gin.Context) {
-		goos := c.Param("goos")
-		if !agentbin.ValidTarget(goos, c.Param("arch")) {
-			c.String(http.StatusBadRequest, "unsupported platform")
+		goos, arch := c.Param("goos"), c.Param("arch")
+		if !agentbin.ValidTarget(goos, arch) {
+			// 带上可用平台：客户端拼错 URL（如变量插值把 arch 写成 "=abc123"）时，
+			// 这行正文会原样出现在安装脚本的报错里，比单说 unsupported platform 好定位。
+			c.String(http.StatusBadRequest, "unsupported platform: %s/%s（可用 %s）",
+				goos, arch, strings.Join(agentbin.List(s.cfg), ", "))
 			return
 		}
-		serve(c, goos, c.Param("arch"))
+		serve(c, goos, arch)
 	})
 
 	// 反向连接：Agent 出站连面板。Origin 校验不适用（非浏览器），凭据在首帧 hello 里，

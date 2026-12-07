@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cloudflare 管理</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --border: #e5e7eb; --text: #1f1f1f;
+    --dim: #6b7280; --primary: #1677ff; --primary-weak: #e6f0ff;
+    --green: #52c41a; --red: #ff4d4f; --orange: #fa8c16; --radius: 10px;
+    --hover: #f0f4fa;
+  }
+  html[data-theme='dark'] {
+    --bg: #141414; --card: #1f1f1f; --border: #333; --text: #e6e6e6;
+    --dim: #8c8c8c; --primary: #1677ff; --primary-weak: #16243f; --hover: #262626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; }
+  h1 .cf { color: #f6821f; }
+  .btn { border: 1px solid var(--border); background: var(--card); color: var(--text); padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .btn:hover { border-color: var(--primary); color: var(--primary); }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.primary:hover { opacity: .9; color: #fff; }
+  .btn.danger { color: var(--red); }
+  .btn.danger:hover { border-color: var(--red); }
+  .btn.small { padding: 2px 9px; font-size: 12px; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 12px; }
+  .dim { color: var(--dim); font-size: 12px; }
+  .warn { color: var(--orange); }
+  .err { color: var(--red); }
+
+  /* 顶栏状态 */
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 10px; border-radius: 20px; background: var(--primary-weak); color: var(--primary); }
+  .pill.ok { background: rgba(82,196,26,.12); color: var(--green); }
+  .pill.off { background: rgba(255,77,79,.12); color: var(--red); }
+  .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  select, input, textarea { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 13px; font-family: inherit; }
+  select:focus, input:focus, textarea:focus { outline: none; border-color: var(--primary); }
+  .grow { flex: 1; min-width: 120px; }
+
+  /* Tabs */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .tab { padding: 8px 16px; cursor: pointer; font-size: 14px; color: var(--dim); border-bottom: 2px solid transparent; margin-bottom: -1px; user-select: none; }
+  .tab:hover { color: var(--text); }
+  .tab.on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+
+  /* 域名布局 */
+  .split { display: grid; grid-template-columns: 280px 1fr; gap: 12px; align-items: start; }
+  @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+  .zone-panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .zone-search { padding: 10px; border-bottom: 1px solid var(--border); }
+  .zone-search input { width: 100%; }
+  .zone-list { max-height: 62vh; overflow: auto; }
+  .zone-item { padding: 9px 12px; cursor: pointer; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+  .zone-item:last-child { border-bottom: none; }
+  .zone-item:hover { background: var(--hover); }
+  .zone-item.on { background: var(--primary-weak); }
+  .zone-item .zname { font-weight: 500; word-break: break-all; flex: 1; }
+  .zone-item .zmeta { font-size: 11px; color: var(--dim); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c9cdd4; }
+  .dot.active { background: var(--green); }
+  .dot.pending { background: var(--orange); }
+  .dot.moved, .dot.deactivated { background: var(--red); }
+  html[data-theme='dark'] .dot { background: #5a5a5a; }
+  html[data-theme='dark'] .dot.active { background: var(--green); }
+
+  .records-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .records-head h2 { font-size: 15px; margin: 0; }
+  .records-head .spacer { flex: 1; }
+  .zone-tag { font-size: 11px; padding: 1px 8px; border-radius: 10px; background: var(--primary-weak); color: var(--primary); }
+  .zone-tag.paused { background: rgba(250,140,22,.14); color: var(--orange); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { font-size: 12px; color: var(--dim); font-weight: 500; white-space: nowrap; }
+  tr:hover td { background: var(--hover); }
+  .rtype { display: inline-block; min-width: 46px; text-align: center; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--primary-weak); color: var(--primary); }
+  .rtype.orange { background: rgba(250,140,22,.14); color: var(--orange); }
+  .rname { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .rcontent { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--dim); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-actions { display: flex; gap: 4px; justify-content: flex-end; white-space: nowrap; }
+  .empty { text-align: center; color: var(--dim); padding: 36px 0; }
+  .pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--dim); }
+
+  /* 代理开关 */
+  .switch { position: relative; display: inline-block; width: 34px; height: 18px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch .slider { position: absolute; inset: 0; background: #c9cdd4; border-radius: 20px; cursor: pointer; transition: .2s; }
+  .switch .slider::before { content: ''; position: absolute; width: 14px; height: 14px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .2s; }
+  .switch input:checked + .slider { background: #f6821f; }
+  .switch input:checked + .slider::before { transform: translateX(16px); }
+  .switch input:disabled + .slider { opacity: .4; cursor: not-allowed; }
+
+  /* 弹窗 */
+  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .modal-mask.open { display: flex; }
+  .modal { background: var(--card); border-radius: 12px; padding: 18px; width: 600px; max-width: 100%; max-height: 92vh; overflow: auto; }
+  .modal h3 { margin: 0 0 14px; font-size: 15px; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+  .form-grid .full { grid-column: 1 / -1; }
+  label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+  .form-grid input, .form-grid select, .form-grid textarea { width: 100%; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 8px 18px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.15); display: none; z-index: 20; max-width: 90vw; }
+  .toast.err { border-color: var(--red); color: var(--red); }
+
+  /* Workers */
+  .wk-script { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+  .wk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .wk-name { font-weight: 600; font-size: 14px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .wk-meta { font-size: 12px; color: var(--dim); margin-top: 4px; word-break: break-all; }
+  .wk-routes { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .wk-route { font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--dim); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .wk-route .z { color: var(--primary); font-family: inherit; }
+  .banner { background: var(--primary-weak); border: 1px solid transparent; color: var(--primary); border-radius: 8px; padding: 10px 14px; font-size: 12px; margin-bottom: 12px; word-break: break-all; }
+  .banner.warn { background: rgba(250,140,22,.1); color: var(--orange); }
+  .banner.err { background: rgba(255,77,79,.1); color: var(--red); }
+  .banner a { color: inherit; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <h1><span class="cf">☁</span> Cloudflare 管理</h1>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span class="pill" id="authPill"><span class="dot"></span><span id="authText">检查授权…</span></span>
+      <select id="accountSel" style="display:none" title="切换账号"></select>
+      <button class="btn" onclick="reloadAll()">刷新</button>
+    </div>
+  </div>
+
+  <div id="notice"></div>
+
+  <div class="tabs">
+    <div class="tab on" data-tab="zones" onclick="switchTab('zones')">域名与 DNS</div>
+    <div class="tab" data-tab="workers" onclick="switchTab('workers')">Workers</div>
+  </div>
+
+  <!-- 域名与 DNS -->
+  <div id="tab-zones">
+    <div class="split">
+      <div class="zone-panel">
+        <div class="zone-search">
+          <input id="zoneSearch" placeholder="搜索域名…" oninput="renderZones()">
+        </div>
+        <div class="zone-list" id="zoneList"></div>
+      </div>
+      <div class="card" style="margin:0;min-height:200px" id="recordsPane">
+        <div class="empty">从左侧选择一个域名查看 DNS 记录</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Workers -->
+  <div id="tab-workers" style="display:none">
+    <div id="workersPane"><div class="empty">切换到本页时自动加载</div></div>
+  </div>
+</div>
+
+<!-- 记录编辑弹窗 -->
+<div class="modal-mask" id="recMask">
+  <div class="modal">
+    <h3 id="recTitle">新建 DNS 记录</h3>
+    <div class="form-grid">
+      <div><label>类型</label><select id="f_type"></select></div>
+      <div><label>TTL</label><select id="f_ttl"></select></div>
+      <div class="full"><label>名称（<span id="zoneHint"></span>；根域名用 @）</label><input id="f_name" placeholder="www 或 @"></div>
+      <div class="full"><label>内容</label><input id="f_content" placeholder="IPv4 地址 / 目标域名 / 文本内容"></div>
+      <div><label>优先级（MX / SRV）</label><input id="f_priority" type="number" min="0" max="65535" placeholder="10"></div>
+      <div><label>代理（橙云，仅 A / AAAA / CNAME）</label><label class="switch" style="display:inline-block;margin-top:6px"><input type="checkbox" id="f_proxied"><span class="slider"></span></label></div>
+      <div class="full"><label>备注</label><input id="f_comment" placeholder="可选"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeRec()">取消</button>
+      <button class="btn primary" id="recSaveBtn" onclick="saveRec()">保存</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// 与面板主题联动（iframe 同源）
+try {
+  const apply = () => {
+    const t = window.parent && window.parent.document.documentElement.getAttribute('data-theme');
+    if (t) document.documentElement.setAttribute('data-theme', t);
+  };
+  apply();
+  setInterval(apply, 800);
+} catch (e) { /* 跨域降级 */ }
+</script>
+<script>
+const $ = (s) => document.querySelector(s);
+const BASE = '/api/plugin/cloudflare';
+// 统一请求：非 2xx 抛错（带 Cloudflare 返回的 error 文案）
+async function api(path, opt) {
+  const r = await fetch(BASE + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opt || {}));
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* 空响应 */ }
+  if (!r.ok) throw new Error((data && data.error) || ('请求失败 HTTP ' + r.status));
+  return data;
+}
+function toast(msg, isErr) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast' + (isErr ? ' err' : '');
+  t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = 'none'; }, isErr ? 4200 : 2200);
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function copyText(t) {
+  const done = () => toast('已复制');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(done, () => legacyCopy(t));
+    return;
+  }
+  legacyCopy(t);
+}
+function legacyCopy(t) {
+  const ta = document.createElement('textarea');
+  ta.value = t;
+  ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); toast('已复制'); } catch (e) { toast('复制失败', true); }
+  ta.remove();
+}
+
+const TYPES = ['A','AAAA','CNAME','TXT','MX','NS','SRV','CAA','PTR','HTTPS','SVCB','URI','LOC','NAPTR','SSHFP','TLSA','DS','DNSKEY','CERT','SMIMEA','OPENPGPKEY'];
+const TTL_OPTIONS = [[1,'自动'],[60,'1 分钟'],[300,'5 分钟'],[600,'10 分钟'],[1800,'30 分钟'],[3600,'1 小时'],[7200,'2 小时'],[14400,'4 小时'],[43200,'12 小时'],[86400,'1 天']];
+const PROXIABLE = { A: 1, AAAA: 1, CNAME: 1 };
+const RECORD_TYPES = ['ALL', ...TYPES];
+
+const state = {
+  status: null,
+  accountId: '',
+  zones: [],
+  zone: null,
+  records: [],
+  page: 1, perPage: 100, total: 0, totalPages: 0,
+  typeFilter: 'ALL',
+  search: '',
+  loadingRecords: false,
+  tab: 'zones',
+  workersLoaded: false,
+  editing: null, // 编辑中的记录（null = 新建）
+};
+
+// ---------- 授权状态 / 账号 ----------
+
+async function loadStatus() {
+  const pill = $('#authPill');
+  try {
+    const st = await api('/status');
+    state.status = st;
+    state.accountId = st.accountId || '';
+    if (!st.authed) {
+      pill.className = 'pill off';
+      $('#authText').textContent = '未配置凭证';
+      showNotice('warn', '尚未配置 Cloudflare API 凭证。请到 <a href="/plugins" target="_top">插件</a> → Cloudflare 管理 → 设置，填写 API Token 后即可管理域名。');
+      return false;
+    }
+    pill.className = 'pill ok';
+    $('#authText').textContent = st.authMode + (st.accountName ? ' · ' + st.accountName : '');
+    if (st.error) showNotice('warn', '读取账号信息失败：' + esc(st.error));
+    else $('#notice').innerHTML = '';
+    renderAccounts(st.accounts || []);
+    return true;
+  } catch (e) {
+    pill.className = 'pill off';
+    $('#authText').textContent = '检查失败';
+    showNotice('err', esc(e.message));
+    return false;
+  }
+}
+
+function renderAccounts(accounts) {
+  const sel = $('#accountSel');
+  if (!accounts.length) { sel.style.display = 'none'; return; }
+  sel.style.display = '';
+  sel.innerHTML = accounts.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+  sel.value = state.accountId;
+  sel.onchange = async () => {
+    state.accountId = sel.value;
+    state.zones = []; state.zone = null; state.records = [];
+    renderZones();
+    $('#recordsPane').innerHTML = '<div class="empty">从左侧选择一个域名查看 DNS 记录</div>';
+    await loadZones();
+    if (state.tab === 'workers') { state.workersLoaded = false; loadWorkers(); }
+  };
+}
+
+function showNotice(kind, html) {
+  $('#notice').innerHTML = `<div class="banner ${kind}">${html}</div>`;
+}
+
+// ---------- 域名 ----------
+
+async function loadZones() {
+  $('#zoneList').innerHTML = '<div class="empty" style="padding:20px 0">加载域名中…</div>';
+  try {
+    const q = state.accountId ? '?account=' + encodeURIComponent(state.accountId) : '';
+    const r = await api('/zones' + q);
+    state.zones = r.zones || [];
+    renderZones();
+    // 默认选中第一个域名，减少一次点击
+    if (!state.zone && state.zones.length) selectZone(state.zones[0]);
+  } catch (e) {
+    $('#zoneList').innerHTML = `<div class="empty err" style="padding:20px 0">${esc(e.message)}</div>`;
+  }
+}
+
+function renderZones() {
+  const kw = ($('#zoneSearch').value || '').trim().toLowerCase();
+  const list = state.zones.filter(z => !kw || z.name.toLowerCase().includes(kw) || (z.accountName || '').toLowerCase().includes(kw));
+  const el = $('#zoneList');
+  if (!list.length) {
+    el.innerHTML = `<div class="empty" style="padding:20px 0">${state.zones.length ? '无匹配域名' : '没有可管理的域名'}</div>`;
+    return;
+  }
+  el.innerHTML = list.map(z => `
+    <div class="zone-item ${state.zone && state.zone.id === z.id ? 'on' : ''}" onclick="selectZoneById('${esc(z.id)}')">
+      <span class="dot ${esc(z.status)}" title="${esc(statusText(z.status))}"></span>
+      <div style="flex:1;min-width:0">
+        <div class="zname">${esc(z.name)}</div>
+        <div class="zmeta">${esc(z.plan || 'Free')}${z.paused ? ' · 已暂停' : ''}${state.status && (state.status.accounts || []).length > 1 ? ' · ' + esc(z.accountName) : ''}</div>
+      </div>
+    </div>`).join('');
+}
+
+function statusText(s) {
+  return ({ active: '已激活', pending: '待激活', moved: '已迁移', deactivated: '已停用' })[s] || s || '未知';
+}
+
+function selectZoneById(id) {
+  const z = state.zones.find(x => x.id === id);
+  if (z) selectZone(z);
+}
+
+function selectZone(z) {
+  state.zone = z;
+  state.page = 1;
+  state.search = '';
+  renderZones();
+  loadRecords();
+}
+
+// ---------- DNS 记录 ----------
+
+async function loadRecords() {
+  if (!state.zone) return;
+  state.loadingRecords = true;
+  const pane = $('#recordsPane');
+  const z = state.zone;
+  pane.innerHTML = `
+    <div class="records-head">
+      <h2>${esc(z.name)}</h2>
+      <span class="zone-tag ${z.paused ? 'paused' : ''}">${z.paused ? '已暂停' : statusText(z.status)}</span>
+      <span class="zone-tag">${esc(z.plan || 'Free')}</span>
+      <div class="spacer"></div>
+      <button class="btn primary small" onclick="openRec(null)">+ 添加记录</button>
+    </div>
+    <div class="records-head">
+      <select id="typeFilter" onchange="onTypeFilter()" style="width:120px">${RECORD_TYPES.map(t => `<option value="${t}" ${t === state.typeFilter ? 'selected' : ''}>${t === 'ALL' ? '全部类型' : t}</option>`).join('')}</select>
+      <input id="recSearch" class="grow" placeholder="搜索记录名或内容（回车）" value="${esc(state.search)}" onkeydown="if(event.key==='Enter'){onRecSearch()}">
+      <button class="btn small" onclick="onRecSearch()">搜索</button>
+    </div>
+    <div id="recBody"><div class="empty">加载记录中…</div></div>`;
+
+  try {
+    const q = new URLSearchParams({ page: String(state.page), perPage: String(state.perPage) });
+    if (state.typeFilter && state.typeFilter !== 'ALL') q.set('type', state.typeFilter);
+    if (state.search) q.set('search', state.search);
+    const r = await api(`/zones/${encodeURIComponent(z.id)}/dns_records?${q}`);
+    state.records = r.records || [];
+    state.total = r.total || 0;
+    state.totalPages = r.totalPages || 1;
+    renderRecords();
+  } catch (e) {
+    $('#recBody').innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
+  } finally {
+    state.loadingRecords = false;
+  }
+}
+
+function renderRecords() {
+  const body = $('#recBody');
+  if (!body) return;
+  const list = state.records;
+  if (!list.length) {
+    body.innerHTML = '<div class="empty">没有 DNS 记录</div>';
+    return;
+  }
+  const zoneName = state.zone ? state.zone.name : '';
+  body.innerHTML = `
+    <table>
+      <thead><tr><th style="width:64px">类型</th><th>名称</th><th>内容</th><th style="width:70px">TTL</th><th style="width:56px">代理</th><th style="width:110px"></th></tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr>
+            <td><span class="rtype ${PROXIABLE[r.type] ? 'orange' : ''}">${esc(r.type)}</span></td>
+            <td><span class="rname" title="${esc(r.name)}">${esc(shortName(r.name, zoneName))}</span>${r.priority != null ? `<span class="dim"> · MX ${r.priority}</span>` : ''}</td>
+            <td><div class="rcontent" title="${esc(contentText(r))}">${esc(contentText(r))}</div></td>
+            <td class="dim">${r.ttl === 1 ? '自动' : r.ttl + 's'}</td>
+            <td>${r.proxiable ? `<label class="switch"><input type="checkbox" ${r.proxied ? 'checked' : ''} onchange="toggleProxied('${esc(r.id)}', this)"><span class="slider"></span></label>` : '<span class="dim">—</span>'}</td>
+            <td>
+              <div class="row-actions">
+                <button class="btn small" onclick="openRec('${esc(r.id)}')">编辑</button>
+                <button class="btn small danger" onclick="delRec('${esc(r.id)}')">删除</button>
+              </div>
+            </td>
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    <div class="pager">
+      <span>共 ${state.total} 条${state.totalPages > 1 ? ` · 第 ${state.page}/${state.totalPages} 页` : ''}</span>
+      <button class="btn small" ${state.page <= 1 ? 'disabled' : ''} onclick="gotoPage(${state.page - 1})">上一页</button>
+      <button class="btn small" ${state.page >= state.totalPages ? 'disabled' : ''} onclick="gotoPage(${state.page + 1})">下一页</button>
+    </div>`;
+}
+
+function contentText(r) {
+  if (r.data && typeof r.data === 'object') {
+    const parts = [];
+    if (r.data.service) parts.push(r.data.service);
+    if (r.data.target) parts.push(r.data.target);
+    if (r.data.port) parts.push('port ' + r.data.port);
+    if (r.data.priority) parts.push('prio ' + r.data.priority);
+    if (r.data.tag) parts.push(r.data.tag);
+    if (r.data.value) parts.push(r.data.value);
+    if (parts.length) return parts.join(' ');
+  }
+  return r.content || '';
+}
+
+function shortName(name, zone) {
+  if (!zone) return name;
+  if (name === zone) return '@';
+  if (name.toLowerCase().endsWith('.' + zone.toLowerCase())) return name.slice(0, name.length - zone.length - 1);
+  return name;
+}
+
+function onTypeFilter() {
+  state.typeFilter = $('#typeFilter').value;
+  state.page = 1;
+  loadRecords();
+}
+function onRecSearch() {
+  const el = $('#recSearch');
+  if (el) state.search = el.value.trim();
+  state.page = 1;
+  loadRecords();
+}
+function gotoPage(p) {
+  if (p < 1 || (state.totalPages && p > state.totalPages)) return;
+  state.page = p;
+  loadRecords();
+}
+
+async function toggleProxied(id, el) {
+  const want = el.checked;
+  el.disabled = true;
+  try {
+    await api(`/zones/${encodeURIComponent(state.zone.id)}/dns_records/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify({ proxied: want }),
+    });
+    const rec = state.records.find(x => x.id === id);
+    if (rec) rec.proxied = want;
+    toast(want ? '已开启代理（橙云）' : '已关闭代理（灰云）');
+  } catch (e) {
+    el.checked = !want;
+    toast(e.message, true);
+  } finally {
+    el.disabled = false;
+  }
+}
+
+// ---------- 记录弹窗 ----------
+
+function fillSelect(el, items) {
+  el.innerHTML = items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+}
+
+function openRec(id) {
+  const rec = id ? state.records.find(x => x.id === id) : null;
+  state.editing = rec || null;
+  if (!rec && !state.zone) return;
+  $('#recTitle').textContent = rec ? '编辑 DNS 记录' : '新建 DNS 记录';
+  $('#zoneHint').textContent = state.zone.name;
+  fillSelect($('#f_type'), TYPES.map(t => [t, t]));
+  fillSelect($('#f_ttl'), TTL_OPTIONS.map(([v, t]) => [String(v), t + '（' + v + '）']));
+  $('#f_type').value = rec ? rec.type : 'A';
+  $('#f_ttl').value = String(rec ? rec.ttl : 1);
+  $('#f_name').value = rec ? shortName(rec.name, state.zone.name) : '';
+  $('#f_content').value = rec ? (rec.content || '') : '';
+  $('#f_priority').value = rec && rec.priority != null ? rec.priority : '';
+  $('#f_proxied').checked = !!(rec && rec.proxied);
+  $('#f_comment').value = rec && rec.comment ? rec.comment : '';
+  syncRecForm();
+  $('#f_type').onchange = syncRecForm;
+  $('#recMask').classList.add('open');
+  setTimeout(() => $('#f_name').focus(), 30);
+}
+
+function syncRecForm() {
+  const t = $('#f_type').value;
+  const proxiable = !!PROXIABLE[t];
+  $('#f_proxied').disabled = !proxiable;
+  if (!proxiable) $('#f_proxied').checked = false;
+  const prio = t === 'MX' || t === 'SRV';
+  $('#f_priority').disabled = !prio;
+  if (!prio) $('#f_priority').value = '';
+  $('#f_content').placeholder = ({
+    A: 'IPv4 地址，如 203.0.113.10',
+    AAAA: 'IPv6 地址，如 2001:db8::1',
+    CNAME: '目标域名，如 target.example.com',
+    TXT: '文本内容（可含多段）',
+    MX: '邮件服务器域名，如 mx.example.com',
+    NS: '名称服务器，如 ns1.example.com',
+    SRV: '目标域名，如 sip.example.com',
+  })[t] || '记录内容';
+}
+
+function closeRec() { $('#recMask').classList.remove('open'); state.editing = null; }
+
+async function saveRec() {
+  const zoneId = state.zone && state.zone.id;
+  if (!zoneId) return;
+  const type = $('#f_type').value;
+  const name = $('#f_name').value.trim();
+  const content = $('#f_content').value.trim();
+  if (!name) { toast('请填写记录名称', true); $('#f_name').focus(); return; }
+  if (!content) { toast('请填写记录内容', true); $('#f_content').focus(); return; }
+  const body = { type, name, content, ttl: parseInt($('#f_ttl').value, 10) || 1 };
+  if (PROXIABLE[type]) body.proxied = $('#f_proxied').checked;
+  const prio = $('#f_priority').value.trim();
+  if ((type === 'MX' || type === 'SRV') && prio !== '') body.priority = parseInt(prio, 10);
+  const comment = $('#f_comment').value.trim();
+  if (comment) body.comment = comment;
+
+  const btn = $('#recSaveBtn');
+  btn.disabled = true;
+  try {
+    if (state.editing) {
+      await api(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(state.editing.id)}`, {
+        method: 'PATCH', body: JSON.stringify(body),
+      });
+      toast('记录已更新');
+    } else {
+      await api(`/zones/${encodeURIComponent(zoneId)}/dns_records`, { method: 'POST', body: JSON.stringify(body) });
+      toast('记录已创建');
+    }
+    closeRec();
+    loadRecords();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function delRec(id) {
+  const rec = state.records.find(x => x.id === id);
+  const label = rec ? `${rec.type} ${shortName(rec.name, state.zone.name)}` : id;
+  if (!confirm(`删除记录 ${label} ？此操作会立即生效。`)) return;
+  try {
+    await api(`/zones/${encodeURIComponent(state.zone.id)}/dns_records/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    toast('已删除');
+    // 删掉当前页最后一条时回退一页，避免空页
+    if (state.records.length === 1 && state.page > 1) state.page -= 1;
+    loadRecords();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ---------- Workers ----------
+
+async function loadWorkers() {
+  const pane = $('#workersPane');
+  pane.innerHTML = '<div class="empty">加载 Workers 中…</div>';
+  try {
+    const q = state.accountId ? '?account=' + encodeURIComponent(state.accountId) : '';
+    const r = await api('/workers' + q);
+    state.workersLoaded = true;
+    renderWorkers(r);
+  } catch (e) {
+    pane.innerHTML = `<div class="banner err">${esc(e.message)}</div>`;
+  }
+}
+
+function renderWorkers(r) {
+  const scripts = r.scripts || [];
+  const routes = r.routes || [];
+  const warnings = r.warnings || [];
+  let html = '';
+  if (r.subdomain) {
+    html += `<div class="banner">workers.dev 子域：<b>${esc(r.subdomain)}.workers.dev</b> · 账号 ${esc(r.accountId)} · 扫描 ${r.zoneCount || 0} 个域名下的路由</div>`;
+  } else {
+    html += `<div class="banner">账号 ${esc(r.accountId)} · 扫描 ${r.zoneCount || 0} 个域名下的路由（未获取到 workers.dev 子域，可能未启用或缺少权限）</div>`;
+  }
+  if (warnings.length) {
+    html += `<div class="banner warn">部分域名路由读取失败：${esc(warnings.slice(0, 5).join('；'))}${warnings.length > 5 ? ` 等 ${warnings.length} 项` : ''}</div>`;
+  }
+  if (!scripts.length) {
+    html += '<div class="card"><div class="empty">该账号下没有已部署的 Worker 脚本</div></div>';
+    $('#workersPane').innerHTML = html;
+    return;
+  }
+  html += `<div class="card"><div class="dim" style="margin-bottom:10px">共 ${scripts.length} 个 Worker · ${routes.length} 条路由（只读视图，部署请用 wrangler 或 Cloudflare 控制台）</div>`;
+  html += scripts.map(s => `
+    <div class="wk-script">
+      <div class="wk-head">
+        <span class="wk-name">${esc(s.id)}</span>
+        ${s.usageModel ? `<span class="zone-tag">${esc(s.usageModel)}</span>` : ''}
+        ${s.hasModules ? '<span class="zone-tag">ES Module</span>' : '<span class="zone-tag">Service Worker</span>'}
+        <span class="dim" style="margin-left:auto">更新于 ${esc(fmtTime(s.modifiedOn))}</span>
+      </div>
+      ${s.devUrl ? `<div class="wk-meta">默认域名：<a href="https://${esc(s.devUrl)}" target="_blank" rel="noopener">${esc(s.devUrl)}</a>
+        <button class="btn small" style="margin-left:6px" onclick="copyText('${esc(s.devUrl)}')">复制</button></div>` : ''}
+      ${s.compatibilityDate ? `<div class="wk-meta">compatibility_date：${esc(s.compatibilityDate)}</div>` : ''}
+      <div class="wk-routes">
+        ${(s.routes || []).length
+          ? s.routes.map(rt => `<div class="wk-route"><span class="z">${esc(rt.zoneName)}</span><span>${esc(rt.pattern)}</span></div>`).join('')
+          : '<div class="wk-route dim">未绑定自定义域名路由（可能仅通过 workers.dev 或 Service Binding 使用）</div>'}
+      </div>
+    </div>`).join('');
+  html += '</div>';
+  $('#workersPane').innerHTML = html;
+}
+
+function fmtTime(s) {
+  if (!s) return '—';
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ---------- Tab / 刷新 ----------
+
+function switchTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
+  $('#tab-zones').style.display = name === 'zones' ? '' : 'none';
+  $('#tab-workers').style.display = name === 'workers' ? '' : 'none';
+  if (name === 'workers' && !state.workersLoaded) loadWorkers();
+}
+
+async function reloadAll() {
+  const ok = await loadStatus();
+  if (!ok) return;
+  if (state.tab === 'workers') { state.workersLoaded = false; loadWorkers(); }
+  else { await loadZones(); }
+}
+
+(async function init() {
+  const ok = await loadStatus();
+  if (ok) await loadZones();
+})();
+</script>
+</body>
+</html>

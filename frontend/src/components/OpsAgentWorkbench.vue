@@ -562,13 +562,21 @@ const input = ref('')
 // 新会话的草稿选择（防御模式/绑定主机/思考强度）：localStorage 持久化，页面刷新后重开仍能回显上次所选
 const DRAFT_KEY = 'zj.opsagent.composer'
 const draft = (() => {
-  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') as { mode?: OpsMode; host?: number; effort?: string } } catch { return {} }
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') as { mode?: OpsMode; host?: number; effort?: string; picked?: boolean } } catch { return {} }
 })()
 const hostId = ref<number | undefined>(draft.host && draft.host > 0 ? draft.host : undefined)
 const newMode = ref<OpsMode>(OPS_MODE_OPTIONS.some(o => o.value === draft.mode) ? (draft.mode as OpsMode) : 'observe') // 新会话的防御模式（发送时随会话创建落库）
-const newEffort = ref<string>(typeof draft.effort === 'string' ? draft.effort : '') // 新会话的思考强度（空 = 配置默认）
-watch([newMode, hostId, newEffort], () => {
-  localStorage.setItem(DRAFT_KEY, JSON.stringify({ mode: newMode.value, host: hostId.value ?? 0, effort: newEffort.value }))
+const newEffort = ref<string>(draft.picked === true && typeof draft.effort === 'string' ? draft.effort : '') // 新会话的思考强度（空 = 跟随设置里的自定义会话思考强度）
+// 用户是否手动选过档：只有手动选过才落草稿。否则设置页改了「自定义会话思考强度」，
+// 老草稿里的旧值会一直盖住新配置，表现为「设置不生效」。
+// 兼容旧草稿：之前每次都会把默认值写进草稿（没有 picked 标记），一律视为「没手动选」，
+// 让它跟随新的配置项，而不是被历史默认值锁死。
+const effortPicked = ref(draft.picked === true)
+watch([newMode, hostId, newEffort, effortPicked], () => {
+  localStorage.setItem(DRAFT_KEY, JSON.stringify({
+    mode: newMode.value, host: hostId.value ?? 0,
+    effort: effortPicked.value ? newEffort.value : '', picked: effortPicked.value,
+  }))
 })
 const hosts = ref<{ id: number; name: string }[]>([])
 const sending = ref(false)
@@ -1067,17 +1075,20 @@ const effortValue = computed(() => resolveEffort(
   defaultEffort.value,
 ))
 const effortLocked = computed(() => modeLocked.value)
+// 自定义会话默认档：设置页「事件与防御 → 自定义会话思考强度」（空 = 跟随模型配置默认）
+const customEffort = computed(() => ops.settings?.agent?.customEffort || '')
 const effortTip = computed(() => {
   if (curSession.value) {
     return effortLocked.value ? '会话运行中不可切换思考强度，停止后可改' : '切换本会话的思考强度（下一轮对话生效）'
   }
-  return '本次新会话的思考强度，默认取设置中的默认值（可为「模型默认」，此时不发送 reasoning_effort）'
+  return '本次新会话的思考强度，默认取「事件与防御 → 自定义会话思考强度」（可为「模型默认」，此时不发送 reasoning_effort）'
 })
 function onEffortMenu(info: { key: string | number }) {
   const v = String(info.key)
   const sess = curSession.value
   if (!sess) {
     newEffort.value = v
+    effortPicked.value = true // 手动选过：之后设置页改默认值不再覆盖本次选择
     return
   }
   if (effortLocked.value || v === effortValue.value) return
@@ -1090,12 +1101,14 @@ function onEffortMenu(info: { key: string | number }) {
     }
   })()
 }
-// 配置加载/变更后对齐新会话草稿：空值取配置默认；已移除的值按「先高后低」回落。
-watch([effortList, defaultEffort], ([list, def]) => {
+// 配置加载/变更后对齐新会话草稿：优先取「自定义会话思考强度」，未配置再取模型配置默认；
+// 已移除的档位按「先高后低」回落。用户手动选过（newEffort 非空）则尊重用户选择，不被配置覆盖。
+watch([effortList, defaultEffort, customEffort], ([list, def, custom]) => {
   // 配置未加载时不要用内置兜底值覆盖草稿：否则首次打开会把配置默认值冲成 medium。
   if (curSession.value || !ops.settings || !def) return
-  if (!newEffort.value) {
-    newEffort.value = def
+  if (!effortPicked.value) {
+    // 没手动选过：始终跟随「自定义会话思考强度」（改了设置立刻反映到新会话）
+    newEffort.value = resolveEffort(list, custom || def, def)
   } else if (!list.includes(newEffort.value)) {
     newEffort.value = resolveEffort(list, newEffort.value, def)
   }

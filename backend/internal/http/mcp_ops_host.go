@@ -155,6 +155,10 @@ func (s *Server) regHostAdmin() {
 			if h.AgentStatus == "" {
 				h.AgentStatus = "none"
 			}
+			// 与 HTTP 保存一致：SSH 手工录入不是「待认领」，claimed 只描述命令安装。
+			if req.ID == 0 {
+				h.Claimed = true
+			}
 			if err := s.db.Save(&h).Error; err != nil {
 				return "", err
 			}

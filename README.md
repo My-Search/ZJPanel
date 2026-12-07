@@ -28,6 +28,7 @@ Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主
 | **WAF 规则引擎** | 对 access log 的 URI/查询串/UA/Referer 做内容级检测（参考 SamWaf 的检测思路）：libinjection 词法判定 SQLi/XSS（多轮 URL 解码 + HTML 实体还原 + 第二信号压制误报）、命令执行、路径穿越、webshell、扫描器 UA、敏感路径、自定义正则（按路径/查询串/UA/Referer 分范围）；命中证据（解码后载荷片段）落盘 `data/waf/hits.jsonl`，按 IP 累犯阶梯封禁（默认 10/60/1440 分钟、24 小时清零），封禁批量下发 nginx（一次策略保存 + 一次 reload）；默认观察模式，可在「WAF」页「策略与规则」标签一键切拦截、逐条规则开关/切动作 |
 | **监控** | CPU/内存/负载/网络实时（WS）+ 磁盘用量；历史采样 30 天 |
 | **数据库** | 内置「数据库管理」插件：MySQL/MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、Redis、MongoDB；连接管理（凭据加密）、库表/键/集合浏览、结构与 DDL、分页数据与行级编辑、SQL 与命令控制台、SQL 文件导入 |
+| **Cloudflare** | 内置「Cloudflare 管理」插件：插件设置填 API Token（推荐，兼容 Global API Key + 邮箱，可选 Account ID / 自定义 API 端点）后管理域名：域名列表（多账号切换 + 搜索）、DNS 记录增删改查（类型/TTL/橙云代理/MX 优先级/备注，按类型与关键字筛选，相对名自动补全为 FQDN，A/AAAA/CNAME 之外拒绝开代理）、账号下已部署的 Workers 只读视图（脚本列表、workers.dev 默认域名、按域名扫描的路由绑定）；同时提供 `cloudflare_list_zones / list_dns_records / create_dns_record / update_dns_record / delete_dns_record / list_workers` 六个 MCP 工具供 AI 运维智能体调用 |
 | **MCP** | 面板唯一 `/mcp` 端点（Streamable HTTP + API Key），核心工具与**插件声明的工具聚合**统一对外 |
 | **AI 运维智能体** | 顶栏「管理 Agent」多会话工作台：会话在服务器后台运行（页面刷新/关闭不中断，面板重启标记中断可续聊）；**运行中可排队发送**（消息落库排队、刷新/切后台不丢，当前任务结束后由后端逐条自动发送，也可单条「立即发送」打断当前任务优先下发）；**流式会话渲染**（SSE 流式调用 → WS delta 帧打字机输出，markdown 按块增量渲染/完成后语法高亮，思考模型的推理过程折叠卡展示，工具调用按回合折叠成「已工作 N 秒」摘要条，底部锚定式自动滚动）；工具层直接复用 MCP 工具注册表（含 **read_file / write_file / edit_file**：默认读面板本机，带 `hostId` 走指定主机 SFTP；read_file 支持文本分页与图片路径/URL，图片按长边 1800px、1.6MB 预算高清压缩后以 MCP image 块回传；edit_file 按 old_string 精确替换（多处匹配需 replace_all）；三个工具成功结果统一为紧凑 JSON，write_file / edit_file 标记处置类走确认门控），**会话可 @ 引用资源**（应用/网站/主机/主机文件或目录；主机文件浏览器支持逐层进入、面包屑跳转、勾选文件/文件夹后统一确认，可跨目录多选，发送时由服务端解析成资源事实注入模型上下文，引用随消息/排队持久化），**会话消息可粘贴或选择图片/文件随文字一起发送**（图片上传即压缩落盘，普通文件原样保存且文本内容随消息内联给模型，二进制文件只提示元数据；消息/排队持久化附件引用，刷新/切后台不丢；LLM 以多模态 content 数组回传图片）；**支持 ask_user 结构化提问**（1-4 题、每题 2-4 选项、多选与自定义输入，回答后同一工具调用继续）与 **只读子代理 subagent**（默认后台异步、可批量派发；独立子会话与工具轨迹，父时间线单行卡片可点击查看详情，运行中/完成状态胶囊居中显示在输入框上方；完成后以通知消息唤醒父会话并附报告，父会话有子代理运行时保持运行中；subagent_wait 可按 sessionIds 等待指定子代理、subagent_list 查看状态；子代理不能变更配置/文件、不能发通知/提问/嵌套）；**会话可下载为 Markdown**（后端导出全量消息，不受当前加载页数限制），三级防御模式（仅观察→执行前确认→自动处置，默认仅观察，处置类操作全程审计）为**会话级设置**：工作台创建会话时选择、空闲时可切换；定时巡检任务各自指定；事件自动创建的会话用设置页的默认模式；可订阅系统事件（站点宕机/证书失败/备份结束/SSH 爆破/Web 扫描、爆破、CC、L4、面板登录爆破等细分安全事件）自动建会话分析与处置；**定时巡检**（crontab 触发，8 类巡检项：安全态势/主机防御基线/证书到期/站点可用性/应用状态/容器/资源水位/备份，支持自定义巡检指令，输出巡检报告+摘要通知）；**上下文自动压缩**（估算超窗口 75% 或模型报上下文超限时，把早期对话压成摘要注入上下文，原始记录保留不丢，LLM 请求带指数退避重试 ≤10 次，工作台实时显示上下文用量，模型窗口默认 300k 可配）；持久长期记忆（跨会话）；**外部 MCP**（设置 → 运维Agent → 外部 MCP）可接入第三方 MCP Server（如 GitHub）：支持 Streamable HTTP、旧版 HTTP+SSE 与 stdio 三种传输，可直接粘贴 Claude/Cursor/VS Code 的 MCP JSON 导入，工具以 `ext_` 前缀全量注入新会话（不设数量上限）；支持只读清单与三级模式门控、Token/敏感 Header/敏感 Env 加密不回显、后台自动会话默认禁用处置类外部工具；运维 Agent 自带 `extmcp_list/import/remove/sync` 工具，可在会话中查看、添加、删除、同步 MCP（stdio 总开关需管理员显式开启）；**运维知识库**（设置 → 运维Agent → 知识库，人工维护操作规范/手册，Agent 经 kb_search / kb_read 工具查阅，勾选「常驻」的条目每次会话自动注入系统提示词，注入总量有上限保护）；**消息级操作**（每条消息 hover：复制文本 / 以此为切点分叉成新会话（复制该点之前的消息、工具轨迹与图片附件，原会话不动）/ 回退到此处——截断该点之后的消息、排队项与任务清单，并把该点之后所有 write_file、edit_file 的完整调用参数导出成可复制的 markdown 清单贴在回退点下方（清单不进模型上下文），用户复制给模型即可按参数还原文件）；**可选思考强度**（OpenAI 兼容 `reasoning_effort`）：设置页可增删候选强度（预设 none/minimal/low/medium/high/xhigh/max，可添加网关自定义值）并配置默认强度——默认「模型默认」不发送 reasoning_effort，由模型/网关自身决定，默认值被移除时自动回落到更高档、没有更高再回落更低档；会话级可选择思考强度（含模型默认），新会话默认取配置值，运行中锁定、空闲可切换）；可选开启经 SSH 在主机执行任意命令（默认关） |
 | **插件** | 内置/外部插件同一 SDK：菜单页、HTTP 路由、cron、事件订阅、MCP 工具、证书 DNS 提供商与部署目标注册；zip 上传安装，Yaegi 解释执行 |
@@ -143,7 +144,7 @@ func (p *P) OnInit(ctx sdk.Context) error {
 func (p *P) OnShutdown() {}
 ```
 
-参考实现：`backend/plugins/notifywebhook/`（Webhook 通知：事件订阅 + MCP 工具 + 声明式设置）。
+参考实现：`backend/plugins/notifywebhook/`（Webhook 通知：事件订阅 + MCP 工具 + 声明式设置）；`backend/plugins/cloudflare/`（第三方 API 代理型插件：凭证设置 + 域名/DNS 管理页 + 六个 MCP 工具，前端页在 `plugin-assets/cloudflare/dist/`）。
 
 ## 证书自动续期原理（certd 式）
 
@@ -167,7 +168,7 @@ ZJPanel/
 │   ├── sdk/plugin/         # 插件 SDK（稳定接口）
 │   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/
 │   │                       # agent(含 transfer)/mcp/extmcp/opsagent/llm/cleanup/plugin/update/portforward/firewall/http
-│   └── plugins/notifywebhook/  # 内置示例插件
+│   └── plugins/            # 内置插件：notifywebhook / webhooks / dbadmin / cronjobs / cloudflare
 └── frontend/               # Vue3 + TS + Ant Design Vue
 ```
 

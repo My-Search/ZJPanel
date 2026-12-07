@@ -74,6 +74,15 @@ type SshHost struct {
 	PortFwdSyncRequired bool  `gorm:"not null;default:false" json:"portFwdSyncRequired"`
 }
 
+// AgentBootstrap 一次性引导 token 的哈希。
+// 只存哈希（明文只在生成安装命令时展示一次）；落库是为了面板重启后，
+// 用户手里还没执行的安装命令在有效期内仍然可用，而不是立刻变成 invalid token。
+type AgentBootstrap struct {
+	TokenHash string    `gorm:"primaryKey;size:64"`
+	HostID    uint      `gorm:"index"`
+	ExpiresAt time.Time `gorm:"index"`
+}
+
 // AgentCommand 一次下发给 Agent 的指令（审计 + 幂等 + 超时重试）。
 type AgentCommand struct {
 	ID        string     `gorm:"primaryKey;size:32" json:"id"`

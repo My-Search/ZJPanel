@@ -240,7 +240,7 @@ func validVersion(v string) bool {
 }
 
 // scheduleServiceRestart 切换新二进制后重启服务。
-// Windows 不能覆盖运行中的 exe，也不能用 symlink 切槽：走 detached .cmd 改 SCM binPath。
+// Windows 不能覆盖运行中的 exe，也不能用 symlink 切槽：走 detached .ps1 改 SCM binPath。
 func scheduleServiceRestart(newBin string) {
 	switch runtime.GOOS {
 	case "linux":
@@ -258,7 +258,8 @@ func scheduleServiceRestart(newBin string) {
 Start-Sleep -Seconds 2
 Stop-Service zjagent -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
-$bin = '"' + %s + '" run --service --config "' + %s + '"'
+# binPath 内层引号必须转义成 \"，否则 PS 5.1 按空格拆参数，路径被截成 C:\Program。
+$bin = '\"' + %s + '\" run --service --config \"' + %s + '\"'
 sc.exe config zjagent binPath= $bin start= auto | Out-Null
 Start-Service zjagent
 `, psSingleQuote(newBin), psSingleQuote(confPath)))
@@ -289,7 +290,8 @@ if (-not $copied) {
   exit 1
 }
 Remove-Item -Force %s -ErrorAction SilentlyContinue
-$bin = '"' + %s + '" run --service --config "' + %s + '"'
+# 同 scheduleServiceRestart：内层引号必须转义，否则 binPath 被截断成 C:\Program。
+$bin = '\"' + %s + '\" run --service --config \"' + %s + '\"'
 sc.exe config zjagent binPath= $bin start= auto | Out-Null
 Start-Service zjagent
 `, psSingleQuote(newPath), psSingleQuote(dst), psSingleQuote(newPath), psSingleQuote(dst), psSingleQuote(confPath)))

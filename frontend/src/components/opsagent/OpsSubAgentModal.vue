@@ -5,7 +5,7 @@
   >
     <div class="osad">
       <div class="osad-head">
-        <span class="osad-face" :class="type === 'Explore' ? 'explore' : 'general'"><RobotOutlined /></span>
+        <span class="osad-face"><OpsSubAgentGlyph :size="36" :running="isRunning" /></span>
         <div class="osad-head-main">
           <div class="osad-title">
             <span class="osad-type">{{ typeLabel }}</span>
@@ -64,12 +64,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import {
-  RobotOutlined, ReloadOutlined, CloseOutlined, ThunderboltOutlined, LoadingOutlined,
+  ReloadOutlined, CloseOutlined, ThunderboltOutlined, LoadingOutlined,
   CheckCircleFilled, CloseCircleFilled, MinusCircleFilled,
 } from '@ant-design/icons-vue'
 import { getQuiet } from '../../api'
 import type { OpsMessage } from '../../store/opsagent'
 import { buildTimeline } from '../../composables/useConversationTurns'
+import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsTurnGroup from './OpsTurnGroup.vue'
 
 const props = defineProps<{
@@ -198,13 +199,7 @@ function fmtDuration(ms: number) {
   background: linear-gradient(180deg, rgba(22,119,255,.07), transparent);
   flex-shrink: 0;
 }
-.osad-face {
-  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
-  display: grid; place-items: center; color: #fff; font-size: 17px;
-  box-shadow: 0 4px 12px rgba(0,0,0,.18), inset 0 0 0 1px rgba(255,255,255,.2);
-}
-.osad-face.general { background: linear-gradient(135deg, #1677ff, #6a5cff); }
-.osad-face.explore { background: linear-gradient(135deg, #8b5cf6, #22c55e); }
+.osad-face { width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center; }
 .osad-head-main { flex: 1; min-width: 0; }
 .osad-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .osad-type { flex-shrink: 0; font-size: 11px; font-weight: 600; color: #1677ff; }

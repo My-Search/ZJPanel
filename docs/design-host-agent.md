@@ -115,7 +115,7 @@ agent → panel  metric  {ts, series...}
 | 路径 | 流程 |
 |---|---|
 | **SSH 添加** | 填 host/port/user/凭据 → 测试连接 → 勾选「立即安装 Agent」（默认勾选）→ 注入并回连确认 |
-| **命令安装** | 面板生成一行命令（含 bootstrap token + 面板地址）→ 目标机执行 → Agent 回连 → 出现在「待认领」→ 认领后并入列表 |
+| **命令安装** | 面板生成一行命令（含 bootstrap token + 面板地址）→ 目标机执行 → Agent 回连 → 首次 hello 即自动认领（无需人工操作；`POST /:id/claim` 仍保留供改名用） |
 
 终端能力的落位：
 

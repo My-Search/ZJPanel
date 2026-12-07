@@ -114,13 +114,18 @@ func (s *Server) registerOpsAgentRoutes() {
 			Message         string              `json:"message"`
 			HostID          uint                `json:"hostId"`
 			DefenseMode     string              `json:"defenseMode"`     // 会话级防御模式；空 = 全局默认
-			ReasoningEffort string              `json:"reasoningEffort"` // 会话级思考强度；空 = 配置默认
+			ReasoningEffort string              `json:"reasoningEffort"` // 会话级思考强度；空 = 事件与防御里的「自定义会话思考强度」→ 模型配置默认
 			AttachmentIDs   []uint              `json:"attachmentIds"`
 			References      []model.OpsAgentRef `json:"references"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
 			return
+		}
+		// 未显式选档时取「自定义会话思考强度」配置（空 = 跟随模型配置默认），
+		// 这样在事件与防御里配一次，就能对所有手动会话生效，而不必每次开会话都点。
+		if strings.TrimSpace(req.ReasoningEffort) == "" {
+			req.ReasoningEffort = s.OpsAgent.ManualSessionEffort()
 		}
 		msg := req.Message
 		if msg == "" {
@@ -434,6 +439,11 @@ func (s *Server) registerOpsAgentRoutes() {
 		_ = json.Unmarshal(body, &probe)
 		_, retentionSet := probe.Agent["sessionRetentionDays"]
 		req.Agent.SessionRetentionSet = retentionSet
+		// reasoningEffort 允许显式清空（回到跟随模型默认），因此同样按「是否携带字段」判断局部保存
+		_, effortSet := probe.Agent["reasoningEffort"]
+		req.Agent.ReasoningEffortSet = effortSet
+		_, customSet := probe.Agent["customEffort"]
+		req.Agent.CustomEffortSet = customSet
 		if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 ||
 			req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
 			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
@@ -443,7 +453,8 @@ func (s *Server) registerOpsAgentRoutes() {
 			}
 		}
 		// 局部保存：前端可能只传 llm（改模型）或只传 agent（改防御配置），未提供的一侧不动
-		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 || req.Agent.AllowSSHExec || retentionSet {
+		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 ||
+			req.Agent.AllowSSHExec || req.Agent.AllowDestructive || retentionSet || effortSet || customSet {
 			if err := s.OpsAgent.SaveAgentConfig(req.Agent); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return

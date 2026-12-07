@@ -284,7 +284,7 @@ export interface OpsAgentSettings {
     reasoningEfforts: string[] // 可选思考强度（升序）
     defaultReasoningEffort: string // 默认思考强度
   }
-  agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number }
+  agent: { defenseMode: string; attackMode: string; eventEnabled: boolean; events: Record<string, boolean>; allowSSHExec: boolean; allowDestructive: boolean; sessionRetentionDays: number; reasoningEffort?: string; customEffort?: string }
   events: OpsEventDesc[]
 }
 
