@@ -61,6 +61,8 @@
     </div>
     <!-- 子代理完成通知（后台子代理完成时后端写入 event 消息）：复用子代理卡，可点开详情 -->
     <OpsSubAgentCard v-else-if="turn.input && subAgentOf(turn.input)" :msg="turn.input" />
+    <!-- 后台命令完成通知 / 后台任务系统提醒：紧凑系统卡片，点开看完整提示 -->
+    <OpsBackgroundNotice v-else-if="turn.input && (isCommandNotice(turn.input) || isBackgroundNotice(turn.input))" :msg="turn.input" />
     <div v-else-if="turn.input" class="om-turn-event">
       <ThunderboltOutlined class="om-turn-ev-icon" />
       <pre class="om-turn-ev-text">{{ turn.input.content }}</pre>
@@ -147,10 +149,11 @@ import type { OpsMessage, OpsAttachment, OpsRef, OpsRefKind } from '../../store/
 import { attachmentUrl, isImageAttachment } from '../../store/opsagent'
 import type { OpsTurn } from '../../composables/useConversationTurns'
 import { turnWorkDefaultOpen } from '../../composables/useConversationTurns'
-import { askOf, isErrText, isPending, isStreaming, subAgentOf } from './meta'
-import StreamMarkdown from './StreamMarkdown.vue'
+import { askOf, isBackgroundNotice, isCommandNotice, isErrText, isPending, isStreaming, subAgentOf } from './meta'
+import StreamMarkdown from '../StreamMarkdown.vue'
 import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
+import OpsBackgroundNotice from './OpsBackgroundNotice.vue'
 import OpsSubAgentCard from './OpsSubAgentCard.vue'
 import OpsAskSummary from './OpsAskSummary.vue'
 

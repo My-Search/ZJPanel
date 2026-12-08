@@ -1,4 +1,4 @@
-import type { OpsMessage, OpsAskQuestion, OpsSubAgentInfo } from '../../store/opsagent'
+import type { OpsMessage, OpsAskQuestion, OpsSubAgentInfo, OpsJob } from '../../store/opsagent'
 
 // 消息 meta/判定的共享工具（工作台与 opsagent 子组件共用）。
 // meta 是 JSON 字符串：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}
@@ -37,6 +37,23 @@ export function subAgentOf(m?: OpsMessage | null): OpsSubAgentInfo | null {
   const sub = metaObj(m).subagent
   if (!sub || !sub.sessionId) return null
   return sub as OpsSubAgentInfo
+}
+
+/** host_exec 后台命令信息（转后台/完成时后端回写）。 */
+export function jobOf(m?: OpsMessage | null): OpsJob | null {
+  const job = metaObj(m).job
+  if (!job || !job.id) return null
+  return job as OpsJob
+}
+
+/** 后台任务系统提醒（本轮结束时仍有命令/子代理在运行，或系统自动等待/终止）。 */
+export function isBackgroundNotice(m?: OpsMessage | null): boolean {
+  return metaObj(m).backgroundNotice === true
+}
+
+/** 后台命令完成通知（命令结束时由 runner 在轮次边界插入）。 */
+export function isCommandNotice(m?: OpsMessage | null): boolean {
+  return metaObj(m).commandNotice === true
 }
 
 /** 流式进行中的助手行（后端 delta 帧持续追加，定稿后该标记消失）。 */

@@ -101,8 +101,8 @@ func TestSubAgentEndToEnd(t *testing.T) {
 	}
 }
 
-// 后台派发：父轮次结束后保持 running（无 runner）→ 子代理完成唤醒父会话 → 父模型看到通知并继续。
-func TestSubAgentBackgroundWakeParent(t *testing.T) {
+// 后台子代理：父轮次结束时不能直接收尾（插入 background_notice），模型 await 后拿到报告。
+func TestSubAgentBackgroundNudgeAndAwait(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []struct {
@@ -127,8 +127,13 @@ func TestSubAgentBackgroundWakeParent(t *testing.T) {
 		case strings.Contains(system, "运维智能体的子代理"):
 			time.Sleep(1200 * time.Millisecond)
 			msg = map[string]any{"role": "assistant", "content": "子报告：后台检查完成，一切正常。"}
-		case strings.Contains(text, "<subagent_notification"):
-			msg = map[string]any{"role": "assistant", "content": "已收到子代理通知：一切正常。"}
+		case strings.Contains(text, "后台任务等待完成"):
+			msg = map[string]any{"role": "assistant", "content": "已收到子代理结果：一切正常。"}
+		case strings.Contains(text, "<background_notice>"):
+			msg = map[string]any{"role": "assistant", "content": "", "tool_calls": []map[string]any{{
+				"id": "call_await", "type": "function",
+				"function": map[string]any{"name": "await", "arguments": `{"timeoutSec":6}`},
+			}}}
 		case strings.Contains(text, "【子代理已后台启动】"):
 			msg = map[string]any{"role": "assistant", "content": "已派发后台子代理，等待通知。"}
 		default:
@@ -163,36 +168,33 @@ func TestSubAgentBackgroundWakeParent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 父轮次应已结束（runLoop 退出），但因有子代理在跑，状态保持 running 等待唤醒。
-	waitFor(t, 3*time.Second, func() bool {
-		var sess model.OpsAgentSession
-		if db.First(&sess, parent.ID).Error != nil {
-			return false
-		}
-		s.mu.Lock()
-		runner := s.runs[parent.ID]
-		s.mu.Unlock()
-		return runner == nil && sess.Status == "running"
-	})
-	// 子代理完成后唤醒父会话，父模型看到通知后给出最终回答。
-	waitFor(t, 6*time.Second, func() bool {
+	// 父轮次结束时子代理仍在跑：系统插入 background_notice，模型随即 await，最终拿到报告。
+	waitFor(t, 8*time.Second, func() bool {
 		var sess model.OpsAgentSession
 		if db.First(&sess, parent.ID).Error != nil {
 			return false
 		}
 		var n int64
 		db.Model(&model.OpsAgentMessage{}).
-			Where("session_id = ? AND role = ? AND content LIKE ?", parent.ID, "assistant", "%已收到子代理通知%").
+			Where("session_id = ? AND role = ? AND content LIKE ?", parent.ID, "assistant", "%已收到子代理结果%").
 			Count(&n)
 		return sess.Status == "idle" && n > 0
 	})
 
-	var notice model.OpsAgentMessage
-	if err := db.Where("session_id = ? AND role = ? AND meta LIKE ?", parent.ID, "event", `%"subagentNotice":true%`).First(&notice).Error; err != nil {
-		t.Fatalf("父会话没有收到子代理完成通知: %v", err)
+	var nudge model.OpsAgentMessage
+	if err := db.Where("session_id = ? AND role = ? AND meta LIKE ?", parent.ID, "event", `%"backgroundNotice":true%`).
+		First(&nudge).Error; err != nil {
+		t.Fatalf("父会话没有收到后台任务提醒: %v", err)
 	}
-	if !strings.Contains(notice.Content, "<subagent_notification") || !strings.Contains(notice.Content, "一切正常") {
-		t.Fatalf("通知内容不符: %s", notice.Content)
+	if !strings.Contains(nudge.Content, "<background_notice>") || !strings.Contains(nudge.Content, "sub:") {
+		t.Fatalf("提醒内容不符: %s", nudge.Content)
+	}
+	var awaitRow model.OpsAgentMessage
+	if err := db.Where("session_id = ? AND tool_name = ?", parent.ID, "await").First(&awaitRow).Error; err != nil {
+		t.Fatalf("父会话没有 await 工具行: %v", err)
+	}
+	if strings.Contains(awaitRow.Meta, `"pending":true`) || !strings.Contains(awaitRow.Content, "一切正常") {
+		t.Fatalf("await 未返回子代理报告: %s", awaitRow.Content)
 	}
 	var child model.OpsAgentSession
 	if err := db.Where("parent_id = ?", parent.ID).First(&child).Error; err != nil {
@@ -208,11 +210,13 @@ func TestSubAgentBackgroundWakeParent(t *testing.T) {
 	if strings.Contains(toolRow.Meta, `"pending":true`) || !strings.Contains(toolRow.Meta, `"status":"completed"`) {
 		t.Fatalf("父工具行未更新为完成: %s", toolRow.Meta)
 	}
-	// 只应有一条通知（drain 领取标记防重）
+	// await 已领取结果，不应再插一条 <subagent_notification> 重复通知。
 	var notices int64
-	db.Model(&model.OpsAgentMessage{}).Where("session_id = ? AND role = ?", parent.ID, "event").Count(&notices)
-	if notices != 1 {
-		t.Fatalf("完成通知应只有 1 条，实际 %d", notices)
+	db.Model(&model.OpsAgentMessage{}).
+		Where("session_id = ? AND role = ? AND content LIKE ?", parent.ID, "event", "%<subagent_notification%").
+		Count(&notices)
+	if notices != 0 {
+		t.Fatalf("await 后不应再收到重复完成通知，实际 %d 条", notices)
 	}
 }
 

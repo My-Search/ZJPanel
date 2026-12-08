@@ -2,6 +2,7 @@ package update
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,11 +70,24 @@ func (s *Service) SelfHeal() {
 
 // releaseInfo 版本清单解析结果。
 type releaseInfo struct {
-	Tag         string // GitHub tag（如 v0.1.8.1）；自定义清单为空
-	Version     string // 语义化版本（去 v 前缀）
-	DownloadURL string // 自定义清单提供的直链（GitHub 路径时为空，按 tag 拼接）
-	SHA256      string // 当前平台二进制的期望 SHA-256（GitHub Release assets.digest 或自定义 sha256 字段）
-	Notes       string
+	Tag         string           // GitHub tag（如 v0.1.8.1）；自定义清单为空
+	Version     string           // 语义化版本（去 v 前缀）
+	DownloadURL string           // 自定义清单提供的直链（GitHub 路径时为空，按 tag 拼接）
+	SHA256      string           // 当前平台二进制的期望 SHA-256（GitHub Release assets.digest 或自定义 sha256 字段）
+	Notes       string           // 自定义清单的更新说明
+	Body        string           // GitHub Release 正文（最新版本）
+	HTMLURL     string           // Release 页面地址
+	PublishedAt string           // 发布时间（GitHub）
+	Changelog   []ChangelogEntry // 自定义清单可选的逐版本日志
+}
+
+// ChangelogEntry 单个版本的更新日志；GitHub 来源的 Notes 为 Release 正文（markdown）。
+type ChangelogEntry struct {
+	Version string `json:"version"`
+	Name    string `json:"name,omitempty"`
+	Date    string `json:"date,omitempty"`
+	Notes   string `json:"notes,omitempty"`
+	URL     string `json:"url,omitempty"`
 }
 
 // fetchRelease 拉取并解析版本清单：GitHub releases/latest JSON（tag_name）或自定义 {version,downloadUrl}。
@@ -99,7 +113,9 @@ func (s *Service) fetchRelease() (*releaseInfo, error) {
 		}
 		info.Tag = tn
 		info.Version = strings.TrimPrefix(tn, "v")
-		info.Notes, _ = raw["html_url"].(string)
+		info.HTMLURL, _ = raw["html_url"].(string)
+		info.Body, _ = raw["body"].(string)
+		info.PublishedAt, _ = raw["published_at"].(string)
 		info.SHA256 = extractAssetSHA256(raw["assets"], assetName())
 	} else if v, ok := raw["version"].(string); ok && v != "" {
 		if !versionTagRE.MatchString(v) || strings.Contains(v, "..") {
@@ -109,10 +125,44 @@ func (s *Service) fetchRelease() (*releaseInfo, error) {
 		info.DownloadURL, _ = raw["downloadUrl"].(string)
 		info.SHA256, _ = raw["sha256"].(string)
 		info.Notes, _ = raw["notes"].(string)
+		info.HTMLURL, _ = raw["releaseUrl"].(string)
+		if list, ok := raw["changelog"].([]any); ok {
+			info.Changelog = parseManifestChangelog(list)
+		}
 	} else {
 		return nil, fmt.Errorf("版本清单格式无法识别")
 	}
 	return info, nil
+}
+
+// parseManifestChangelog 解析自定义清单的可选 changelog 数组：
+// [{"version":"1.7.0","date":"...","notes":"markdown","url":"..."}]（新版本在前）。
+func parseManifestChangelog(items []any) []ChangelogEntry {
+	out := make([]ChangelogEntry, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		v, _ := m["version"].(string)
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		if v == "" {
+			continue
+		}
+		e := ChangelogEntry{Version: v}
+		e.Name, _ = m["name"].(string)
+		e.Date, _ = m["date"].(string)
+		if e.Date == "" {
+			e.Date, _ = m["publishedAt"].(string)
+		}
+		e.Notes, _ = m["notes"].(string)
+		if e.Notes == "" {
+			e.Notes, _ = m["body"].(string)
+		}
+		e.URL, _ = m["url"].(string)
+		out = append(out, e)
+	}
+	return out
 }
 
 // extractAssetSHA256 从 GitHub Release assets 列表中提取目标文件的 digest（格式 "sha256:<hex>"）。
@@ -142,14 +192,189 @@ func (s *Service) Check() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	available := semverLess(CurrentVersion(), info.Version)
 	mode := "binary"
 	if s.container != nil {
 		mode = "container"
 	}
-	return map[string]any{
-		"current": CurrentVersion(), "latest": info.Version, "updateAvailable": semverLess(CurrentVersion(), info.Version),
-		"url": info.DownloadURL, "notes": info.Notes, "mode": mode,
-	}, nil
+	res := map[string]any{
+		"current": CurrentVersion(), "latest": info.Version, "updateAvailable": available,
+		"url": info.DownloadURL, "notes": info.Notes, "releaseUrl": info.HTMLURL, "mode": mode,
+	}
+	if available {
+		res["changelog"], res["changelogError"] = s.changelog(info)
+	}
+	return res, nil
+}
+
+// changelog 汇总「当前版本之后、最新版本及之前」的更新日志。
+// GitHub 走 releases 列表逐版本取正文；自定义清单用可选 changelog 数组或 notes。
+// 日志只为辅助阅读，拉取失败时仍回退最新版正文并返回原因，绝不阻断一键更新。
+func (s *Service) changelog(info *releaseInfo) ([]ChangelogEntry, string) {
+	if repo := githubRepo(s.cfg.UpdateURL); repo != "" && info.Tag != "" {
+		entries, err := fetchGitHubChangelog(repo, CurrentVersion(), info.Version)
+		if err == nil && len(entries) > 0 {
+			return entries, ""
+		}
+		if len(entries) == 0 {
+			if fb := latestChangelogEntry(info); fb != nil {
+				entries = []ChangelogEntry{*fb}
+			}
+		}
+		if err != nil {
+			return entries, "更新日志拉取失败: " + err.Error()
+		}
+		return entries, ""
+	}
+	if len(info.Changelog) > 0 {
+		if entries := filterChangelog(info.Changelog, CurrentVersion(), info.Version); len(entries) > 0 {
+			return entries, ""
+		}
+	}
+	if fb := latestChangelogEntry(info); fb != nil {
+		return []ChangelogEntry{*fb}, ""
+	}
+	return nil, ""
+}
+
+// latestChangelogEntry 用版本清单里的最新版正文兜底；无正文也无页面时返回 nil。
+func latestChangelogEntry(info *releaseInfo) *ChangelogEntry {
+	notes := info.Body
+	if notes == "" {
+		notes = info.Notes
+	}
+	if notes == "" && info.HTMLURL == "" {
+		return nil
+	}
+	return &ChangelogEntry{
+		Version: info.Version, Date: info.PublishedAt, Notes: notes, URL: info.HTMLURL,
+	}
+}
+
+// filterChangelog 筛选自定义清单日志：区间 (current, latest]，dev 构建只留最新版。
+func filterChangelog(items []ChangelogEntry, current, latest string) []ChangelogEntry {
+	dev := isDevVersion(current)
+	out := make([]ChangelogEntry, 0, len(items))
+	for _, e := range items {
+		v := strings.TrimPrefix(strings.TrimSpace(e.Version), "v")
+		if v == "" {
+			continue
+		}
+		if dev {
+			if v != latest {
+				continue
+			}
+		} else if !semverLess(current, v) || semverLess(latest, v) {
+			continue
+		}
+		e.Version = v
+		out = append(out, e)
+	}
+	return out
+}
+
+func isDevVersion(v string) bool {
+	return strings.HasPrefix(v, "0.0.0") || strings.Contains(v, "dev")
+}
+
+// ==================== GitHub Release 日志 ====================
+
+const (
+	githubReleasesPerPage = 100
+	githubReleasesMaxPage = 5   // 最多回溯 500 个 Release，避免清单异常时无限翻页
+	maxChangelogEntries   = 100 // 与前端折叠列表规模匹配；dev 构建另走单条
+)
+
+// githubRelease GitHub releases 列表中的单个 Release（只取展示所需字段）。
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+}
+
+// fetchGitHubChangelog 分页拉取 GitHub Release 列表并汇总区间内版本；dev 构建只看最新版。
+// 整轮最多 25s：翻页不累计成分钟级等待（检查更新接口另有版本清单请求，前端超时 60s）。
+func fetchGitHubChangelog(repo, current, latest string) ([]ChangelogEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 15 * time.Second}
+	var out []ChangelogEntry
+	dev := isDevVersion(current)
+	for page := 1; page <= githubReleasesMaxPage; page++ {
+		url := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=%d&page=%d",
+			repo, githubReleasesPerPage, page)
+		var rels []githubRelease
+		if err := githubGetJSON(ctx, client, url, &rels); err != nil {
+			return out, err
+		}
+		out = append(out, releasesToChangelog(rels, current, latest, dev)...)
+		if len(out) >= maxChangelogEntries {
+			return out[:maxChangelogEntries], nil
+		}
+		if len(rels) < githubReleasesPerPage {
+			break // 最后一页
+		}
+		if dev && len(out) > 0 {
+			break // dev 只展示最新版，无需继续回溯
+		}
+	}
+	return out, nil
+}
+
+// releasesToChangelog 把一页 Release 转成日志区间 (current, latest]；跳过草稿/预发布。
+func releasesToChangelog(rels []githubRelease, current, latest string, dev bool) []ChangelogEntry {
+	out := make([]ChangelogEntry, 0, len(rels))
+	for _, r := range rels {
+		if r.Draft || r.Prerelease {
+			continue
+		}
+		tag := strings.TrimSpace(r.TagName)
+		if tag == "" || !versionTagRE.MatchString(tag) || strings.Contains(tag, "..") {
+			continue
+		}
+		v := strings.TrimPrefix(tag, "v")
+		if dev {
+			if v != latest {
+				continue
+			}
+		} else if !semverLess(current, v) || semverLess(latest, v) {
+			continue // 不在 (current, latest] 区间
+		}
+		out = append(out, ChangelogEntry{
+			Version: v, Name: strings.TrimSpace(r.Name), Date: r.PublishedAt,
+			Notes: strings.TrimSpace(r.Body), URL: r.HTMLURL,
+		})
+	}
+	return out
+}
+
+// githubGetJSON 拉取 GitHub API JSON；限流/网络错误都带中文上下文，供前端直接展示。
+func githubGetJSON(ctx context.Context, client *http.Client, url string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "zjpanel-updater")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("网络请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		if resp.StatusCode == 403 || resp.StatusCode == 429 {
+			return fmt.Errorf("HTTP %d（GitHub API 限流，请稍后重试）", resp.StatusCode)
+		}
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+		return fmt.Errorf("响应解析失败: %w", err)
+	}
+	return nil
 }
 
 func semverLess(cur, latest string) bool {

@@ -49,9 +49,10 @@ func subagentTool() agentTool {
 	return agentTool{
 		Name: "subagent",
 		Desc: "启动一个只读子代理执行独立的调查/分析任务（有自己的上下文与完整工具轨迹）。" +
-			"默认后台运行：立即返回子会话 id，你可以连续派发多个（批量/并行）；完成后会自动以子代理完成通知唤醒你并附报告。" +
+			"默认后台运行：立即返回子会话 id，你可以连续派发多个（批量/并行）；完成后会自动通知并附报告，主动 await 则直接返回结果。" +
 			"适合可拆分的长链路排查、批量只读核对、独立取证；简单查询自己直接做，不要滥用。" +
-			"需要立刻拿结果时传 run_in_background=false（阻塞等待），或稍后用 subagent_wait 指定 sessionIds 等待。" +
+			"需要立刻拿结果时传 run_in_background=false（阻塞等待），或稍后用 await 指定 targets=[\"sub:<id>\"] 等待（也可与后台命令混合等待）。" +
+			"本轮结束时若子代理仍在运行，系统会提醒你 await 或 cancel，不能直接收尾。" +
 			"子代理不能修改配置/文件、不能发通知、不能向用户提问、不能再派生子代理；" +
 			"它的报告不会自动展示给用户，你必须在最终回答中核对并转述关键结论。",
 		Schema: map[string]any{
@@ -90,6 +91,48 @@ func subagentWaitTool() agentTool {
 				"timeoutSec": map[string]any{
 					"type": "integer", "minimum": 1, "maximum": subAgentWaitMaxSec,
 					"description": "超时秒数，默认 120",
+				},
+			},
+		},
+		Builtin: true,
+	}
+}
+
+func awaitTool() agentTool {
+	return agentTool{
+		Name: "await",
+		Desc: "等待一个或多个后台任务完成，返回状态与结果；可混合等待后台命令与子代理。" +
+			"targets 用 cmd:<id>（host_exec 超时转后台返回的 ID）和 sub:<id>（子代理会话 ID）；" +
+			"省略/空 = 等待本会话全部运行中的后台命令与子代理。timeoutSec 默认 180、最大 600；" +
+			"等待过的任务不会再重复发送完成通知。本轮结束时若仍有后台任务，系统会提醒你必须 await 或 cancel。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"targets": map[string]any{
+					"type": "array", "items": map[string]any{"type": "string"},
+					"description": "目标列表，格式 cmd:<命令任务ID> 或 sub:<子代理会话ID>；省略/空=全部运行中的后台任务",
+				},
+				"timeoutSec": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": awaitMaxSec,
+					"description": "超时秒数，默认 180",
+				},
+			},
+		},
+		Builtin: true,
+	}
+}
+
+func cancelTool() agentTool {
+	return agentTool{
+		Name: "cancel",
+		Desc: "终止本会话的后台命令或子代理。targets 格式同 await（cmd:<id> / sub:<id>）；" +
+			"省略/空 = 终止全部运行中的后台任务。不需要后台结果时必须用它明确终止，不能让任务悬空。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"targets": map[string]any{
+					"type": "array", "items": map[string]any{"type": "string"},
+					"description": "要终止的后台任务，格式 cmd:<命令任务ID> 或 sub:<子代理会话ID>；省略/空=全部运行中",
 				},
 			},
 		},

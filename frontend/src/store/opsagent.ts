@@ -144,6 +144,26 @@ export interface OpsSubAgentInfo {
   error?: string
 }
 
+// 后台命令任务（host_exec 前台等待超时后转后台）。工作台输入框上方展示运行中命令，
+// 列表只含已转后台任务；outputTail 为有界尾部，完整输出由 Agent 的 await 领取。
+export interface OpsJob {
+  id: number
+  sessionId: number
+  kind: string
+  hostId: number
+  hostName: string
+  command: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  background: boolean
+  exitCode: number
+  error?: string
+  outputTail?: string
+  blockingWaitSec?: number
+  startedAt: string
+  finishedAt?: string
+  durationMs: number
+}
+
 export interface OpsMessage {
   id: number
   sessionId: number
@@ -321,6 +341,7 @@ export interface OpsAgentAPI {
   todos: Record<number, OpsTodo[]>
   context: Record<number, OpsContextUsage> // 各会话上下文用量（WS context 帧 / 会话详情回填）
   running: number // 运行中/待确认会话数（顶栏角标）
+  jobs: Record<number, OpsJob[]> // 各会话后台命令任务（运行中优先，含最近完成）
   settings: OpsAgentSettings | null
   memories: OpsMemory[]
   knowledge: OpsKnowledge[]
@@ -337,6 +358,8 @@ export interface OpsAgentAPI {
   fetchOlderMessages(id: number): Promise<number>
   fetchQueue(id: number): Promise<void>
   fetchTodos(id: number): Promise<void>
+  fetchJobs(id: number): Promise<void>
+  cancelJob(id: number, jobId: number): Promise<void>
   selectSession(id: number | null): void
   fetchSessionDetail(id: number): Promise<void>
   uploadAttachment(file: File): Promise<OpsAttachment>
@@ -387,6 +410,7 @@ export const api: OpsAgentAPI = reactive({
   todos: {} as Record<number, OpsTodo[]>,
   context: {} as Record<number, OpsContextUsage>,
   running: 0,
+  jobs: {} as Record<number, OpsJob[]>,
   settings: null as OpsAgentSettings | null,
   memories: [] as OpsMemory[],
   knowledge: [] as OpsKnowledge[],
@@ -492,11 +516,23 @@ export const api: OpsAgentAPI = reactive({
       api.todos[id] = r.items || []
     } catch { /* 无清单按空处理 */ }
   },
+  async fetchJobs(id: number) {
+    try {
+      const r = await get<{ items: OpsJob[] }>(`/api/opsagent/sessions/${id}/jobs`)
+      api.jobs[id] = r.items || []
+    } catch { /* 后台任务回填失败不阻塞主流程，WS 帧会补齐 */ }
+  },
+  async cancelJob(id: number, jobId: number) {
+    await post(`/api/opsagent/sessions/${id}/jobs/${jobId}/cancel`, {}, { silent: true })
+    await api.fetchJobs(id)
+  },
   selectSession(id: number | null) {
     api.currentId = id
     if (id == null) return
     if (!api.messages[id]) void api.fetchMessages(id)
     void api.fetchQueue(id)       // 刷新/重开后回填服务端排队消息
+    void api.fetchTodos(id)       // 任务清单
+    void api.fetchJobs(id)        // 后台命令（输入框上方状态条）
     void api.fetchSessionDetail(id) // 回填上下文用量等详情字段
     void api.markViewed(id)         // 打开即已查看（完成后未查看的分组排序依据）
   },
@@ -630,6 +666,7 @@ export const api: OpsAgentAPI = reactive({
     delete api.msgHasOlder[id]
     delete api.todos[id]
     delete api.queues[id]
+    delete api.jobs[id]
     delete api.context[id]
     delete msgFetchSeq[id]
     if (api.currentId === id) api.currentId = null
@@ -755,12 +792,16 @@ export const api: OpsAgentAPI = reactive({
       api.queues[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
     } else if (frame.type === 'todo' && frame.sessionId != null) {
       api.todos[frame.sessionId] = Array.isArray(frame.todos) ? frame.todos : []
+    } else if (frame.type === 'jobs' && frame.sessionId != null) {
+      // 后台任务变化（转后台/完成/终止）：服务端为准整表替换，运行中优先排序。
+      api.jobs[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
     } else if (frame.type === 'status' && frame.sessionId != null) {
       const s = api.sessions.find(x => x.id === frame.sessionId)
       if (s) { s.status = frame.status; s.error = frame.error || '' }
       // 正在查看的会话跑完 → 顺手标记已查看，避免落进「完成未查看」组
       if (api.currentId === frame.sessionId && ['idle', 'interrupted', 'error'].includes(frame.status)) {
         void api.markViewed(frame.sessionId)
+        void api.fetchJobs(frame.sessionId)
       }
       // 状态转移影响三组排序（进行中→完成等），防抖刷新列表保持分组正确
       scheduleSessionsRefresh()

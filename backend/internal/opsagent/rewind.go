@@ -149,6 +149,11 @@ func (s *Service) RewindSession(sessionID, messageID uint) (*RewindResult, error
 		tx.Rollback()
 		return nil, err
 	}
+	// 回退时不会运行中（上面已检查）；后台命令任务记录属于被截断的工作，一并清掉。
+	if err := tx.Where("session_id = ?", sessionID).Delete(&model.OpsAgentJob{}).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 	// 旧清单行全部清掉：清单只保留最新一份（多次回退叠加会在时间线上堆出互相矛盾的旧清单）。
 	if err := tx.Where("session_id = ? AND role = ?", sessionID, noteRole).
 		Delete(&model.OpsAgentMessage{}).Error; err != nil {

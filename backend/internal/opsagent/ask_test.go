@@ -118,7 +118,7 @@ func TestSubAgentParseAndReadonlyToolset(t *testing.T) {
 		for _, tool := range s.buildSubAgentToolset(typ) {
 			names[tool.Name] = true
 		}
-		for _, forbidden := range []string{"ask_user", "subagent", "subagent_wait", "subagent_list", "memory_save", "memory_forget", "todo_write", "host_exec"} {
+		for _, forbidden := range []string{"ask_user", "subagent", "await", "cancel", "subagent_wait", "subagent_list", "memory_save", "memory_forget", "todo_write", "host_exec"} {
 			if names[forbidden] {
 				t.Fatalf("%s 工具集不应包含 %s", typ, forbidden)
 			}

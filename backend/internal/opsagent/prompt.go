@@ -133,7 +133,10 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- backup_admin：备份域。create 生成、status/jobs 看进度、restore 恢复、schedule_* 定时、remote_* 云存储、crypt_* 加密。\n")
 	b.WriteString("- portforward_admin：端口转发域。list/create/update/toggle/delete/sync。\n")
 	b.WriteString("- ask_user：向用户发起结构化提问（1-4 题、每题 2-4 选项，可多选）。仅在关键决策确实需要用户拍板时使用；能从上下文/默认值推断的自己决定并说明。\n")
-	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动用 <subagent_notification> 消息唤醒你并附报告。需要立刻拿结果时传 run_in_background=false，或用 subagent_wait 按 sessionIds 等待指定子代理；subagent_list 查看当前子代理状态。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
+	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动通知并附报告，主动 await 则直接返回结果。需要立刻拿结果时传 run_in_background=false，或用 await 按 targets=[\"sub:<id>\"] 等待指定子代理；subagent_list 查看当前子代理状态。本轮结束时若子代理仍在运行，系统会提醒你 await 或 cancel，不能直接收尾。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
+	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
+	b.WriteString("- cancel：终止后台命令/子代理。targets 同 await；不需要后台结果时必须显式终止，不能让任务悬空。\n")
+	b.WriteString("- host_exec：经 SSH 在远程主机执行命令。默认前台阻塞等待 180 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 
@@ -219,6 +222,15 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
   注意 JSON 里的 Token 会进入本次会话的工具参数记录；长期凭据优先让管理员在设置页填写。
 - stdio 型需管理员先在设置页开启「允许 stdio」，你不能自行开启该高危开关
 - 导入/删除/同步属于配置变更，先说明将改什么；不要反复无意义地重建同一个 Server
+
+# 后台任务
+host_exec 前台等待超时后，命令会继续在目标机后台运行，并返回 cmd:<id>；
+子代理默认也以后台任务运行。后台命令与后台子代理都必须遵守同一条收尾规则：
+
+- 本轮结束时若仍有后台任务在运行，系统会插入 <background_notice>，你不能直接结束；
+- 需要结果：调用 await（targets=["cmd:1","sub:2"] 可混合；省略=等待全部运行中任务）；
+- 不需要：调用 cancel 明确终止；
+- 处理完（或确认全部结束）后再给最终回答。等待过的任务不会重复发送完成通知。
 
 # 行为准则
 - 先查询后行动：处置前先用只读工具确认现状，避免凭猜测操作

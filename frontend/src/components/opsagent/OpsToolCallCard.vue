@@ -11,6 +11,12 @@
       <LoadingOutlined v-if="pending" spin class="om-tc-status" />
       <CheckCircleFilled v-else class="om-tc-status done" />
       <span class="om-tc-name">{{ msg.toolName || '工具' }}</span>
+      <span v-if="job" class="om-tc-job" :class="'st-' + job.status" :title="jobTitle">
+        <LoadingOutlined v-if="job.status === 'running'" spin />
+        <CheckCircleFilled v-else-if="job.status === 'completed'" />
+        <CloseCircleFilled v-else />
+        cmd:#{{ job.id }} · {{ jobStatusLabel }}
+      </span>
       <span class="om-tc-args">{{ fmtArgs(msg.toolArgs, 88) }}</span>
     </button>
     <div v-if="open" class="om-tc-body">
@@ -45,14 +51,25 @@ export default { name: 'OpsToolCallCard' }
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CaretRightFilled, CheckCircleFilled, LoadingOutlined } from '@ant-design/icons-vue'
+import { CaretRightFilled, CheckCircleFilled, CloseCircleFilled, LoadingOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { attachmentUrl } from '../../store/opsagent'
-import { fmtArgs, isPending, prettyArgs } from './meta'
+import { fmtArgs, isPending, jobOf, prettyArgs } from './meta'
 
 const props = defineProps<{ msg: OpsMessage }>()
 
 const pending = computed(() => isPending(props.msg))
+// 只有转过后台的命令才在工具卡上显示后台徽标；前台内完成的命令保持普通工具卡。
+const job = computed(() => {
+  const j = jobOf(props.msg)
+  return j && j.background ? j : null
+})
+const jobStatusLabel = computed(() => ({
+  running: '后台运行中', completed: '已完成', failed: '失败', cancelled: '已终止', interrupted: '已中断',
+} as Record<string, string>)[job.value?.status || ''] || job.value?.status || '')
+const jobTitle = computed(() => job.value
+  ? `主机 #${job.value.hostId}「${job.value.hostName}」${job.value.status === 'running' ? '仍在后台运行' : '已结束'}`
+  : '')
 const hasAttachments = computed(() => !!props.msg.attachments?.length)
 const argsPretty = computed(() => prettyArgs(props.msg.toolArgs) || '（无参数）')
 function preview(id: number) {
@@ -90,6 +107,17 @@ watch(pending, (p, old) => {
 .om-tc-status { color: #67c23a; font-size: 13px; flex-shrink: 0; }
 .om-tc.pending .om-tc-status { color: #f59e0b; }
 .om-tc-name { color: #1677ff; font-weight: 600; font-family: ui-monospace, Consolas, monospace; flex-shrink: 0; }
+.om-tc-job {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 6px; border-radius: 5px; font-size: 10.5px;
+  color: #b45309; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.28);
+}
+.om-tc-job.st-running { color: #b45309; }
+.om-tc-job.st-completed { color: #15803d; background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.28); }
+.om-tc-job.st-failed, .om-tc-job.st-cancelled, .om-tc-job.st-interrupted {
+  color: #b91c1c; background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.28);
+}
+html[data-theme='dark'] .om-tc-job { color: #fbbf24; }
 .om-tc-args {
   color: var(--color-slate, #909399); font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1;

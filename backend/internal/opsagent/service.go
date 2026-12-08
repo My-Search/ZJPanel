@@ -97,6 +97,14 @@ type Service struct {
 	subAgentNoticeMu  sync.Mutex
 	subAgentSweepOnce sync.Once
 
+	// 后台命令任务：运行中的任务只存内存（SSH 句柄/输出缓冲不可序列化），
+	// 状态与有界输出落 ops_agent_jobs，面板重启后残留 running 一律标记中断。
+	jobMu       sync.Mutex
+	jobs        map[uint]*commandJob // 任务 ID -> 运行句柄
+	jobNoticeMu sync.Mutex           // 完成通知领取互斥（与子代理通知分开，避免互相阻塞）
+	// startProcess 命令进程启动器（默认走 SSH）；测试可替换为内存假进程。
+	startProcess func(host model.SshHost, command string) (commandProcess, error)
+
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入
 	inspectMu      sync.Mutex
 	inspectCfgMu   sync.Mutex     // 巡检任务的读-改-写与重排串行化（防丢更新）
@@ -131,9 +139,12 @@ type sessionRun struct {
 	askCh      chan askReply
 	background bool   // 后台会话（巡检/事件），受预留槽位限制
 	sourceKey  string // 去重键（事件/巡检），空表示手动会话
-	mu         sync.Mutex
-	pending    *pendingAction
-	pendingAsk *pendingAsk
+	// backgroundNudges 本轮已插入的「后台任务未处理」提醒次数（仅 runLoop 单 goroutine 读写）。
+	// 模型连续无视提醒时系统自动等待/终止兜底，避免无限循环。
+	backgroundNudges int
+	mu               sync.Mutex
+	pending          *pendingAction
+	pendingAsk       *pendingAsk
 }
 
 type confirmReply struct {
@@ -152,6 +163,7 @@ func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *m
 		agent: agentSvc, sftp: sftpMgr, dataDir: dataDir,
 		llm: llm.NewClient(), runs: map[uint]*sessionRun{},
 		subAgents:      map[uint]*subAgentTask{},
+		jobs:           map[uint]*commandJob{},
 		inspectEntries: map[string]any{},
 		eventCh:        make(chan eventJob, 256),
 		stopCh:         make(chan struct{}),
@@ -171,6 +183,35 @@ func (s *Service) Start() {
 		Where("status IN ?", []string{"running", "waiting_confirm"}).
 		Updates(map[string]any{"status": "interrupted", "error": "面板重启，会话中断；发送消息可继续"}).Error; err != nil {
 		slog.Warn("智能体会话中断标记失败", "err", err)
+	}
+	// 后台命令句柄随进程一起消失：残留 running 任务改标中断，并回写触发它的工具行。
+	// 必须在下面「pending 工具行统一补未执行」之前处理，否则工具行会被误写成从未执行。
+	var staleJobs []model.OpsAgentJob
+	s.db.Where("status = ?", "running").Find(&staleJobs)
+	if len(staleJobs) > 0 {
+		now := time.Now()
+		for i := range staleJobs {
+			row := &staleJobs[i]
+			row.Status = "interrupted"
+			row.Error = "面板重启，后台命令已中断"
+			row.Output = trunc(row.Output, commandOutputLimit)
+			row.FinishedAt = &now
+			row.NotifiedAt = &now
+			row.UpdatedAt = now
+			s.db.Model(&model.OpsAgentJob{}).Where("id = ?", row.ID).
+				Updates(map[string]any{
+					"status": row.Status, "error": row.Error, "output": row.Output, "finished_at": &now,
+					"notified_at": &now, "updated_at": now,
+				})
+			if row.ToolMessageID > 0 {
+				view := jobViewFromRecord(*row, row.Output)
+				s.updateMessage(row.ToolMessageID, formatCommandFinalText(view, true), metaJobJSON(row.ToolCallID, view, false))
+			}
+			// 前台等待期内崩溃的命令没有后台语义：回写工具行后删掉任务行，避免每次崩溃都留垃圾。
+			if !row.Background {
+				s.db.Delete(&model.OpsAgentJob{}, row.ID)
+			}
+		}
 	}
 	// 重启残留：待确认工具行标记未执行（否则 UI 一直转圈，模型上下文靠 buildContext 兜底），
 	// 半截流式行清掉 streaming 标记（否则前端把最后一条回答永久当成"正在输出"）。
@@ -1280,13 +1321,14 @@ func drainConfirm(ch chan confirmReply) {
 	}
 }
 
-// Stop 停止运行中的会话（含后台子代理）。父轮次已结束但子代理仍在跑时也允许停止。
+// Stop 停止运行中的会话（含后台子代理与后台命令）。父轮次已结束但后台任务仍在跑时也允许停止。
 func (s *Service) Stop(sessionID uint) error {
 	s.mu.Lock()
 	run := s.runs[sessionID]
 	s.mu.Unlock()
 	canceledChildren := s.cancelSubAgents(sessionID)
-	if run == nil && canceledChildren == 0 {
+	canceledJobs := s.cancelSessionJobs(sessionID, "会话已停止")
+	if run == nil && canceledChildren == 0 && canceledJobs == 0 {
 		return fmt.Errorf("会话不在运行中")
 	}
 	if run != nil {
@@ -1309,8 +1351,8 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	// 有子代理仍在后台跑时拒绝删除，避免 goroutine 与级联删除竞争。
 	var liveChildren int64
 	s.db.Model(&model.OpsAgentSession{}).Where("parent_id = ? AND status = ?", sessionID, "running").Count(&liveChildren)
-	if liveChildren > 0 || s.hasRunningSubAgents(sessionID) {
-		return fmt.Errorf("会话有子代理正在运行，请先停止")
+	if liveChildren > 0 || s.hasRunningSubAgents(sessionID) || s.hasRunningCommandJobs(sessionID) {
+		return fmt.Errorf("会话有后台任务正在运行，请先停止")
 	}
 	var children []model.OpsAgentSession
 	s.db.Where("parent_id = ?", sessionID).Find(&children)
@@ -1318,12 +1360,14 @@ func (s *Service) DeleteSession(sessionID uint) error {
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentMessage{})
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentQueueItem{})
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentFileChange{})
+		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentJob{})
 		s.DeleteSessionAttachments(c.ID)
 		s.db.Delete(&model.OpsAgentSession{}, c.ID)
 	}
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentMessage{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentQueueItem{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentFileChange{})
+	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentJob{})
 	s.DeleteSessionAttachments(sessionID)
 	return s.db.Delete(&model.OpsAgentSession{}, sessionID).Error
 }
@@ -1371,7 +1415,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		s.db.Model(&model.OpsAgentSession{}).
 			Where("id = ? AND status IN ?", id, []string{"running", "waiting_confirm"}).
 			Count(&stillRunning)
-		if stillRunning > 0 && !s.hasRunningSubAgents(id) {
+		if stillRunning > 0 && !s.hasRunningSubAgents(id) && !s.hasRunningCommandJobs(id) {
 			s.finish(id, "error", "会话执行器异常退出")
 		}
 		s.mu.Lock()
@@ -1394,9 +1438,10 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %s 上限，已中断；发送消息可继续", runWallClockLimit))
 			return
 		}
-		// 轮次边界领取已完成子代理的通知（写成 event 消息）；只在工具协议完整时插入，
+		// 轮次边界领取已完成子代理/后台命令的通知（写成 event 消息）；只在工具协议完整时插入，
 		// 不会出现在 tool_calls 与工具结果之间。
 		s.drainSubAgentNotices(id)
+		s.drainCommandNotices(id)
 		sess, err := s.GetSession(id)
 		if err != nil {
 			return
@@ -1504,13 +1549,16 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
-			// 本轮正常完成：先领取子代理完成通知（有通知就让模型继续下一轮看到报告）；
-			// 若还有排队消息，只取队首一条继续；仍有子代理在跑则保持 running 等唤醒。
+			// 本轮正常完成：先领取子代理/后台命令完成通知（有通知就让模型继续下一轮看到结果）；
+			// 若还有排队消息，只取队首一条继续。
 			if ctx.Err() != nil { // 恰好此刻被停止/打断：不要消费排队消息，交给 defer 的优先项逻辑
 				s.finish(id, "interrupted", "已手动停止")
 				return
 			}
 			if n := s.drainSubAgentNotices(id); n > 0 {
+				continue
+			}
+			if n := s.drainCommandNotices(id); n > 0 {
 				continue
 			}
 			if _, ok, err := s.takeQueueItem(id); err != nil {
@@ -1519,12 +1567,32 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			} else if ok {
 				continue
 			}
-			if s.hasRunningSubAgents(id) {
-				slog.Info("父会话保持 running，等待子代理完成", "session", id)
-				return
+			// 仍有后台命令/子代理在跑时不允许直接收尾：先插系统提醒，让模型 await 或 cancel。
+			// 连续无视提醒（例如模型只回文本不调用工具）则系统自动等待兜底，避免无限循环。
+			if pending := s.pendingBackgroundTasks(id); len(pending) > 0 {
+				if run.backgroundNudges < maxBackgroundNudges {
+					run.backgroundNudges++
+					s.addMessage(id, "event", formatBackgroundNudge(pending), metaBackgroundNoticeJSON(), "", "")
+					continue
+				}
+				s.addMessage(id, "event",
+					fmt.Sprintf("【系统】检测到仍有 %d 个后台任务在运行，模型连续 %d 次未调用 await/cancel；系统将自动等待（最长 %s），仍未完成则终止剩余任务。",
+						len(pending), maxBackgroundNudges, backgroundAutoWait),
+					metaBackgroundNoticeJSON(), "", "")
+				text, ok := s.autoWaitPending(ctx, id, backgroundAutoWait)
+				if !ok {
+					s.finish(id, "interrupted", "已手动停止")
+					return
+				}
+				s.addMessage(id, "event", text, metaBackgroundNoticeJSON(), "", "")
+				continue
 			}
-			// 收尾前再领一次：子代理可能恰好在「检查运行中」与 idle 之间完成，避免漏唤醒。
+			run.backgroundNudges = 0
+			// 收尾前再领一次：后台任务可能恰好在「检查运行中」与 idle 之间完成，避免漏唤醒。
 			if n := s.drainSubAgentNotices(id); n > 0 {
+				continue
+			}
+			if n := s.drainCommandNotices(id); n > 0 {
 				continue
 			}
 			s.finish(id, "idle", "")
@@ -1604,8 +1672,8 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	if call.Name == "subagent" {
 		return s.execSubAgent(id, sess, ctx, call)
 	}
-	if call.Name == "subagent_wait" {
-		return s.execSubAgentWait(id, sess, ctx, call)
+	if call.Name == "await" || call.Name == "subagent_wait" {
+		return s.execAwait(id, sess, ctx, call)
 	}
 	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
 		// 进入等待前清空迟到确认：上一个动作的批准/拒绝绝不能落到这个动作上。
@@ -1654,6 +1722,11 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 			}
 		}
 	}
+	// host_exec 需要「前台等待 → 超时转后台 → 完成回写工具行」的会话级流程，
+	// 在确认门控之后接管；其余工具走无状态 dispatch。
+	if call.Name == "host_exec" {
+		return s.execHostExec(id, sess, ctx, call)
+	}
 	result := s.dispatchRich(ctx, sess, call)
 	row := s.addMessageWithAttachments(id, "tool", result.Text, "", metaToolJSON(call.ID), call.Name, call.Arguments, result.Attachments, nil, "")
 	if row.ID == 0 {
@@ -1691,8 +1764,9 @@ func fileChangeSucceeded(text string) bool {
 // fail 模型调用失败：助手消息留痕 + 会话置 error。
 func (s *Service) fail(id uint, err error) {
 	slog.Warn("智能体会话失败", "session", id, "err", err)
-	// 模型不可用时继续跑后台子代理没有意义（还会占到并发槽位），随失败一并取消。
+	// 模型不可用时继续跑后台子代理/命令没有意义（还会占资源），随失败一并取消。
 	s.cancelSubAgents(id)
+	s.cancelSessionJobs(id, "模型调用失败，会话已终止")
 	s.addMessage(id, "assistant", "⚠ 调用模型失败："+err.Error(), "", "", "")
 	s.finish(id, "error", err.Error())
 }

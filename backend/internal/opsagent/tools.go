@@ -10,11 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
-	"zjpanel/backend/internal/terminal"
 )
 
 // agentTool 统一的工具表示：MCP 注册表工具 + 内建工具（记忆 / SSH 执行）+ 外部 MCP 工具。
@@ -101,7 +99,8 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 			Builtin: true},
 		todoTool(),
 		subagentTool(),
-		subagentWaitTool(),
+		awaitTool(),
+		cancelTool(),
 		subagentListTool(),
 	)
 	// 提问需要真人回答：后台会话（巡检/事件）没有人盯着，不提供 ask_user。
@@ -109,12 +108,15 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		out = append(out, askTool())
 	}
 	if allowSSH && mode != ModeObserve {
-		out = append(out, agentTool{Name: "host_exec", Desc: "在指定主机上通过 SSH 执行一段 shell 命令（输出截断）。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
+		out = append(out, agentTool{Name: "host_exec",
+			Desc: "在指定主机上通过 SSH 执行一段 shell 命令（输出截断）。默认前台阻塞等待 180 秒，超时后命令不终止、自动转后台并返回 cmd:<id>；" +
+				"随后用 await 等待结果或用 cancel 终止，不能把任务悬空。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"hostId":     map[string]any{"type": "integer", "description": "主机 ID"},
-				"command":    map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
-				"timeoutSec": map[string]any{"type": "integer", "description": "超时秒数，默认 60，上限 180"},
-			}, "required": []string{"hostId", "command"}},
+				"hostId":  map[string]any{"type": "integer", "description": "主机 ID；省略时使用会话绑定主机"},
+				"command": map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
+				"timeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": hostExecMaxWaitSec,
+					"description": "前台阻塞等待秒数，默认 180；超时自动转后台继续运行，不会终止命令"},
+			}, "required": []string{"command"}},
 			Mutating: true, Builtin: true})
 	}
 	// 部分模型网关对单次请求 tools 数组有 128/96 硬上限：超限时留痕，提示用户在设置里精简
@@ -205,14 +207,20 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	case "todo_write":
 		return toolOutcome{Text: s.toolTodoWrite(sess, args)}
 	case "host_exec":
-		// 与处置类 MCP 工具同样的双保险：observe 模式下即使被唤起也不执行
+		// 与处置类 MCP 工具同样的双保险：observe 模式下即使被唤起也不执行。
 		if sess.DefenseMode == ModeObserve {
 			return toolOutcome{Text: observeBlocked}
 		}
-		return toolOutcome{Text: s.toolHostExec(args)}
+		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
+	case "await", "subagent_wait":
+		// await 需要会话级等待与工具行回写，execCall 已在分发前截获；
+		// 走到这里说明调用来源异常。
+		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
+	case "cancel":
+		return toolOutcome{Text: s.toolCancel(sess, args)}
 	case "extmcp_list":
 		return s.toolExtMCPList(sess)
-	case "ask_user", "subagent", "subagent_wait":
+	case "ask_user", "subagent":
 		// 需要会话级的等待/子运行循环，execCall 已在分发前截获；走到这里说明调用来源异常。
 		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
 	case "subagent_list":
@@ -438,8 +446,11 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		todoTool(),
 		askTool(),
 		subagentTool(),
-		subagentWaitTool(),
+		awaitTool(),
+		cancelTool(),
 		subagentListTool(),
+		// 旧名保留在 unfiltered 里只用于历史调用/测试查表，不再注入模型工具表。
+		subagentWaitTool(),
 	)
 	if cfg.AllowSSHExec {
 		out = append(out, agentTool{Name: "host_exec", Mutating: true, Builtin: true})
@@ -572,65 +583,6 @@ func (s *Service) toolMemoryForget(args map[string]any) string {
 		return "未找到该记忆: " + key
 	}
 	return fmt.Sprintf("已删除 %d 条记忆", res.RowsAffected)
-}
-
-// toolHostExec 通过面板 SSH 通道在主机上执行命令（config.AllowSSHExec 显式开启才注册）。
-func (s *Service) toolHostExec(args map[string]any) string {
-	hostID := uint(numOf(args["hostId"]))
-	command, _ := args["command"].(string)
-	if hostID == 0 || strings.TrimSpace(command) == "" {
-		return "错误: hostId 与 command 必填"
-	}
-	timeout := int(numOf(args["timeoutSec"]))
-	if timeout <= 0 {
-		timeout = 60
-	}
-	if timeout > 180 {
-		timeout = 180
-	}
-	var h model.SshHost
-	if err := s.db.First(&h, hostID).Error; err != nil {
-		return "错误: 主机不存在"
-	}
-	if h.Local {
-		return "错误: 内置本机不支持 SSH 执行（本机操作请使用结构化工具）"
-	}
-	if h.AuthType == "none" {
-		return fmt.Sprintf("错误: 主机 #%d「%s」是 Agent 托管主机，未配置 SSH 凭据，host_exec 不可用；"+
-			"请改用结构化工具，或在主机设置中补充 SSH 凭据", hostID, h.Name)
-	}
-	client, err := terminal.DialHostByID(s.db, s.box, hostID)
-	if err != nil {
-		return "错误: SSH 连接失败: " + err.Error()
-	}
-	defer client.Close()
-	done := make(chan struct{})
-	var out string
-	var runErr error
-	go func() {
-		defer close(done)
-		out, runErr = agent.RunScript(client, command)
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Duration(timeout) * time.Second):
-		return "错误: 执行超时（" + strconv.Itoa(timeout) + " 秒），命令可能仍在目标机运行，请检查"
-	}
-	if runErr != nil {
-		// 退出码非零也是有效结果：必须把 stdout/stderr 一起回给模型。
-		// 否则像 `cd ... && grep ... && mysql ...` 这类 && 链在 grep 不匹配时
-		// 会静默退出 1，模型只看到「Process exited with status 1」，无法定位。
-		msg := strings.TrimSpace(out)
-		hint := ""
-		if msg == "" {
-			msg = "（命令没有产生 stdout/stderr）"
-			hint = "\n提示: 非零退出且没有任何输出，常见原因是 && 链中的前置命令（cd/grep/test 等）静默失败；" +
-				"请拆开逐段执行，或用 set -x 重跑一次定位。"
-		}
-		return "错误: " + runErr.Error() + "\n输出:\n" + trunc(msg, 8000) + hint
-	}
-	s.audit("opsagent.host_exec", fmt.Sprintf("host=%d cmd=%s", hostID, trunc(command, 200)))
-	return trunc(strings.TrimSpace(out), 8000)
 }
 
 // sensitiveArgKey 判断参数字段是否属于凭据类，落库/回传前必须脱敏。

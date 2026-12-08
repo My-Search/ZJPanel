@@ -207,6 +207,9 @@
           </div>
         </div>
 
+        <!-- 后台命令：命令前台等待超时转后台后，在输入框上方展示运行中命令（可展开尾部输出/手动终止） -->
+        <OpsBackgroundJobs :jobs="curJobs" @cancel="onCancelBackgroundJob" />
+
         <!-- 本回合子代理：输入框上方居中状态胶囊（运行中 / 已完成，参考 ZCode 状态条） -->
         <OpsSubAgentStatus
           v-if="runningSubAgents.length || completedSubAgents.length"
@@ -545,7 +548,7 @@ import {
   AppstoreOutlined, GlobalOutlined, FolderOpenOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -555,6 +558,7 @@ import OpsRewindNote from './opsagent/OpsRewindNote.vue'
 import OpsRefPicker from './opsagent/OpsRefPicker.vue'
 import OpsAskCard from './opsagent/OpsAskCard.vue'
 import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
+import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
 import { isPending, summaryCount, fmtArgs, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
@@ -863,6 +867,17 @@ const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId)
 const curTodos = computed(() => (ops.currentId != null ? ops.todos[ops.currentId] || [] : []))
 // ---- 排队消息：运行中继续输入 → 服务端排队，当前任务结束后逐条发送 ----
 const curQueue = computed(() => (ops.currentId != null ? ops.queues[ops.currentId] || [] : []))
+// 当前会话的后台命令任务（host_exec 超时转后台后由后端推送整表）。
+const curJobs = computed(() => (ops.currentId != null ? ops.jobs[ops.currentId] || [] : []))
+async function onCancelBackgroundJob(job: OpsJob) {
+  if (ops.currentId == null) return
+  try {
+    await ops.cancelJob(ops.currentId, job.id)
+    message.success(`已终止后台命令 #${job.id}`)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '终止后台命令失败')
+  }
+}
 // 会话是否正忙（运行中/待确认）：此时发送走「排队」，另给「立即发送」打断入口
 const busySession = computed(() => {
   const st = curSession.value?.status
@@ -1417,7 +1432,7 @@ async function openWorkbench() {
   if (ops.currentId == null && ops.sessions.length) ops.selectSession(ops.sessions[0].id)
   // 会话在后台持续运行：重开工作台先全量回补当前会话（覆盖关闭/断连期间的缺帧），再贴底
   if (ops.currentId != null) {
-    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId)]) } catch { /* ignore */ }
+    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchJobs(ops.currentId)]) } catch { /* ignore */ }
   }
   resetToBottom()
 }
@@ -1463,6 +1478,14 @@ usePolling(() => {
   if (ops.open && s && (s.status === 'running' || s.status === 'waiting_confirm')) return ops.fetchSessionDetail(s.id)
   return undefined
 }, 30000, { immediate: false })
+// WS 静默断连兜底：后台命令运行期间定期回读任务表，任务完成/被终止时状态条能及时消失。
+usePolling(() => {
+  const sid = ops.currentId
+  if (!ops.open || sid == null) return undefined
+  const jobs = ops.jobs[sid] || []
+  if (jobs.some(j => j.status === 'running')) return ops.fetchJobs(sid)
+  return undefined
+}, 5000, { immediate: false })
 
 // 后台往返重同步：会话在服务端持续运行，页面隐藏期间 WS 可能断连丢帧（回来时间线缺内容/卡在旧位置）。
 // 回前台且工作台开着时全量回补当前会话消息，再强制贴底到最新。
@@ -1470,7 +1493,7 @@ let hiddenAt = 0
 async function resyncToLatest() {
   try {
     const tasks: Promise<unknown>[] = [ops.fetchSessions()]
-    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId))
+    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchJobs(ops.currentId))
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
   resetToBottom()

@@ -549,3 +549,32 @@ type OpsAgentKnowledge struct {
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
+
+// OpsAgentJob 运维会话的后台命令任务。host_exec 前台阻塞等待超时后转后台：
+// 面板继续持有 SSH 连接采集输出，命令结束时以完成通知唤醒会话；
+// 会话本轮结束前必须用 await 等待或用 cancel 终止，不能把任务悬空。
+type OpsAgentJob struct {
+	ID        uint   `gorm:"primaryKey" json:"id"`
+	SessionID uint   `gorm:"index" json:"sessionId"`
+	Kind      string `gorm:"size:16" json:"kind"` // command
+	HostID    uint   `json:"hostId"`
+	HostName  string `gorm:"size:255" json:"hostName"`
+	Command   string `gorm:"type:text" json:"command"`
+	// Status running | completed | failed | cancelled | interrupted
+	Status string `gorm:"size:16;index" json:"status"`
+	// Background 是否已经越过前台阻塞等待（只有后台任务会出现在工作台列表/通知里）。
+	Background bool `json:"background"`
+	ExitCode   int  `json:"exitCode"`
+	// Output 只保留有界尾部（防止一次输出把库撑大）；前端列表只回传更短的 Tail。
+	Output string `gorm:"type:text" json:"-"`
+	Error  string `gorm:"type:text" json:"error"`
+	// BlockingWaitSec 本次前台阻塞等待秒数（转后台时记录，便于 UI 说明为什么转后台）。
+	BlockingWaitSec int `json:"blockingWaitSec"`
+	// ToolMessageID / ToolCallID 用于后台状态变化时回写触发它的工具行。
+	ToolMessageID uint       `gorm:"index" json:"-"`
+	ToolCallID    string     `gorm:"size:64" json:"-"`
+	NotifiedAt    *time.Time `gorm:"index" json:"-"` // nil=完成通知尚未送达父会话
+	StartedAt     time.Time  `json:"startedAt"`
+	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}

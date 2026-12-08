@@ -195,6 +195,22 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
 	})
+	// 后台命令：工作台输入框上方的「后台命令」状态条与终止按钮。
+	g.GET("/sessions/:id/jobs", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"items": s.OpsAgent.ListJobs(idParam(c))})
+	})
+	g.POST("/sessions/:id/jobs/:jobId/cancel", func(c *gin.Context) {
+		jobID, err := strconv.ParseUint(c.Param("jobId"), 10, 64)
+		if err != nil || jobID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "命令任务 ID 非法"})
+			return
+		}
+		if err := s.OpsAgent.CancelJob(idParam(c), uint(jobID)); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
 	// 当前可用工具：按会话防御模式过滤后的真实工具表（前端「工具」面板展示）
 	g.GET("/tools", func(c *gin.Context) {
 		sessionID, _ := strconv.ParseUint(c.Query("sessionId"), 10, 64)

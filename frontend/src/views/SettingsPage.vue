@@ -49,7 +49,31 @@
             :message="info.updateAvailable ? `发现新版本 ${fmtVer(info.latest)}（当前 ${fmtVer(info.current)}）` : `已是最新版本 ${fmtVer(info.current)}`" />
           <a-alert v-if="isDevBuild" type="warning" show-icon
             message="当前为开发构建（本地直接运行）：一键更新不可用，本地升级请重新构建二进制；服务器部署可在面板一键更新或宿主机执行 ./update.sh。" />
-          <p v-if="info?.notes" class="dim">{{ info.notes }}</p>
+          <a-card v-if="info?.updateAvailable && changelog.length" size="small" class="changelog-card">
+            <template #title>
+              更新日志
+              <span class="dim changelog-hint">{{ fmtVer(info.current) }} → {{ fmtVer(info.latest) }} · {{ changelog.length }} 个版本日志</span>
+            </template>
+            <template #extra>
+              <a v-if="info.releaseUrl" :href="info.releaseUrl" target="_blank" rel="noopener noreferrer">最新 Release</a>
+            </template>
+            <a-collapse v-model:activeKey="openVersions" ghost>
+              <a-collapse-panel v-for="e in changelog" :key="e.version">
+                <template #header>
+                  <span class="cl-ver">{{ fmtVer(e.version) }}</span>
+                  <span v-if="e.name && e.name !== e.version && e.name !== fmtVer(e.version)" class="cl-name">{{ e.name }}</span>
+                  <span v-if="e.date" class="dim cl-date">{{ fmtDay(e.date) }}</span>
+                </template>
+                <StreamMarkdown v-if="e.notes" :text="e.notes" />
+                <div v-else class="dim">该版本未提供更新说明。</div>
+                <a v-if="e.url" :href="e.url" target="_blank" rel="noopener noreferrer" class="cl-link">在 GitHub 查看该版本</a>
+              </a-collapse-panel>
+            </a-collapse>
+          </a-card>
+          <a-alert v-else-if="info?.updateAvailable" type="info" show-icon
+            :message="info.changelogError ? `${info.changelogError}（不影响一键更新）` : '当前版本清单未提供更新日志。'" />
+          <a-alert v-if="info?.updateAvailable && changelog.length && info?.changelogError" type="warning" show-icon
+            :message="`${info.changelogError}（以上为已拉取到的部分日志，不影响一键更新）`" />
           <a-alert type="info" show-icon
             :message="info?.mode === 'container'
               ? '容器部署：一键更新会更新 compose 镜像标签并重建容器，重建时自动拉取新镜像，更新后 down/up 不再回退；重建期间站点与面板会短暂中断（约数秒）。'
@@ -339,6 +363,7 @@ import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } fr
 import { useAuth } from '../store/auth'
 import AceEditor from '../components/AceEditor.vue'
 import SettingsAiTab from '../components/SettingsAiTab.vue'
+import StreamMarkdown from '../components/StreamMarkdown.vue'
 
 
 const auth = useAuth()
@@ -385,6 +410,21 @@ const info = ref<any>(null)
 const checking = ref(false)
 const applying = ref(false)
 const restarting = ref(false)
+// 检查更新返回的逐版本日志（新版本在前）；无更新时不展示
+type ChangelogEntry = {
+  version: string
+  name?: string
+  date?: string
+  notes?: string
+  url?: string
+}
+const changelog = computed<ChangelogEntry[]>(() =>
+  Array.isArray(info.value?.changelog) ? info.value.changelog : [])
+const openVersions = ref<string[]>([])
+const fmtDay = (t: string) => {
+  const d = new Date(t)
+  return Number.isNaN(d.getTime()) ? t : d.toLocaleDateString('zh-CN')
+}
 // dev 构建（本地 exe 直接运行）不支持容器式一键更新
 const isDevBuild = computed(() => /dev|^0\.0\.0/.test(version.value || '') || /dev|^0\.0\.0/.test(info.value?.current || ''))
 const maintTemplate = ref('')
@@ -832,8 +872,14 @@ const load = async () => {
 
 const checkUpdate = async () => {
   checking.value = true
-  try { info.value = await post('/api/update/check') } catch { /* ignore */ }
-  checking.value = false
+  try {
+    // 检查含版本清单 + 逐版本日志两次远端请求，放宽默认 30s 超时
+    info.value = await post('/api/update/check', undefined, { timeout: 60000 })
+    // 默认展开最新一版说明，其余版本由用户按需展开
+    openVersions.value = changelog.value.length ? [changelog.value[0].version] : []
+  } catch { /* ignore */ } finally {
+    checking.value = false
+  }
 }
 const applyUpdate = async () => {
   applying.value = true
@@ -924,6 +970,14 @@ onUnmounted(() => {
 .item-desc { font-size: 12px; color: var(--color-slate); }
 /* 备份任务实时日志：与 AppsPage 的 compose 输出窗同款 */
 .runlog { max-height: 260px; overflow: auto; background: var(--surface-card); color: var(--color-ink); padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; margin: 0; }
+/* 更新日志：版本折叠列表；正文长时限高内滚，避免把设置页撑得过长 */
+.changelog-card { margin-bottom: 4px; }
+.changelog-hint { margin-left: 8px; font-size: 12px; font-weight: 400; }
+.changelog-card :deep(.ant-collapse-content-box) { max-height: 460px; overflow: auto; }
+.cl-ver { font-weight: 600; }
+.cl-name { margin-left: 8px; color: var(--color-slate); font-size: 12px; }
+.cl-date { margin-left: 8px; font-size: 12px; }
+.cl-link { display: inline-block; margin-top: 8px; font-size: 12px; }
 
 @media (max-width: 767px) {
   /* 备份区：卡片间距收紧，日志高度降低，操作按钮更容易点到 */

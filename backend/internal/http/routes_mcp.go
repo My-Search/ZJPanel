@@ -218,6 +218,26 @@ func (s *Server) registerUpdateRoutes() {
 	})
 }
 
+// compactUpdateCheck 裁剪 update_check 的 MCP 输出：
+// 更新日志只回最近 3 个版本、单篇 1200 字，避免长 Release 正文撑爆模型上下文。
+func compactUpdateCheck(res map[string]any) map[string]any {
+	entries, ok := res["changelog"].([]update.ChangelogEntry)
+	if !ok {
+		return res
+	}
+	if len(entries) > 3 {
+		res["changelogTotal"] = len(entries)
+		entries = entries[:3]
+	}
+	for i := range entries {
+		if r := []rune(entries[i].Notes); len(r) > 1200 {
+			entries[i].Notes = string(r[:1200]) + "…"
+		}
+	}
+	res["changelog"] = entries
+	return res
+}
+
 // ===================== 插件 =====================
 
 func (s *Server) registerPluginRoutes() {
@@ -1122,14 +1142,14 @@ func (s *Server) registerMCPTools() {
 		})
 
 	// ---- 版本更新（只读检查；apply 会中断面板与 MCP 会话，不暴露给 MCP） ----
-	reg("update_check", "检查面板是否有新版本（只读；不执行更新）",
+	reg("update_check", "检查面板是否有新版本（只读；不执行更新）；有新版本时附当前到最新版本的部分更新日志",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(args map[string]any) (string, error) {
 			res, err := s.Updater.Check()
 			if err != nil {
 				return "", err
 			}
-			return jstr(res), nil
+			return jstr(compactUpdateCheck(res)), nil
 		})
 
 	// ---- 插件管理（通用）：列插件、读写配置 JSON、启停、安装/卸载 ----
@@ -1141,8 +1161,8 @@ func (s *Server) registerMCPTools() {
 				"type": "object",
 				"properties": map[string]any{
 					"action": map[string]any{
-						"type": "string",
-						"enum": []string{"list", "get_config", "set_config", "enable", "disable", "install_github", "uninstall"},
+						"type":        "string",
+						"enum":        []string{"list", "get_config", "set_config", "enable", "disable", "install_github", "uninstall"},
 						"description": "操作类型",
 					},
 					"id":     map[string]any{"type": "string", "description": "插件 ID（list 之外必填）"},

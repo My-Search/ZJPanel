@@ -29,8 +29,8 @@ import (
 //     不能变更/发通知/向用户提问/继续派生子代理。
 //   - 会话隔离：子会话 ParentID 非空，不出现在列表、不计入顶栏运行数；消息表复用。
 //   - 全局并发闸门：同时最多 maxSubAgentConcurrent 个；超出时 launch 直接返回错误。
-//   - 显式等待：subagent_wait 可按 sessionIds 等指定子代理（空=全部运行中）；
-//     subagent_list 查看本会话全部子代理状态。
+//   - 显式等待：await 可按 targets=["sub:<id>"] 等指定子代理（省略=全部运行中，
+//     并可混合等待后台命令）；subagent_list 查看本会话全部子代理状态。
 
 const (
 	SubAgentGeneral          = "general-purpose"
@@ -114,7 +114,7 @@ func (s *Service) buildSubAgentToolset(typ string) []agentTool {
 			continue
 		}
 		switch t.Name {
-		case "ask_user", "subagent", "subagent_wait", "subagent_list",
+		case "ask_user", "subagent", "await", "cancel", "subagent_wait", "subagent_list",
 			"memory_save", "memory_forget", "todo_write", "host_exec":
 			continue
 		}
@@ -258,7 +258,7 @@ func (s *Service) launchSubAgentBackground(id uint, sess *model.OpsAgentSession,
 	info := subAgentInfo{SessionID: child.ID, Type: args.Type, Description: args.Description, Status: "running"}
 	launchText := fmt.Sprintf("【子代理已后台启动】id=%d 类型=%s 任务=%s\n"+
 		"它在后台运行，完成后会以子代理完成通知唤醒你并附上报告；期间你可以继续派发其它子代理或做别的工作。\n"+
-		"需要立刻等待结果时调用 subagent_wait（sessionIds=[%d]）；用 subagent_list 查看当前子代理状态。",
+		"需要立刻等待结果时调用 await（targets=[\"sub:%d\"]，也可与后台命令混合等待）；用 subagent_list 查看当前子代理状态。",
 		child.ID, args.Type, args.Description, child.ID)
 	row := s.addMessage(id, "tool", launchText, metaSubAgentJSON(call.ID, info, true), call.Name, call.Arguments)
 	if row.ID == 0 {
@@ -284,7 +284,7 @@ func (s *Service) launchSubAgentBackground(id uint, sess *model.OpsAgentSession,
 		}()
 		res := s.runSubAgent(bgCtx, sess, child, args)
 		info := subAgentInfoFromSession(child)
-		doneText := fmt.Sprintf("【子代理已完成】id=%d 状态=%s tokens=%d 工具=%d 耗时=%.1fs；完整报告已通过子代理完成通知回传。",
+		doneText := fmt.Sprintf("【子代理已完成】id=%d 状态=%s tokens=%d 工具=%d 耗时=%.1fs；完整报告已回写本工具行（await 可直接领取）。",
 			child.ID, info.Status, info.Tokens, info.ToolUses, float64(info.DurationMs)/1000)
 		if res.Err != nil {
 			doneText = fmt.Sprintf("【子代理已结束】id=%d 状态=%s 错误=%s；请结合完成通知中的报告处理。",
@@ -628,29 +628,9 @@ func formatSubAgentNotice(child *model.OpsAgentSession, info subAgentInfo) strin
 	return b.String()
 }
 
-// wakeSubAgentParent 有已完成但未通知的子代理时，拉起空闲父 runner。父会话忙则不动（其轮次边界会 drain）。
+// wakeSubAgentParent 子代理完成后的父会话唤醒（与后台命令共用同一套通知判定）。
 func (s *Service) wakeSubAgentParent(parentID uint) {
-	if parentID == 0 || !s.hasPendingSubAgentNotices(parentID) {
-		return
-	}
-	s.mu.Lock()
-	running := s.runs[parentID] != nil
-	s.mu.Unlock()
-	if running {
-		return
-	}
-	parent, err := s.GetSession(parentID)
-	if err != nil {
-		return
-	}
-	// 手动停止/出错：不自动唤醒，等用户继续；确认中：由确认流程继续。
-	if parent.Status == "interrupted" || parent.Status == "error" || parent.Status == "waiting_confirm" {
-		return
-	}
-	if err := s.StartRunner(parent); err != nil {
-		// 并发上限等瞬时失败：保留 pending 通知，由 sweeper 3s 后重试。
-		slog.Warn("子代理完成但父会话唤醒失败，稍后重试", "parent", parentID, "err", err)
-	}
+	s.wakeParentForBackground(parentID)
 }
 
 // subAgentSweeper 守护：父会话有子代理在跑时保持 running；漏掉的完成通知定时补唤醒。
@@ -682,133 +662,47 @@ func (s *Service) sweepSubAgents() {
 			s.setStatus(pid, "running", "")
 		}
 	}
+	// 后台命令同样不能把会话留在「无 runner 的 idle」：本轮规则要求 await/cancel 后才收尾。
+	// 异常路径（runner panic、旧版本升级残留）下由守护补拉一次，runLoop 会插入后台任务提醒。
+	var jobParents []uint
+	_ = s.db.Raw("SELECT DISTINCT session_id FROM ops_agent_jobs WHERE status = ? AND background = ?",
+		"running", true).Scan(&jobParents).Error
+	for _, sid := range jobParents {
+		parent, err := s.GetSession(sid)
+		if err != nil || parent == nil {
+			continue
+		}
+		if parent.Status == "interrupted" || parent.Status == "error" || parent.Status == "waiting_confirm" {
+			continue
+		}
+		s.mu.Lock()
+		running := s.runs[sid] != nil
+		s.mu.Unlock()
+		if running {
+			continue
+		}
+		if err := s.StartRunner(parent); err != nil {
+			slog.Warn("后台命令运行中但父会话补拉失败", "session", sid, "err", err)
+			continue
+		}
+	}
 	var noticeParents []uint
 	_ = s.db.Raw(`SELECT DISTINCT parent_id FROM ops_agent_sessions
 		WHERE parent_id IS NOT NULL AND status IN (?,?,?) AND parent_notified_at IS NULL`,
 		"idle", "error", "interrupted").Scan(&noticeParents).Error
+	_ = s.db.Raw(`SELECT DISTINCT session_id FROM ops_agent_jobs
+		WHERE background = ? AND status IN (?,?,?,?) AND notified_at IS NULL`,
+		true, "completed", "failed", "cancelled", "interrupted").Scan(&noticeParents).Error
 	for _, pid := range noticeParents {
-		s.wakeSubAgentParent(pid)
+		s.wakeParentForBackground(pid)
 	}
 }
 
-// ===================== subagent_wait / subagent_list =====================
+// ===================== await(subagent_wait 兼容别名) / subagent_list =====================
 
-// execSubAgentWait 显式等待指定（或全部运行中）子代理完成；阻塞到完成/超时/会话停止。
+// execSubAgentWait 旧 subagent_wait 兼容别名：统一走 await 的混合等待实现。
 func (s *Service) execSubAgentWait(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall) bool {
-	var in struct {
-		SessionIDs []uint `json:"sessionIds"`
-		TimeoutSec int    `json:"timeoutSec"`
-	}
-	if err := json.Unmarshal([]byte(call.Arguments), &in); err != nil {
-		row := s.addMessage(id, "tool", "错误: 参数不是合法 JSON", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
-	timeout := time.Duration(in.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = subAgentWaitDefaultSec * time.Second
-	}
-	if timeout > subAgentWaitMaxSec*time.Second {
-		timeout = subAgentWaitMaxSec * time.Second
-	}
-	targetIDs := uniqueIDs(in.SessionIDs)
-	if len(targetIDs) == 0 {
-		var running []model.OpsAgentSession
-		s.db.Where("parent_id = ? AND status = ?", id, "running").Order("id").Find(&running)
-		if len(running) == 0 {
-			row := s.addMessage(id, "tool", "当前没有运行中的子代理；用 subagent_list 查看全部子代理。", metaToolJSON(call.ID), call.Name, call.Arguments)
-			return row.ID == 0
-		}
-		for _, c := range running {
-			targetIDs = append(targetIDs, c.ID)
-		}
-	} else {
-		var children []model.OpsAgentSession
-		s.db.Where("parent_id = ? AND id IN ?", id, targetIDs).Find(&children)
-		if len(children) != len(targetIDs) {
-			row := s.addMessage(id, "tool", "错误: sessionIds 中包含不属于本会话的子代理", metaToolJSON(call.ID), call.Name, call.Arguments)
-			return row.ID == 0
-		}
-	}
-
-	row := s.addMessage(id, "tool", "等待子代理完成…", metaPendingJSON(call.ID), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.finish(id, "error", "子代理等待结果落库失败，已停止会话")
-		return true
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	var children []model.OpsAgentSession
-	timedOut := false
-	for {
-		children = s.subAgentChildrenByIDs(id, targetIDs)
-		allDone := true
-		for _, c := range children {
-			if c.Status == "running" {
-				allDone = false
-				break
-			}
-		}
-		if allDone || len(children) == 0 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			s.updateMessage(row.ID, "（会话已停止，不再等待子代理）", metaToolJSON(call.ID))
-			return true
-		case <-timer.C:
-			timedOut = true
-			children = s.subAgentChildrenByIDs(id, targetIDs)
-		case <-ticker.C:
-		}
-		if timedOut {
-			break
-		}
-	}
-
-	// 等待结果已直接返回给模型：把已完成目标标记为已通知，避免稍后又插一条重复的完成通知。
-	s.subAgentNoticeMu.Lock()
-	for _, c := range children {
-		if c.Status != "running" && c.ParentNotifiedAt == nil {
-			s.db.Model(&model.OpsAgentSession{}).Where("id = ? AND parent_notified_at IS NULL", c.ID).
-				Update("parent_notified_at", time.Now())
-		}
-	}
-	s.subAgentNoticeMu.Unlock()
-
-	var b strings.Builder
-	if timedOut {
-		fmt.Fprintf(&b, "子代理等待超时（%ds）；目标 %d 个：\n", int(timeout.Seconds()), len(children))
-	} else {
-		fmt.Fprintf(&b, "子代理等待完成（目标 %d 个）：\n", len(children))
-	}
-	for _, c := range children {
-		info := subAgentInfoFromSession(&c)
-		fmt.Fprintf(&b, "- #%d [%s] %s（%s）tokens=%d 工具=%d 耗时=%.1fs\n",
-			c.ID, info.Status, info.Description, info.Type, info.Tokens, info.ToolUses, float64(info.DurationMs)/1000)
-		if c.Status == "running" {
-			b.WriteString("  （仍在运行；稍后会收到完成通知）\n")
-			continue
-		}
-		report := strings.TrimSpace(c.Result)
-		if report != "" {
-			b.WriteString("  报告：\n")
-			for _, line := range strings.Split(strings.ReplaceAll(report, "\r\n", "\n"), "\n") {
-				b.WriteString("    ")
-				b.WriteString(line)
-				b.WriteString("\n")
-			}
-		}
-	}
-	s.updateMessage(row.ID, trunc(b.String(), 30000), metaToolJSON(call.ID))
-	return false
-}
-
-func (s *Service) subAgentChildrenByIDs(parentID uint, ids []uint) []model.OpsAgentSession {
-	var children []model.OpsAgentSession
-	s.db.Where("parent_id = ? AND id IN ?", parentID, ids).Order("id").Find(&children)
-	return children
+	return s.execAwait(id, sess, ctx, call)
 }
 
 // toolSubAgentList 列出本会话派生的子代理（id/状态/用量/报告摘要），只读。
@@ -830,6 +724,6 @@ func (s *Service) toolSubAgentList(sess *model.OpsAgentSession) string {
 			fmt.Fprintf(&b, "  摘要：%s\n", trunc(strings.ReplaceAll(c.Result, "\n", " "), 300))
 		}
 	}
-	b.WriteString("需要等待结果时调用 subagent_wait，sessionIds 传上面的 id（不传=等全部运行中）。")
+	b.WriteString("需要等待结果时调用 await（targets=[\"sub:<id>\"]；省略 targets=等全部运行中，也可混合等待后台命令）。")
 	return b.String()
 }

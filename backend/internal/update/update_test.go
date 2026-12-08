@@ -71,6 +71,75 @@ func TestValidateBinary(t *testing.T) {
 	}
 }
 
+// 更新日志区间只含 (current, latest]：当前版本不重复列、晚于 latest 的稳定 tag 也不列。
+func TestReleasesToChangelog(t *testing.T) {
+	rels := []githubRelease{
+		{TagName: "v1.6.13", Name: "v1.6.13 Draft", Draft: true},
+		{TagName: "v1.6.12", Name: "v1.6.12 RC", Prerelease: true},
+		{TagName: "v1.7.0", Name: "v1.7.0 提前发", Body: "newer than latest"},
+		{TagName: "v1.6.11", Name: "v1.6.11", Body: "b11", HTMLURL: "u11", PublishedAt: "2026-12-08T00:00:00Z"},
+		{TagName: "v1.6.10", Name: "v1.6.10", Body: "b10", HTMLURL: "u10"},
+		{TagName: "v1.6.9", Name: "v1.6.9", Body: "b9"}, // 当前版本
+		{TagName: "v1.6.8", Name: "v1.6.8", Body: "b8"},
+		{TagName: "nightly", Body: "非法 tag"},
+	}
+	got := releasesToChangelog(rels, "1.6.9", "1.6.11", false)
+	if len(got) != 2 || got[0].Version != "1.6.11" || got[1].Version != "1.6.10" {
+		t.Fatalf("区间日志 = %#v, want [1.6.11 1.6.10]", got)
+	}
+	if got[0].URL != "u11" || got[0].Notes != "b11" || got[0].Date == "" {
+		t.Errorf("Release 字段映射不完整: %#v", got[0])
+	}
+
+	// dev 构建无法界定起点：只展示最新版说明
+	dev := releasesToChangelog(rels, "0.1.0-dev", "1.6.11", true)
+	if len(dev) != 1 || dev[0].Version != "1.6.11" {
+		t.Errorf("dev 日志 = %#v, want 仅 1.6.11", dev)
+	}
+}
+
+func TestFilterChangelog(t *testing.T) {
+	items := []ChangelogEntry{
+		{Version: "v1.7.0", Notes: "newer"},
+		{Version: "v1.6.11", Notes: "b11"},
+		{Version: "v1.6.10", Notes: "b10"},
+		{Version: "v1.6.9", Notes: "current"},
+		{Version: "", Notes: "无版本"},
+	}
+	got := filterChangelog(items, "1.6.9", "1.6.11")
+	if len(got) != 2 || got[0].Version != "1.6.11" || got[1].Version != "1.6.10" {
+		t.Fatalf("自定义清单区间日志 = %#v", got)
+	}
+	if got := filterChangelog(items, "0.0.0-dev", "1.6.11"); len(got) != 1 || got[0].Version != "1.6.11" {
+		t.Errorf("dev 自定义清单日志 = %#v", got)
+	}
+}
+
+func TestParseManifestChangelog(t *testing.T) {
+	items := []any{
+		map[string]any{"version": "v1.6.11", "body": "正文", "publishedAt": "2026-12-08", "url": "https://example.com"},
+		map[string]any{"version": "", "notes": "忽略"},
+		"非法项",
+	}
+	got := parseManifestChangelog(items)
+	if len(got) != 1 || got[0].Version != "1.6.11" || got[0].Notes != "正文" || got[0].Date != "2026-12-08" {
+		t.Errorf("parseManifestChangelog = %#v", got)
+	}
+}
+
+func TestIsDevVersion(t *testing.T) {
+	for _, v := range []string{"0.0.0", "0.0.0.1", "1.2.3-dev", "dev"} {
+		if !isDevVersion(v) {
+			t.Errorf("isDevVersion(%q) = false", v)
+		}
+	}
+	for _, v := range []string{"1.6.11", ""} {
+		if isDevVersion(v) {
+			t.Errorf("isDevVersion(%q) = true", v)
+		}
+	}
+}
+
 func TestSplitSemver(t *testing.T) {
 	if got := splitSemver("0.1.8.1"); got != [4]int{0, 1, 8, 1} {
 		t.Errorf("splitSemver(0.1.8.1) = %v, want [0 1 8 1]", got)
