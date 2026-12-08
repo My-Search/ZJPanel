@@ -1328,9 +1328,11 @@ watch(tab, (v) => {
 .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 14px; }
 .detail-tabs :deep(.ant-tabs-tab) { padding: 8px 2px; font-size: 13px; }
 .detail-tabs :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-left: 26px; }
-.detail-tabs :deep(.ant-tabs-tab .anticon) { font-size: 14px; color: #94a3b8; transition: color .15s; }
+/* Ant 默认给页签图标 12px 右外边距，再叠加 .tab-text 的 6px 会拉出近 18px 的间隙；
+   这里统一收成 6px，图标与标签只留一点呼吸距离。 */
+.detail-tabs :deep(.ant-tabs-tab .anticon) { font-size: 14px; color: #94a3b8; margin-inline-end: 6px; transition: color .15s; }
 .detail-tabs :deep(.ant-tabs-tab-active .anticon) { color: inherit; }
-.tab-text { margin-left: 6px; }
+.tab-text { margin-left: 0; }
 /* 让 tabs 内容区成为可伸缩容器，终端 tab 才能填满卡片剩余高度（而不是固定 62vh 后留白）。
    overflow-x 显式 hidden：只设 overflow-y 时另一轴按规范计算为 auto，gutter 负边距等
    几像素横向溢出就会顶出一条无意义的水平滚动条。 */
