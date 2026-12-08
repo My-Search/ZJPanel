@@ -225,6 +225,43 @@ func TestManagerRestore(t *testing.T) {
 	}
 }
 
+// TestManagerHotUpdateRelayTarget 覆盖「监听参数不变，只改跨主机中继目标」：
+// updateTarget 必须把 Relay 一起热更新，否则编辑规则后旧 worker 会继续按
+// 第一次下发的 Relay（甚至 nil）拨号，表现为监听还在但转发到旧目标/直连。
+func TestManagerHotUpdateRelayTarget(t *testing.T) {
+	ctx := context.Background()
+	port := freeTCPPort(t)
+	mgr := NewManager("", nil)
+	defer mgr.Stop()
+
+	base := Spec{
+		ID: 1, Enabled: true, ListenAddr: "127.0.0.1", ListenPort: port,
+		Protocol: ProtoTCP, TargetAddr: "10.10.0.3", TargetPort: 5500,
+		Relay: &RelayTarget{HostID: 2, DstAddr: "127.0.0.1", DstPort: 5500},
+	}
+	if _, err := mgr.Apply(ctx, 1, []Spec{base}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	next := base
+	next.Relay = &RelayTarget{HostID: 3, DstAddr: "127.0.0.2", DstPort: 6600}
+	if _, err := mgr.Apply(ctx, 2, []Spec{next}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	w := mgr.workers[listenerKey(ProtoTCP, "127.0.0.1", port)]
+	if w == nil {
+		t.Fatal("监听参数未变时应复用 listener")
+	}
+	got := w.spec()
+	if got.Relay == nil {
+		t.Fatal("热更新后 Relay 丢失，监听器会退化为直连")
+	}
+	if *got.Relay != *next.Relay {
+		t.Fatalf("Relay 未热更新: got=%+v want=%+v", *got.Relay, *next.Relay)
+	}
+}
+
 func TestManagerTCPHalfClose(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

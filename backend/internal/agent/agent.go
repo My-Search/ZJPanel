@@ -57,9 +57,14 @@ var securityEventKinds = map[string]bool{
 // 它是读状态而不是动作，若照常落库并广播 host-event，订阅 host-event 的页面
 // （主机页、组网页）就会「刷新→查状态→事件→再刷新」自激循环，表现为点一次
 // 「重新同步」后页面一直刷新。
+//
+// relay_accept 是每条被转发的客户端连接都要下发一次的中继配对指令，属于数据面
+// 内部握手而非管理动作；落库/广播会让一次网页加载产生几十条 agent_commands 和
+// host-event，组网页面因此不断自激刷新，必须静默。
 var quietKinds = map[string]bool{
 	"fs_list":        true,
 	"portfwd_status": true,
+	"relay_accept":   true,
 }
 
 type conn struct {

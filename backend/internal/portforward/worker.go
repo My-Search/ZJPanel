@@ -280,9 +280,14 @@ func (w *worker) updateTarget(spec Spec) {
 	w.cfg.TargetAddr = spec.TargetAddr
 	w.cfg.TargetPort = spec.TargetPort
 	w.cfg.DropExistingOnTargetChange = spec.DropExistingOnTargetChange
+	// Relay 必须一起热更新：否则「单机映射改成跨主机转发」后，监听器仍按旧
+	// Relay=nil 直连，目标改成跨主机规则后又会继续走旧中继目标。监听参数没变
+	// 时 needsRebuild 为 false，不在这里更新就永远不生效。
+	w.cfg.Relay = cloneRelayTarget(spec.Relay)
 	w.cfgMu.Unlock()
 	w.setTarget(spec)
-	if old.TargetAddr != spec.TargetAddr || old.TargetPort != spec.TargetPort {
+	if old.TargetAddr != spec.TargetAddr || old.TargetPort != spec.TargetPort ||
+		!relayTargetEqual(old.Relay, spec.Relay) {
 		if spec.DropExistingOnTargetChange {
 			w.dropExisting()
 		}
@@ -291,6 +296,23 @@ func (w *worker) updateTarget(spec Spec) {
 			w.dropSessions()
 		}
 	}
+}
+
+// cloneRelayTarget 复制中继目标，避免配置快照与 Manager 传入的 Spec 共享指针
+// （后续 Apply 重建 spec 时不会被旧 worker 读到改了一半的值）。
+func cloneRelayTarget(r *RelayTarget) *RelayTarget {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	return &cp
+}
+
+func relayTargetEqual(a, b *RelayTarget) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func (w *worker) dropExisting() {
