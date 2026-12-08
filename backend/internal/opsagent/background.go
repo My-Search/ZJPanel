@@ -470,9 +470,10 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		return row.ID == 0
 	}
 
-	row := s.addMessage(id, "tool",
-		fmt.Sprintf("命令执行中（前台最多等待 %d 秒；超时自动转后台继续运行）…", waitSec),
-		metaPendingJSON(call.ID), call.Name, call.Arguments)
+	// 执行期间只保留 pending 状态（前端显示 spinner），不写任何占位“输出”：
+	// 工具尚未返回，写文案会让用户误以为命令已经返回或已转后台。
+	// 只有正常完成、失败、或真正超时转后台时才回写工具行内容。
+	row := s.addMessage(id, "tool", "", metaPendingJSON(call.ID), call.Name, call.Arguments)
 	if row.ID == 0 {
 		s.finish(id, "error", "工具结果落库失败，已停止会话")
 		return true
@@ -1136,7 +1137,8 @@ func (s *Service) execAwait(id uint, sess *model.OpsAgentSession, ctx context.Co
 		return row.ID == 0
 	}
 
-	row := s.addMessage(id, "tool", "等待后台任务完成…", metaPendingJSON(call.ID), call.Name, call.Arguments)
+	// 与 host_exec 一致：await 未返回前不写占位输出，只保留 pending spinner。
+	row := s.addMessage(id, "tool", "", metaPendingJSON(call.ID), call.Name, call.Arguments)
 	if row.ID == 0 {
 		s.finish(id, "error", "等待结果落库失败，已停止会话")
 		return true

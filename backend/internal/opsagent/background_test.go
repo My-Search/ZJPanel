@@ -65,6 +65,44 @@ func mustHost(t *testing.T, s *Service, id uint, name string) {
 	}
 }
 
+// 前台执行期间不能在工具行输出占位文案：命令尚未返回，任何“执行中/已转后台”文本都不能提前出现。
+func TestHostExecPendingHasNoOutput(t *testing.T) {
+	s := newBackgroundTestService(t)
+	mustHost(t, s, 9, "web-03")
+	parent := model.OpsAgentSession{Title: "前台等待", Status: "interrupted", Source: "manual", DefenseMode: ModeAuto}
+	if err := s.db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.startProcess = func(host model.SshHost, command string) (commandProcess, error) {
+		return newFakeCommandProcess(600*time.Millisecond, "done\n", 0), nil
+	}
+	done := make(chan bool, 1)
+	go func() {
+		done <- s.execHostExec(parent.ID, &parent, context.Background(),
+			llmCall("call_wait", "host_exec", `{"hostId":9,"command":"sleep 1","timeoutSec":5}`))
+	}()
+	waitFor(t, 2*time.Second, func() bool {
+		var row model.OpsAgentMessage
+		if s.db.Where("session_id = ? AND tool_name = ?", parent.ID, "host_exec").First(&row).Error != nil {
+			return false
+		}
+		if row.Content != "" {
+			t.Fatalf("命令尚未返回时工具行不应有输出: %q", row.Content)
+		}
+		return strings.Contains(row.Meta, `"pending":true`)
+	})
+	if stop := <-done; stop {
+		t.Fatal("命令正常完成不应终止会话")
+	}
+	var row model.OpsAgentMessage
+	if err := s.db.Where("session_id = ? AND tool_name = ?", parent.ID, "host_exec").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(row.Content, "done") || strings.Contains(row.Content, "命令执行中") {
+		t.Fatalf("完成后的工具行输出不符: %s", row.Content)
+	}
+}
+
 // host_exec 超过前台等待后转后台（不终止），await 能拿到最终输出，且不会重复通知。
 func TestHostExecBackgroundThenAwait(t *testing.T) {
 	s := newBackgroundTestService(t)
