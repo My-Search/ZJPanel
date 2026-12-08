@@ -48,6 +48,13 @@ type Service struct {
 	tun   TunnelRouter
 
 	mu sync.Mutex // 串行化虚拟 IP 分配，保证唯一
+
+	// idxMu 保护 ipIndex：组网地址 → 主机 ID 的内存索引。
+	// 隧道数据面按包速转发，若每个包都查一次库，SQLite 会被打成瓶颈
+	// （ping 1000 pps 就是 1000 次 SELECT/s）。因此这里维护一份只读索引，
+	// 由 mesh_ip / tunnel_enabled 的写路径失效后按需重建。
+	idxMu   sync.RWMutex
+	ipIndex map[netip.Addr]uint // nil 表示待重建
 }
 
 // TunnelRouter 隧道数据面的面板侧能力（由 meshtun.Service 实现）。
@@ -102,6 +109,7 @@ func (s *Service) EnsureMeshIP(hostID uint) (string, error) {
 	if err := s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Update("mesh_ip", ip).Error; err != nil {
 		return "", err
 	}
+	s.ResetIndex()
 	return ip, nil
 }
 
@@ -206,18 +214,55 @@ func (s *Service) AuthorizeTunnel(hostID uint) (netip.Addr, error) {
 
 // ResolveMeshIP 按组网地址反查主机 ID（隧道转发时查路由表用）。
 // 返回 0 表示该地址不属于任何主机。
+//
+// 走内存索引而不是直接查库：这是每个转发包都要走的热路径。
 func (s *Service) ResolveMeshIP(addr netip.Addr) uint {
 	if !addr.Is4() {
 		return 0
 	}
-	var h model.SshHost
-	// 只匹配开启了隧道的主机：未开隧道的主机收不到包，查出来也没意义。
-	if err := s.db.Select("id").
-		Where("mesh_ip = ? AND tunnel_enabled = ?", addr.String(), true).
-		First(&h).Error; err != nil {
-		return 0
+	return s.meshIndex()[addr]
+}
+
+// ResetIndex 让地址索引失效，下次转发时按库重建。
+// mesh_ip / tunnel_enabled 变更、备份恢复后都要调用。
+func (s *Service) ResetIndex() {
+	s.idxMu.Lock()
+	s.ipIndex = nil
+	s.idxMu.Unlock()
+}
+
+// meshIndex 取（必要时重建）组网地址索引。
+//
+// 只收「已开启隧道」的主机：未开隧道的主机收不到包，查出来也没意义。
+func (s *Service) meshIndex() map[netip.Addr]uint {
+	s.idxMu.RLock()
+	idx := s.ipIndex
+	s.idxMu.RUnlock()
+	if idx != nil {
+		return idx
 	}
-	return h.ID
+
+	s.idxMu.Lock()
+	defer s.idxMu.Unlock()
+	if s.ipIndex != nil { // 期间别的 goroutine 已重建
+		return s.ipIndex
+	}
+	idx = map[netip.Addr]uint{}
+	var hosts []model.SshHost
+	err := s.db.Select("id", "mesh_ip").
+		Where("tunnel_enabled = ? AND mesh_ip <> ''", true).Find(&hosts).Error
+	if err != nil {
+		// 重建失败不缓存空表，否则一次瞬时错误会让路由永久失效。
+		slog.Warn("组网地址索引重建失败", "err", err)
+		return idx
+	}
+	for _, h := range hosts {
+		if a, err := netip.ParseAddr(h.MeshIP); err == nil {
+			idx[a] = h.ID
+		}
+	}
+	s.ipIndex = idx
+	return idx
 }
 
 // SetTunnelEnabled 开启/关闭某台主机的隧道，并把期望状态下发给 Agent。
@@ -259,6 +304,8 @@ func (s *Service) SetTunnelEnabled(hostID uint, enabled bool) error {
 		}).Error; err != nil {
 		return err
 	}
+	// 索引只收已开启隧道的主机，开关一变就要重建。
+	s.ResetIndex()
 
 	// 下发到 Agent。失败只回滚期望状态，不让 DB 与 Agent 长期不一致。
 	params := map[string]any{
@@ -269,6 +316,7 @@ func (s *Service) SetTunnelEnabled(hostID uint, enabled bool) error {
 	if _, err := s.exec.Exec(hostID, "tunnel_apply", params, 20*time.Second); err != nil {
 		_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
 			Updates(map[string]any{"tunnel_enabled": !enabled, "tunnel_status": "error", "tunnel_error": err.Error()})
+		s.ResetIndex()
 		return fmt.Errorf("下发隧道配置失败: %w", err)
 	}
 	return nil

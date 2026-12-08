@@ -289,6 +289,8 @@ func Run() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
+			// 恢复会整体回滚数据库：组网地址索引（隧道逐包查表用）必须先失效。
+			meshSvc.ResetIndex()
 			portFwdSvc.ResyncAll(ctx)
 			_ = meshSvc.ResyncAll(ctx)
 		}()

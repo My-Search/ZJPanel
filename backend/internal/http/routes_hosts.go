@@ -250,6 +250,11 @@ func (s *Server) registerHostRoutes() {
 		}
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
 		_ = s.db.Where("host_id = ?", id).Delete(&model.AgentBootstrap{}).Error
+		// 删掉的主机把组网地址腾出来给新主机时，隧道地址索引必须立刻失效，
+		// 否则包会继续按旧映射往已删除的主机 ID 转发（只会被丢弃）。
+		if s.Mesh != nil {
+			s.Mesh.ResetIndex()
+		}
 		s.audit(c, "host.delete", fmt.Sprintf("%s(%s)", h.Name, h.Host))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})

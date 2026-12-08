@@ -107,6 +107,7 @@ func (a agentExecAdapter) Exec(hostID uint, kind string, params map[string]any, 
 // meshStartup 启动时为存量主机补虚拟 IP（Agent 未上线也先分配，拓扑才能展示）。
 func meshStartup(meshSvc *mesh.Service) {
 	meshSvc.EnsureAllMeshIPs()
+	meshSvc.ResetIndex() // 地址可能刚补齐，索引按最新库重建
 	slog.Info("虚拟组网就绪", "cidr", mesh.CIDR)
 }
 
