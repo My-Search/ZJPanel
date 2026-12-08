@@ -42,6 +42,21 @@ type Tool struct {
 	Actions map[string]ActionSpec
 	// Legacy 旧工具兼容入口：/mcp 仍暴露，内置 Agent 不再注入。
 	Legacy bool
+	// Group 收纳组 key（如 plugin:cloudflare）。空表示核心工具，始终出现在 tools/list；
+	// 组内工具默认收纳（不在 tools/list 中出现），仍需经统一元工具按需展开后调用。
+	Group        string
+	GroupLabel   string // 组展示名（插件名）
+	GroupSummary string // 组说明（插件描述）
+	// Nested 嵌套调用元数据：参数中携带目标工具名与参数，Server 与内置 Agent
+	// 在各自入口识别后把权限/确认/审计作用于目标工具（call_tool 使用）。
+	Nested *NestedSpec
+}
+
+// NestedSpec 声明一个工具的嵌套调用参数位置。带此元数据的工具不能直接执行，
+// 必须由分发器解析出目标工具后走目标工具的风险门控与审计。
+type NestedSpec struct {
+	NameArg string // 目标工具名参数（如 "name"）
+	ArgsArg string // 目标工具参数对象（如 "arguments"）
 }
 
 // ActionName 读取域工具的 action 参数。
@@ -84,7 +99,11 @@ func scopeFor(mutating bool) string {
 }
 
 // IsReadOnly 工具是否完全只读（用于 tools/list annotations）。
+// 嵌套调用工具（call_tool）本身不能声明为只读：目标动作可能是写操作。
 func (t *Tool) IsReadOnly() bool {
+	if t.Nested != nil {
+		return false
+	}
 	if len(t.Actions) == 0 {
 		return !t.Mutating
 	}
@@ -133,6 +152,7 @@ type AuditEvent struct {
 	Tool     string
 	Action   string
 	Args     map[string]any
+	Via      string // 嵌套调用来源（如 call_tool）；普通调用为空
 	Denied   bool
 	Reason   string
 	IsError  bool
@@ -281,18 +301,25 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				proto = p
 			}
 		}
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
+		res := map[string]any{
 			"protocolVersion": proto,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "ZJPanel", "version": buildinfo.Version},
-		}})
+		}
+		// 插件工具按组收纳：把折叠清单随 initialize 下发。instructions 是 MCP 原生字段，
+		// 支持读取的客户端可直接看到组 key 与 expand_tools / call_tool 的用法；
+		// 不读取该字段的客户端仍可经 expand_tools 无参调用实时拿到组清单。
+		if ins := BuildGroupPrompt(s.reg); ins != "" {
+			res["instructions"] = ins
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
 	case "notifications/initialized", "initialized":
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
 	case "tools/list":
 		tools := []map[string]any{}
-		for _, t := range s.reg.List() {
+		for _, t := range s.reg.VisibleTools() {
 			schema := t.InputSchema
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
@@ -313,39 +340,22 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "tools/call":
 		name, _ := req.Params["name"].(string)
 		args, _ := req.Params["arguments"].(map[string]any)
+		caller := CallerFrom(r.Context())
+		if caller.Scope == "" {
+			caller.Scope = "read" // 未识别身份默认只读，避免直挂 Handler 时越权
+		}
 		tool := s.reg.Get(name)
 		if tool == nil {
+			s.auditCall(AuditEvent{Caller: caller, Tool: name, Args: args,
+				Denied: true, Reason: "工具不存在"})
 			writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
 				"content": []map[string]any{{"type": "text", "text": "工具不存在: " + name}},
 				"isError": true,
 			}})
 			return
 		}
-		caller := CallerFrom(r.Context())
-		if caller.Scope == "" {
-			caller.Scope = "read" // 未识别身份默认只读，避免直挂 Handler 时越权
-		}
-		action := tool.ActionName(args)
-		started := time.Now()
-		spec, actionOK := tool.ActionSpecFor(action)
-		if !actionOK {
-			s.auditCall(AuditEvent{Caller: caller, Tool: name, Action: action, Args: args,
-				Denied: true, Reason: "未知 action", Duration: time.Since(started)})
-			writeToolError(w, req.ID, "未知 action: "+action+"（可用: "+strings.Join(toolActionNames(tool), ", ")+"）")
-			return
-		}
-		if reason := checkScope(caller.Scope, spec, args); reason != "" {
-			s.auditCall(AuditEvent{Caller: caller, Tool: name, Action: action, Args: args,
-				Denied: true, Reason: reason, Duration: time.Since(started)})
-			writeToolError(w, req.ID, reason)
-			return
-		}
-		out, err := tool.Call(args)
-		if err != nil {
-			out = &ToolResult{Content: []Content{{Type: "text", Text: "错误: " + err.Error()}}, IsError: true}
-		}
-		s.auditCall(AuditEvent{Caller: caller, Tool: name, Action: action, Args: args,
-			IsError: out.IsError, Duration: time.Since(started)})
+		out, ev := s.invoke(caller, tool, args)
+		s.auditCall(ev)
 		content := make([]map[string]any, 0, len(out.Content))
 		for _, c := range out.Content {
 			if c.Type == "image" {
@@ -369,11 +379,53 @@ func writeRPC(w http.ResponseWriter, resp rpcResponse) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func writeToolError(w http.ResponseWriter, id any, msg string) {
-	writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: id, Result: map[string]any{
-		"content": []map[string]any{{"type": "text", "text": "错误: " + msg}},
-		"isError": true,
-	}})
+// invoke 执行一次工具调用：嵌套调用（call_tool）先解析目标工具，再把动作风险、
+// API Key 作用域与审计落到目标工具上，避免经统一入口绕过门控。
+func (s *Server) invoke(caller Caller, tool *Tool, args map[string]any) (*ToolResult, AuditEvent) {
+	started := time.Now()
+	ev := AuditEvent{Caller: caller, Tool: tool.Name, Action: tool.ActionName(args), Args: args}
+	target, targetArgs := tool, args
+	if tool.Nested != nil {
+		nested, innerArgs, err := ResolveNested(s.reg, args)
+		if err != nil {
+			ev.Denied = true
+			ev.Reason = err.Error()
+			ev.Duration = time.Since(started)
+			return toolErrorResult("错误: " + err.Error()), ev
+		}
+		target, targetArgs = nested, innerArgs
+		ev.Tool = target.Name
+		ev.Action = target.ActionName(targetArgs)
+		ev.Args = targetArgs
+		ev.Via = tool.Name
+	}
+	spec, ok := target.ActionSpecFor(ev.Action)
+	if !ok {
+		ev.Denied = true
+		ev.Reason = "未知 action"
+		ev.Duration = time.Since(started)
+		return toolErrorResult("错误: 未知 action: " + ev.Action + "（可用: " + strings.Join(toolActionNames(target), ", ") + "）"), ev
+	}
+	if reason := checkScope(caller.Scope, spec, targetArgs); reason != "" {
+		ev.Denied = true
+		ev.Reason = reason
+		ev.Duration = time.Since(started)
+		return toolErrorResult("错误: " + reason), ev
+	}
+	out, err := target.Call(targetArgs)
+	if err != nil {
+		out = toolErrorResult("错误: " + err.Error())
+	}
+	if out == nil {
+		out = toolErrorResult("")
+	}
+	ev.IsError = out.IsError
+	ev.Duration = time.Since(started)
+	return out, ev
+}
+
+func toolErrorResult(text string) *ToolResult {
+	return &ToolResult{Content: []Content{{Type: "text", Text: text}}, IsError: true}
 }
 
 func (s *Server) auditCall(ev AuditEvent) {

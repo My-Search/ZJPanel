@@ -127,8 +127,12 @@ func (s *Server) registerMCPRoutes() {
 		if ev.Denied {
 			action = "mcp.tool.denied"
 		}
-		detail := fmt.Sprintf("key=%d/%s scope=%s tool=%s action=%s ms=%d isError=%t denied=%t reason=%s args=%s",
-			ev.Caller.KeyID, ev.Caller.KeyName, ev.Caller.Scope, ev.Tool, ev.Action,
+		via := ""
+		if ev.Via != "" {
+			via = " via=" + ev.Via
+		}
+		detail := fmt.Sprintf("key=%d/%s scope=%s tool=%s action=%s%s ms=%d isError=%t denied=%t reason=%s args=%s",
+			ev.Caller.KeyID, ev.Caller.KeyName, ev.Caller.Scope, ev.Tool, ev.Action, via,
 			ev.Duration.Milliseconds(), ev.IsError, ev.Denied, ev.Reason, redactMCPArgs(ev.Args))
 		if len(detail) > 4000 {
 			detail = detail[:4000] + "…"
@@ -186,6 +190,8 @@ func (s *Server) registerMCPRoutes() {
 				"category": t.Category, "legacy": t.Legacy,
 				"mutating": t.Mutating, "readOnly": t.IsReadOnly(), "destructive": t.HasDestructive(),
 				"actions": t.Actions,
+				"group":   t.Group, "groupLabel": t.GroupLabel, "groupSummary": t.GroupSummary,
+				"collapsed": t.Group != "",
 			})
 		}
 		c.JSON(http.StatusOK, tools)
@@ -1308,6 +1314,8 @@ func (s *Server) registerMCPTools() {
 	}
 
 	// v1.2：旧工具保留 /mcp 兼容入口，内置 Agent 切换到 7 个域级 action 工具。
+	// 插件工具按 plugin:<id> 组收纳，统一经 expand_tools / call_tool 使用。
+	mcp.RegisterMetaTools(s.MCPReg)
 	s.markLegacyMCPTools()
 	s.registerMCPOpsTools()
 }

@@ -39,4 +39,14 @@ func TestMCPDomainToolsRegistered(t *testing.T) {
 	if tool := s.MCPReg.Get("read_file"); tool == nil || tool.Legacy {
 		t.Fatalf("read_file 应保留为非 Legacy")
 	}
+	// 组收纳元工具必须常驻且不能被 Legacy 过滤，否则内置 Agent 无法展开插件工具。
+	for _, name := range mcp.MetaToolNames() {
+		tool := s.MCPReg.Get(name)
+		if tool == nil {
+			t.Fatalf("收纳元工具未注册: %s", name)
+		}
+		if tool.Legacy {
+			t.Fatalf("收纳元工具不应标记 Legacy: %s", name)
+		}
+	}
 }

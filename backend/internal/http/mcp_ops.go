@@ -91,6 +91,10 @@ func (s *Server) markLegacyMCPTools() {
 		// 插件管理没有域级替代工具：这是用户明确要求的「通用插件 MCP」，必须对 AI 运维可见。
 		"plugin_manage": true,
 	}
+	// 组收纳元工具必须对内置 Agent 常驻可见，不能被 Legacy 过滤掉。
+	for _, name := range mcp.MetaToolNames() {
+		keep[name] = true
+	}
 	for _, t := range s.MCPReg.List() {
 		if t.Owner != "core" || keep[t.Name] {
 			continue

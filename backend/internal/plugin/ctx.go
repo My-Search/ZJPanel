@@ -102,9 +102,30 @@ func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSche
 			Mutating: v.Mutating, Destructive: v.Destructive, LongRunning: v.LongRunning, Scope: v.Scope, Desc: v.Desc,
 		}
 	}
+	// 插件工具统一归入 plugin:<插件ID> 收纳组：启用即注册组、停用即随
+	// UnregisterByOwner 整体消失。组只是 tools/list 的可见性边界，不改变调用权限。
+	group, groupLabel, groupSummary := "plugin:"+c.id, c.id, ""
+	if c.rt != nil {
+		if c.rt.p != nil {
+			meta := c.rt.p.Meta()
+			if meta.Name != "" {
+				groupLabel = meta.Name
+			}
+			groupSummary = meta.Description
+		}
+		if c.rt.manifest != nil {
+			if c.rt.manifest.Name != "" {
+				groupLabel = c.rt.manifest.Name
+			}
+			if groupSummary == "" {
+				groupSummary = c.rt.manifest.Description
+			}
+		}
+	}
 	if err := c.mgr.mcp.Register(&mcp.Tool{
 		Name: full, Description: description, InputSchema: inputSchema, Handler: handler, Owner: c.id,
 		Mutating: opts.Mutating, Category: opts.Category, Actions: actions,
+		Group: group, GroupLabel: groupLabel, GroupSummary: groupSummary,
 	}); err != nil {
 		c.Logf("MCP 工具注册失败: %v", err)
 		return

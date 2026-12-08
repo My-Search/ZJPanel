@@ -97,7 +97,7 @@ var modeRules = map[string]string{
 }
 
 // buildSystemPrompt 组装系统提示词：角色 + 面板上下文 + 防御模式规则 + 记忆注入 + 常驻知识 + 行为准则。
-func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string, memories []model.OpsAgentMemory, kbs []model.OpsAgentKnowledge) string {
+func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string, memories []model.OpsAgentMemory, kbs []model.OpsAgentKnowledge, groupPrompt string) string {
 	var b strings.Builder
 	b.WriteString("你是 ZJPanel（nginx 站点/证书/容器/主机一体化管理面板）内置的 AI 运维智能体，")
 	b.WriteString("通过域级工具完成日常运维：应用上线、站点/证书变更、主机接入、防火墙与安全处置、备份恢复、端口转发。\n\n")
@@ -139,6 +139,13 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- host_exec：经 SSH 在远程主机执行命令。默认前台阻塞等待 180 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
+
+	// 插件工具收纳组由注册表实时生成，新增/停用插件后 expand_tools 无参调用即可刷新。
+	if strings.TrimSpace(groupPrompt) != "" {
+		b.WriteString("\n")
+		b.WriteString(groupPrompt)
+		b.WriteString("\n")
+	}
 
 	if rule, ok := modeRules[sess.DefenseMode]; ok {
 		b.WriteString(rule)

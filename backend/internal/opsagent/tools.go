@@ -23,6 +23,7 @@ type agentTool struct {
 	Mutating bool
 	Actions  map[string]mcp.ActionSpec
 	Category string
+	Group    string // 收纳组 key（plugin:<id>）；空 = 核心工具
 	Legacy   bool
 	Builtin  bool   // memory_* / host_exec
 	Source   string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
@@ -43,6 +44,9 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 	for _, t := range s.reg.List() {
 		if t.Legacy {
 			continue // 旧工具仅保留 /mcp 兼容入口，不再注入 Agent，避免工具表膨胀
+		}
+		if t.Group != "" {
+			continue // 插件工具按 plugin:<id> 组收纳，经 expand_tools / call_tool 按需使用
 		}
 		if mode == ModeObserve {
 			if len(t.Actions) == 0 && t.Mutating {
@@ -270,6 +274,11 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 			return out
 		}
 	}
+	// call_tool：统一调度收纳组插件工具；目标工具的风险门控、审计与结果归一
+	// 全部作用在内层，不能只审外层入口。
+	if call.Name == mcp.CallToolName {
+		return s.dispatchNestedPanelTool(ctx, sess, args)
+	}
 	tool := s.reg.Get(call.Name)
 	if tool == nil {
 		return toolOutcome{Text: "工具不存在: " + call.Name}
@@ -277,6 +286,26 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if tool.Legacy {
 		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
 	}
+	// 内置 Agent 不直接调用收纳组工具：工具表里已无这些名字，直调只可能是模型幻觉。
+	if tool.Group != "" {
+		return toolOutcome{Text: "该工具属于收纳组 " + tool.Group + "，请先调用 " +
+			mcp.ExpandToolsName + " 展开，再用 " + mcp.CallToolName + " 调用"}
+	}
+	return s.executePanelTool(ctx, sess, tool, args, "")
+}
+
+// dispatchNestedPanelTool 执行 call_tool：解析目标工具后复用面板工具的风险门控。
+func (s *Service) dispatchNestedPanelTool(ctx context.Context, sess *model.OpsAgentSession, args map[string]any) toolOutcome {
+	target, innerArgs, err := mcp.ResolveNested(s.reg, args)
+	if err != nil {
+		return toolOutcome{Text: "错误: " + err.Error()}
+	}
+	return s.executePanelTool(ctx, sess, target, innerArgs, mcp.CallToolName)
+}
+
+// executePanelTool 执行一次面板/插件工具调用，含动作风险、防御模式与审计。
+// via 为嵌套调用来源（call_tool），普通直调为空。
+func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSession, tool *mcp.Tool, args map[string]any, via string) toolOutcome {
 	action := ""
 	if len(tool.Actions) > 0 {
 		action, _ = args["action"].(string)
@@ -294,20 +323,33 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		return toolOutcome{Text: "（「自动处置」模式默认禁止危险动作（删除/恢复/防火墙应用等）。请切换到「执行前确认」模式由人工确认，或在 AI 设置中显式开启「允许自动执行危险动作」。）"}
 	}
 	// 会话已绑定主机时，文件工具默认操作这台机器（显式传 hostId:0 可强制读面板本机）。
-	if (call.Name == "read_file" || call.Name == "write_file" || call.Name == "edit_file") && sess.HostID != nil {
+	if (tool.Name == "read_file" || tool.Name == "write_file" || tool.Name == "edit_file") && sess.HostID != nil {
 		if _, ok := args["hostId"]; !ok {
 			args["hostId"] = float64(*sess.HostID)
 		}
 	}
 	started := time.Now()
 	res, err := s.callTool(ctx, tool, args)
-	detail := fmt.Sprintf("session=%d tool=%s action=%s ms=%d isError=%t args=%s",
-		sess.ID, call.Name, action, time.Since(started).Milliseconds(), err != nil || (res != nil && res.IsError), auditArgSummary(args))
+	detail := fmt.Sprintf("session=%d tool=%s", sess.ID, tool.Name)
+	if action != "" {
+		detail += " action=" + action
+	}
+	if via != "" {
+		detail += " via=" + via
+	}
+	detail += fmt.Sprintf(" ms=%d isError=%t args=%s",
+		time.Since(started).Milliseconds(), err != nil || (res != nil && res.IsError), auditArgSummary(args))
 	s.audit("opsagent.tool.call", detail)
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
-	return s.outcomeFromResult(sess, call.Name, res)
+	// expand_tools 的返回值是整组工具的完整 schema，按普通工具 8000 字截断会让模型
+	// 拿到残缺定义；给它单独放宽上限。
+	maxText := 8000
+	if tool.Name == mcp.ExpandToolsName {
+		maxText = 64000
+	}
+	return s.outcomeFromResultLimit(sess, tool.Name, res, maxText)
 }
 
 // callTool 带超时与 panic 隔离地执行面板 MCP 工具。
@@ -345,6 +387,12 @@ func (s *Service) callTool(ctx context.Context, tool *mcp.Tool, args map[string]
 
 // outcomeFromResult 把 MCP ToolResult 归一为 tool 消息文本 + 图片附件。
 func (s *Service) outcomeFromResult(sess *model.OpsAgentSession, callName string, res *mcp.ToolResult) toolOutcome {
+	return s.outcomeFromResultLimit(sess, callName, res, 8000)
+}
+
+// outcomeFromResultLimit 同上，但可控文本上限：expand_tools 返回整组工具 schema，
+// 不能按普通工具结果的 8000 字截断，否则模型拿到的是残缺定义。
+func (s *Service) outcomeFromResultLimit(sess *model.OpsAgentSession, callName string, res *mcp.ToolResult, maxText int) toolOutcome {
 	var texts []string
 	var refs []model.OpsAgentAttachmentRef
 	for _, c := range res.Content {
@@ -367,7 +415,7 @@ func (s *Service) outcomeFromResult(sess *model.OpsAgentSession, callName string
 		refs = append(refs, AttachmentRef(att))
 		texts = append(texts, fmt.Sprintf("（图片已作为附件 #%d 回传：%s %dx%d）", att.ID, att.MimeType, att.Width, att.Height))
 	}
-	text := trunc(strings.TrimSpace(strings.Join(texts, "\n")), 8000)
+	text := trunc(strings.TrimSpace(strings.Join(texts, "\n")), maxText)
 	if text == "" && len(refs) > 0 {
 		text = "（已读取图片，见附件）"
 	}
@@ -407,6 +455,15 @@ func lookupTool(s *Service, name string) *agentTool {
 	return nil
 }
 
+// agentToolOf 把注册表工具转换为确认门控使用的工具视图（不参与工具表过滤）。
+func agentToolOf(t *mcp.Tool) agentTool {
+	return agentTool{
+		Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema),
+		Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy,
+		Source: "panel", Group: t.Group,
+	}
+}
+
 // callAction 从工具调用 JSON 参数中取 action（域工具门控用）。
 func callAction(arguments string) string {
 	if strings.TrimSpace(arguments) == "" {
@@ -427,6 +484,7 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		out = append(out, agentTool{
 			Name: t.Name, Desc: t.Description, Schema: t.InputSchema,
 			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
+			Group: t.Group,
 		})
 	}
 	if s.ext != nil {
@@ -604,47 +662,59 @@ func sanitizeToolArgs(raw string) string {
 	if json.Unmarshal([]byte(raw), &args) != nil {
 		return raw
 	}
+	b, _ := json.Marshal(sanitizeArgMap(args, 4000, false))
+	return trunc(string(b), 12000)
+}
+
+// sanitizeArgMap 递归脱敏参数：call_tool 的 arguments 是嵌套对象，凭据字段
+// 可能藏在第二层，不能只扫顶层键。audit=true 时额外把正文类字段压成字节数。
+func sanitizeArgMap(args map[string]any, maxStr int, audit bool) map[string]any {
 	out := make(map[string]any, len(args))
 	for k, v := range args {
-		if sensitiveArgKey(strings.ToLower(k)) {
+		lk := strings.ToLower(k)
+		if sensitiveArgKey(lk) {
 			out[k] = "***"
 			continue
 		}
-		if str, ok := v.(string); ok {
-			out[k] = trunc(str, 4000)
-			continue
+		if audit {
+			switch {
+			case lk == "content" || lk == "body" || lk == "conf":
+				if str, ok := v.(string); ok {
+					out[k] = fmt.Sprintf("<%d bytes>", len(str))
+				} else {
+					out[k] = "…"
+				}
+				continue
+			case strings.Contains(lk, "config"):
+				out[k] = "…"
+				continue
+			}
 		}
-		out[k] = v
+		out[k] = sanitizeArgValue(v, maxStr, audit)
 	}
-	b, _ := json.Marshal(out)
-	return trunc(string(b), 12000)
+	return out
+}
+
+func sanitizeArgValue(v any, maxStr int, audit bool) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return sanitizeArgMap(x, maxStr, audit)
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = sanitizeArgValue(x[i], maxStr, audit)
+		}
+		return out
+	case string:
+		return trunc(x, maxStr)
+	default:
+		return v
+	}
 }
 
 // auditArgSummary 工具参数审计摘要：敏感字段脱敏，字符串截断，避免日志泄密/膨胀。
 func auditArgSummary(args map[string]any) string {
-	out := map[string]any{}
-	for k, v := range args {
-		lk := strings.ToLower(k)
-		switch {
-		case sensitiveArgKey(lk):
-			out[k] = "***"
-		case lk == "content" || lk == "body" || lk == "conf":
-			if str, ok := v.(string); ok {
-				out[k] = fmt.Sprintf("<%d bytes>", len(str))
-			} else {
-				out[k] = "…"
-			}
-		case strings.Contains(lk, "config"):
-			out[k] = "…"
-		default:
-			if str, ok := v.(string); ok {
-				out[k] = trunc(str, 120)
-			} else {
-				out[k] = v
-			}
-		}
-	}
-	b, _ := json.Marshal(out)
+	b, _ := json.Marshal(sanitizeArgMap(args, 120, true))
 	return trunc(string(b), 800)
 }
 

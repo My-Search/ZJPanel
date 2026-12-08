@@ -1665,6 +1665,17 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		}
 		return false
 	}
+	// 插件工具已收纳：工具表里不存在这些名字，直调只可能是模型幻觉或历史消息。
+	// 在执行/确认之前直接返回引导，避免让用户为一个注定失败的调用点确认。
+	if t.Group != "" {
+		msg := "该工具属于收纳组 " + t.Group + "，请先调用 " + mcp.ExpandToolsName +
+			" 展开，再用 " + mcp.CallToolName + " 调用。"
+		if row := s.addMessage(id, "tool", msg, metaToolJSON(call.ID), call.Name, call.Arguments); row.ID == 0 {
+			s.finish(id, "error", "工具结果落库失败，已停止会话")
+			return true
+		}
+		return false
+	}
 	// confirm 模式：处置类操作挂起等待确认（域工具按具体 action 的风险判断）。
 	if call.Name == "ask_user" {
 		return s.execAsk(id, sess, ctx, run, call)
@@ -1675,10 +1686,27 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	if call.Name == "await" || call.Name == "subagent_wait" {
 		return s.execAwait(id, sess, ctx, call)
 	}
-	if needsConfirm(sess.DefenseMode, *t, callAction(call.Arguments)) {
+	// call_tool 的确认门控必须看内层目标工具与目标 action：外层入口是非处置工具，
+	// 但目标可能是删除/恢复/防火墙应用等危险动作。
+	confirmTool, confirmAction, confirmLabel := *t, callAction(call.Arguments), call.Name
+	if call.Name == mcp.CallToolName {
+		var outer map[string]any
+		if json.Unmarshal([]byte(call.Arguments), &outer) == nil {
+			if target, innerArgs, err := mcp.ResolveNested(s.reg, outer); err == nil {
+				confirmTool = agentToolOf(target)
+				confirmAction = target.ActionName(innerArgs)
+				confirmLabel = target.Name
+			}
+		}
+	}
+	if needsConfirm(sess.DefenseMode, confirmTool, confirmAction) {
 		// 进入等待前清空迟到确认：上一个动作的批准/拒绝绝不能落到这个动作上。
 		drainConfirm(run.confirmCh)
-		row := s.addMessage(id, "tool", "等待用户确认该操作…", metaPendingJSON(call.ID), call.Name, call.Arguments)
+		msg := "等待用户确认该操作…"
+		if call.Name == mcp.CallToolName && confirmLabel != call.Name {
+			msg = "等待用户确认该操作（" + confirmLabel + "，经 " + mcp.CallToolName + "）…"
+		}
+		row := s.addMessage(id, "tool", msg, metaPendingJSON(call.ID), call.Name, call.Arguments)
 		if row.ID == 0 {
 			s.finish(id, "error", "待确认操作落库失败，已停止会话")
 			return true
@@ -2035,7 +2063,7 @@ func metaString(meta, key string) string {
 func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string) []llm.Message {
 	rows := s.sessionRows(sess.ID)
 	memories := s.relatedMemories(sess)
-	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge())}}
+	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPrompt(s.reg))}}
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
 	// 先收集，等这一批 tool 结果全部结束后补一条 user 图片消息，兼容性更好。
 	var pendingToolImages []llm.Part

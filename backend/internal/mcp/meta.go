@@ -1,0 +1,177 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// 统一元工具：插件工具按组收纳后，模型只通过这两个工具发现并调用。
+// 二者均为核心工具（Group 为空），始终出现在 tools/list 中。
+const (
+	ExpandToolsName = "expand_tools"
+	CallToolName    = "call_tool"
+)
+
+// MetaToolNames 返回元工具名，供 Legacy 标记等白名单逻辑复用。
+func MetaToolNames() []string {
+	return []string{ExpandToolsName, CallToolName}
+}
+
+// RegisterMetaTools 把 expand_tools / call_tool 注册到聚合注册表。
+// call_tool 依赖 Nested 元数据由分发器解析目标工具；普通 Handler 永远不会被调用。
+func RegisterMetaTools(reg *Registry) {
+	_ = reg.Register(&Tool{
+		Name: ExpandToolsName,
+		Description: "展开插件工具组：返回组内工具的名称、说明与参数 schema。" +
+			"group 形如 plugin:<插件ID>，省略时返回当前全部收纳组。" +
+			"每次只能展开一个组（不支持 all）；取得定义后用 call_tool 调用。",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"group": map[string]any{
+					"type":        "string",
+					"description": "组 key（如 plugin:cloudflare）；省略则列出全部收纳组",
+				},
+			},
+			"additionalProperties": false,
+		},
+		Handler: func(args map[string]any) (string, error) {
+			return expandToolsHandler(reg, args)
+		},
+		Owner:    "core",
+		Category: "mcp",
+	})
+
+	_ = reg.Register(&Tool{
+		Name: CallToolName,
+		Description: "调用已收纳的插件工具（不在你的工具列表中的工具）。" +
+			"name 为完整工具名（如 cloudflare_create_dns_record），arguments 为参数对象。" +
+			"仅用于 plugin:* 收纳组；核心工具已在工具列表中，直接调用即可，无需经此中转。",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{
+					"type":        "string",
+					"description": "目标工具名（先用 expand_tools 展开对应插件组取得）",
+				},
+				"arguments": map[string]any{
+					"type":        "object",
+					"description": "目标工具参数对象，可省略",
+				},
+			},
+			"required":             []string{"name"},
+			"additionalProperties": false,
+		},
+		Owner:    "core",
+		Category: "mcp",
+		Nested:   &NestedSpec{NameArg: "name", ArgsArg: "arguments"},
+		Handler: func(args map[string]any) (string, error) {
+			return "", fmt.Errorf("%s 只能由分发器解析目标工具后执行", CallToolName)
+		},
+	})
+}
+
+// ResolveNested 解析 call_tool 的目标工具与内层参数（Server 与内置 Agent 共用）。
+// 只允许调度收纳组工具：核心工具本就在工具列表中，经统一入口中转只会多一层。
+func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, error) {
+	if reg == nil {
+		return nil, nil, fmt.Errorf("MCP 注册表未就绪")
+	}
+	spec := &NestedSpec{NameArg: "name", ArgsArg: "arguments"}
+	if ct := reg.Get(CallToolName); ct != nil && ct.Nested != nil {
+		spec = ct.Nested
+	}
+	name, _ := args[spec.NameArg].(string)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, nil, fmt.Errorf("缺少 %s 参数（要调用的工具名）", spec.NameArg)
+	}
+	inner := map[string]any{}
+	if v, ok := args[spec.ArgsArg]; ok && v != nil {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, nil, fmt.Errorf("%s 必须是 JSON 对象", spec.ArgsArg)
+		}
+		inner = m
+	}
+	t := reg.Get(name)
+	if t == nil {
+		return nil, nil, fmt.Errorf("工具不存在: %s（先调用 %s 查看可用工具）", name, ExpandToolsName)
+	}
+	if t.Nested != nil {
+		return nil, nil, fmt.Errorf("不支持嵌套调用 %s", name)
+	}
+	if t.Group == "" {
+		return nil, nil, fmt.Errorf("工具 %s 已直接出现在工具列表中，无需经 %s 调用", name, CallToolName)
+	}
+	return t, inner, nil
+}
+
+// expandToolsHandler 处理 expand_tools：无 group 返回组清单，有 group 返回工具定义。
+func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
+	group, _ := args["group"].(string)
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return jsonText(map[string]any{
+			"ok":     true,
+			"groups": reg.Groups(),
+			"hint":   "用 expand_tools({group:\"plugin:<插件ID>\"}) 取得组内工具定义，再用 call_tool 调用。",
+		}), nil
+	}
+	tools := reg.GroupTools(group)
+	if len(tools) == 0 {
+		return jsonText(map[string]any{
+			"ok":     false,
+			"error":  "未知工具组: " + group,
+			"groups": reg.Groups(),
+			"hint":   "group 必须逐字取自 groups 里的 key；插件停用或未安装时组不存在。",
+		}), nil
+	}
+	manifests := make([]map[string]any, 0, len(tools))
+	for _, t := range tools {
+		manifests = append(manifests, toolManifest(t))
+	}
+	label, summary := groupMeta(reg, group)
+	return jsonText(map[string]any{
+		"ok":        true,
+		"group":     group,
+		"label":     label,
+		"summary":   summary,
+		"toolCount": len(manifests),
+		"tools":     manifests,
+		"hint":      "工具定义已返回；下一步用 call_tool({name:\"<工具名>\",arguments:{...}}) 调用。",
+	}), nil
+}
+
+func groupMeta(reg *Registry, group string) (string, string) {
+	for _, g := range reg.Groups() {
+		if g.Key == group {
+			return g.Label, g.Summary
+		}
+	}
+	return "", ""
+}
+
+func toolManifest(t *Tool) map[string]any {
+	schema := t.InputSchema
+	if schema == nil {
+		schema = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	m := map[string]any{
+		"name":        t.Name,
+		"description": t.Description,
+		"inputSchema": schema,
+		"mutating":    t.Mutating || !t.IsReadOnly(),
+		"destructive": t.HasDestructive(),
+	}
+	if len(t.Actions) > 0 {
+		m["actions"] = t.Actions
+	}
+	return m
+}
+
+func jsonText(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

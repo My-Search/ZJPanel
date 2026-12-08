@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -119,6 +120,32 @@ func TestBuildToolsetFiltering(t *testing.T) {
 	}
 	if got := s.dispatch(context.Background(), &model.OpsAgentSession{DefenseMode: "observe"}, llmCall("c2", "host_exec", `{"hostId":1,"command":"id"}`)); got != observeBlocked {
 		t.Fatalf("observe 模式 host_exec 未拦截: %s", got)
+	}
+}
+
+func TestNestedCallToolGating(t *testing.T) {
+	db := testDB(t)
+	reg := mcp.NewRegistry()
+	_ = reg.Register(&mcp.Tool{
+		Name: "demo_read", Owner: "demo", Group: "plugin:demo", GroupLabel: "Demo",
+		Handler: func(args map[string]any) (string, error) { return `{"ok":true}`, nil },
+	})
+	_ = reg.Register(&mcp.Tool{
+		Name: "demo_write", Owner: "demo", Group: "plugin:demo", GroupLabel: "Demo", Mutating: true,
+		Handler: func(args map[string]any) (string, error) { return `{"ok":true}`, nil },
+	})
+	mcp.RegisterMetaTools(reg)
+	s := &Service{db: db, reg: reg}
+	sess := &model.OpsAgentSession{DefenseMode: ModeObserve}
+
+	if got := s.dispatch(context.Background(), sess, llmCall("c1", mcp.CallToolName, `{"name":"demo_write"}`)); got != observeBlocked {
+		t.Fatalf("observe 模式经 call_tool 调写操作应被拦截，实际: %s", got)
+	}
+	if got := s.dispatch(context.Background(), sess, llmCall("c2", mcp.CallToolName, `{"name":"demo_read"}`)); got != `{"ok":true}` {
+		t.Fatalf("call_tool 调只读工具应成功，实际: %s", got)
+	}
+	if got := s.dispatch(context.Background(), sess, llmCall("c3", "demo_read", `{}`)); !strings.Contains(got, "收纳组") {
+		t.Fatalf("直调收纳组工具应返回引导，实际: %s", got)
 	}
 }
 

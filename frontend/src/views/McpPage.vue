@@ -2,8 +2,8 @@
   <a-spin :spinning="loading">
   <a-card size="small">
     <a-alert type="info" show-icon style="margin-bottom: 12px"
-      :message="`MCP 端点（聚合核心 + 插件工具）：POST ${origin}/mcp`"
-      description="鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0，支持 initialize / tools/list / tools/call）。" />
+      :message="`MCP 端点（核心工具 + 插件工具按组收纳）：POST ${origin}/mcp`"
+      description="鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0，支持 initialize / tools/list / tools/call）。插件工具默认收纳，先 expand_tools 取定义再用 call_tool 调用。" />
 
     <a-card title="API Keys" size="small" style="margin-bottom: 12px">
       <template #extra>
@@ -33,11 +33,15 @@
 
     <a-card title="工具清单" size="small" style="margin-bottom: 12px">
       <a-alert type="info" show-icon style="margin-bottom: 12px"
-        message="v1.2 起核心能力收敛为 7 个域级工具（action 参数选择动作），旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。" />
-      <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 900 }">
+        message="v1.2 起核心能力收敛为 7 个域级工具（action 参数选择动作），旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。插件工具默认按 plugin:<插件ID> 组收纳：先 expand_tools 取得定义，再用 call_tool 调用。" />
+      <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 1000 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'owner'">
             <a-tag :color="record.owner === 'core' ? 'blue' : 'purple'">{{ record.owner === 'core' ? '核心' : '插件 ' + record.owner }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'group'">
+            <a-tag v-if="record.group" color="orange">{{ record.group }}</a-tag>
+            <a-tag v-else color="default">始终可见</a-tag>
           </template>
           <template v-else-if="column.key === 'category'">
             <a-tag>{{ record.category || '通用' }}</a-tag>
@@ -65,6 +69,16 @@
       </a-table>
     </a-card>
 
+    <a-card v-if="groups.length" title="插件工具组（默认收纳）" size="small" style="margin-bottom: 12px">
+      <a-alert type="info" show-icon style="margin-bottom: 12px"
+        message="插件启用后其 MCP 工具自动归入 plugin:<插件ID> 组并默认收纳，不出现在 /mcp tools/list。调用方先 expand_tools 取得工具定义，再用 call_tool 执行；插件停用后组自动消失。" />
+      <a-table :data-source="groups" :columns="groupCols" size="small" row-key="key" :pagination="false">
+        <template #bodyCell="{ column }">
+          <template v-if="column.key === 'state'"><a-tag color="orange">收纳中</a-tag></template>
+        </template>
+      </a-table>
+    </a-card>
+
     <a-card title="快速接入（Claude / 任意 MCP 客户端）" size="small">
       <pre class="code-block">{
   "mcpServers": {
@@ -74,13 +88,17 @@
     }
   }
 }</pre>
+      <a-typography-paragraph style="margin-top: 12px; margin-bottom: 0">
+        插件工具默认收纳：先 <code>expand_tools({ "group": "plugin:&lt;插件ID&gt;" })</code> 取得定义，再
+        <code>call_tool({ "name": "&lt;插件ID&gt;_&lt;工具名&gt;", "arguments": { ... } })</code> 调用。
+      </a-typography-paragraph>
     </a-card>
   </a-card>
   </a-spin>
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { get, post, del, fmtTime } from '../api'
 
@@ -99,12 +117,37 @@ const keyCols = [
   { title: '操作', key: 'action', width: 80 },
 ]
 const toolCols = [
-  { title: '工具名', dataIndex: 'name', key: 'name', width: 180 },
+  { title: '工具名', dataIndex: 'name', key: 'name', width: 200 },
+  { title: '所属组', key: 'group', width: 190 },
   { title: '来源', key: 'owner', width: 100 },
   { title: '分类', key: 'category', width: 130 },
   { title: '动作', key: 'actions', width: 110 },
   { title: '说明', dataIndex: 'description', key: 'description' },
 ]
+const groupCols = [
+  { title: '组 key', dataIndex: 'key', key: 'key', width: 240 },
+  { title: '插件', dataIndex: 'label', key: 'label', width: 180 },
+  { title: '工具数', dataIndex: 'toolCount', key: 'toolCount', width: 90 },
+  { title: '状态', key: 'state', width: 100 },
+  { title: '说明', dataIndex: 'summary', key: 'summary' },
+]
+
+// 前端从全量工具目录归并组清单（/api/mcp/tools 仍返回全量，包含收纳组工具）。
+const groups = computed(() => {
+  const byKey = new Map<string, any>()
+  for (const t of tools.value) {
+    if (!t.group) continue
+    const g = byKey.get(t.group) || {
+      key: t.group,
+      label: t.groupLabel || t.group,
+      summary: t.groupSummary || '',
+      toolCount: 0,
+    }
+    g.toolCount++
+    byKey.set(t.group, g)
+  }
+  return [...byKey.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)))
+})
 
 const loading = ref(false)
 

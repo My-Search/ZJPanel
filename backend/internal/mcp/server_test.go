@@ -1,0 +1,220 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func newTestRegistry() *Registry {
+	reg := NewRegistry()
+	_ = reg.Register(&Tool{
+		Name: "panel_info", Description: "面板概览", Owner: "core",
+		Handler: func(args map[string]any) (string, error) { return `{"ok":true}`, nil },
+	})
+	_ = reg.Register(&Tool{
+		Name: "cloudflare_list_zones", Description: "列出域名", Owner: "cloudflare",
+		Category: "cloudflare", Group: "plugin:cloudflare",
+		GroupLabel: "Cloudflare", GroupSummary: "域名/DNS 管理",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler:     func(args map[string]any) (string, error) { return `{"zones":[]}`, nil },
+	})
+	_ = reg.Register(&Tool{
+		Name: "cloudflare_delete_dns_record", Description: "删除 DNS 记录", Owner: "cloudflare",
+		Category: "cloudflare", Group: "plugin:cloudflare",
+		GroupLabel: "Cloudflare", GroupSummary: "域名/DNS 管理",
+		Mutating: true, Actions: map[string]ActionSpec{
+			"delete": {Mutating: true, Destructive: true, Scope: "admin", Desc: "删除"},
+		},
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler:     func(args map[string]any) (string, error) { return `{"ok":true}`, nil },
+	})
+	RegisterMetaTools(reg)
+	return reg
+}
+
+func TestVisibleToolsHidesPluginGroups(t *testing.T) {
+	reg := newTestRegistry()
+	names := map[string]bool{}
+	for _, tool := range reg.VisibleTools() {
+		names[tool.Name] = true
+	}
+	if !names["panel_info"] || !names[ExpandToolsName] || !names[CallToolName] {
+		t.Fatalf("核心工具与元工具应始终可见: %+v", names)
+	}
+	if names["cloudflare_list_zones"] {
+		t.Fatalf("收纳组工具不应出现在 tools/list")
+	}
+	if reg.Get(CallToolName).IsReadOnly() {
+		t.Fatalf("call_tool 不能标记为只读（目标可能是写操作）")
+	}
+}
+
+func TestGroupsAndExpandTools(t *testing.T) {
+	reg := newTestRegistry()
+	groups := reg.Groups()
+	if len(groups) != 1 || groups[0].Key != "plugin:cloudflare" || groups[0].ToolCount != 2 {
+		t.Fatalf("组清单不符: %+v", groups)
+	}
+	if groups[0].Label != "Cloudflare" || groups[0].Summary != "域名/DNS 管理" {
+		t.Fatalf("组元数据不符: %+v", groups[0])
+	}
+
+	expand := reg.Get(ExpandToolsName)
+	if expand == nil || expand.Handler == nil {
+		t.Fatalf("expand_tools 未注册")
+	}
+	raw, err := expand.Handler(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		OK     bool        `json:"ok"`
+		Groups []GroupInfo `json:"groups"`
+	}
+	if json.Unmarshal([]byte(raw), &list) != nil || !list.OK || len(list.Groups) != 1 {
+		t.Fatalf("无参 expand_tools 应返回组清单: %s", raw)
+	}
+
+	raw, err = expand.Handler(map[string]any{"group": "plugin:cloudflare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		OK    bool             `json:"ok"`
+		Tools []map[string]any `json:"tools"`
+	}
+	if json.Unmarshal([]byte(raw), &detail) != nil || !detail.OK || len(detail.Tools) != 2 {
+		t.Fatalf("expand_tools 应返回组内工具定义: %s", raw)
+	}
+	if detail.Tools[0]["inputSchema"] == nil {
+		t.Fatalf("工具定义缺少 inputSchema: %s", raw)
+	}
+
+	raw, _ = expand.Handler(map[string]any{"group": "plugin:missing"})
+	if !strings.Contains(raw, "未知工具组") {
+		t.Fatalf("未知组应返回可读错误: %s", raw)
+	}
+}
+
+func TestInvokeNestedTool(t *testing.T) {
+	reg := newTestRegistry()
+	srv := NewServer(reg)
+	called := false
+	_ = reg.Register(&Tool{
+		Name: "cloudflare_create_dns_record", Description: "创建 DNS 记录", Owner: "cloudflare",
+		Category: "cloudflare", Group: "plugin:cloudflare", Mutating: true,
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(args map[string]any) (string, error) {
+			called = true
+			if args["name"] != "a.example.com" {
+				t.Fatalf("内层参数未透传: %+v", args)
+			}
+			return `{"ok":true}`, nil
+		},
+	})
+	callTool := reg.Get(CallToolName)
+	out, ev := srv.invoke(Caller{Scope: "write"}, callTool, map[string]any{
+		"name":      "cloudflare_create_dns_record",
+		"arguments": map[string]any{"name": "a.example.com"},
+	})
+	if out.IsError || !called {
+		t.Fatalf("嵌套调用应执行目标工具: out=%+v ev=%+v", out, ev)
+	}
+	if ev.Tool != "cloudflare_create_dns_record" || ev.Via != CallToolName {
+		t.Fatalf("审计应落到目标工具: %+v", ev)
+	}
+}
+
+func TestInvokeNestedRejectsScopeAndCore(t *testing.T) {
+	reg := newTestRegistry()
+	srv := NewServer(reg)
+	callTool := reg.Get(CallToolName)
+
+	out, ev := srv.invoke(Caller{Scope: "read"}, callTool, map[string]any{
+		"name":      "cloudflare_delete_dns_record",
+		"arguments": map[string]any{"action": "delete"},
+	})
+	if !out.IsError || !ev.Denied {
+		t.Fatalf("read Key 调写操作应被拒绝: out=%+v ev=%+v", out, ev)
+	}
+
+	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{
+		"name":      "cloudflare_delete_dns_record",
+		"arguments": map[string]any{"action": "delete"},
+	})
+	if !out.IsError || !ev.Denied {
+		t.Fatalf("危险动作缺少 confirm 应被拒绝: out=%+v ev=%+v", out, ev)
+	}
+
+	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{
+		"name":      "cloudflare_delete_dns_record",
+		"arguments": map[string]any{"action": "delete", "confirm": true},
+	})
+	if out.IsError || ev.Denied {
+		t.Fatalf("admin + confirm 应放行: out=%+v ev=%+v", out, ev)
+	}
+
+	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{"name": "panel_info"})
+	if !out.IsError || !ev.Denied {
+		t.Fatalf("核心工具不应经 call_tool 中转: out=%+v ev=%+v", out, ev)
+	}
+}
+
+func TestBuildGroupPrompt(t *testing.T) {
+	reg := newTestRegistry()
+	p := BuildGroupPrompt(reg)
+	if !strings.Contains(p, "plugin:cloudflare") || !strings.Contains(p, "expand_tools") || !strings.Contains(p, "call_tool") {
+		t.Fatalf("组提示词缺少关键信息: %s", p)
+	}
+	if BuildGroupPrompt(NewRegistry()) != "" {
+		t.Fatalf("无组时不应输出提示段")
+	}
+}
+
+func TestJSONRPCToolsListAndNestedCall(t *testing.T) {
+	reg := newTestRegistry()
+	srv := NewServer(reg)
+
+	listReq := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	listResp := httptest.NewRecorder()
+	srv.Handler()(listResp, listReq)
+	var listed struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range listed.Result.Tools {
+		names[tool.Name] = true
+	}
+	if names["cloudflare_list_zones"] || !names[ExpandToolsName] || !names[CallToolName] {
+		t.Fatalf("tools/list 收纳结果不符: %+v", names)
+	}
+
+	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"cloudflare_list_zones","arguments":{}}}}`
+	callReq := httptest.NewRequest("POST", "/mcp", strings.NewReader(body)).WithContext(WithCaller(context.Background(), Caller{Scope: "read"}))
+	callResp := httptest.NewRecorder()
+	srv.Handler()(callResp, callReq)
+	var called struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(callResp.Body.Bytes(), &called); err != nil {
+		t.Fatal(err)
+	}
+	if called.Result.IsError || len(called.Result.Content) == 0 || called.Result.Content[0].Text != `{"zones":[]}` {
+		t.Fatalf("嵌套调用结果不符: %s", callResp.Body.String())
+	}
+}
