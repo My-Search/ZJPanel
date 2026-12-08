@@ -67,7 +67,7 @@
               {{ current.name }}
               <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
               <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
-              <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" title="组网逻辑地址（跨主机转发目标标识）">
+              <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" title="组网逻辑地址：只用于跨主机转发的目标标识，宿主机上 ping 不通">
                 <ApartmentOutlined /> {{ current.meshIp }}
               </span>
             </div>
@@ -376,7 +376,8 @@
               <HostTerminal
                 :host-id="current.local ? null : current.id"
                 :local="current.local"
-                :transport="current.authType === 'password' || current.authType === 'key' ? 'ssh' : 'agent'"
+                :transport="useSshTerminal(current) ? 'ssh' : 'agent'"
+                :os="current.os"
                 :name="current.name"
                 :active="tab === 'terminal'"
               />
@@ -520,6 +521,16 @@ import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } fro
 import { useRoute } from 'vue-router'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
+
+// 终端通道：没有 SSH 凭据一律走 Agent 交互终端。
+// Windows 主机默认不开 SSH 服务，Agent 在线时优先 ConPTY（更可靠）；
+// 只有 Windows + Agent 不在线时才退回用户自己填的 SSH 凭据。
+const useSshTerminal = (h: any) => {
+  if (!h) return false
+  if (h.authType !== 'password' && h.authType !== 'key') return false
+  if (String(h.os || '').toLowerCase() !== 'windows') return true
+  return !h.online
+}
 
 const hosts = ref<any[]>([])
 const current = ref<any>(null)
@@ -884,6 +895,17 @@ const pollNow = async () => {
   } finally { pollBusy = false }
 }
 
+// host-event 合并刷新：一次动作（装 Agent/同步端口转发）会连发多条事件，
+// 逐条刷新会让列表、指标、事件三个请求成倍放大。600ms 内的连续事件只刷一次。
+let hostEventTimer: any = null
+const scheduleHostRefresh = () => {
+  if (hostEventTimer) return
+  hostEventTimer = setTimeout(() => {
+    hostEventTimer = null
+    load(); loadMetrics(); loadEvents()
+  }, 600)
+}
+
 const testHost = async () => {
   testing.value = true
   try {
@@ -897,7 +919,7 @@ const testHost = async () => {
 const installAgent = async () => {
   installing.value = true
   try {
-    const r = await post<any>(`/api/hosts/${current.value.id}/agent/install`, { panelUrl: panelUrl.value || '' })
+    const r = await post<any>(`/api/hosts/${current.value.id}/agent/install`, { panelUrl: panelUrl.value || '' }, { timeout: 300000 })
     output.value = r.output || ''
     outOpen.value = true
     message.success('安装脚本已执行，等待 Agent 回连')
@@ -909,17 +931,45 @@ const installAgent = async () => {
   } finally { installing.value = false }
 }
 
+// 升级 Agent：后端要等 Agent 下载二进制、校验、切换、重启，正常 30s~3min。
+// axios 全局 timeout 是 30s，沿用默认值会在 Agent 还没重启完时先判失败，
+// 用户看到的就是「点了升级没反应 / 报超时」。这里显式放宽到 5 分钟，
+// 并在下发后轮询版本变化确认结果，而不是只凭 HTTP 200 就说成功。
 const upgradeAgent = async () => {
+  if (!current.value) return
+  const hostId = current.value.id
+  const fromVer = current.value.agentVersion || ''
   upgrading.value = true
   try {
-    const r = await post<any>(`/api/hosts/${current.value.id}/agent/upgrade`)
+    const r = await post<any>(`/api/hosts/${hostId}/agent/upgrade`, undefined, { timeout: 300000 })
     output.value = r.output || '已下发升级'
     outOpen.value = true
-    message.success('升级指令已下发')
-    setTimeout(load, 3000)
+    message.success('升级指令已下发，等待 Agent 重启回连')
+    // Agent 会主动断开重连，回连时 hello 上报新版本；轮询到版本变化再提示，
+    // 避免「提示成功但实际没升级」。最多等 90s，超时给出可操作的排查提示。
+    void waitAgentVersion(hostId, fromVer)
   } catch (e: any) {
     message.error(e?.response?.data?.error || '升级失败')
   } finally { upgrading.value = false }
+}
+
+// waitAgentVersion 轮询主机版本，直到与升级前不同或超时。
+const waitAgentVersion = async (hostId: number, fromVer: string) => {
+  const deadline = Date.now() + 90000
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 3000))
+    try {
+      const list = await getQuiet<any[]>('/api/hosts')
+      const h = (list || []).find((x: any) => x.id === hostId)
+      if (!h) return
+      if (h.agentVersion && h.agentVersion !== fromVer) {
+        message.success(`Agent 已升级到 ${fmtVer(h.agentVersion)}`)
+        await load()
+        return
+      }
+    } catch { /* 网络抖动继续等 */ }
+  }
+  message.warning('升级指令已下发，但 90 秒内未检测到版本变化：请在目标机查看 Agent 日志（Windows %ProgramData%\\ZJPanel\\Agent\\agent.log / Linux journalctl -u zjagent）', 8)
 }
 
 // 重新安装 Agent（已是最新版本时用）：SSH 主机走幂等注入脚本（校正配置 + 重装二进制 + 重启），
@@ -930,9 +980,10 @@ const reinstallAgent = async () => {
   const hasSsh = !!current.value.host
   reinstalling.value = true
   try {
+    // SSH 注入要走一次 SSH 会话 + 脚本下载，同样可能超过 30s 默认超时
     const r = hasSsh
-      ? await post<any>(`/api/hosts/${id}/agent/install`, { panelUrl: panelUrl.value || '' })
-      : await post<any>(`/api/hosts/${id}/agent/upgrade`)
+      ? await post<any>(`/api/hosts/${id}/agent/install`, { panelUrl: panelUrl.value || '' }, { timeout: 300000 })
+      : await post<any>(`/api/hosts/${id}/agent/upgrade`, undefined, { timeout: 300000 })
     output.value = r.output || '已下发重新安装'
     outOpen.value = true
     message.success(hasSsh ? '重装脚本已执行，Agent 会重启并回连' : '重装指令已下发，Agent 会重启并回连')
@@ -1127,11 +1178,12 @@ onMounted(async () => {
   await load()
   // 主机列表与详情数据不会自己推送（只有事件会），页面停留时靠轮询保持更新
   pollTimer = setInterval(pollNow, 5000)
-  unsub = wsTopic('host-event', () => { load(); loadMetrics(); loadEvents() })
+  unsub = wsTopic('host-event', () => { scheduleHostRefresh() })
 })
 onUnmounted(() => {
   unsub?.()
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+  if (hostEventTimer) { clearTimeout(hostEventTimer); hostEventTimer = null }
   mq.removeEventListener('change', syncNarrow)
 })
 watch(() => current.value?.id, () => loadDetail())

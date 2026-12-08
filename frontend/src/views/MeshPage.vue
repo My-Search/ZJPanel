@@ -9,7 +9,8 @@
             <div class="ov-name">zj-mesh-net</div>
             <div class="ov-desc">
               跨主机端口转发的逻辑覆盖网：两端 Agent 都出站连面板，经面板中继互通，不需要公网入站。
-              虚拟 IP 仅作目标标识，不在宿主机注入路由。
+              虚拟 IP 只是面板内的目标标识，<b>没有 TUN 网卡、不注入路由，宿主机上 ping 不通</b>，
+              请用下面的转发规则访问目标服务。
             </div>
           </div>
         </div>
@@ -262,17 +263,26 @@ const highlightRule = (id: number) => {
 
 let unsub: (() => void) | null = null
 let started = false
+// host-event 在 Agent 上下线/端口转发事件时会连发多条；组网总览本身又要为每台
+// 在线主机查一次 portfwd_status，逐条事件都触发 load() 会造成请求风暴。
+// 这里做 800ms 合并：一串事件只刷新一次。
+let eventTimer: any = null
+const scheduleLoad = () => {
+  if (eventTimer) return
+  eventTimer = setTimeout(() => { eventTimer = null; load() }, 800)
+}
 
 const start = () => {
   if (started) return
   started = true
   load()
   // 主机上下线 / 规则状态变化时刷新（端口转发没有独立 topic，复用 host-event）。
-  unsub = wsTopic('host-event', () => { load() })
+  unsub = wsTopic('host-event', () => { scheduleLoad() })
 }
 const stop = () => {
   unsub?.()
   unsub = null
+  if (eventTimer) { clearTimeout(eventTimer); eventTimer = null }
 }
 
 // 嵌入主机页时按 active 懒加载：未进入组网视图不请求、不订阅。

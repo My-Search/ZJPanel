@@ -62,12 +62,13 @@
   .zone-item.on { background: var(--primary-weak); }
   .zone-item .zname { font-weight: 500; word-break: break-all; flex: 1; }
   .zone-item .zmeta { font-size: 11px; color: var(--dim); }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c9cdd4; }
-  .dot.active { background: var(--green); }
-  .dot.pending { background: var(--orange); }
-  .dot.moved, .dot.deactivated { background: var(--red); }
-  html[data-theme='dark'] .dot { background: #5a5a5a; }
-  html[data-theme='dark'] .dot.active { background: var(--green); }
+  /* 域名列表状态点：限定在 .zone-item 内，避免覆盖顶栏授权胶囊的 .pill .dot */
+  .zone-item .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c9cdd4; }
+  .zone-item .dot.active { background: var(--green); }
+  .zone-item .dot.pending { background: var(--orange); }
+  .zone-item .dot.moved, .zone-item .dot.deactivated { background: var(--red); }
+  html[data-theme='dark'] .zone-item .dot { background: #5a5a5a; }
+  html[data-theme='dark'] .zone-item .dot.active { background: var(--green); }
 
   .records-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .records-head h2 { font-size: 15px; margin: 0; }

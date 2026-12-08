@@ -32,7 +32,7 @@
             <a-button size="small" danger><PoweroffOutlined /> 关闭终端</a-button>
           </a-popconfirm>
           <a-button
-            v-if="!isLocal && !isAgent" size="small" :type="fileOpen ? 'primary' : 'default'"
+            v-if="filePanelAvailable" size="small" :type="fileOpen ? 'primary' : 'default'"
             @click="toggleFile"
           >
             <FolderOpenOutlined /> 文件管理
@@ -40,7 +40,7 @@
           <a-button v-if="!isAgent" size="small" type="link" @click="openFull">
             多标签终端 <ExportOutlined />
           </a-button>
-          <span class="dim">{{ isLocal ? '面板容器内 Shell' : isAgent ? 'Agent 交互终端（无需 SSH）' : '文件面板支持拖拽上传 / 在线编辑' }}</span>
+          <span class="dim">{{ isLocal ? '面板容器内 Shell' : isAgent ? 'Agent 交互终端（无需 SSH）' : filePanelAvailable ? '文件面板支持拖拽上传 / 在线编辑' : 'Windows 主机不提供 SFTP 文件面板，请用「跨主机传输」' }}</span>
         </a-space>
       </div>
 
@@ -49,7 +49,7 @@
           <div ref="termEl" class="ht-term" @click="focusTerm" />
           <StatusStrip v-if="!isAgent" :stats="stats" />
         </div>
-        <template v-if="fileOpen && !isLocal && !isAgent">
+        <template v-if="fileOpen && filePanelAvailable">
           <div class="ht-side">
             <TermFilePanel :host-id="hostId" />
           </div>
@@ -76,12 +76,18 @@ const props = defineProps<{
   active?: boolean
   // ssh：用主机保存的 SSH 凭据；agent：走 Agent 交互 shell（无 SSH 凭据的 Windows/macOS/Linux 主机）
   transport?: 'ssh' | 'agent'
+  // 目标系统（Agent 上报的 GOOS）：Windows 的 SFTP 路径/权限语义与 Unix 差异大，
+  // 文件面板的浏览、chmod、解压等动作会大面积失败，因此不提供该面板。
+  os?: string
 }>()
 
 const { ui, current: termTheme } = useTermTheme()
 const router = useRouter()
 const isLocal = computed(() => !!props.local)
 const isAgent = computed(() => !isLocal.value && props.transport === 'agent')
+const isWindows = computed(() => (props.os || '').toLowerCase() === 'windows')
+// 文件面板走 SFTP（/api/sftp/hosts/:id）：必须有 SSH 凭据，且目标不是 Windows。
+const filePanelAvailable = computed(() => !isLocal.value && !isAgent.value && !isWindows.value)
 const hostId = computed(() => props.hostId)
 
 const termEl = ref<HTMLElement>()
@@ -472,6 +478,9 @@ watch(hostId, async () => {
   stats.value = null
   state.value = 'idle'
   disposeTerm()
+  // 文件面板状态必须随主机重置：否则从一台 SSH 主机切到 Windows/Agent 主机时
+  // 旧的 fileOpen=true 会让右侧残留一个对该主机无效的面板。
+  fileOpen.value = false
   boundKey = sessKey()
   if (!readSaved(boundKey)) {
     opened.value = false
