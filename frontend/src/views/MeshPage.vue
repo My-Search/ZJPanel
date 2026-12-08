@@ -72,6 +72,7 @@
         <span class="legend">
           <span class="lg"><i class="line tunnel up" />加密隧道已连通</span>
           <span class="lg"><i class="line forward" />跨主机转发（箭头为流向）</span>
+          <span class="lg"><i class="line forward off" />已停用</span>
           <span class="lg hint">拖动节点右缘圆点到另一台 = 新建转发</span>
         </span>
       </template>
@@ -430,6 +431,7 @@ onBeforeUnmount(() => {
 .line.tunnel { border-color: var(--color-confirm-green); opacity: 0.35; }
 .line.tunnel.up { opacity: 0.95; border-top-width: 2.5px; }
 .line.forward { border-color: var(--color-action-blue); }
+.line.forward.off { border-color: #94a3b8; opacity: 0.7; }
 
 .topo-card :deep(.ant-card-body) { padding: 12px; }
 .rules-card :deep(.ant-card-body) { padding: 12px 16px 4px; }

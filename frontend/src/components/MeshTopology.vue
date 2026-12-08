@@ -6,6 +6,10 @@
           <marker id="meshArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--color-action-blue)" />
           </marker>
+          <!-- 停用规则用灰色箭头，和启用中的蓝色转发区分 -->
+          <marker id="meshArrowOff" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94a3b8" />
+          </marker>
         </defs>
         <!-- 全互联虚线隧道：两端都已连通才画实线，其余为浅色 -->
         <line
@@ -23,8 +27,8 @@
         <path
           v-for="e in forwardEdges" :key="'f' + e.id"
           :d="e.d" fill="none"
-          class="forward" :class="{ active: e.active, hot: hoverRuleId === e.id }"
-          marker-end="url(#meshArrow)"
+          class="forward" :class="{ active: e.active, disabled: e.disabled, hot: hoverRuleId === e.id }"
+          :marker-end="e.disabled ? 'url(#meshArrowOff)' : 'url(#meshArrow)'"
           @mouseenter="hoverRuleId = e.id"
           @mouseleave="hoverRuleId = null"
           @click="$emit('select-rule', e.id)"
@@ -36,7 +40,7 @@
       <div
         v-for="e in forwardEdges" :key="'lbl' + e.id"
         class="port-badge"
-        :class="{ active: e.active, hot: hoverRuleId === e.id }"
+        :class="{ active: e.active, disabled: e.disabled, hot: hoverRuleId === e.id }"
         :style="{ left: e.lx + 'px', top: e.ly + 'px' }"
         :title="e.hint"
         @mouseenter="hoverRuleId = e.id"
@@ -243,6 +247,8 @@ const forwardEdges = computed(() => {
     const mx = (s.x + d.x) / 2
     const my = (s.y + d.y) / 2 + off
     const active = r.status === 'active'
+    // 停用规则在拓扑上降级为灰色：不是「暂时没起来」，而是用户主动关闭。
+    const disabled = r.enabled === false || r.status === 'disabled'
     const dstAddr = r.dstAddr || '127.0.0.1'
     // 标签沿曲线的法线方向外移，避免宽标签压在节点卡片上（节点本身贴在弧线上）。
     const mx0 = 0.25 * s.x + 0.5 * mx + 0.25 * d.x
@@ -255,11 +261,12 @@ const forwardEdges = computed(() => {
     const badge = 22
     const latencyUs = r.latencyUs || 0
     out.push({
-      id: r.id, active, proto: r.protocol || 'tcp',
+      id: r.id, active, disabled, proto: r.protocol || 'tcp',
       srcPort: r.listenPort, dstAddr, dstPort: r.dstPort,
       latencyUs,
       srcName: s.name, dstName: d.name,
       hint: `${s.name} 监听 :${r.listenPort} → ${d.name} ${dstAddr}:${r.dstPort}`
+        + (disabled ? ' · 已停用' : '')
         + (latencyUs ? ` · 中继 RTT ≈ ${fmtRtt(latencyUs)}` : '') + '（双击编辑）',
       d: `M ${s.x} ${s.y} Q ${mx} ${my} ${d.x} ${d.y}`,
       lx: mx0 + nx * badge,
@@ -408,6 +415,9 @@ watch(() => props.narrow, measure)
   transition: opacity var(--motion-fast), stroke-width var(--motion-fast);
 }
 .forward.active { opacity: 0.9; animation: flow 0.9s linear infinite; }
+/* 已停用：整条线（含箭头）变灰，不再用蓝色暗示「正在转发」 */
+.forward.disabled { stroke: #94a3b8; stroke-dasharray: 4 6; opacity: 0.5; }
+.forward.disabled.hot { stroke-width: 3; opacity: 0.85; }
 .forward.hot { stroke-width: 3; opacity: 1; }
 @keyframes flow { to { stroke-dashoffset: -30; } }
 
@@ -515,6 +525,12 @@ watch(() => props.narrow, measure)
 .port-badge .dport { color: var(--color-slate); }
 .port-badge .lat { color: #b45309; font-weight: 600; }
 .port-badge.active { border-color: rgba(16, 185, 129, 0.55); }
+/* 停用规则的标签同步降级为灰色，避免和蓝色连线/绿色目标色冲突 */
+.port-badge.disabled { border-color: rgba(148, 163, 184, 0.45); opacity: 0.8; }
+.port-badge.disabled.hot { border-color: #94a3b8; opacity: 1; }
+.port-badge.disabled .proto { color: #64748b; background: rgba(148, 163, 184, 0.16); }
+.port-badge.disabled .dst { color: #64748b; }
+.port-badge.disabled .lat { color: #64748b; }
 
 .empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
