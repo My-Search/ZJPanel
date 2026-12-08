@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"sync"
 	"time"
@@ -30,6 +31,14 @@ const (
 	StatusError    = "error"
 )
 
+const (
+	// sendQueueSize 单条隧道发往目标主机的有界队列长度。
+	// 隧道是尽力而为的 IP 转发：目标变慢时丢包并计数，绝不能阻塞源主机的读循环。
+	sendQueueSize = 256
+	// writeTimeout 单次写目标隧道的上限。超时即关闭该目标隧道，交给 Agent 重连。
+	writeTimeout = 5 * time.Second
+)
+
 // Stats 一条隧道的收发统计（面板侧按主机累计）。
 type Stats struct {
 	HostID uint   `json:"hostId"`
@@ -42,8 +51,15 @@ type Stats struct {
 // tunnelConn 面板侧持有的一条主机隧道。
 type tunnelConn struct {
 	hostID uint
+	meshIP netip.Addr // 该主机获准使用的组网源地址，逐包校验防伪造
 	conn   *websocket.Conn
+	nc     net.Conn // websocket.NetConn：按消息读写，可设写超时，避免每包建 context
+	ctx    context.Context
 	cancel context.CancelFunc
+
+	// send 由目标主机独占的写队列；只有 writeLoop 一个 goroutine 写这个 conn。
+	send chan []byte
+	wg   sync.WaitGroup
 
 	mu    sync.Mutex
 	rx    uint64
@@ -63,6 +79,7 @@ func (t *tunnelConn) addRx(n int)  { t.mu.Lock(); t.rx += uint64(n); t.mu.Unlock
 func (t *tunnelConn) addTx(n int)  { t.mu.Lock(); t.tx += uint64(n); t.mu.Unlock() }
 func (t *tunnelConn) addDrop()     { t.mu.Lock(); t.drops++; t.mu.Unlock() }
 func (t *tunnelConn) setUp(v bool) { t.mu.Lock(); t.up = v; t.mu.Unlock() }
+func (t *tunnelConn) isUp() bool   { t.mu.Lock(); defer t.mu.Unlock(); return t.up }
 
 // Service 面板侧的隧道路由表。
 //
@@ -96,7 +113,21 @@ func (s *Service) Accept(ctx context.Context, hostID uint, conn *websocket.Conn)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	tc := &tunnelConn{hostID: hostID, conn: conn, cancel: cancel, up: true}
+	// 写方向用 NetConn：Write 支持 SetWriteDeadline，避免每包建一个 context/timer，
+	// 且每条 Write 仍对应一条二进制消息，IP 包边界不变。读方向仍用 conn.Read，
+	// 因为 NetConn.Read 是流式语义，可能拆开单条消息，不能用来收 IP 包。
+	nc := websocket.NetConn(ctx, conn, websocket.MessageBinary)
+	// NetConn 会把底层 ReadLimit 设为 -1；这里恢复成单包上限，防止恶意超长消息。
+	conn.SetReadLimit(MaxPacketSize)
+
+	tc := &tunnelConn{
+		hostID: hostID, meshIP: myAddr,
+		conn: conn, nc: nc, ctx: ctx, cancel: cancel,
+		send: make(chan []byte, sendQueueSize), up: true,
+	}
+	// 先把 writer 计入 WaitGroup，再让 tc 进入路由表：
+	// 否则 CloseHost 可能在 Add 之前 Wait，留下一个没人等待的 writer。
+	tc.wg.Add(1)
 
 	s.mu.Lock()
 	old := s.tunnels[hostID]
@@ -109,19 +140,24 @@ func (s *Service) Accept(ctx context.Context, hostID uint, conn *websocket.Conn)
 	}
 	slog.Info("隧道已建立", "host", hostID, "meshIp", myAddr)
 
+	go tc.writeLoop()
+
 	defer func() {
 		cancel()
+		tc.wg.Wait()
 		s.mu.Lock()
 		// 只删自己：期间可能已有新连接接管，不能误删。
 		if s.tunnels[hostID] == tc {
 			delete(s.tunnels, hostID)
 		}
 		s.mu.Unlock()
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		_ = nc.Close()
 		slog.Info("隧道已断开", "host", hostID)
 	}()
 
 	for {
+		// 读仍走 conn.Read：IP 包必须保持「一条 WS 消息 = 一个完整包」的边界。
+		// NetConn.Read 是流式语义，可能把一条消息拆成多次返回，不能用于收包。
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			return nil // 正常断开不当作错误向上抛
@@ -131,6 +167,36 @@ func (s *Service) Accept(ctx context.Context, hostID uint, conn *websocket.Conn)
 		}
 		tc.addRx(len(data))
 		s.route(data, tc)
+	}
+}
+
+// writeLoop 单 goroutine 消费发往该主机的包。
+//
+// 多个源主机可能同时向同一目标投递；coder/websocket 虽允许并发写，但会在内部
+// 串行化。集中到一个 writer 后，慢目标只影响自己的队列（满则丢包计数），
+// 不会把源主机的读循环拖住。
+func (t *tunnelConn) writeLoop() {
+	defer t.wg.Done()
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case pkt := <-t.send:
+			if err := t.nc.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+				t.setUp(false)
+				_ = t.conn.CloseNow()
+				return
+			}
+			if _, err := t.nc.Write(pkt); err != nil {
+				t.setUp(false)
+				_ = t.conn.CloseNow()
+				return
+			}
+			// 必须清掉写截止时间：NetConn 的 deadline 定时器在空闲超时后会
+			// 把 writeExpired 置位，下一次写会误判失败。写完即清，空闲期不再带定时器。
+			_ = t.nc.SetWriteDeadline(time.Time{})
+			t.addTx(len(pkt))
+		}
 	}
 }
 
@@ -145,11 +211,20 @@ func (s *Service) CloseHost(hostID uint) {
 		tc.cancel()
 		// 换绑场景旧机器可能已卸载/断网，不等 close 握手，直接断 TCP。
 		_ = tc.conn.CloseNow()
+		tc.wg.Wait()
 	}
 }
 
 // route 按目的地址把包转发给目标主机。
 func (s *Service) route(pkt []byte, from *tunnelConn) {
+	// 先校验源地址归属：隧道连接已由 token 认证过主机身份，包里的源地址也必须
+	// 等于该主机的组网地址，否则就是冒用其他节点。放在目的查找之前，后续 ACL
+	// 才能信任 from 的身份。
+	src, err := IPv4Src(pkt)
+	if err != nil || src != from.meshIP {
+		from.addDrop()
+		return
+	}
 	dst, err := IPv4Dst(pkt)
 	if err != nil {
 		from.addDrop()
@@ -166,20 +241,20 @@ func (s *Service) route(pkt []byte, from *tunnelConn) {
 	s.mu.RLock()
 	to := s.tunnels[targetID]
 	s.mu.RUnlock()
-	if to == nil {
+	if to == nil || !to.isUp() {
 		from.addDrop()
 		return
 	}
 
-	// 写超时防止某个目标主机卡死拖住整条转发链路。
-	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := to.conn.Write(wctx, websocket.MessageBinary, pkt); err != nil {
-		to.setUp(false)
+	// 入队即返回。目标变慢时只丢发往该目标的包并计数，源主机读循环继续，
+	// 不会因为一个慢目标拖住它发往其他主机的全部流量。
+	select {
+	case to.send <- pkt:
+	case <-to.ctx.Done():
 		from.addDrop()
-		return
+	default:
+		from.addDrop()
 	}
-	to.addTx(len(pkt))
 }
 
 // Close 关闭全部隧道（面板停机时调用）。
@@ -191,6 +266,9 @@ func (s *Service) Close() {
 	for _, t := range tunnels {
 		t.cancel()
 		_ = t.conn.Close(websocket.StatusGoingAway, "panel shutdown")
+	}
+	for _, t := range tunnels {
+		t.wg.Wait()
 	}
 }
 

@@ -72,6 +72,8 @@ type tunnelRouterAdapter struct {
 
 func (a tunnelRouterAdapter) Online(hostID uint) bool { return a.svc.Online(hostID) }
 
+func (a tunnelRouterAdapter) CloseHost(hostID uint) { a.svc.CloseHost(hostID) }
+
 func (a tunnelRouterAdapter) StatsFor(hostID uint) (rx, tx, drops uint64, up bool, ok bool) {
 	st, found := a.svc.StatsFor(hostID)
 	if !found {

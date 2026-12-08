@@ -102,23 +102,35 @@ func clen(b []byte) int {
 
 func (d *linuxDevice) Name() string { return d.name }
 
-// ReadPacket 读一个包。非阻塞 fd + EAGAIN 短轮询。
+// ReadPacket 读一个包。非阻塞 fd + poll 等就绪，而不是固定睡眠。
 //
-// 为什么不用 epoll：TUN 设备的就绪通知依赖它自身的事件，Go 的 netpoller
-// 只接管 socket/pipe，字符设备会直接报 not pollable。100ms 轮询对隧道
-// 这种包速率不算热点（且空闲时不占 CPU）。
+// 为什么不用 Go netpoller：TUN 是字符设备，netpoller 只接管 socket/pipe，
+// 直接 Read 会报 not pollable。但内核本身支持对 TUN fd 做 poll/epoll：
+// 数据到达立即返回，不再有固定 20ms 的唤醒延迟（那会给每跳凭空加 20ms）。
+// poll 的超时只用于给 ctx 取消一个响应点。
 func (d *linuxDevice) ReadPacket(ctx context.Context, buf []byte) (int, error) {
+	pfd := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
 	for {
 		n, err := unix.Read(d.fd, buf)
 		if err == nil {
 			return n, nil
 		}
 		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
-			// 无包：短暂等待，避免把 CPU 打满；同时给取消一个响应点。
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-time.After(20 * time.Millisecond):
+			for {
+				pfd[0].Revents = 0
+				nready, perr := unix.Poll(pfd, 100)
+				if perr == unix.EINTR {
+					continue
+				}
+				if perr != nil {
+					return 0, perr
+				}
+				if nready > 0 {
+					break
+				}
+				if ctx.Err() != nil {
+					return 0, ctx.Err()
+				}
 			}
 			continue
 		}

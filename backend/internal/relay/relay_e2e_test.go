@@ -56,7 +56,7 @@ func TestRelayEntryTargetEcho(t *testing.T) {
 		case "entry":
 			_ = svc.AcceptEntry(r.Context(), conn, h, "")
 		case "target":
-			_ = svc.AcceptTarget(r.Context(), conn, h, "")
+			_ = svc.AcceptTarget(r.Context(), conn, h, 2, "")
 		default:
 			_ = conn.Close(websocket.StatusPolicyViolation, "bad role")
 		}

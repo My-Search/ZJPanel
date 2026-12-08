@@ -64,6 +64,8 @@ type TunnelRouter interface {
 	Online(hostID uint) bool
 	// StatsFor 单台主机的隧道收发统计。
 	StatsFor(hostID uint) (rx, tx, drops uint64, up bool, ok bool)
+	// CloseHost 主动关闭该主机的隧道连接（关闭期望状态/删除/换绑时用）。
+	CloseHost(hostID uint)
 }
 
 func New(db *gorm.DB, exec AgentExec) *Service {
@@ -327,6 +329,11 @@ func (s *Service) SetTunnelEnabled(hostID uint, enabled bool) error {
 			Updates(map[string]any{"tunnel_enabled": !enabled, "tunnel_status": "error", "tunnel_error": err.Error()})
 		s.ResetIndex()
 		return fmt.Errorf("下发隧道配置失败: %w", err)
+	}
+	// Agent 答应关闭不等于数据面真的断了：不配合的 Agent 可以继续用已建立的
+	// 隧道 WS 发包。期望状态生效后由面板主动收掉连接，以面板状态为准。
+	if !enabled && s.tun != nil {
+		s.tun.CloseHost(hostID)
 	}
 	return nil
 }

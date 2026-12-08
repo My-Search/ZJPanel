@@ -106,8 +106,13 @@ func relayAcceptCmd(p map[string]any) (bool, string) {
 }
 
 // relayAgentConfig 由面板 URL + token 推导中继接入参数。
+// DialOptions 必须带上：入口/目标/隧道三类数据连接都要复用控制面的 TLS 配置。
 func relayAgentConfig(panel, token string) relay.AgentConfig {
-	return relay.AgentConfig{RelayURL: panelRelayURL(panel), Token: token}
+	return relay.AgentConfig{
+		RelayURL:    panelRelayURL(panel),
+		Token:       token,
+		DialOptions: relayDialOptions(token),
+	}
 }
 
 // panelRelayURL 把面板地址换成中继 WS 地址。

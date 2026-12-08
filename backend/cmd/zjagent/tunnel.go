@@ -221,9 +221,13 @@ func tunnelAgentConfig(panel, token string) meshtun.AgentConfig {
 	}
 }
 
-// relayDialOptions 与中继共用：注入 X-Agent-Token 头。
+// relayDialOptions 与中继共用：注入 X-Agent-Token 头，并复用控制面同一套 TLS 配置。
+//
+// 不能只给 header：websocket.Dial 在 HTTPClient 为 nil 时回退 http.DefaultClient，
+// 会绕过 ZJAGENT_CA_FILE / ZJAGENT_INSECURE_TLS，表现为「控制 WS 能连、relay/tunnel 连不上」。
 func relayDialOptions(token string) *websocket.DialOptions {
 	return &websocket.DialOptions{
+		HTTPClient: panelHTTPClient(),
 		HTTPHeader: map[string][]string{"X-Agent-Token": {token}},
 	}
 }

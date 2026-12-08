@@ -25,9 +25,16 @@ func (s *Server) registerAgentRelayRoutes() {
 		if tok == "" {
 			tok = strings.TrimSpace(c.Query("token")) // 兼容不便加头的客户端
 		}
-		hostID, _, ok := s.Agent.ResolveToken(tok)
+		hostID, bootstrap, ok := s.Agent.ResolveToken(tok)
 		if !ok {
 			c.String(http.StatusForbidden, "invalid token")
+			return
+		}
+		// 引导 token 只用于安装/首次领长期 token，不能直接拿来开数据面。
+		// 它出现在安装 URL、脚本和终端历史里，泄漏概率远高于长期 token；
+		// 正常 Agent 完成首次 hello 后拿到的都是长期 token，不会被这条拦住。
+		if bootstrap {
+			c.String(http.StatusForbidden, "bootstrap token not allowed on data plane")
 			return
 		}
 		conn, err := wsAccept(c.Writer, c.Request)
@@ -55,7 +62,7 @@ func (s *Server) registerAgentRelayRoutes() {
 			h.HostID = hostID
 			_ = svc.AcceptEntry(c.Request.Context(), conn, h, c.ClientIP())
 		case "target":
-			_ = svc.AcceptTarget(c.Request.Context(), conn, h, c.ClientIP())
+			_ = svc.AcceptTarget(c.Request.Context(), conn, h, hostID, c.ClientIP())
 		case "tunnel":
 			// 三层隧道：hostId 一律以 token 为准，Agent 自报值不参与准入。
 			if s.MeshTunnel == nil {
@@ -119,16 +126,16 @@ func (s *Server) registerMeshRoutes() {
 	// 这里只做「入口主机 + 目标主机」的薄封装。
 	g.POST("/rules", func(c *gin.Context) {
 		var req struct {
-			SrcHostID  uint     `json:"srcHostId"`
-			DstHostID  uint     `json:"dstHostId"`
-			Name       string   `json:"name"`
-			ListenAddr string   `json:"listenAddr"`
-			ListenPort int      `json:"listenPort"`
-			DstAddr    string   `json:"dstAddr"`
-			DstPort    int      `json:"dstPort"`
-			Protocol   string   `json:"protocol"`
+			SrcHostID   uint     `json:"srcHostId"`
+			DstHostID   uint     `json:"dstHostId"`
+			Name        string   `json:"name"`
+			ListenAddr  string   `json:"listenAddr"`
+			ListenPort  int      `json:"listenPort"`
+			DstAddr     string   `json:"dstAddr"`
+			DstPort     int      `json:"dstPort"`
+			Protocol    string   `json:"protocol"`
 			SourceCIDRs []string `json:"sourceCidrs"`
-			RiskAck    bool     `json:"riskAck"`
+			RiskAck     bool     `json:"riskAck"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
@@ -150,16 +157,16 @@ func (s *Server) registerMeshRoutes() {
 	g.PUT("/rules/:id", func(c *gin.Context) {
 		id := idParam(c)
 		var req struct {
-			SrcHostID  uint     `json:"srcHostId"`
-			DstHostID  uint     `json:"dstHostId"`
-			Name       string   `json:"name"`
-			ListenAddr string   `json:"listenAddr"`
-			ListenPort int      `json:"listenPort"`
-			DstAddr    string   `json:"dstAddr"`
-			DstPort    int      `json:"dstPort"`
-			Protocol   string   `json:"protocol"`
+			SrcHostID   uint     `json:"srcHostId"`
+			DstHostID   uint     `json:"dstHostId"`
+			Name        string   `json:"name"`
+			ListenAddr  string   `json:"listenAddr"`
+			ListenPort  int      `json:"listenPort"`
+			DstAddr     string   `json:"dstAddr"`
+			DstPort     int      `json:"dstPort"`
+			Protocol    string   `json:"protocol"`
 			SourceCIDRs []string `json:"sourceCidrs"`
-			RiskAck    bool     `json:"riskAck"`
+			RiskAck     bool     `json:"riskAck"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})

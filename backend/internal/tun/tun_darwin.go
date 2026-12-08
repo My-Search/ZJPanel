@@ -111,8 +111,10 @@ func Open(cfg Config) (Device, error) {
 
 func (d *darwinDevice) Name() string { return d.name }
 
-// ReadPacket 读一个包并剥掉 4 字节地址族头。非阻塞 + EAGAIN 短轮询。
+// ReadPacket 读一个包并剥掉 4 字节地址族头。非阻塞 + poll 等就绪，
+// 数据到达立即返回，不再固定睡 20ms；poll 超时只用于响应 ctx 取消。
 func (d *darwinDevice) ReadPacket(ctx context.Context, buf []byte) (int, error) {
+	pfd := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
 	for {
 		n, err := unix.Read(d.fd, d.rbuf)
 		if err == nil {
@@ -122,10 +124,21 @@ func (d *darwinDevice) ReadPacket(ctx context.Context, buf []byte) (int, error) 
 			return copy(buf, d.rbuf[4:n]), nil
 		}
 		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-time.After(20 * time.Millisecond):
+			for {
+				pfd[0].Revents = 0
+				nready, perr := unix.Poll(pfd, 100)
+				if perr == unix.EINTR {
+					continue
+				}
+				if perr != nil {
+					return 0, perr
+				}
+				if nready > 0 {
+					break
+				}
+				if ctx.Err() != nil {
+					return 0, ctx.Err()
+				}
 			}
 			continue
 		}

@@ -1,6 +1,8 @@
 package meshtun
 
 import (
+	"bytes"
+	"context"
 	"net/netip"
 	"testing"
 )
@@ -80,7 +82,7 @@ func TestRouteDropsUnknownTarget(t *testing.T) {
 	svc := New(lookup)
 
 	// 源主机自己发给自己：应当丢弃（不能回环给自己的隧道）。
-	from := &tunnelConn{hostID: 1, up: true}
+	from := &tunnelConn{hostID: 1, meshIP: a, up: true}
 	pkt := buildIPv4(a, a, []byte("self"))
 	svc.route(pkt, from)
 	if st := from.snapshot(); st.Drops != 1 {
@@ -98,6 +100,51 @@ func TestRouteDropsUnknownTarget(t *testing.T) {
 	svc.route([]byte{0x60, 0, 0}, from)
 	if st := from.snapshot(); st.Drops != 3 {
 		t.Errorf("非法包应累计丢弃 3 个包，实际 %d", st.Drops)
+	}
+}
+
+// 源地址必须等于发送主机的组网地址；合法包只入队，不在读循环里同步写目标。
+func TestRouteValidatesSourceAndQueues(t *testing.T) {
+	a := netip.MustParseAddr("10.10.0.2")
+	b := netip.MustParseAddr("10.10.0.3")
+	lookup := fakeLookup{
+		authorized: map[uint]netip.Addr{1: a, 2: b},
+		byIP:       map[netip.Addr]uint{a: 1, b: 2},
+	}
+	svc := New(lookup)
+	to := &tunnelConn{
+		hostID: 2, meshIP: b, up: true,
+		ctx: context.Background(), send: make(chan []byte, 1),
+	}
+	svc.tunnels[2] = to
+	from := &tunnelConn{hostID: 1, meshIP: a, up: true}
+
+	pkt := buildIPv4(a, b, []byte("ok"))
+	svc.route(pkt, from)
+	select {
+	case got := <-to.send:
+		if !bytes.Equal(got, pkt) {
+			t.Errorf("入队包被改写: got %x, want %x", got, pkt)
+		}
+	default:
+		t.Fatal("合法包应进入目标发送队列")
+	}
+	if st := from.snapshot(); st.Drops != 0 {
+		t.Errorf("合法包不应丢弃，实际 drops=%d", st.Drops)
+	}
+
+	// 源地址不属于发送主机：必须在目的查找之前丢弃。
+	spoof := buildIPv4(netip.MustParseAddr("10.10.0.99"), b, []byte("spoof"))
+	svc.route(spoof, from)
+	if st := from.snapshot(); st.Drops != 1 {
+		t.Errorf("伪造源地址应丢弃 1 个包，实际 %d", st.Drops)
+	}
+
+	// 目标队列满：丢包并计数，不能阻塞源主机的读循环。
+	to.send = make(chan []byte) // 无缓冲且无接收者
+	svc.route(pkt, from)
+	if st := from.snapshot(); st.Drops != 2 {
+		t.Errorf("队列满应丢弃并计数，实际 %d", st.Drops)
 	}
 }
 

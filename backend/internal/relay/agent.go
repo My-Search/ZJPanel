@@ -46,7 +46,6 @@ type udpPacketConn struct {
 	cancel context.CancelFunc
 
 	mu     sync.Mutex
-	buf    []byte
 	closed bool
 
 	local net.Addr
@@ -55,15 +54,6 @@ type udpPacketConn struct {
 }
 
 func (u *udpPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	u.mu.Lock()
-	if len(u.buf) > 0 {
-		n := copy(b, u.buf)
-		u.buf = u.buf[n:]
-		u.mu.Unlock()
-		return n, u.local, nil
-	}
-	u.mu.Unlock()
-
 	for {
 		typ, data, err := u.conn.Read(u.ctx)
 		if err != nil {
@@ -72,13 +62,9 @@ func (u *udpPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 		if typ != websocket.MessageBinary {
 			continue
 		}
-		n := copy(b, data)
-		if n < len(data) {
-			u.mu.Lock()
-			u.buf = append(u.buf[:0], data[n:]...)
-			u.mu.Unlock()
-		}
-		return n, u.local, nil
+		// 标准 UDP 语义：缓冲区不足时截断并丢弃剩余字节，绝不能把剩余留到
+		// 下一次 Read——那会把两个独立数据报拼成一个。
+		return copy(b, data), u.local, nil
 	}
 }
 
@@ -136,11 +122,15 @@ func DialEntryTCP(ctx context.Context, cfg AgentConfig, hostID, specID uint, spe
 	if err != nil {
 		return nil, err
 	}
+	conn.SetReadLimit(maxRelayMessage)
 	if err := waitReady(ctx, conn); err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "")
 		return nil, err
 	}
-	return websocket.NetConn(context.Background(), conn, websocket.MessageBinary), nil
+	nc := websocket.NetConn(context.Background(), conn, websocket.MessageBinary)
+	// NetConn 会把底层 ReadLimit 设为 -1；恢复单条消息上限，防止对端发超长消息。
+	conn.SetReadLimit(maxRelayMessage)
+	return nc, nil
 }
 
 // DialEntryUDP 入口侧为一个 UDP 会话建立中继连接，返回按数据报收发的 PacketConn。
@@ -152,6 +142,7 @@ func DialEntryUDP(ctx context.Context, cfg AgentConfig, hostID, specID uint, spe
 	if err != nil {
 		return nil, err
 	}
+	conn.SetReadLimit(maxRelayMessage)
 	if err := waitReady(ctx, conn); err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "")
 		return nil, err
@@ -192,6 +183,7 @@ func ServeTarget(ctx context.Context, cfg AgentConfig, p AcceptParams) error {
 	if err != nil {
 		return err
 	}
+	conn.SetReadLimit(maxRelayMessage)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	addr := net.JoinHostPort(p.DstAddr, fmt.Sprintf("%d", p.DstPort))

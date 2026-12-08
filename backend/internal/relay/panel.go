@@ -59,7 +59,8 @@ type Service struct {
 	pending map[string]*pendingStream // streamId -> 等待目标 Agent 回连
 	tickets map[string]string         // ticket -> streamId
 	seq     atomic.Uint64
-	active  atomic.Int64
+	active  atomic.Int64 // 已配对、正在转发的中继流（供 UI 展示）
+	total   atomic.Int64 // 已准入的全部流：等待配对 + 正在转发
 	maxConn int64
 
 	statsMu sync.Mutex
@@ -87,6 +88,10 @@ const (
 	pairTimeout   = 10 * time.Second
 	handshakeWait = 10 * time.Second
 	maxConnsLimit = 2048
+
+	// maxRelayMessage 单条 WS 消息上限。coder/websocket 默认只有 32KB，
+	// 而 UDP 数据报最大 65507 字节；超过 32KB 会被库以 1009 直接断开。
+	maxRelayMessage = 64 * 1024
 )
 
 var (
@@ -131,12 +136,27 @@ func (s *Service) AllStats() map[uint]RuleStats {
 // ActiveConns 当前活跃中继连接数。
 func (s *Service) ActiveConns() int64 { return s.active.Load() }
 
+// acquireTotal 申请一个中继流名额。
+//
+// total 把「等待目标回连」也计入上限：只统计 active 会让 pending 无上限增长，
+// 一条被攻陷的入口 Agent 可以瞬间堆出成千上万条等待流，并逐条触发 relay_accept。
+func (s *Service) acquireTotal() bool {
+	if s.total.Add(1) > s.maxConn {
+		s.total.Add(-1)
+		return false
+	}
+	return true
+}
+
 // AcceptEntry 处理入口 Agent 发起的连接：校验准入 → 通知目标 Agent → 等待回连 → 对接。
 // 该函数阻塞到整条流转发结束。
 func (s *Service) AcceptEntry(ctx context.Context, conn *websocket.Conn, h hello, clientIP string) error {
-	if s.active.Load() >= s.maxConn {
+	if !s.acquireTotal() {
 		return ErrRelayBusy
 	}
+	defer s.total.Add(-1)
+
+	conn.SetReadLimit(maxRelayMessage)
 	spec, err := s.lookup.AuthorizeEntry(h.HostID, h.SpecID)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
@@ -207,6 +227,8 @@ func (s *Service) AcceptEntry(ctx context.Context, conn *websocket.Conn, h hello
 		return fmt.Errorf("目标连接缺失")
 	}
 	if err := writeJSON(ctx, conn, ready{OK: true}); err != nil {
+		// 目标已经回连但入口没收到 ready：不能把目标 WS 留在后台。
+		_ = ps.target.CloseNow()
 		return err
 	}
 	s.active.Add(1)
@@ -223,9 +245,16 @@ func (s *Service) AcceptEntry(ctx context.Context, conn *websocket.Conn, h hello
 // 用于「本机作为入口」的跨主机规则——本机没有 Agent 进程，无法像远程主机那样自己开
 // entry 连接，所以由面板内部直接完成 entry 这一侧。
 func (s *Service) DialTarget(ctx context.Context, srcHostID, specID uint, spec RelaySpec) (net.Conn, net.PacketConn, error) {
-	if s.active.Load() >= s.maxConn {
+	if !s.acquireTotal() {
 		return nil, nil, ErrRelayBusy
 	}
+	// 成功返回后，名额随流生命周期释放；所有失败路径在这里兜底。
+	released := false
+	defer func() {
+		if !released {
+			s.total.Add(-1)
+		}
+	}()
 	// 准入以面板规则为准（防止内部调用方传任意目标）。
 	auth, err := s.lookup.AuthorizeEntry(srcHostID, specID)
 	if err != nil {
@@ -284,12 +313,18 @@ func (s *Service) DialTarget(ctx context.Context, srcHostID, specID uint, spec R
 		return nil, nil, ctx.Err()
 	}
 
+	if ps.target == nil {
+		s.dropPending(streamID)
+		return nil, nil, fmt.Errorf("目标连接缺失")
+	}
 	s.active.Add(1)
 	s.addStat(specID, 1)
+	released = true
 	target := ps.target
 	// pending 由本函数持有：目标连接直接交给调用方，流结束时回收。
 	cleanup := func() {
 		s.active.Add(-1)
+		s.total.Add(-1)
 		s.addStat(specID, -1)
 		s.dropPending(streamID)
 	}
@@ -298,7 +333,9 @@ func (s *Service) DialTarget(ctx context.Context, srcHostID, specID uint, spec R
 		cctx, ccancel := context.WithCancel(context.Background())
 		return nil, &udpPacketConn{conn: target, ctx: cctx, cancel: ccancel, onClose: cleanup}, nil
 	}
-	return &wsNetConn{Conn: websocket.NetConn(context.Background(), target, websocket.MessageBinary), onClose: cleanup}, nil, nil
+	nc := websocket.NetConn(context.Background(), target, websocket.MessageBinary)
+	target.SetReadLimit(maxRelayMessage) // NetConn 默认把 ReadLimit 设为 -1，恢复上限
+	return &wsNetConn{Conn: nc, onClose: cleanup}, nil, nil
 }
 
 // wsNetConn 给 websocket.NetConn 挂一个关闭回调，便于面板侧回收统计与 pending 登记。
@@ -319,7 +356,12 @@ func (c *wsNetConn) Close() error {
 }
 
 // AcceptTarget 处理目标 Agent 回连：凭 ticket 认领 pendingStream，并阻塞到连接结束。
-func (s *Service) AcceptTarget(ctx context.Context, conn *websocket.Conn, h hello, clientIP string) error {
+//
+// hostID 来自 token 反查，不由 Agent 自报。ticket 只证明「拿到了面板下发的一次性
+// 随机数」，还必须证明「我是这条规则的目标主机」，两者同时成立才允许认领。
+func (s *Service) AcceptTarget(ctx context.Context, conn *websocket.Conn, h hello, hostID uint, clientIP string) error {
+	conn.SetReadLimit(maxRelayMessage)
+
 	s.mu.Lock()
 	streamID, ok := s.tickets[h.Ticket]
 	var ps *pendingStream
@@ -333,7 +375,14 @@ func (s *Service) AcceptTarget(ctx context.Context, conn *websocket.Conn, h hell
 		s.mu.Unlock()
 		return fmt.Errorf("中继 ticket 无效或已过期")
 	}
+	if ps.spec.DstHostID != hostID {
+		s.mu.Unlock()
+		return fmt.Errorf("中继 ticket 与目标主机不匹配")
+	}
+	// 配对完成后从 pending/tickets 摘除：后续不再等待，也不再允许重复认领。
+	// 流的生命周期由 AcceptEntry/DialTarget 持有，活跃数另计 active。
 	delete(s.tickets, h.Ticket)
+	delete(s.pending, streamID)
 	ps.target = conn
 	s.mu.Unlock()
 

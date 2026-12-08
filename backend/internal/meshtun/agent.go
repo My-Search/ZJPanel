@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"sync/atomic"
@@ -39,6 +40,7 @@ type AgentTunnel struct {
 	cfg  AgentConfig
 	dev  tun.Device
 	conn *websocket.Conn
+	nc   net.Conn // websocket.NetConn：仅用于写，提供写超时，避免每包建 context
 
 	// rx/tx 本机视角的累计字节：rx 是面板发给本机（写 TUN），tx 是本机发给面板（读 TUN）。
 	// 面板侧的 rx/tx 方向正好相反，两处都按「本机收到 / 本机发出」命名，避免混淆。
@@ -121,9 +123,16 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		cfg.OnUp(actual)
 	}
 
-	t := &AgentTunnel{cfg: cfg, dev: dev, conn: conn}
+	// 写方向改用 NetConn：用写超时而不是每包建 context，每条 Write 仍是一条
+	// 二进制消息，IP 包边界不变。读方向仍用 conn.Read，保持完整包语义。
 	ctx, cancelAll := context.WithCancel(ctx)
+	nc := websocket.NetConn(ctx, conn, websocket.MessageBinary)
+	// NetConn 会把底层 ReadLimit 设为 -1；这里恢复成单包上限，防止超长消息。
+	conn.SetReadLimit(MaxPacketSize)
+	defer nc.Close()
 	defer cancelAll()
+
+	t := &AgentTunnel{cfg: cfg, dev: dev, conn: conn, nc: nc}
 
 	// 定期回报累计流量：面板侧连接断开后 UI 仍能看到断开前的用量。
 	statsDone := make(chan struct{})
@@ -189,12 +198,14 @@ func (t *AgentTunnel) pumpTunToWS(ctx context.Context) error {
 			continue
 		}
 		// 写超时：面板不可达时不要无限阻塞，交给上层重连。
-		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = t.conn.Write(wctx, websocket.MessageBinary, buf[:n])
-		cancel()
-		if err != nil {
+		if err := t.nc.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return fmt.Errorf("设置隧道写超时失败: %w", err)
+		}
+		if _, err := t.nc.Write(buf[:n]); err != nil {
 			return fmt.Errorf("写隧道失败: %w", err)
 		}
+		// 清掉写截止时间，避免 NetConn 的空闲 deadline 定时器给下一次写误判。
+		_ = t.nc.SetWriteDeadline(time.Time{})
 		t.tx.Add(uint64(n))
 	}
 }
@@ -202,6 +213,7 @@ func (t *AgentTunnel) pumpTunToWS(ctx context.Context) error {
 // pumpWSToTun 面板 → TUN：其他主机发来的 IP 包。
 func (t *AgentTunnel) pumpWSToTun(ctx context.Context) error {
 	for {
+		// 必须用 conn.Read 拿到完整消息；NetConn.Read 可能把一条消息拆成多次。
 		typ, data, err := t.conn.Read(ctx)
 		if err != nil {
 			return fmt.Errorf("读隧道失败: %w", err)
