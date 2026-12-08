@@ -49,3 +49,6 @@ frontend/AGENTS.md
 
 # 本地内部文档(不入库)
 .local-docs/
+
+# 编码助手工作目录（工具产物，不入库）
+.agentswork/

@@ -165,10 +165,16 @@ const submit = async () => {
   if (!form.listenPort || !form.dstPort) return message.warning('请填写监听端口与目标端口')
   if (highRisk.value && !form.riskAck) return message.warning('请先勾选风险确认')
 
+  const hostName = (id?: number) => {
+    const h = (props.hosts || []).find((x: any) => x.id === id)
+    return h?.name || String(id || '')
+  }
+
   const payload = {
     srcHostId: form.srcHostId,
     dstHostId: form.dstHostId,
-    name: form.name.trim() || `${form.srcHostId}→${form.dstHostId}`,
+    // 自动名用主机名而不是 ID：拓扑上直接显示也能看懂「谁转到谁」。
+    name: form.name.trim() || `${hostName(form.srcHostId)}→${hostName(form.dstHostId)}`,
     listenAddr: '0.0.0.0',
     listenPort: Number(form.listenPort),
     dstAddr: form.dstAddr.trim() || '127.0.0.1',

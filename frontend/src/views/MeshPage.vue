@@ -65,66 +65,23 @@
       </div>
     </a-card>
 
-    <!-- 隧道节点开关 -->
-    <a-card size="small" class="nodes-card">
-      <template #title>
-        <span class="card-title"><ApartmentOutlined /> 三层隧道</span>
-        <span class="legend">
-          <span class="lg"><i class="dot-t up" />已连通</span>
-          <span class="lg"><i class="dot-t pending" />建立中</span>
-          <span class="lg"><i class="dot-t error" />异常</span>
-          <span class="lg"><i class="dot-t off" />未开启</span>
-        </span>
-      </template>
-      <div class="node-list">
-        <div v-for="n in tunnelNodes" :key="n.id" class="tnode">
-          <div class="tnode-main">
-            <span class="dot-t" :class="tunnelTone(n)" />
-            <div class="tnode-meta">
-              <div class="tnode-name">
-                {{ n.name }}
-                <a-tag v-if="n.local" class="mini">内置</a-tag>
-              </div>
-              <div class="tnode-sub mono">
-                {{ n.meshIp || '未分配' }}
-                <template v-if="n.tunnelName"> · {{ n.tunnelName }}</template>
-                <template v-if="n.tunnelStatus === 'up'">
-                  · ↓ {{ fmtBytes(n.tunnelRx || 0) }} ↑ {{ fmtBytes(n.tunnelTx || 0) }}
-                </template>
-                <template v-if="n.tunnelDrops"> · 丢弃 {{ n.tunnelDrops }}</template>
-              </div>
-              <div v-if="n.tunnelError" class="tnode-err">{{ n.tunnelError }}</div>
-              <div v-else-if="!n.tunnelCap && !n.local" class="tnode-err">
-                Agent 版本过旧，缺少 tunnel 能力，请升级后使用
-              </div>
-            </div>
-          </div>
-          <div class="tnode-act">
-            <span class="tnode-state" :class="tunnelTone(n)">{{ tunnelText(n) }}</span>
-            <a-switch
-              v-if="!n.local"
-              size="small"
-              :checked="!!n.tunnelEnabled"
-              :loading="tunnelBusy === n.id"
-              :disabled="!n.online || (!n.tunnelCap && !n.tunnelEnabled)"
-              @change="(v: any) => toggleTunnel(n, !!v)"
-            />
-          </div>
-        </div>
-        <a-empty v-if="!tunnelNodes.length" description="还没有可组网的主机" />
-      </div>
-    </a-card>
-
-    <!-- 拓扑 -->
+    <!-- 拓扑：隧道开关就在节点卡片上，转发规则可以直接拖线新建 -->
     <a-card size="small" class="topo-card">
       <template #title>
         <span class="card-title"><ShareAltOutlined /> 可视化组网拓扑</span>
         <span class="legend">
-          <span class="lg"><i class="line tunnel" />加密隧道</span>
-          <span class="lg"><i class="line forward" />跨主机转发</span>
+          <span class="lg"><i class="line tunnel up" />加密隧道已连通</span>
+          <span class="lg"><i class="line forward" />跨主机转发（箭头为流向）</span>
+          <span class="lg hint">拖动节点右缘圆点到另一台 = 新建转发</span>
         </span>
       </template>
-      <MeshTopology :nodes="view.nodes || []" :rules="view.rules || []" :narrow="narrow" @select-rule="highlightRule" />
+      <MeshTopology
+        :nodes="view.nodes || []" :rules="view.rules || []" :narrow="narrow" :busy-id="tunnelBusy"
+        @select-rule="highlightRule"
+        @edit-rule="openEditById"
+        @toggle-tunnel="toggleTunnelById"
+        @connect="connectNodes"
+      />
     </a-card>
 
     <!-- 规则表 -->
@@ -219,6 +176,7 @@
 
     <MeshForwardModal
       v-model:open="modalOpen" :hosts="hosts" :rule="editingRule"
+      :preset-src-id="presetSrc" :preset-dst-id="presetDst"
       @saved="load"
     />
   </div>
@@ -242,6 +200,9 @@ const loading = ref(false)
 const syncing = ref(false)
 const modalOpen = ref(false)
 const editingRule = ref<any | null>(null)
+// 拓扑拖线时把两端带进弹窗，省掉再选两次主机。
+const presetSrc = ref<number | null>(null)
+const presetDst = ref<number | null>(null)
 const hotRuleId = ref<number | null>(null)
 
 // 嵌入主机页右栏后，窗口宽度不代表可用宽度：按自身容器宽度决定表格/卡片降级。
@@ -281,8 +242,6 @@ const statusLabel = (s: string) => ({
 // ===== 三层隧道 =====
 const tunnelBusy = ref<number | null>(null)
 
-// 隧道节点列表：内置本机不参与隧道（面板容器内不建 TUN），其余主机都列出。
-const tunnelNodes = computed(() => (view.value.nodes || []).filter((n: any) => !n.local))
 const tunnelUpCount = computed(() => (view.value.nodes || []).filter((n: any) => n.tunnelStatus === 'up').length)
 // 期望开启的数量：以 enabled 为准，但实际已在跑的也算（避免短暂不一致时 0/0）。
 const tunnelWantCount = computed(() => (view.value.nodes || []).filter(
@@ -290,36 +249,10 @@ const tunnelWantCount = computed(() => (view.value.nodes || []).filter(
 ).length)
 const firstTunnelIP = computed(() => (view.value.nodes || []).find((n: any) => n.tunnelStatus === 'up')?.meshIp || '')
 
-// 状态 → 视觉色调（与 CSS 的 .dot-t/.tnode-state 修饰类对应）。
-// 以「实际状态」优先：隧道真的在跑就显示已连通，避免 enabled 与 status
-// 短暂不一致时界面自相矛盾。
-const tunnelTone = (n: any) => {
-  if (n.tunnelStatus === 'up') return 'up'
-  if (!n.tunnelEnabled) return 'off'
-  switch (n.tunnelStatus) {
-    case 'pending': return 'pending'
-    case 'down': return 'pending'
-    case 'error': return 'error'
-    default: return 'pending'
-  }
-}
-
-const tunnelText = (n: any) => {
-  if (n.local) return '不参与'
-  if (n.tunnelStatus === 'up') return '已连通'
-  if (!n.tunnelEnabled) return '未开启'
-  switch (n.tunnelStatus) {
-    case 'pending': return '建立中'
-    case 'down': return '已断开'
-    case 'error': return '异常'
-    default: return '等待 Agent'
-  }
-}
-
-const toggleTunnel = async (n: any, enabled: boolean) => {
-  tunnelBusy.value = n.id
+const toggleTunnelById = async (id: number, enabled: boolean) => {
+  tunnelBusy.value = id
   try {
-    await post(`/api/mesh/tunnel/${n.id}/${enabled ? 'enable' : 'disable'}`)
+    await post(`/api/mesh/tunnel/${id}/${enabled ? 'enable' : 'disable'}`)
     message.success(enabled ? '已下发开启隧道，Agent 正在建立 TUN' : '已下发关闭隧道')
     // Agent 建链/拆链需要几秒，稍后再拉一次状态。
     setTimeout(load, 2500)
@@ -358,8 +291,27 @@ const resync = async () => {
   }
 }
 
-const openCreate = () => { editingRule.value = null; modalOpen.value = true }
-const openEdit = (r: any) => { editingRule.value = r; modalOpen.value = true }
+const openCreate = () => { editingRule.value = null; presetSrc.value = null; presetDst.value = null; modalOpen.value = true }
+const openEdit = (r: any) => { editingRule.value = r; presetSrc.value = null; presetDst.value = null; modalOpen.value = true }
+const openEditById = (id: number) => {
+  const r = (view.value.rules || []).find((x: any) => x.id === id)
+  if (r) openEdit(r)
+}
+
+// 拓扑上拖一条线（入口 → 目标）就在这两台之间配置转发：
+// 已经有同向规则时直接打开编辑，避免重复建同样一条。
+const connectNodes = (srcId: number, dstId: number) => {
+  const exists = (view.value.rules || []).find((r: any) => r.srcHostId === srcId && r.dstHostId === dstId)
+  if (exists) {
+    message.info('这两台主机之间已有转发规则，已打开编辑')
+    openEdit(exists)
+    return
+  }
+  editingRule.value = null
+  presetSrc.value = srcId
+  presetDst.value = dstId
+  modalOpen.value = true
+}
 
 const toggle = async (r: any) => {
   try {
@@ -448,40 +400,14 @@ onBeforeUnmount(() => {
 .stat .v.mono { font-size: 12.5px; }
 .stat-sub-inline { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--color-slate); }
 
-/* 隧道节点列表 */
-.nodes-card :deep(.ant-card-body) { padding: 8px 16px 12px; }
-.node-list { display: flex; flex-direction: column; }
-.tnode {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 9px 0; border-bottom: 1px dashed #eef2f7;
-}
-.tnode:last-child { border-bottom: none; }
-.tnode-main { display: flex; align-items: flex-start; gap: 9px; min-width: 0; flex: 1; }
-.tnode-meta { min-width: 0; }
-.tnode-name { font-size: 13px; font-weight: 600; color: var(--color-ink); display: flex; align-items: center; gap: 6px; }
-.tnode-name .mini { font-size: 10px; line-height: 16px; margin: 0; }
-.tnode-sub { margin-top: 2px; font-size: 11.5px; color: var(--color-slate); word-break: break-all; }
-.tnode-err { margin-top: 3px; font-size: 11.5px; color: #b45309; line-height: 1.5; }
-.tnode-act { display: flex; align-items: center; gap: 10px; flex: none; }
-.tnode-state { font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-.tnode-state.up { color: #047857; }
-.tnode-state.pending { color: #b45309; }
-.tnode-state.error { color: #b91c1c; }
-.tnode-state.off { color: #64748b; }
-
-/* 状态圆点（图例与列表共用） */
-.dot-t { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; margin-top: 5px; background: #cbd5e1; }
-.dot-t.up { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, .14); }
-.dot-t.pending { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .14); }
-.dot-t.error { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .14); }
-.dot-t.off { background: #cbd5e1; }
-.legend .dot-t { margin-top: 0; }
-
+/* 隧道状态圆点已并入拓扑节点卡片，这里只保留统计卡与人话说明 */
 .card-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
 .legend { margin-left: 12px; display: inline-flex; gap: 12px; font-size: 11px; color: var(--color-slate); font-weight: 400; }
 .lg { display: inline-flex; align-items: center; gap: 4px; }
+.lg.hint { color: var(--color-corporate-blue); }
 .line { display: inline-block; width: 18px; height: 0; border-top: 2px dashed; }
-.line.tunnel { border-color: var(--color-confirm-green); opacity: 0.6; }
+.line.tunnel { border-color: var(--color-confirm-green); opacity: 0.35; }
+.line.tunnel.up { opacity: 0.95; border-top-width: 2.5px; }
 .line.forward { border-color: var(--color-action-blue); }
 
 .topo-card :deep(.ant-card-body) { padding: 12px; }

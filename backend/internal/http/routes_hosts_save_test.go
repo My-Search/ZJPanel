@@ -14,6 +14,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/mesh"
 	"zjpanel/backend/internal/middleware"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -46,6 +47,7 @@ func newHostSaveServer(t *testing.T) *hostSaveServer {
 	s := &Server{
 		db: db, r: r, box: box, auth: auth,
 		Agent: agent.New(&pkg.Config{Port: 9000, DataDir: t.TempDir()}, db, box, ws.NewHub(), bus.New()),
+		Mesh:  mesh.New(db, nil),
 	}
 	s.registerHostRoutes()
 	return &hostSaveServer{s: s, db: db, auth: auth}
@@ -162,5 +164,37 @@ func TestUpgradeAgentOffline(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "不在线") {
 		t.Errorf("应说明 Agent 不在线，实际 %s", w.Body.String())
+	}
+}
+
+// 新建主机默认加入虚拟组网：分配组网地址并把期望态置为开启，
+// 这样 Agent 装上/回连后由 welcome 自动建隧道，用户不用再去点一次开关。
+func TestSaveHostJoinsMeshByDefault(t *testing.T) {
+	h := newHostSaveServer(t)
+	w := h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"name": "新主机", "host": "10.0.0.10", "port": 22,
+		"username": "root", "authType": "password", "password": "pw",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建应成功，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		ID uint `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.ID == 0 {
+		t.Fatalf("解析响应失败: %v %s", err, w.Body.String())
+	}
+	var got model.SshHost
+	if err := h.db.First(&got, resp.ID).Error; err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !got.TunnelEnabled {
+		t.Error("新主机应默认开启隧道（加入虚拟组网）")
+	}
+	if got.MeshIP == "" {
+		t.Error("新主机应分配组网地址")
+	}
+	if got.TunnelStatus != "pending" {
+		t.Errorf("状态应为 pending（等 Agent 建链），实际 %q", got.TunnelStatus)
 	}
 }

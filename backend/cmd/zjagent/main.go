@@ -117,17 +117,21 @@ func main() {
 		firewallCLI()
 	case "update":
 		fmt.Println("请由面板下发升级指令（主机页 → 升级），或重新执行安装脚本")
+	case "upgrade-helper":
+		// Windows 内部子命令：升级时由 Agent 派生，完成停服/替换/改 binPath/启动。
+		runUpgradeHelper(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|firewall|update>")
-	fmt.Println("  run        [--config 文件] [--state-dir 目录] [--log 文件] [--service] 运行（systemd/launchd/Windows 服务调用）")
-	fmt.Println("  uninstall  [--purge] [--config 文件] 卸载（--purge 同时清理状态目录）")
-	fmt.Println("  audit      <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON（仅 Linux）")
-	fmt.Println("  firewall   <status|panic> 查看/应急清空面板托管防火墙（仅 Linux）")
+	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|firewall|upgrade-helper>")
+	fmt.Println("  run            [--config 文件] [--state-dir 目录] [--log 文件] [--service] 运行（systemd/launchd/Windows 服务调用）")
+	fmt.Println("  uninstall      [--purge] [--config 文件] 卸载（--purge 同时清理状态目录）")
+	fmt.Println("  audit          <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON（仅 Linux）")
+	fmt.Println("  firewall       <status|panic> 查看/应急清空面板托管防火墙（仅 Linux）")
+	fmt.Println("  upgrade-helper 内部使用：Windows 升级时完成停服与二进制替换")
 }
 
 // auditCLI 让运维可在目标机直接跑只读检查（与面板下发同一套实现）。
@@ -203,6 +207,8 @@ func runAgent(args []string) {
 		os.Exit(1)
 	}
 	_ = os.MkdirAll(stateDir, 0o755)
+	// 上次升级遗留的暂存二进制（Windows 辅助进程运行的 exe 删不掉，只能这里清）。
+	cleanupUpgradeStage()
 
 	// Linux 才恢复内核防火墙与主动防御；端口转发是用户态转发，Windows 也支持。
 	if runtime.GOOS == "linux" {
@@ -320,7 +326,7 @@ func (c *client) connect(ctx context.Context) error {
 		skew = t
 	}
 	hi := collectHostInfo()
-	c.send(map[string]any{
+	hello := map[string]any{
 		"type": "hello", "token": c.cfg.Token, "agentId": c.agentID,
 		"version": buildinfo.Version, "proto": agentproto.Proto,
 		"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": hi.Hostname,
@@ -328,7 +334,13 @@ func (c *client) connect(ctx context.Context) error {
 		"deviceModel": hi.DeviceModel, "cpuModel": hi.CPUModel, "cores": hi.Cores,
 		"caps":        agentCaps(),
 		"clockSkewMs": skew,
-	})
+	}
+	// 上次升级的结果（Windows 辅助进程写盘）随首次 hello 上报，面板据此判断
+	// 「升级到底成没成」，不再只凭一句「即将重启」。
+	if ur := takeUpgradeResult(); ur != nil {
+		hello["upgradeResult"] = ur
+	}
+	c.send(hello)
 	logf("已连接 %s", url)
 
 	// 心跳与指标：15s 一次
@@ -550,16 +562,32 @@ func (c *client) upgrade(p map[string]any) (bool, string) {
 		return false, err.Error()
 	}
 	if runtime.GOOS == "windows" {
-		// Windows 不能覆盖运行中的 exe：先写同版本目录的 .new，由 detached PowerShell
-		// 停服务后再复制到目标路径并改 SCM binPath。
-		newPath := dst + ".new"
-		_ = os.Remove(newPath)
-		if err := os.Rename(tmpName, newPath); err != nil {
-			if err := copyFile(tmpName, newPath); err != nil {
+		// Windows 不能覆盖运行中的 exe：新二进制先落到状态目录的暂存区，
+		// 再由它自己的 upgrade-helper 子命令完成「停服 → 替换 → 改 binPath → 启动」。
+		stageDir := filepath.Join(stateDir, "upgrade")
+		if err := os.MkdirAll(stageDir, 0o700); err != nil {
+			return false, err.Error()
+		}
+		staged := filepath.Join(stageDir, filepath.Base(dst))
+		_ = os.Remove(staged)
+		if err := os.Rename(tmpName, staged); err != nil {
+			if err := copyFile(tmpName, staged); err != nil {
 				return false, err.Error()
 			}
 		}
-		scheduleWindowsUpgrade(newPath, dst)
+		if err := startUpgradeHelper(staged, dst, confPath, "zjagent"); err != nil {
+			// 进程创建失败（极端环境）才退回 PowerShell；失败必须显式上报，
+			// 不能再像旧实现那样吞掉启动错误还回「即将重启」。
+			logf("派生升级辅助进程失败（%v），退回 PowerShell 方案", err)
+			newPath := dst + ".new"
+			_ = os.Remove(newPath)
+			if err := copyFile(staged, newPath); err != nil {
+				return false, "准备升级文件失败: " + err.Error()
+			}
+			if err := scheduleWindowsUpgrade(newPath, dst); err != nil {
+				return false, "启动升级辅助失败: " + err.Error()
+			}
+		}
 		return true, "已切换到 " + ver + "，即将重启"
 	}
 

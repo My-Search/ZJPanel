@@ -94,6 +94,9 @@ func (s *Service) EnsureMeshIP(hostID uint) (string, error) {
 	if err := s.db.Select("id", "mesh_ip", "local").First(&h, hostID).Error; err != nil {
 		return "", fmt.Errorf("主机不存在")
 	}
+	if h.Local {
+		return "", fmt.Errorf("内置本机不参与虚拟组网")
+	}
 	if h.MeshIP != "" {
 		return h.MeshIP, nil
 	}
@@ -129,9 +132,15 @@ func nextFreeIP(used []string) (string, bool) {
 }
 
 // EnsureAllMeshIPs 启动时为存量主机补齐虚拟 IP。
+//
+// 内置「本机」不参与隧道，不占组网地址；历史版本可能给它分配过，这里一并清掉，
+// 地址池才能全部留给真正参与组网的主机。
 func (s *Service) EnsureAllMeshIPs() {
+	_ = s.db.Model(&model.SshHost{}).
+		Where("local = ? AND mesh_ip <> ''", true).Update("mesh_ip", "").Error
 	var hosts []model.SshHost
-	if err := s.db.Select("id", "mesh_ip").Where("mesh_ip = ''").Find(&hosts).Error; err != nil {
+	if err := s.db.Select("id", "mesh_ip").
+		Where("mesh_ip = '' AND local = ?", false).Find(&hosts).Error; err != nil {
 		return
 	}
 	for _, h := range hosts {

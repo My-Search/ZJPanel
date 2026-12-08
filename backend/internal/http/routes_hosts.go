@@ -63,6 +63,47 @@ func hostGoosArch(h model.SshHost) (string, string) {
 	return goos, arch
 }
 
+// verifyAgentUpgrade 升级后校验：Agent 必须以新版本回连，否则明确报失败。
+//
+// 之前只要 Agent 回执「即将重启」就算成功。Windows 上辅助脚本一旦没跑起来，
+// 主机上什么都没发生，界面上永远显示旧版本、也没有任何原因可查。
+func (s *Server) verifyAgentUpgrade(hostID uint, from, to string) {
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		time.Sleep(5 * time.Second)
+		var cur model.SshHost
+		if err := s.db.Select("agent_version").First(&cur, hostID).Error; err != nil {
+			return
+		}
+		ver := strings.TrimSpace(cur.AgentVersion)
+		// VersionNewer(to, ver) 为假即视为已到达（同版本或更新）。
+		if !agent.VersionNewer(to, ver) {
+			s.Agent.EmitEvent(hostID, agent.Event{Kind: "Agent 升级", Severity: "info",
+				Detail: "Agent 升级完成：当前运行 " + ver})
+			return
+		}
+	}
+	s.Agent.EmitEvent(hostID, agent.Event{Kind: "Agent 升级", Severity: "warn",
+		Detail: "升级未生效：Agent 仍是 " + from + "。请在目标机重新执行安装命令" +
+			"（「添加主机 → 命令安装」生成的那一行），或在目标机查看 agent.log"})
+}
+
+// meshJoinByDefault 新建主机默认加入虚拟组网：先分配组网地址，再把期望态置为开启。
+//
+// 这里只写期望态、不向 Agent 下发：Agent 首次 hello 时 welcome 会带上 tunnel
+// 字段自动建隧道，因此无需担心「主机还没装 Agent」的场景。
+func (s *Server) meshJoinByDefault(hostID uint) {
+	if s.Mesh == nil {
+		return
+	}
+	if _, err := s.Mesh.EnsureMeshIP(hostID); err != nil {
+		return // 地址池耗尽等：保持未开启，用户可稍后在组网视图手动开启
+	}
+	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
+		Updates(map[string]any{"tunnel_enabled": true, "tunnel_status": "pending"}).Error
+	s.Mesh.ResetIndex()
+}
+
 // firstNonEmptyStr 返回第一个非空白字符串；全空时返回 fallback。
 func firstNonEmptyStr(fallback string, vals ...string) string {
 	for _, v := range vals {
@@ -210,6 +251,11 @@ func (s *Server) registerHostRoutes() {
 		if err := s.db.Save(&h).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
+		}
+		// 新建主机默认加入虚拟组网：分配组网地址并把期望态置为开启。
+		// Agent 首次连上时由 welcome 下发自动建隧道；不需要的主机在组网视图里关掉即可。
+		if req.ID == 0 && !h.Local {
+			s.meshJoinByDefault(h.ID)
 		}
 		s.audit(c, "host.save", fmt.Sprintf("%s(%s)", h.Name, h.Host))
 
@@ -364,6 +410,9 @@ func (s *Server) registerHostRoutes() {
 			return
 		}
 		s.audit(c, "host.agent.upgrade", c.Param("id"))
+		// 回执只代表「指令收到了」。真正是否生效要看 Agent 是否以新版本回连，
+		// 后台盯 3 分钟，失败写主机事件（Windows 上辅助脚本没跑起来时能一眼看到）。
+		go s.verifyAgentUpgrade(h.ID, strings.TrimSpace(h.AgentVersion), buildinfo.Version)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "output": res.Output})
 	})
 
@@ -606,6 +655,8 @@ func (s *Server) registerHostRoutes() {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		// 命令安装的主机同样默认加入组网：Agent 回连拿到 welcome 就会建隧道。
+		s.meshJoinByDefault(h.ID)
 		tok := s.Agent.IssueBootstrap(h.ID)
 		base := orPanelURL(c, req.PanelURL)
 		shURL := base + "/api/agent/install.sh?token=" + tok

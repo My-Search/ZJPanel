@@ -290,13 +290,41 @@ Start-Service zjagent
 
 func psSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-// scheduleWindowsUpgrade 停服务后把 .new 复制到目标 exe（同版本重装时目标可能正在运行），
-// 再改 SCM binPath 并启动；复制失败则重启旧服务，避免把主机留在离线状态。
-func scheduleWindowsUpgrade(newPath, dst string) {
-	writeAndLaunchPowerShell(fmt.Sprintf(`
+// scheduleWindowsUpgrade 仅作为派生辅助进程失败时的兜底：停服务、等真正停稳、
+// 替换 exe、回读 binPath 校验、启动服务，任一步失败都把原因写盘并回滚。
+//
+// 相比上一版修正了三处会导致「静默失败」的问题：
+//   - 固定 500ms 后就开始 Copy，服务没停稳时必然 access denied；
+//   - `sc.exe config` 之后没有回读，binPath 被截断也不知道；
+//   - 失败后不落盘也不上报，面板只能看到 Agent 还是旧版本。
+func scheduleWindowsUpgrade(newPath, dst string) error {
+	resultPath := filepath.Join(stateDir, upgradeResultFile)
+	// 用 here-string 写结果文件，避免在 PS 里手工拼 JSON 引号。
+	writeFail := func(stage string) string {
+		return fmt.Sprintf(`
+  $r = @{ ok = $false; target = %s; error = %s; time = (Get-Date).ToString('o') } | ConvertTo-Json -Compress
+  Set-Content -Path %s -Value $r -Encoding ASCII
+`, psSingleQuote(dst), psSingleQuote(stage), psSingleQuote(resultPath))
+	}
+	writeOK := fmt.Sprintf(`
+  $r = @{ ok = $true; target = %s; time = (Get-Date).ToString('o') } | ConvertTo-Json -Compress
+  Set-Content -Path %s -Value $r -Encoding ASCII
+`, psSingleQuote(dst), psSingleQuote(resultPath))
+
+	body := fmt.Sprintf(`
 Start-Sleep -Seconds 2
 Stop-Service zjagent -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
+# 等服务真正停稳（最多 60s）：运行中的 exe 无法覆盖，过早 Copy 会 access denied。
+$stopped = $false
+for ($i = 0; $i -lt 120; $i++) {
+  $svc = Get-Service zjagent -ErrorAction SilentlyContinue
+  if (-not $svc -or $svc.Status -eq 'Stopped') { $stopped = $true; break }
+  Start-Sleep -Milliseconds 500
+}
+if (-not $stopped) {
+%s  Start-Service zjagent -ErrorAction SilentlyContinue
+  exit 1
+}
 $copied = $false
 for ($i = 0; $i -lt 30; $i++) {
   try {
@@ -308,15 +336,46 @@ for ($i = 0; $i -lt 30; $i++) {
   }
 }
 if (-not $copied) {
-  Start-Service zjagent -ErrorAction SilentlyContinue
+%s  Start-Service zjagent -ErrorAction SilentlyContinue
   exit 1
 }
 Remove-Item -Force %s -ErrorAction SilentlyContinue
 # 同 scheduleServiceRestart：内层引号必须转义，否则 binPath 被截断成 C:\Program。
 $bin = '\"' + %s + '\" run --service --config \"' + %s + '\"'
 sc.exe config zjagent binPath= $bin start= auto | Out-Null
+# 回读校验：sc 静默失败时 binPath 仍是旧值，启动的就还是旧版本。
+$actual = (Get-CimInstance Win32_Service -Filter "Name='zjagent'").PathName
+if (-not $actual -or -not $actual.Contains(%s)) {
+%s  Start-Service zjagent -ErrorAction SilentlyContinue
+  exit 1
+}
 Start-Service zjagent
-`, psSingleQuote(newPath), psSingleQuote(dst), psSingleQuote(newPath), psSingleQuote(dst), psSingleQuote(confPath)))
+Start-Sleep -Seconds 2
+if ((Get-Service zjagent -ErrorAction SilentlyContinue).Status -ne 'Running') {
+%s  exit 1
+}
+%s
+`, writeFail("等待服务停止超时（可能是旧进程未退出）"),
+		psSingleQuote(newPath), psSingleQuote(dst),
+		writeFail("替换二进制失败（文件被占用）"),
+		psSingleQuote(newPath),
+		psSingleQuote(dst), psSingleQuote(confPath), psSingleQuote(dst),
+		writeFail("binPath 回读不一致"),
+		writeFail("服务未能启动"),
+		writeOK)
+
+	helper := filepath.Join(os.TempDir(), fmt.Sprintf("zjagent-helper-%d.ps1", time.Now().UnixNano()))
+	if err := os.WriteFile(helper, []byte(body), 0o600); err != nil {
+		return fmt.Errorf("写入升级辅助脚本失败: %w", err)
+	}
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive",
+		"-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", helper)
+	cmd.Stdout, cmd.Stderr = nil, nil
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动 PowerShell 失败: %w", err)
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // writeAndLaunchPowerShell 写临时 .ps1 并脱离当前进程执行；用于 Windows 服务

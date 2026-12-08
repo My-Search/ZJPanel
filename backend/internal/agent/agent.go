@@ -525,6 +525,17 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	s.alive[hostID] = now
 	s.mu.Unlock()
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Updates(s.helloUpdates(hostID, msg, clientIP, now))
+	// 上次升级的结果（Windows 由升级辅助进程写盘）随首个 hello 上报：
+	// 成或败都进主机事件，失败时把具体原因摆给用户，而不是只显示「还是旧版本」。
+	if ur, ok := msg["upgradeResult"].(map[string]any); ok && len(ur) > 0 {
+		if urOK, _ := ur["ok"].(bool); urOK {
+			s.EmitEvent(hostID, Event{Kind: "Agent 升级", Severity: "info",
+				Detail: "Agent 升级完成：" + str(ur["target"])})
+		} else {
+			s.EmitEvent(hostID, Event{Kind: "Agent 升级", Severity: "warn",
+				Detail: "Agent 升级未生效：" + str(ur["error"])})
+		}
+	}
 
 	welcome := map[string]any{
 		"type": "welcome", "hostId": hostID, "proto": Proto,
@@ -541,6 +552,15 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 				"mtu":     tunnelMTU,
 			}
 		}
+	} else {
+		// 新建主机默认加入组网，但旧版 Agent 没有 tunnel 能力：落成明确的错误态，
+		// 而不是停在「建立中」。用户看到提示升级 Agent 后会自动恢复。
+		_ = s.db.Model(&model.SshHost{}).
+			Where("id = ? AND tunnel_enabled = ?", hostID, true).
+			Updates(map[string]any{
+				"tunnel_status": "error",
+				"tunnel_error":  "Agent 版本过旧，不支持组网隧道（请升级 Agent）",
+			})
 	}
 	_ = ac.send(welcome)
 	// 回连即检查：面板内置的 Agent 版本更新时立即自动升级（失败有冷却，不会刷屏重试）
