@@ -8,25 +8,25 @@
             <template #prefix><SearchOutlined class="search-icon" /></template>
           </a-input>
         </div>
-        <a-dropdown>
-          <a-button type="primary" block class="add-host-btn">
-            <PlusOutlined /> 添加主机
-          </a-button>
-          <template #overlay>
-            <a-menu @click="({ key }: any) => key === 'ssh' ? openAdd() : openRegister()">
-              <a-menu-item key="ssh">SSH 添加（可顺带装 Agent）</a-menu-item>
-              <a-menu-item key="cmd">命令安装（复制到目标机执行）</a-menu-item>
-            </a-menu>
-          </template>
-        </a-dropdown>
-        <div class="head-actions">
-          <a-button class="transfer-btn" @click="transferOpen = true">
-            <SwapOutlined /> 跨主机传输
-          </a-button>
-          <a-button class="mesh-btn" :type="hostView === 'mesh' ? 'primary' : 'default'" @click="toggleMeshView">
-            <ApartmentOutlined /> 虚拟组网
-          </a-button>
+        <div class="add-host-wrap">
+          <a-dropdown>
+            <a-button type="primary" block class="add-host-btn">
+              <PlusOutlined /> 添加主机
+            </a-button>
+            <template #overlay>
+              <a-menu @click="({ key }: any) => key === 'ssh' ? openAdd() : openRegister()">
+                <a-menu-item key="ssh">SSH 添加（可顺带装 Agent）</a-menu-item>
+                <a-menu-item key="cmd">命令安装（复制到目标机执行）</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
         </div>
+        <a-button class="transfer-btn" @click="transferOpen = true">
+          <SwapOutlined /> 跨主机传输
+        </a-button>
+        <a-button class="mesh-btn" :type="hostView === 'mesh' ? 'primary' : 'default'" @click="toggleMeshView">
+          <ApartmentOutlined /> 虚拟组网
+        </a-button>
       </div>
       <div class="list-body">
         <div
@@ -1262,14 +1262,17 @@ watch(tab, (v) => {
 .hosts-page { display: flex; gap: 14px; height: 100%; min-height: 0; }
 .list-card { width: 302px; flex: none; display: flex; flex-direction: column; border-radius: 14px; }
 .list-card :deep(.ant-card-body) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.list-head { flex: none; }
+/* 桌面：搜索占满一行；添加主机占满一行；跨主机传输/组网并排一行。
+   用 grid 布局而不是块级 + margin：窄屏只需要把列数改成 3，三个按钮就能同排。 */
+.list-head { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 8px; }
+.search-wrap, .add-host-wrap { grid-column: 1 / -1; }
+.add-host-wrap { min-width: 0; display: flex; }
+.add-host-wrap :deep(.ant-dropdown-trigger) { width: 100%; }
 .host-search :deep(.ant-input-affix-wrapper) { height: 40px; padding: 0 12px; border-radius: 10px; border-color: #e2e8f0; background: var(--surface-card); }
 .host-search :deep(.ant-input-affix-wrapper-focused) { box-shadow: 0 0 0 3px rgba(59, 130, 246, .12); }
 .host-search :deep(input) { font-size: 13px; }
 .search-icon { color: #94a3b8; }
-.add-host-btn { margin-top: 12px; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
-/* 「添加主机」独占一行，下面两个动作按钮并排一行 */
-.head-actions { margin-top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.add-host-btn { width: 100%; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
 .transfer-btn, .mesh-btn { height: 36px; width: 100%; border-radius: 10px; padding: 0 6px; }
 .transfer-btn :deep(.anticon), .mesh-btn :deep(.anticon) { margin-inline-end: 4px; }
 .mesh-btn { border-color: var(--color-action-blue); color: var(--color-corporate-blue); }
@@ -1425,14 +1428,16 @@ html[data-theme='dark'] .sep { color: #475569; }
 @media (max-width: 900px) {
   .hosts-page { flex-direction: column; height: auto; gap: 10px; }
   .list-card { width: 100%; max-height: none; flex: none; border-radius: 12px; }
-  /* 搜索框 + 添加主机同排：只占一行，把纵向空间让给主机胶囊与详情 */
-  .list-head { display: flex; align-items: center; gap: 8px; }
-  .search-wrap { flex: 1 1 auto; min-width: 0; display: flex; }
+  /* 搜索独占一行；三个动作按钮同排（等宽），不再把搜索框挤成 0 宽。 */
+  .list-head { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .search-wrap { grid-column: 1 / -1; min-width: 0; display: flex; }
   .search-wrap .host-search { width: 100%; }
   .host-search :deep(.ant-input-affix-wrapper) { height: 38px; }
-  .add-host-btn { flex: 0 0 auto; width: auto; margin-top: 0; height: 38px; padding: 0 14px; font-size: 13px; }
-  .head-actions { display: flex; flex-direction: row; gap: 8px; margin-top: 0; grid-template-columns: none; }
-  .transfer-btn, .mesh-btn { flex: 0 0 auto; width: auto; height: 38px; padding: 0 12px; font-size: 13px; }
+  .add-host-wrap { grid-column: auto; min-width: 0; }
+  /* 三颗按钮同排：字号和左右内边距必须收一点，否则 320~375px 下「跨主机传输」
+     的最小内容宽度会顶破 1fr 轨道、溢出到卡片外。 */
+  .add-host-btn { width: 100%; height: 38px; padding: 0 4px; font-size: 12.5px; }
+  .transfer-btn, .mesh-btn { width: 100%; height: 38px; padding: 0 4px; font-size: 12.5px; }
   /* 列表降级为横向滑动的「主机胶囊」：不占纵向空间，也不会把详情挤到屏幕外 */
   .list-body {
     flex-direction: row; overflow-x: auto; overflow-y: hidden;
@@ -1504,8 +1509,11 @@ html[data-theme='dark'] .sep { color: #475569; }
   .def-name { white-space: normal; overflow: visible; text-overflow: clip; }
   .def-desc { min-height: 0; }
 }
-/* 340px 以下的超窄屏：收紧页签间距/字号，保证 7 个页签仍然完整居中 */
+/* 340px 以下的超窄屏：三颗动作按钮同排会超出 1fr 轨道，
+   退回「添加主机独占一行、下面两个动作并排」的两列布局。 */
 @media (max-width: 340px) {
+  .list-head { grid-template-columns: 1fr 1fr; }
+  .search-wrap, .add-host-wrap { grid-column: 1 / -1; }
   .detail-tabs :deep(.ant-tabs-nav-list) { gap: 6px; }
   .detail-tabs .tab-text { font-size: 10.5px; }
 }
