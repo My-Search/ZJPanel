@@ -38,7 +38,6 @@ func (t *tunnelState) setConfig(cfg meshtun.AgentConfig) {
 	t.mu.Unlock()
 }
 
-
 // Apply 按面板指令开/关隧道。幂等：重复开启不会建第二张网卡。
 func (t *tunnelState) Apply(enabled bool, meshIP string, mtu int) (bool, string) {
 	t.mu.Lock()

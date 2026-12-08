@@ -52,6 +52,7 @@ type adapterLUID struct {
 // 与 Linux/macOS 的 fd 式读写不同，Wintun 是共享内存环形缓冲：
 //   - 收：WintunReceivePacket 取包，用完必须 Release
 //   - 发：WintunAllocateSendPacket 申请空间，填好 SendPacket 提交
+//
 // 没有阻塞读，需配合会话的读等待事件（WintunGetReadWaitEvent）。
 type windowsDevice struct {
 	adapter uintptr
