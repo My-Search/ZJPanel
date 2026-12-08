@@ -63,6 +63,16 @@ func hostGoosArch(h model.SshHost) (string, string) {
 	return goos, arch
 }
 
+// firstNonEmptyStr 返回第一个非空白字符串；全空时返回 fallback。
+func firstNonEmptyStr(fallback string, vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return fallback
+}
+
 func hostListStatus(local, online bool, stored string) string {
 	switch {
 	case local:
@@ -130,7 +140,24 @@ func (s *Server) registerHostRoutes() {
 			Install    bool   `json:"install"`
 			PanelURL   string `json:"panelUrl"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.Host == "" {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			return
+		}
+		// 先取已有记录：是否要求 host 取决于这条记录本身是不是 SSH 主机。
+		// 命令安装 / 仅 Agent 的主机 host 为空，改名/改分组不应该被「host 必填」拦住。
+		h := model.SshHost{ID: req.ID}
+		if req.ID > 0 {
+			if err := s.db.First(&h, req.ID).Error; err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+				return
+			}
+		}
+		reqHost := strings.TrimSpace(req.Host)
+		// 存量记录没有 SSH 地址（命令安装 / 只跑 Agent）：这类主机允许只改元信息。
+		// 但如果本次请求带了 host，说明用户就是要给它补 SSH 凭据，走正常分支。
+		agentOnly := req.ID > 0 && !h.Local && strings.TrimSpace(h.Host) == "" && reqHost == ""
+		if reqHost == "" && !h.Local && !agentOnly {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "host 必填"})
 			return
 		}
@@ -140,20 +167,19 @@ func (s *Server) registerHostRoutes() {
 		if req.AuthType != "password" && req.AuthType != "key" {
 			req.AuthType = "password"
 		}
-		h := model.SshHost{ID: req.ID}
-		if req.ID > 0 {
-			if err := s.db.First(&h, req.ID).Error; err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
-				return
-			}
-		}
-		if h.Local {
-			// 内置本机只允许改名字/分组，不参与 SSH 凭据逻辑
+		if h.Local || agentOnly {
+			// 内置本机 / 命令安装（无 SSH 地址）的主机只允许改名字、分组、标签，
+			// 不参与 SSH 凭据逻辑：这类主机没有 host，把空值写回去会把它变成半残的
+			// 「password」主机，之后测试连接/装 Agent 全部失败。
 			h.Name, h.Group, h.Tags = req.Name, req.Group, req.Tags
+			if h.Name == "" {
+				h.Name = firstNonEmptyStr("未命名主机", h.Hostname, h.Host)
+			}
 			if err := s.db.Save(&h).Error; err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
+			s.audit(c, "host.save", h.Name)
 			c.JSON(http.StatusOK, gin.H{"ok": true, "id": h.ID})
 			return
 		}
@@ -301,6 +327,16 @@ func (s *Server) registerHostRoutes() {
 		var h model.SshHost
 		if err := s.db.First(&h, idParam(c)).Error; err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+			return
+		}
+		if h.Local {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不运行 Agent，无需升级"})
+			return
+		}
+		// 升级必须让 Agent 当场下载并重启；离线时 Exec 只会把指令排队然后等到超时，
+		// 用户看到的就是「点了升级没反应」。这里直接给明确原因。
+		if !s.Agent.Online(h.ID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Agent 当前不在线，无法升级：请先确认主机上的 zjagent 服务在运行"})
 			return
 		}
 		goos, arch := hostGoosArch(h)

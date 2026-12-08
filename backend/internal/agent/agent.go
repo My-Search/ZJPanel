@@ -52,8 +52,14 @@ var securityEventKinds = map[string]bool{
 // quietKinds 高频只读指令：不落 agent_commands、不写事件流。
 // fs_list 是路径选择器每次点目录都会触发的浏览动作，落库会把指令历史和
 // 主机事件刷满（且 browse 目录名没有审计价值）；失败仍由调用方回显。
+//
+// portfwd_status 同理：端口转发 Tab 与组网总览每次刷新都会按主机读一次运行态。
+// 它是读状态而不是动作，若照常落库并广播 host-event，订阅 host-event 的页面
+// （主机页、组网页）就会「刷新→查状态→事件→再刷新」自激循环，表现为点一次
+// 「重新同步」后页面一直刷新。
 var quietKinds = map[string]bool{
-	"fs_list": true,
+	"fs_list":        true,
+	"portfwd_status": true,
 }
 
 type conn struct {
