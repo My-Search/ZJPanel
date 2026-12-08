@@ -383,11 +383,11 @@ func (c *client) connect(ctx context.Context) error {
 			tunnelRT.setConfig(tunnelAgentConfig(c.cfg.Panel, c.cfg.Token))
 			// 隧道期望状态随 welcome 下发：面板重启/Agent 重连后自动恢复，
 			// 不必再等一条 tunnel_apply（否则面板重启会让隧道永久断开）。
+			// 期望「关」时也要收敛：备份恢复等场景可能把开关回滚成关，
+			// 只处理「开」会让 Agent 留着一条永远被面板拒绝的隧道反复重连。
 			if hasCap("tunnel") {
 				if enabled, meshIP, mtu, ok := tunnelConfigFromWelcome(msg); ok {
-					if enabled {
-						go tunnelRT.Apply(true, meshIP, mtu)
-					}
+					go tunnelRT.Apply(enabled, meshIP, mtu)
 				}
 			}
 		case "cmd":
