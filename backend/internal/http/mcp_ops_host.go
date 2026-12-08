@@ -40,9 +40,10 @@ func (s *Server) regHostAdmin() {
 		"description": map[string]any{"type": "string", "description": "备注"},
 		"srcHostId":   map[string]any{"type": "integer", "description": "文件传输源主机 ID"},
 		"dstHostId":   map[string]any{"type": "integer", "description": "文件传输目标主机 ID"},
-		"srcPath":     map[string]any{"type": "string", "description": "源主机绝对文件路径"},
+		"srcPath":     map[string]any{"type": "string", "description": "源主机绝对路径（文件或目录）"},
 		"dstPath":     map[string]any{"type": "string", "description": "目标主机绝对路径（可为目录）"},
-		"overwrite":   map[string]any{"type": "boolean", "description": "目标文件已存在时是否覆盖"},
+		"srcIsDir":    map[string]any{"type": "boolean", "description": "srcPath 是目录时置 true，递归传输整棵目录"},
+		"overwrite":   map[string]any{"type": "boolean", "description": "目标已存在时是否覆盖"},
 		"transferId":  map[string]any{"type": "integer", "description": "文件传输任务 ID"},
 	}
 	s.regDomainTool("host_admin", "host", "主机运维：纳管/改配/删除主机、SSH 连通测试、认领、Agent 安装/卸载/升级、指标/事件/命令/基线检查、主动防御策略、主机间文件传输", props, []mcpDomainAction{
@@ -62,7 +63,7 @@ func (s *Server) regHostAdmin() {
 		{Name: "check", Desc: "执行一次防御基线检查（只读审计）"},
 		{Name: "defense_policy_get", Desc: "读取主机主动防御策略"},
 		{Name: "defense_policy_save", Desc: "保存并下发主动防御策略", Mut: true},
-		{Name: "transfer_start", Desc: "在 A/B 主机间传输单个文件（面板中转）", Mut: true, Long: true},
+		{Name: "transfer_start", Desc: "在 A/B 主机间传输文件或目录（面板中转）", Mut: true, Long: true},
 		{Name: "transfer_status", Desc: "查看文件传输任务进度"},
 		{Name: "transfer_list", Desc: "列出最近文件传输任务"},
 		{Name: "transfer_cancel", Desc: "取消进行中的文件传输", Mut: true},
@@ -310,9 +311,14 @@ func (s *Server) regHostAdmin() {
 			if v, ok := args["overwrite"].(bool); ok {
 				overwrite = v
 			}
+			// srcIsDir 只是提前拦截旧 Agent；实际类型仍以源 Agent 的 stat 结果为准。
+			srcIsDir := false
+			if v, ok := args["srcIsDir"].(bool); ok {
+				srcIsDir = v
+			}
 			job, err := s.Agent.StartTransfer(
 				mcpUint(args, "srcHostId"), mcpUint(args, "dstHostId"),
-				mcpStr(args, "srcPath"), mcpStr(args, "dstPath"), overwrite,
+				mcpStr(args, "srcPath"), mcpStr(args, "dstPath"), overwrite, srcIsDir,
 			)
 			if err != nil {
 				return "", err

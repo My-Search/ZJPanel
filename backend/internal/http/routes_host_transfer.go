@@ -19,12 +19,13 @@ func (s *Server) registerHostTransferRoutes() {
 			SourcePath   string `json:"sourcePath"`
 			TargetPath   string `json:"targetPath"`
 			Overwrite    bool   `json:"overwrite"`
+			SourceIsDir  bool   `json:"sourceIsDir"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 			return
 		}
-		job, err := s.Agent.StartTransfer(req.SourceHostID, req.TargetHostID, req.SourcePath, req.TargetPath, req.Overwrite)
+		job, err := s.Agent.StartTransfer(req.SourceHostID, req.TargetHostID, req.SourcePath, req.TargetPath, req.Overwrite, req.SourceIsDir)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

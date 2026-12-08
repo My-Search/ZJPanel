@@ -16,12 +16,12 @@
               show-search option-filter-prop="label"
             />
           </a-form-item>
-          <a-form-item label="源文件绝对路径" required>
+          <a-form-item label="源路径（文件或目录）" required>
             <a-input-group compact class="path-input-group">
               <a-input v-model:value="form.sourcePath" :placeholder="pathPlaceholder(sourceHost, false)" />
               <a-button
                 :disabled="!supportsBrowse(sourceHost)"
-                :title="supportsBrowse(sourceHost) ? '在源主机上选择文件' : '源主机 Agent 版本过旧，升级后可选目录'"
+                :title="supportsBrowse(sourceHost) ? '在源主机上选择文件或目录' : '源主机 Agent 版本过旧，升级后可选路径'"
                 @click="pick('source')"
               >
                 <FolderOpenOutlined /> 浏览
@@ -36,7 +36,7 @@
               show-search option-filter-prop="label"
             />
           </a-form-item>
-          <a-form-item label="目标路径" required>
+          <a-form-item label="目标路径（目录或文件）" required>
             <a-input-group compact class="path-input-group">
               <a-input v-model:value="form.targetPath" :placeholder="pathPlaceholder(targetHost, true)" />
               <a-button
@@ -51,17 +51,22 @@
         </a-col>
       </a-row>
       <div class="form-row">
-        <a-checkbox v-model:checked="form.overwrite">目标文件已存在时覆盖</a-checkbox>
-        <span class="hint">目标路径是目录时，自动使用源文件名落盘；临时文件写入同目录并校验 SHA256 后原子替换。</span>
+        <a-checkbox v-model:checked="form.overwrite">目标已存在时覆盖</a-checkbox>
+        <a-tag v-if="form.sourceIsDir" color="blue">目录传输</a-tag>
+        <span class="hint">
+          目标填目录时自动使用源名称落盘；源是目录则整棵目录递归传输（符号链接跳过），
+          先写同目录临时文件/暂存目录，校验 SHA256 后原子替换。
+        </span>
       </div>
+      <a-alert v-if="dirBlockedReason" type="warning" show-icon :message="dirBlockedReason" style="margin-bottom: 10px" />
       <a-button type="primary" :loading="starting" :disabled="!canStart" @click="start">
         <SwapOutlined /> 开始传输
       </a-button>
     </a-form>
 
-    <!-- 路径选择：源选文件，目标既可选目录也可选文件（目录则按源文件名落盘） -->
+    <!-- 路径选择：源可选文件或目录，目标既可选目录也可选文件（目录则按源名称落盘） -->
     <FileBrowserModal
-      v-model:open="pickerOpen" :mode="pickerSide === 'source' ? 'file' : 'dir'"
+      v-model:open="pickerOpen" mode="any"
       :host-id="pickerHostId" :title="pickerTitle" @picked="onPicked"
     />
 
@@ -128,6 +133,7 @@ const form = reactive<any>({
   sourceHostId: undefined,
   targetHostId: undefined,
   sourcePath: '',
+  sourceIsDir: false,
   targetPath: '',
   overwrite: false,
 })
@@ -145,6 +151,8 @@ const capsOf = (h: any) => String(h?.caps || '').split(',').map(s => s.trim()).f
 const supportsTransfer = (h: any) => !!h && !h.local && !!h.online && capsOf(h).includes('transfer')
 // 目录浏览能力（Agent 侧 fs_list）。旧 Agent 没有 browse 位，只能手填路径。
 const supportsBrowse = (h: any) => !!h && !h.local && !!h.online && capsOf(h).includes('browse')
+// 目录（递归）传输能力：源和目标都要有 transferdir，旧 Agent 只认单文件。
+const supportsDir = (h: any) => supportsTransfer(h) && capsOf(h).includes('transferdir')
 
 const hostOptions = computed(() => (props.hosts || []).map(h => {
   const ok = supportsTransfer(h)
@@ -162,8 +170,16 @@ const hostOptions = computed(() => (props.hosts || []).map(h => {
 const sourceHost = computed(() => (props.hosts || []).find(h => h.id === form.sourceHostId))
 const targetHost = computed(() => (props.hosts || []).find(h => h.id === form.targetHostId))
 
+// 目录传输时额外要求两端都有 transferdir，否则按钮直接不可用并给出原因
+const dirBlockedReason = computed(() => {
+  if (!form.sourceIsDir) return ''
+  if (!supportsDir(sourceHost.value)) return '源主机 Agent 版本过旧，不支持目录传输，请先升级'
+  if (!supportsDir(targetHost.value)) return '目标主机 Agent 版本过旧，不支持目录传输，请先升级'
+  return ''
+})
+
 const canStart = computed(() =>
-  !starting.value &&
+  !starting.value && !dirBlockedReason.value &&
   !!form.sourceHostId && !!form.targetHostId && form.sourceHostId !== form.targetHostId &&
   !!String(form.sourcePath || '').trim() && !!String(form.targetPath || '').trim() &&
   supportsTransfer(sourceHost.value) && supportsTransfer(targetHost.value)
@@ -180,16 +196,29 @@ const pickerOpen = ref(false)
 const pickerSide = ref<'source' | 'target'>('source')
 const pickerHostId = computed(() => pickerSide.value === 'source' ? form.sourceHostId : form.targetHostId)
 const pickerTitle = computed(() => pickerSide.value === 'source'
-  ? '选择源文件'
+  ? '选择源文件或目录（选目录即递归传输整棵目录）'
   : '选择目标目录（也可选中文件作为完整目标路径）')
 const pick = (side: 'source' | 'target') => {
   pickerSide.value = side
   pickerOpen.value = true
 }
-const onPicked = (path: string) => {
-  if (pickerSide.value === 'source') form.sourcePath = path
-  else form.targetPath = path
+const onPicked = (path: string, isDir: boolean) => {
+  if (pickerSide.value === 'source') {
+    form.sourcePath = path
+    form.sourceIsDir = isDir
+    pickedSourcePath = path
+  } else {
+    form.targetPath = path
+  }
 }
+// 手改源路径后目录标记就失效了（无从得知新路径是文件还是目录），
+// 交给后端按源 Agent 的 stat 结果判定；这里只负责别把旧标记带过去。
+let pickedSourcePath = ''
+watch(() => form.sourcePath, (v) => {
+  if (v !== pickedSourcePath) form.sourceIsDir = false
+})
+// 换源主机后原来的「是目录」结论也不成立（另一台机器上可能是文件），同样清零。
+watch(() => form.sourceHostId, () => { pickedSourcePath = ''; form.sourceIsDir = false })
 
 const isRunning = (t: any) => !!t && ['queued', 'running', 'verifying'].includes(t.status)
 const statusText = (t: any) => {
@@ -273,6 +302,7 @@ const start = async () => {
       sourceHostId: form.sourceHostId,
       targetHostId: form.targetHostId,
       sourcePath: String(form.sourcePath).trim(),
+      sourceIsDir: !!form.sourceIsDir,
       targetPath: String(form.targetPath).trim(),
       overwrite: !!form.overwrite,
     })

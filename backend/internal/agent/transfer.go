@@ -66,6 +66,7 @@ type transferSession struct {
 	size       int64
 	overwrite  bool
 	maxBytes   int64
+	isDir      bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -135,7 +136,9 @@ func (s *Service) failStaleTransfers() {
 }
 
 // StartTransfer 创建传输任务并异步编排。文件内容由 Agent 通过面板 HTTP 流传输。
-func (s *Service) StartTransfer(srcID, dstID uint, srcPath, dstPath string, overwrite bool) (*model.HostTransfer, error) {
+// srcIsDir 只是前端选择器的提示：真正的目录判定以源 Agent 的 stat 结果为准，
+// 这里提前用它拦掉「旧 Agent 不支持目录传输」，避免大目录白跑一趟。
+func (s *Service) StartTransfer(srcID, dstID uint, srcPath, dstPath string, overwrite, srcIsDir bool) (*model.HostTransfer, error) {
 	if srcID == 0 || dstID == 0 {
 		return nil, fmt.Errorf("源/目标主机不能为空")
 	}
@@ -162,6 +165,11 @@ func (s *Service) StartTransfer(srcID, dstID uint, srcPath, dstPath string, over
 	if !s.Supports(srcID, "transfer") || !s.Supports(dstID, "transfer") {
 		return nil, fmt.Errorf("主机 Agent 不支持文件传输或版本过旧，请先升级 Agent")
 	}
+	if srcIsDir {
+		if !s.Supports(srcID, "transferdir") || !s.Supports(dstID, "transferdir") {
+			return nil, fmt.Errorf("目录传输需要源和目标 Agent 均升级到支持 transferdir 的版本")
+		}
+	}
 	maxBytes := s.cfg.TransferMaxBytes
 	if maxBytes <= 0 {
 		maxBytes = transferDefaultMaxFileBytes
@@ -171,7 +179,7 @@ func (s *Service) StartTransfer(srcID, dstID uint, srcPath, dstPath string, over
 	job := model.HostTransfer{
 		SourceHostID: srcID, TargetHostID: dstID,
 		SourceName: src.Name, TargetName: dst.Name,
-		SourcePath: srcPath, TargetPath: dstPath,
+		SourcePath: srcPath, TargetPath: dstPath, IsDir: srcIsDir,
 		Status: "queued", CreatedAt: now,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,9 +250,10 @@ func (s *Service) runTransfer(t *transferSession) {
 		return
 	}
 	var info struct {
-		Size int64  `json:"size"`
-		Mode int64  `json:"mode"`
-		Name string `json:"name"`
+		Size  int64  `json:"size"`
+		Mode  int64  `json:"mode"`
+		Name  string `json:"name"`
+		IsDir bool   `json:"isDir"`
 	}
 	if err := json.Unmarshal([]byte(res.Output), &info); err != nil || info.Size < 0 {
 		s.failTransfer(t, "源端返回的文件信息非法")
@@ -252,17 +261,24 @@ func (s *Service) runTransfer(t *transferSession) {
 	}
 	t.size = info.Size
 	t.mode = info.Mode
+	t.isDir = info.IsDir
+	// 前端可能把目录当普通路径手填进来：以源 Agent 的实际判定为准，
+	// 目标端不具备目录能力时尽早失败，而不是把帧流写成一个坏文件。
+	if t.isDir && !s.Supports(t.targetHost, "transferdir") {
+		s.failTransfer(t, "目标主机 Agent 版本过旧，不支持目录传输，请先升级")
+		return
+	}
 	t.fileName = strings.TrimSpace(info.Name)
 	started := time.Now()
 	s.transferDB(t.id, map[string]any{
-		"size": info.Size, "status": "running", "started_at": &started,
+		"size": info.Size, "status": "running", "is_dir": info.IsDir, "started_at": &started,
 	})
 	s.broadcastTransferByID(t.id)
 
 	res, err = s.Exec(t.targetHost, "transfer_sink", map[string]any{
 		"id": idStr, "path": t.targetPath, "name": t.fileName, "mode": t.mode,
 		"url": "/api/agent/transfer/sink", "ticket": t.sinkTicket,
-		"overwrite": t.overwrite, "maxBytes": t.maxBytes,
+		"overwrite": t.overwrite, "maxBytes": t.maxBytes, "isDir": t.isDir,
 	}, 30*time.Second)
 	if t.isDone() {
 		return

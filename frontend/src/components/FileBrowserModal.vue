@@ -1,5 +1,5 @@
 <template>
-  <a-modal :open="open" :title="title || (mode === 'dir' ? '选择目录' : '选择文件')" :width="640" :footer="null" @cancel="close">
+  <a-modal :open="open" :title="title || defaultTitle" :width="640" :footer="null" @cancel="close">
     <div v-if="roots.length > 1" class="fb-roots">
       <a-tag
         v-for="r in roots" :key="r" class="fb-root" :class="{ active: r === currentPath }"
@@ -32,7 +32,8 @@
           <FolderOutlined v-if="e.isDir" style="color: var(--color-corporate-blue)" />
           <FileOutlined v-else />
           <span style="margin-left: 8px">{{ e.name }}</span>
-          <span v-if="!e.isDir" class="dim fb-meta">{{ fmtBytes(e.size) }} · {{ e.modTime }}</span>
+          <span v-if="e.isDir" class="dim fb-hint">进入</span>
+          <span v-else class="dim fb-meta">{{ fmtBytes(e.size) }} · {{ e.modTime }}</span>
         </div>
         <div v-if="truncated" class="dim" style="padding: 10px 12px; text-align: center">
           条目过多，仅显示前 {{ entries.length }} 项，请直接输入路径定位
@@ -42,12 +43,22 @@
     <div style="margin-top: 12px; display: flex; gap: 8px">
       <a-input v-model:value="manualPath" :placeholder="manualPlaceholder" size="small" @press-enter="browse(manualPath)" />
       <a-button size="small" @click="browse(manualPath)">前往</a-button>
+      <!-- 输入的是文件路径时「前往」只会报「无法读取目录」；直接回传输入值更符合预期 -->
+      <a-button
+        v-if="mode === 'any'" size="small" :disabled="!manualPath.trim()"
+        title="不进入目录，直接把输入框里的路径作为选择结果" @click="useManualPath"
+      >用此路径</a-button>
     </div>
-    <div style="margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px">
+    <div class="fb-foot">
       <span class="dim fb-current">当前：{{ currentPath }}</span>
       <a-space>
         <a-button @click="close">取消</a-button>
-        <a-button type="primary" @click="confirmPick">{{ confirmLabel }}</a-button>
+        <!-- antd 的禁用按钮不派发鼠标事件，tooltip 需要外层 span 才能触发 -->
+        <a-tooltip :title="confirmDisabledTip">
+          <span style="display: inline-block">
+            <a-button type="primary" :disabled="!!confirmDisabledTip" @click="confirmPick">{{ confirmLabel }}</a-button>
+          </span>
+        </a-tooltip>
       </a-space>
     </div>
   </a-modal>
@@ -57,16 +68,27 @@
 // FileBrowserModal 只读文件/目录选择弹窗。
 // hostId 为空 → 浏览面板本机（GET /api/fs/browse）；hostId 非空 → 浏览该 Agent 主机
 // （GET /api/hosts/:id/fs/browse，受 Agent fileRoots 约束）。
-// mode=file：点选文件后「确定」回传完整文件路径；mode=dir：直接回传当前目录。
+//
+// mode：
+//   file —— 只能选文件，未选中时「确定」禁用（避免点了没反应）；
+//   any  —— 选中文件回传文件完整路径，未选文件时回传当前目录（目录传输/目标目录都用它）。
 import { ref, computed, watch } from 'vue'
 import { getQuiet, fmtBytes } from '../api'
 import { FolderOutlined, FileOutlined, ArrowUpOutlined } from '@ant-design/icons-vue'
 
-const props = withDefaults(defineProps<{ open: boolean; mode?: 'file' | 'dir'; title?: string; hostId?: number | null }>(), {
+const props = withDefaults(defineProps<{
+  open: boolean
+  mode?: 'file' | 'any'
+  title?: string
+  hostId?: number | null
+}>(), {
   mode: 'file',
   hostId: null,
 })
-const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'picked', path: string): void }>()
+const emit = defineEmits<{
+  (e: 'update:open', v: boolean): void
+  (e: 'picked', path: string, isDir: boolean): void
+}>()
 
 const currentPath = ref('')
 const roots = ref<string[]>([])
@@ -89,6 +111,7 @@ const rootLabel = computed(() => {
 const manualPlaceholder = computed(() =>
   props.hostId ? '或直接输入主机上的绝对路径' : '或直接输入路径（面板所在主机/容器内路径）'
 )
+const defaultTitle = computed(() => (props.mode === 'file' ? '选择文件' : '选择文件或目录'))
 
 // 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示，
 // 否则点上去只会得到一个「目录不在允许范围内」的错误。
@@ -160,17 +183,35 @@ const onEntryClick = (e: any) => {
 
 const confirmLabel = computed(() => {
   if (props.mode === 'file') return '确定'
-  // 目标路径既可以是目录也可以是文件：选中了文件就用文件完整路径
+  // 目录/文件皆可：选中了文件就用文件完整路径
   return selected.value ? '用选中文件' : '选择此目录'
 })
 
+// 未选文件时给按钮加禁用与提示，而不是静默 return（用户会以为点了没反应）
+const confirmDisabledTip = computed(() => {
+  if (props.mode !== 'file' || selected.value) return ''
+  return '请先点击选择一个文件（点文件夹是进入目录）'
+})
+
 const confirmPick = () => {
-  if (props.mode === 'dir' && !selected.value) {
-    emit('picked', currentPath.value)
-  } else {
+  if (props.mode === 'file') {
     if (!selected.value) return
-    emit('picked', joinPath(currentPath.value, selected.value))
+    emit('picked', joinPath(currentPath.value, selected.value), false)
+  } else if (selected.value) {
+    emit('picked', joinPath(currentPath.value, selected.value), false)
+  } else {
+    emit('picked', currentPath.value, true)
   }
+  close()
+}
+
+// 手动输入的路径可能是文件也可能是目录：交给调用方（Agent stat 判定）处理类型，
+// 这里只把「看起来是目录」的输入当作目录，用于给父组件一个合理初值。
+const useManualPath = () => {
+  const p = manualPath.value.trim()
+  if (!p) return
+  const isDir = p.endsWith('/') || p.endsWith('\\')
+  emit('picked', p, isDir)
   close()
 }
 
@@ -222,6 +263,22 @@ watch(() => props.open, (v) => {
   font-size: 12px;
   padding-left: 12px;
   color: var(--color-slate);
+}
+.fb-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-slate);
+  opacity: 0;
+}
+.fb-item:hover .fb-hint {
+  opacity: 1;
+}
+.fb-foot {
+  margin-top: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
 }
 .fb-current {
   font-size: 12px;

@@ -26,6 +26,7 @@ type transferSinkSession struct {
 	dest   string
 	temp   string
 	over   bool
+	isDir  bool
 	mode   os.FileMode
 	commit chan string // "commit" | "abort"
 	result chan transferResult
@@ -50,12 +51,15 @@ func (c *client) transferSourceCmd(p map[string]any) (bool, string) {
 	}
 	st, err := os.Stat(path)
 	if err != nil {
-		return false, "源文件不可用: " + err.Error()
-	}
-	if !st.Mode().IsRegular() {
-		return false, "源路径不是普通文件（目录传输暂不支持）"
+		return false, "源路径不可用: " + err.Error()
 	}
 	maxBytes = effectiveMaxBytes(c.cfg, maxBytes)
+	if st.IsDir() {
+		return c.startDirSource(id, path, url, ticket, maxBytes)
+	}
+	if !st.Mode().IsRegular() {
+		return false, "源路径既不是普通文件也不是目录"
+	}
 	if st.Size() > maxBytes {
 		return false, fmt.Sprintf("文件超过传输上限（%d 字节 > %d）", st.Size(), maxBytes)
 	}
@@ -77,6 +81,32 @@ func (c *client) transferSourceCmd(p map[string]any) (bool, string) {
 
 	out, _ := json.Marshal(map[string]any{
 		"size": size, "mode": mode, "name": baseNameAny(path),
+	})
+	return true, string(out)
+}
+
+// startDirSource 目录源：先预扫描（拿到精确总字节数给面板做 Content-Length 与进度），
+// 再异步按帧流上传。
+func (c *client) startDirSource(id, path, url, ticket string, maxBytes int64) (bool, string) {
+	entries, size, skipped, err := scanTransferDir(path, maxBytes)
+	if err != nil {
+		return false, err.Error()
+	}
+	cancelRoot := c.rootCtx
+	if cancelRoot == nil {
+		cancelRoot = context.Background()
+	}
+	ctx, cancel := context.WithCancel(cancelRoot)
+	c.transferMu.Lock()
+	if c.sources == nil {
+		c.sources = map[string]context.CancelFunc{}
+	}
+	c.sources[id] = cancel
+	c.transferMu.Unlock()
+
+	go c.runDirSource(ctx, id, path, url, ticket, entries, size, cancel)
+	out, _ := json.Marshal(map[string]any{
+		"size": size, "mode": 0, "name": baseNameAny(path), "isDir": true, "skipped": skipped,
 	})
 	return true, string(out)
 }
@@ -143,10 +173,15 @@ func (c *client) transferSinkCmd(p map[string]any) (bool, string) {
 	ticket := strVal(p["ticket"])
 	overwrite := boolVal(p["overwrite"])
 	maxBytes := int64Val(p["maxBytes"])
+	isDir := boolVal(p["isDir"])
 	if id == "" || path == "" || url == "" || ticket == "" {
 		return false, "缺少 id/path/url/ticket"
 	}
 	mode := os.FileMode(int64Val(p["mode"]))
+	maxBytes = effectiveMaxBytes(c.cfg, maxBytes)
+	if isDir {
+		return c.startDirSink(id, path, name, url, ticket, overwrite, maxBytes)
+	}
 	dest, err := resolveSinkPath(path, name)
 	if err != nil {
 		return false, err.Error()
@@ -154,7 +189,6 @@ func (c *client) transferSinkCmd(p map[string]any) (bool, string) {
 	if err := validateTransferPath(dest, true, c.cfg.FileRoots); err != nil {
 		return false, err.Error()
 	}
-	maxBytes = effectiveMaxBytes(c.cfg, maxBytes)
 	if st, err := os.Stat(dest); err == nil {
 		if st.IsDir() {
 			return false, "目标路径是目录，且无法追加文件名"
