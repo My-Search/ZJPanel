@@ -94,7 +94,7 @@
       <a-table
         v-if="!narrow"
         :data-source="view.rules || []" :columns="columns" row-key="id" size="small"
-        :pagination="false" :loading="loading" :scroll="{ x: props.embedded ? 860 : 1080 }"
+        :pagination="false" :loading="loading" :scroll="{ x: props.embedded ? 950 : 1170 }"
         :row-class-name="rowClass"
       >
         <template #bodyCell="{ column, record }">
@@ -124,6 +124,11 @@
           </template>
           <template v-else-if="column.key === 'status'">
             <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'latency'">
+            <span class="mono rtt" :title="'入口主机 RTT + 目标主机 RTT（经面板中继的往返估算）'">
+              {{ record.latencyUs ? '≈ ' + fmtRtt(record.latencyUs) : '—' }}
+            </span>
           </template>
           <template v-else-if="column.key === 'traffic'">
             <div class="mono">{{ record.activeConns || 0 }} 连接</div>
@@ -160,6 +165,7 @@
           </div>
           <div class="rc-meta">
             <a-tag>{{ (r.protocol || 'tcp').toUpperCase() }}</a-tag>
+            <span v-if="r.latencyUs" class="sub">中继 RTT ≈ {{ fmtRtt(r.latencyUs) }}</span>
             <span class="sub">{{ r.activeConns || 0 }} 连接 · ↓ {{ fmtBytes(r.bytesIn || 0) }} · ↑ {{ fmtBytes(r.bytesOut || 0) }}</span>
           </div>
           <div class="rc-actions">
@@ -191,6 +197,7 @@ import {
 import MeshTopology from '../components/MeshTopology.vue'
 import MeshForwardModal from '../components/MeshForwardModal.vue'
 import { del, fmtBytes, getQuiet, post, wsTopic } from '../api'
+import { fmtRtt } from '../utils/rtt'
 
 const props = defineProps<{ active?: boolean; embedded?: boolean }>()
 
@@ -224,6 +231,7 @@ const columns = computed(() => {
     { title: '目标主机与本地端口', key: 'dst', width: compact ? 160 : 200 },
     { title: '协议', key: 'protocol', width: 70 },
     { title: '状态', key: 'status', width: 90 },
+    { title: '中继 RTT', key: 'latency', width: compact ? 88 : 100 },
     { title: '连接 / 流量', key: 'traffic', width: compact ? 120 : 150 },
     { title: '操作', key: 'actions', width: compact ? 150 : 170, ...(compact ? {} : { fixed: 'right' as const }) },
   ]
@@ -345,17 +353,30 @@ const scheduleLoad = () => {
   eventTimer = setTimeout(() => { eventTimer = null; load() }, 800)
 }
 
+// RTT 每 10s 由 Agent 的 tick/pong 更新一次，但不会发 host-event（否则会自激刷新）。
+// 组网页单独轻量拉一次总览，只更新数据，不显示整页 loading。
+let rttTimer: any = null
+const refreshRtt = async () => {
+  try {
+    const v = await getQuiet('/api/mesh')
+    if (v) view.value = v
+  } catch { /* 静默失败，保留上一帧 */ }
+}
+
 const start = () => {
   if (started) return
   started = true
   load()
   // 主机上下线 / 规则状态变化时刷新（端口转发没有独立 topic，复用 host-event）。
   unsub = wsTopic('host-event', () => { scheduleLoad() })
+  rttTimer = setInterval(refreshRtt, 10000)
 }
 const stop = () => {
+  started = false
   unsub?.()
   unsub = null
   if (eventTimer) { clearTimeout(eventTimer); eventTimer = null }
+  if (rttTimer) { clearInterval(rttTimer); rttTimer = null }
 }
 
 // 嵌入主机页时按 active 懒加载：未进入组网视图不请求、不订阅。
@@ -420,6 +441,7 @@ onBeforeUnmount(() => {
 .mono { font-family: var(--font-sans); font-variant-numeric: tabular-nums; }
 .sub { font-size: 11px; color: var(--color-slate); }
 .path { font-size: 12px; color: var(--color-corporate-blue); }
+.rtt { color: #b45309; font-weight: 600; }
 .row-hot :deep(td) { background: var(--bg-selected) !important; }
 
 .rule-cards { display: flex; flex-direction: column; gap: 10px; }

@@ -243,7 +243,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { getQuiet, post, put, del, fmtBytes } from '../api'
-import { useRouter } from 'vue-router'
 
 const props = defineProps<{
   hostId: number | null
@@ -251,6 +250,7 @@ const props = defineProps<{
   online: boolean
   active: boolean
 }>()
+const emit = defineEmits<{ (e: 'go-mesh'): void }>()
 
 type Item = {
   id: number
@@ -304,9 +304,9 @@ const columns = [
   { title: '操作', key: 'actions', width: 170 },
 ]
 
-const router = useRouter()
-// 组网视图已并入主机页：带 hash 跳过去，主机页挂载时读取。
-const goMesh = () => router.push({ path: '/hosts', hash: '#mesh' })
+// 组网视图已并入主机页：交给父组件直接切右栏，避免同路由同 hash 时
+// router.push 被判定为无变化而点击无反应。
+const goMesh = () => emit('go-mesh')
 
 const canEdit = computed(() => (props.local || props.online) && !!props.hostId && view.status !== 'agent_too_old')
 const listenOptions = [

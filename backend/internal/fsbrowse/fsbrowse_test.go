@@ -67,6 +67,63 @@ func TestParentOfRootIsEmpty(t *testing.T) {
 	}
 }
 
+// Resolve 的目录展开、文件自身与前缀补全三种语义必须与前端路径框一致。
+func TestResolveDirectoryFileAndPrefix(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "logs")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "app.conf")
+	if err := os.WriteFile(file, []byte("server {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dirRes, err := Resolve(root+string(os.PathSeparator), nil)
+	if err != nil {
+		t.Fatalf("目录展开失败: %v", err)
+	}
+	if !dirRes.Exact || dirRes.IsFile || len(dirRes.Entries) != 2 {
+		t.Fatalf("目录展开结果不符: %+v", dirRes)
+	}
+	if dirRes.Entries[0].Path == "" || !filepath.IsAbs(dirRes.Entries[0].Path) {
+		t.Fatalf("条目应带完整绝对路径: %+v", dirRes.Entries[0])
+	}
+
+	fileRes, err := Resolve(file, nil)
+	if err != nil {
+		t.Fatalf("文件探测失败: %v", err)
+	}
+	if !fileRes.IsFile || fileRes.Exact || fileRes.FileSize != int64(len("server {}\n")) {
+		t.Fatalf("文件路径应回传自身信息: %+v", fileRes)
+	}
+
+	prefixRes, err := Resolve(filepath.Join(root, "ap"), nil)
+	if err != nil {
+		t.Fatalf("前缀补全失败: %v", err)
+	}
+	if prefixRes.Exact || prefixRes.Prefix != "ap" || len(prefixRes.Entries) != 1 {
+		t.Fatalf("前缀补全结果不符: %+v", prefixRes)
+	}
+	if prefixRes.Entries[0].Path != file {
+		t.Fatalf("前缀补全条目路径应为 %q，实际 %q", file, prefixRes.Entries[0].Path)
+	}
+}
+
+// IsAbs 要同时接受 Unix 根与 Windows 盘符（Linux 面板浏览 Windows 主机时也要能判断）。
+func TestIsAbsAcceptsUnixAndWindowsDrive(t *testing.T) {
+	for _, p := range []string{"/opt/app", `C:\Users\z`, `D:/data`} {
+		if !IsAbs(p) {
+			t.Fatalf("%q 应识别为绝对路径", p)
+		}
+	}
+	for _, p := range []string{"", "relative/path", "C:relative"} {
+		if IsAbs(p) {
+			t.Fatalf("%q 不应识别为绝对路径", p)
+		}
+	}
+}
+
 // Roots 必须返回可用的绝对起点：Windows 上是盘符，其它平台是 /。
 func TestRootsAreAbsolute(t *testing.T) {
 	roots := Roots()

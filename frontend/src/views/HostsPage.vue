@@ -332,6 +332,7 @@
                 v-if="portfwdSupported"
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
                 :active="tab === 'portforward'"
+                @go-mesh="openMeshView"
               />
               <a-empty v-else :image="simpleImage">
                 <template #description>
@@ -533,7 +534,7 @@ import HostTransfer from '../components/HostTransfer.vue'
 import InstallCommandBox from '../components/InstallCommandBox.vue'
 import MeshPanel from './MeshPage.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
 
@@ -577,16 +578,27 @@ const outOpen = ref(false)
 const transferOpen = ref(false)
 // 组网视图并入主机页：右侧详情区在「单机详情」与「组网总览」间切换。
 const route = useRoute()
+const router = useRouter()
 const hostView = ref<'host' | 'mesh'>(route.hash === '#mesh' ? 'mesh' : 'host')
-const toggleMeshView = () => {
-  hostView.value = hostView.value === 'mesh' ? 'host' : 'mesh'
+// hash 与视图状态双向同步：端口转发 Tab 的「在组网中管理」、顶部按钮、
+// 浏览器前进/后退都能落到正确右栏，而不是只靠挂载时读一次 hash。
+const setHostView = (v: 'host' | 'mesh') => {
+  hostView.value = v
+  const hash = v === 'mesh' ? '#mesh' : ''
+  if (route.hash !== hash) router.replace({ hash })
 }
+const openMeshView = () => setHostView('mesh')
+const toggleMeshView = () => setHostView(hostView.value === 'mesh' ? 'host' : 'mesh')
+watch(() => route.hash, (h) => {
+  if (h === '#mesh') hostView.value = 'mesh'
+  else if (hostView.value === 'mesh') hostView.value = 'host'
+})
 
 // 用户主动点选主机时回到单机详情；#mesh 进入后不被首次加载的默认选中踢回。
 let skipNextHostWatch = route.hash === '#mesh'
 watch(() => current.value?.id, () => {
   if (skipNextHostWatch) { skipNextHostWatch = false; return }
-  hostView.value = 'host'
+  setHostView('host')
 })
 
 // 防御：五类只读基线 + 主机层封禁

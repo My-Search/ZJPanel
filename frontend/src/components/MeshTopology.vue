@@ -50,6 +50,9 @@
         <span class="arrow">→</span>
         <span class="dst">{{ e.dstName }}</span>
         <span class="mono dport">{{ e.dstAddr }}:{{ e.dstPort }}</span>
+        <span v-if="e.latencyUs" class="lat" :title="'入口与目标到面板的 RTT 之和（估算）'">
+          ≈ {{ fmtRtt(e.latencyUs) }}
+        </span>
       </div>
 
       <!-- 节点卡片 -->
@@ -77,6 +80,10 @@
         <div v-if="!n.local" class="node-tunnel" :class="tunnelTone(n)" @mousedown.stop>
           <span class="tdot" />
           <span class="tlabel">{{ tunnelLabel(n) }}</span>
+          <span
+            class="rtt" :class="{ muted: !n.rttUs }"
+            :title="n.rttUs ? '该主机到面板的控制面往返时间' : '尚未测到该主机的 RTT（旧 Agent 或链路异常）'"
+          >{{ narrow ? fmtRtt(n.rttUs) : 'RTT ' + fmtRtt(n.rttUs) }}</span>
           <a-switch
             size="small"
             class="tsw"
@@ -113,6 +120,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { fmtRtt } from '../utils/rtt'
 
 const props = defineProps<{
   nodes: any[]
@@ -245,11 +253,14 @@ const forwardEdges = computed(() => {
     const nx = -vy / len
     const ny = vx / len
     const badge = 22
+    const latencyUs = r.latencyUs || 0
     out.push({
       id: r.id, active, proto: r.protocol || 'tcp',
       srcPort: r.listenPort, dstAddr, dstPort: r.dstPort,
+      latencyUs,
       srcName: s.name, dstName: d.name,
-      hint: `${s.name} 监听 :${r.listenPort} → ${d.name} ${dstAddr}:${r.dstPort}（双击编辑）`,
+      hint: `${s.name} 监听 :${r.listenPort} → ${d.name} ${dstAddr}:${r.dstPort}`
+        + (latencyUs ? ` · 中继 RTT ≈ ${fmtRtt(latencyUs)}` : '') + '（双击编辑）',
       d: `M ${s.x} ${s.y} Q ${mx} ${my} ${d.x} ${d.y}`,
       lx: mx0 + nx * badge,
       ly: my0 + ny * badge,
@@ -451,8 +462,10 @@ watch(() => props.narrow, measure)
   font-size: 10.5px; color: var(--color-slate);
 }
 .node-tunnel .tdot { width: 6px; height: 6px; border-radius: 50%; background: #cbd5e1; flex: none; }
-.node-tunnel .tlabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-tunnel .tsw { margin-left: auto; flex: none; }
+.node-tunnel .tlabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-tunnel .rtt { flex: none; font-size: 10px; color: var(--color-corporate-blue); }
+.node-tunnel .rtt.muted { color: var(--color-slate); opacity: .7; }
+.node-tunnel .tsw { margin-left: 0; flex: none; }
 .node-tunnel.up { color: #047857; }
 .node-tunnel.up .tdot { background: #10b981; }
 .node-tunnel.pending { color: #b45309; }
@@ -500,6 +513,7 @@ watch(() => props.narrow, measure)
 .port-badge .arrow { color: var(--color-slate); }
 .port-badge .dst { color: var(--color-confirm-green); }
 .port-badge .dport { color: var(--color-slate); }
+.port-badge .lat { color: #b45309; font-weight: 600; }
 .port-badge.active { border-color: rgba(16, 185, 129, 0.55); }
 
 .empty {

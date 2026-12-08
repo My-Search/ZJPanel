@@ -53,7 +53,7 @@
   以及目标端 `phase:"staged"|"committed"|"error"`。
 - 新指令：`transfer_source`、`transfer_sink`、`transfer_commit`、`transfer_abort`。前两者同步返回 `{size,mode,name,isDir}` / `{path,isDir}` 后启动异步 HTTP 流；不占用 `Exec` 30s 等待窗口。
 - 目录判定以源 Agent `stat` 结果为准；`sourceIsDir` 只是前端/MCP 的提前声明，用于在建任务时拦掉旧 Agent，避免大目录白跑一趟。
-- 路径选择：`fs_list` 只读列目录（能力位 `browse`，全平台），面板经 `GET /api/hosts/:id/fs/browse` 转发，返回 `{path,parent,roots,sep,entries,truncated}`；`roots` 是 Windows 盘符或 Agent `fileRoots`，与传输路径校验同一约束。面板本机路径选择走 `GET /api/fs/browse`，两边共用 `internal/fsbrowse`。旧 Agent 无 `browse` 能力位时前端只允许手填。
+- 路径选择：`fs_list` 只读列目录（能力位 `browse`，全平台），面板经 `GET /api/hosts/:id/fs/browse` 转发，返回 `{path,parent,roots,sep,entries,truncated}`；`roots` 是 Windows 盘符或 Agent `fileRoots`，与传输路径校验同一约束。面板本机路径选择走 `GET /api/fs/browse`，两边共用 `internal/fsbrowse`。运维 Agent 的资源选择器也复用同一实现：在线 Agent 走 `fs_list mode=resolve`（能力位 `fsresolve`，返回目录/文件自身/不存在前缀补全），Windows 从盘符、Linux/macOS 从 `/` 开始；旧 Agent 回退纯目录浏览或 SFTP。旧 Agent 无 `browse` 能力位时前端只允许手填。
 
 ## 4. 任务流程
 

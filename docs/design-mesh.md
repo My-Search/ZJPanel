@@ -86,6 +86,14 @@ TCP 用 `websocket.NetConn` 适配成 `net.Conn`；UDP 用自实现的 `udpPacke
 - 改动面最小，`portforward` 数据面语义不变；
 - 代价是每条流一次 TLS 握手，后续可加连接池优化。
 
+### 4.1 延迟展示（控制面 RTT）
+
+- 面板每 10s 向每条 Agent 控制 WS 下发 `tick`，带面板侧发送时间戳 `seq`（字符串传输，避免 JSON float64 精度丢失）；
+- 新 Agent 收到带 `seq` 的 `tick` 立即回 `pong` 并原样带回 `seq`，面板用本地时钟反算 RTT，因此不受两端时钟差影响；
+- 45s 内没有新的 `pong` 视为未测量，避免网络半开时旧值冒充实时延迟；旧 Agent 不回 `pong`，界面显示 `—`；
+- 节点卡片显示「该主机 ↔ 面板」RTT；跨主机转发弧线与规则表显示 `入口 RTT + 目标 RTT` 的估算值（经面板中转的往返），仅两端都有有效测量时计算；
+- 该指标是控制面链路估算，不含 TCP 三次握手、目标机本地拨号与业务处理耗时；不引入额外的数据面 ping 探测。
+
 ## 5. 数据模型
 
 跨主机规则就是 `port_forwards` 表的一个变体（不新建表，复用 CRUD / revision 对账 / 审计 / MCP 工具）：
@@ -171,12 +179,13 @@ bootstrap token 只用于安装/首次领长期 token，不允许进入中继、
 | Agent 侧隧道编排与状态上报 | `backend/cmd/zjagent/tunnel.go` |
 | Wintun 驱动内嵌与释放 | `backend/cmd/zjagent/wintun_windows.go` + `backend/cmd/zjagent/wintun/` |
 | 虚拟 IP / 概览 / 规则 CRUD / 隧道开关 | `backend/internal/mesh/` |
+| 控制面 RTT（tick/pong 采集、45s 过期） | `backend/internal/agent/agent.go` + `backend/cmd/zjagent/main.go` |
 | 拨号抽象 | `backend/internal/portforward/dialer.go` |
 | 跨主机规则校验 | `backend/internal/portforward/panel/service.go` |
 | Agent 侧接入（端口转发中继） | `backend/cmd/zjagent/relay.go` |
 | HTTP | `backend/internal/http/routes_mesh.go` |
 | 装配 | `backend/internal/boot/mesh.go` |
-| 前端 | `frontend/src/views/MeshPage.vue`（作为组件嵌入 `HostsPage.vue`）、`components/MeshTopology.vue`、`components/MeshForwardModal.vue` |
+| 前端 | `frontend/src/views/MeshPage.vue`（作为组件嵌入 `HostsPage.vue`）、`components/MeshTopology.vue`、`components/MeshForwardModal.vue`、`utils/rtt.ts` |
 
 ## 11. 三平台 TUN 实现差异
 

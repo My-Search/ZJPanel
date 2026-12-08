@@ -98,6 +98,8 @@ type agentExecAdapter struct {
 
 func (a agentExecAdapter) Online(hostID uint) bool { return a.svc.Online(hostID) }
 
+func (a agentExecAdapter) RTT(hostID uint) int64 { return a.svc.RTT(hostID) }
+
 func (a agentExecAdapter) Exec(hostID uint, kind string, params map[string]any, timeout time.Duration) (relay.ExecResult, error) {
 	res, err := a.svc.Exec(hostID, kind, params, timeout)
 	if err != nil {

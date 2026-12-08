@@ -515,16 +515,12 @@ func (s *Server) registerHostRoutes() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 Agent 版本过旧，不支持目录浏览，请先升级 Agent"})
 			return
 		}
-		res, err := s.Agent.Exec(id, "fs_list", map[string]any{"path": strings.TrimSpace(c.Query("path"))}, 20*time.Second)
+		res, err := s.Agent.FsList(id, strings.TrimSpace(c.Query("path")), "browse", 20*time.Second)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
-			return
-		}
-		c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(res.Output))
+		c.JSON(http.StatusOK, res)
 	})
 
 	// 主机防御检查：只读基线审计（不改系统配置）。

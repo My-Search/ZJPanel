@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/extmcp"
 	"zjpanel/backend/internal/llm"
@@ -73,6 +74,9 @@ type Service struct {
 	reg    *mcp.Registry
 	notify *notify.Service
 	llm    *llm.Client
+	// agent 目标主机 Agent 控制面：在线主机优先走 Agent 浏览目录/tunnel 能力，避免为
+	// agent-only 主机（AuthType=none）强配 SSH 凭据；sftp 是旧主机/离线主机的回退通道。
+	agent *agent.Service
 	// sftp 指定主机读写文件的传输通道；dataDir 附件落盘根目录（面板数据目录）。
 	sftp    *sftp.Manager
 	dataDir string
@@ -142,10 +146,10 @@ type pendingAction struct {
 	RowID  uint
 }
 
-func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *mcp.Registry, notifySvc *notify.Service, sftpMgr *sftp.Manager, dataDir string) *Service {
+func New(db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus, reg *mcp.Registry, notifySvc *notify.Service, agentSvc *agent.Service, sftpMgr *sftp.Manager, dataDir string) *Service {
 	s := &Service{
 		db: db, box: box, hub: hub, bus: eventBus, reg: reg, notify: notifySvc,
-		sftp: sftpMgr, dataDir: dataDir,
+		agent: agentSvc, sftp: sftpMgr, dataDir: dataDir,
 		llm: llm.NewClient(), runs: map[uint]*sessionRun{},
 		subAgents:      map[uint]*subAgentTask{},
 		inspectEntries: map[string]any{},

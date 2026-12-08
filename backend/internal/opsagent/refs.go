@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"zjpanel/backend/internal/fsbrowse"
 	"zjpanel/backend/internal/model"
 	sftpsvc "zjpanel/backend/internal/sftp"
 )
@@ -49,7 +51,7 @@ type RefSearchResult struct {
 	Hosts []RefOption `json:"hosts"`
 }
 
-// RefDirEntry 目录补全候选项。
+// RefDirEntry 目录补全候选项。Path 是主机侧完整路径，前端直接引用。
 type RefDirEntry struct {
 	Name  string `json:"name"`
 	Path  string `json:"path"`
@@ -59,20 +61,25 @@ type RefDirEntry struct {
 
 // RefDirListing 主机文件浏览器结果：path 为当前输入，exact 表示它本身是已展开的目录，
 // isFile 表示它本身是文件（此时 entries 为空，由前端展示为可引用文件）。
+// Roots/Sep 来自主机自身（Windows 盘符或 fileRoots），前端据此渲染跨平台路径。
 type RefDirListing struct {
-	HostID   uint          `json:"hostId"`
-	HostName string        `json:"hostName"`
-	Path     string        `json:"path"`
-	Parent   string        `json:"parent"`
-	Prefix   string        `json:"prefix"`
-	Exact    bool          `json:"exact"`
-	IsFile   bool          `json:"isFile,omitempty"`
-	FileSize int64         `json:"fileSize,omitempty"`
-	Entries  []RefDirEntry `json:"entries"`
+	HostID    uint          `json:"hostId"`
+	HostName  string        `json:"hostName"`
+	Path      string        `json:"path"`
+	Parent    string        `json:"parent"`
+	Prefix    string        `json:"prefix"`
+	Roots     []string      `json:"roots"`
+	Sep       string        `json:"sep"`
+	Exact     bool          `json:"exact"`
+	IsFile    bool          `json:"isFile,omitempty"`
+	FileSize  int64         `json:"fileSize,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Entries   []RefDirEntry `json:"entries"`
 }
 
 type refDirEntry struct {
 	Name  string
+	Path  string
 	IsDir bool
 	Size  int64
 }
@@ -157,9 +164,12 @@ func refRank(label, q string) int {
 }
 
 // ListRefDirs 主机文件浏览器：
-//   - 路径以 / 结尾（或就是 /）：直接列出该目录下的文件与子目录，exact=true；
-//   - 不带 / 的路径：先 Stat 判断是否为已存在的目录/文件；目录则展开，文件则回传自身信息；
+//   - 路径以分隔符结尾（Windows 盘符根如 C:\ 也算）：直接列出该目录，exact=true；
+//   - 不带分隔符的路径：先判断是否为已存在的目录/文件；目录则展开，文件则回传自身信息；
 //     不存在时退回「父目录 + 名称前缀」补全，文件与目录都会返回。
+//
+// 在线 Agent 主机走 fs_list(mode=resolve)，由目标主机按自身平台（Windows 盘符 /
+// Unix /）解析路径；只有 Agent 离线或版本过旧时才回退 SSH/SFTP。
 func (s *Service) ListRefDirs(hostID uint, rawPath string, limit int) (*RefDirListing, error) {
 	if limit <= 0 || limit > maxDirSuggestions {
 		limit = maxDirSuggestions
@@ -169,14 +179,62 @@ func (s *Service) ListRefDirs(hostID uint, rawPath string, limit int) (*RefDirLi
 		return nil, err
 	}
 	raw := strings.TrimSpace(rawPath)
+	if strings.ContainsRune(raw, 0) {
+		return nil, fmt.Errorf("路径非法")
+	}
+
+	var res *fsbrowse.Result
+	switch {
+	case host.Local:
+		res, err = fsbrowse.Resolve(raw, nil)
+	case s.agent != nil && s.agent.Online(host.ID) && s.agent.Supports(host.ID, "fsresolve"):
+		res, err = s.agent.FsList(host.ID, raw, "resolve", 20*time.Second)
+	case s.agent != nil && s.agent.Online(host.ID) && s.agent.Supports(host.ID, "browse") &&
+		host.AuthType != "password" && host.AuthType != "key":
+		// 旧 Agent 只有浏览能力：仍可逐层点选目录/文件（盘符来自该主机），
+		// 但「输入完整文件路径直接引用 / 不存在前缀补全」需要 fsresolve。
+		res, err = s.agent.FsList(host.ID, raw, "browse", 20*time.Second)
+		if res != nil {
+			res.Exact = true
+		}
+	default:
+		return s.listRefDirsSFTP(host, raw, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	out := &RefDirListing{
+		HostID: host.ID, HostName: host.Name,
+		Path: res.Path, Parent: res.Parent, Prefix: res.Prefix,
+		Roots: res.Roots, Sep: res.Sep,
+		Exact: res.Exact, IsFile: res.IsFile, FileSize: res.FileSize,
+		Truncated: res.Truncated,
+		Entries:   make([]RefDirEntry, 0, len(res.Entries)),
+	}
+	for _, e := range res.Entries {
+		if len(out.Entries) >= limit {
+			out.Truncated = true
+			break
+		}
+		out.Entries = append(out.Entries, RefDirEntry{
+			Name: e.Name, Path: e.Path, IsDir: e.IsDir, Size: e.Size,
+		})
+	}
+	return out, nil
+}
+
+// listRefDirsSFTP 旧通道回退：未装 Agent/Agent 离线且配置了 SSH 凭据的主机。
+// 该通道只支持 Unix 语义路径；agent-only 主机（AuthType=none）直接给出可操作提示。
+func (s *Service) listRefDirsSFTP(host *model.SshHost, raw string, limit int) (*RefDirListing, error) {
+	if host.AuthType != "password" && host.AuthType != "key" {
+		return nil, fmt.Errorf("主机 Agent 离线，且未配置 SSH 凭据，无法浏览目录")
+	}
 	if raw == "" {
 		raw = "/"
 	}
 	if !strings.HasPrefix(raw, "/") {
-		return nil, fmt.Errorf("请输入绝对路径（/ 开头）")
-	}
-	if strings.ContainsRune(raw, 0) {
-		return nil, fmt.Errorf("路径非法")
+		return nil, fmt.Errorf("SSH 通道仅支持 / 开头的绝对路径，请升级 Agent 后浏览本机盘符")
 	}
 	browse := strings.HasSuffix(raw, "/") || raw == "/"
 	clean := path.Clean(raw)
@@ -232,10 +290,15 @@ func buildDirListing(host *model.SshHost, p, parent, prefix string, exact, isFil
 		if len(out) >= limit {
 			break
 		}
-		out = append(out, RefDirEntry{Name: e.Name, Path: path.Join(parent, e.Name), IsDir: e.IsDir, Size: e.Size})
+		entryPath := e.Path
+		if entryPath == "" {
+			entryPath = path.Join(parent, e.Name)
+		}
+		out = append(out, RefDirEntry{Name: e.Name, Path: entryPath, IsDir: e.IsDir, Size: e.Size})
 	}
 	return &RefDirListing{
 		HostID: host.ID, HostName: host.Name, Path: p, Parent: parent, Prefix: prefix,
+		Roots: []string{"/"}, Sep: "/",
 		Exact: exact, IsFile: isFile, FileSize: fileSize, Entries: out,
 	}
 }
@@ -325,10 +388,10 @@ func normalizeRefs(refs []model.OpsAgentRef) []model.OpsAgentRef {
 		ref.Label = truncateRefLabel(strings.TrimSpace(ref.Label))
 		if ref.Kind == "dir" || ref.Kind == "file" {
 			p := strings.TrimSpace(ref.Path)
-			if !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
+			if !fsbrowse.IsAbs(p) || strings.ContainsRune(p, 0) {
 				continue
 			}
-			ref.Path = path.Clean(p)
+			ref.Path = cleanRefPath(p)
 		}
 		key := refKey(ref)
 		if key == "" || seen[key] {
@@ -351,12 +414,29 @@ func refKey(ref model.OpsAgentRef) string {
 		}
 		return fmt.Sprintf("%s:%d", ref.Kind, ref.ID)
 	case "dir", "file":
-		if ref.HostID == 0 || strings.TrimSpace(ref.Path) == "" {
+		p := cleanRefPath(ref.Path)
+		if ref.HostID == 0 || p == "" {
 			return ""
 		}
-		return fmt.Sprintf("%s:%d:%s", ref.Kind, ref.HostID, path.Clean(ref.Path))
+		return fmt.Sprintf("%s:%d:%s", ref.Kind, ref.HostID, p)
 	}
 	return ""
+}
+
+// cleanRefPath 引用路径规范化：Unix 路径沿用 path.Clean；Windows 盘符路径只去尾部
+// 分隔符（保留 C:\ 根），不把反斜杠当普通字符参与 Unix 语义的路径计算。
+func cleanRefPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return p
+	}
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	if len(p) > 3 {
+		return strings.TrimRight(p, `/\`)
+	}
+	return p
 }
 
 func (s *Service) refHost(hostID uint) (*model.SshHost, error) {
@@ -478,20 +558,19 @@ func (s *Service) renderDirRef(ref model.OpsAgentRef) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	p := path.Clean(strings.TrimSpace(ref.Path))
-	if !strings.HasPrefix(p, "/") {
+	p := cleanRefPath(ref.Path)
+	if !fsbrowse.IsAbs(p) {
 		return "", "", false
 	}
 	label := truncateRefLabel(h.Name + ":" + p)
 	entries, err := s.readHostDir(h, p)
 	if err != nil {
-		// 目录不存在：列出父目录下同前缀候选，帮助模型/用户纠正路径。
-		parent, prefix := path.Dir(p), path.Base(p)
+		// 目录不存在/不可读：按同一路径做前缀补全，列出相近目录帮助模型/用户纠正。
 		near := []string{}
-		if parentEntries, perr := s.readHostDir(h, parent); perr == nil {
-			for _, e := range parentEntries {
-				if e.IsDir && strings.HasPrefix(strings.ToLower(e.Name), strings.ToLower(prefix)) {
-					near = append(near, sanitizeInline(path.Join(parent, e.Name)))
+		if listing, lerr := s.ListRefDirs(ref.HostID, p, 8); lerr == nil {
+			for _, e := range listing.Entries {
+				if e.IsDir {
+					near = append(near, sanitizeInline(e.Path))
 					if len(near) >= 8 {
 						break
 					}
@@ -542,20 +621,38 @@ func (s *Service) renderFileRef(ref model.OpsAgentRef) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	p := path.Clean(strings.TrimSpace(ref.Path))
-	if !strings.HasPrefix(p, "/") {
+	p := cleanRefPath(ref.Path)
+	if !fsbrowse.IsAbs(p) {
 		return "", "", false
 	}
 	label := truncateRefLabel(h.Name + ":" + p)
 	info := s.statHostPath(h, p)
 	if !info.Exists {
-		// 文件不存在：列出父目录下同前缀的文件，帮助用户/模型纠正路径。
-		parent, prefix := path.Dir(p), path.Base(p)
+		// 旧 Agent 没有 fsresolve 时无法直接 Stat 文件：从父目录列表核实类型与大小，
+		// 保证用户在目录浏览里勾选的文件仍能生成正确的事实引用。
+		if parent, base := splitRefPath(p); base != "" {
+			if listing, lerr := s.ListRefDirs(ref.HostID, parent, maxDirSuggestions); lerr == nil {
+				for _, e := range listing.Entries {
+					match := e.Name == base || (h.OS == "windows" && strings.EqualFold(e.Name, base))
+					if !match {
+						continue
+					}
+					if e.IsDir {
+						return s.renderDirRef(model.OpsAgentRef{Kind: "dir", ID: ref.ID, HostID: ref.HostID, Path: p})
+					}
+					info = hostPathStat{Exists: true, Size: e.Size}
+					break
+				}
+			}
+		}
+	}
+	if !info.Exists {
+		// 文件不存在：按同一路径做前缀补全，列出相近文件帮助用户/模型纠正路径。
 		near := []string{}
-		if parentEntries, perr := s.readHostDir(h, parent); perr == nil {
-			for _, e := range parentEntries {
-				if !e.IsDir && strings.HasPrefix(strings.ToLower(e.Name), strings.ToLower(prefix)) {
-					near = append(near, sanitizeInline(path.Join(parent, e.Name)))
+		if listing, lerr := s.ListRefDirs(ref.HostID, p, 8); lerr == nil {
+			for _, e := range listing.Entries {
+				if !e.IsDir {
+					near = append(near, sanitizeInline(e.Path))
 					if len(near) >= 8 {
 						break
 					}
@@ -580,7 +677,7 @@ func (s *Service) renderFileRef(ref model.OpsAgentRef) (string, string, bool) {
 
 // fileKindHint 给模型一个轻量的文件类型提示，避免把二进制文件当文本读。
 func fileKindHint(p string) string {
-	switch strings.ToLower(path.Ext(p)) {
+	switch refExt(p) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
 		return "图片，read_file 会以图像返回"
 	case ".log", ".txt", ".md", ".conf", ".cfg", ".ini", ".yml", ".yaml", ".json", ".toml",
@@ -589,6 +686,38 @@ func fileKindHint(p string) string {
 	default:
 		return "可用 read_file 读取"
 	}
+}
+
+// splitRefPath 跨平台拆分父目录与名称；Windows 盘符根 C: 补成 C:\，
+// 供旧 Agent 无法 Stat 文件时按父目录列表核查。注意这是远端路径语义，不按面板平台解析。
+func splitRefPath(p string) (string, string) {
+	trimmed := strings.TrimRight(strings.TrimSpace(p), `/\`)
+	if trimmed == "" {
+		return "", ""
+	}
+	i := strings.LastIndexAny(trimmed, `/\`)
+	if i < 0 {
+		return "", trimmed
+	}
+	parent, base := trimmed[:i], trimmed[i+1:]
+	if parent == "" {
+		parent = "/"
+	} else if len(parent) == 2 && parent[1] == ':' {
+		parent += `\`
+	}
+	return parent, base
+}
+
+// refExt 同时识别 / 与 \ 的最后一段，供 Windows 盘符路径取扩展名。
+func refExt(p string) string {
+	p = strings.TrimRight(p, `/\`)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		p = p[i+1:]
+	}
+	if i := strings.LastIndexByte(p, '.'); i >= 0 {
+		return strings.ToLower(p[i:])
+	}
+	return ""
 }
 
 func yesNo(v bool) string {
@@ -619,11 +748,23 @@ func humanSize(n int64) string {
 	}
 }
 
-// readHostDir 读主机目录：本机直接 os.ReadDir；远程走 SFTP（与文件工具同一 Manager 缓存）。
-// SFTP 调用加 8s 超时：网络半断时目录补全不能无限挂起 HTTP 请求。
+// readHostDir 读主机目录：本机直接 os.ReadDir；在线 Agent 走 fs_list（目标主机按
+// 自身平台解析盘符/根目录）；Agent 离线/过旧的主机才回退 SFTP（与文件工具同一 Manager）。
+// 远端调用加超时：网络半断时目录补全不能无限挂起 HTTP 请求。
 func (s *Service) readHostDir(host *model.SshHost, dir string) ([]refDirEntry, error) {
 	if host.Local {
 		return readLocalRefDir(dir)
+	}
+	if s.agent != nil && s.agent.Online(host.ID) && s.agent.Supports(host.ID, "browse") {
+		res, err := s.agent.FsList(host.ID, dir, "browse", 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]refDirEntry, 0, len(res.Entries))
+		for _, e := range res.Entries {
+			out = append(out, refDirEntry{Name: e.Name, Path: e.Path, IsDir: e.IsDir, Size: e.Size})
+		}
+		return out, nil
 	}
 	if s.sftp == nil {
 		return nil, fmt.Errorf("SFTP 未初始化")
@@ -646,7 +787,9 @@ func (s *Service) readHostDir(host *model.SshHost, dir string) ([]refDirEntry, e
 		}
 		entries := make([]refDirEntry, 0, len(list))
 		for _, e := range list {
-			entries = append(entries, refDirEntry{Name: e.Name, IsDir: e.IsDir, Size: e.Size})
+			entries = append(entries, refDirEntry{
+				Name: e.Name, Path: path.Join(dir, e.Name), IsDir: e.IsDir, Size: e.Size,
+			})
 		}
 		ch <- result{entries: entries}
 	}()
@@ -669,7 +812,9 @@ func readLocalRefDir(dir string) ([]refDirEntry, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, refDirEntry{Name: de.Name(), IsDir: de.IsDir(), Size: info.Size()})
+		out = append(out, refDirEntry{
+			Name: de.Name(), Path: filepath.Join(dir, de.Name()), IsDir: de.IsDir(), Size: info.Size(),
+		})
 	}
 	return out, nil
 }
@@ -682,7 +827,8 @@ type hostPathStat struct {
 	Size   int64
 }
 
-// statHostPath 判断主机路径类型（文件/目录/大小）：本机 os.Stat，远程 SFTP Stat，8s 超时。
+// statHostPath 判断主机路径类型（文件/目录/大小）：本机 os.Stat；在线 Agent 用
+// fs_list(mode=resolve) 一次拿到存在性/类型/大小；Agent 不可用时回退 SFTP Stat。
 func (s *Service) statHostPath(host *model.SshHost, p string) hostPathStat {
 	if host.Local {
 		st, err := os.Stat(p)
@@ -690,6 +836,23 @@ func (s *Service) statHostPath(host *model.SshHost, p string) hostPathStat {
 			return hostPathStat{}
 		}
 		return hostPathStat{Exists: true, IsDir: st.IsDir(), Size: st.Size()}
+	}
+	if s.agent != nil && s.agent.Online(host.ID) && s.agent.Supports(host.ID, "fsresolve") {
+		res, err := s.agent.FsList(host.ID, p, "resolve", 20*time.Second)
+		if err != nil {
+			return hostPathStat{}
+		}
+		switch {
+		case res.IsFile:
+			return hostPathStat{Exists: true, Size: res.FileSize}
+		case res.Exact:
+			return hostPathStat{Exists: true, IsDir: true}
+		default:
+			return hostPathStat{}
+		}
+	}
+	if host.AuthType != "password" && host.AuthType != "key" {
+		return hostPathStat{}
 	}
 	if s.sftp == nil {
 		return hostPathStat{}

@@ -380,6 +380,11 @@ func (c *client) connect(ctx context.Context) error {
 			continue
 		}
 		switch s(msg["type"]) {
+		case "tick":
+			// 面板 tick 带 seq 时立即回 pong，用于控制面 RTT；旧面板不带 seq 时忽略。
+			if seq, ok := msg["seq"]; ok {
+				_ = c.send(map[string]any{"type": "pong", "seq": seq})
+			}
 		case "welcome":
 			if tok := s(msg["token"]); tok != "" && tok != c.cfg.Token {
 				c.cfg.Token = tok

@@ -37,6 +37,8 @@ const (
 type AgentExec interface {
 	Exec(hostID uint, kind string, params map[string]any, timeout time.Duration) (relay.ExecResult, error)
 	Online(hostID uint) bool
+	// RTT 主机 ↔ 面板控制面往返时间（微秒）；0 表示未测量/已过期。
+	RTT(hostID uint) int64
 }
 
 // Service 组网控制面。
@@ -386,6 +388,8 @@ type Node struct {
 	AgentCaps string `json:"agentCaps"`
 	RelayCap  bool   `json:"relayCap"`
 	AgentVer  string `json:"agentVersion"`
+	// RttUs 该主机 ↔ 面板控制面往返时间（微秒）；0 表示未测量。
+	RttUs int64 `json:"rttUs"`
 
 	// ---- 三层隧道 ----
 	TunnelEnabled bool   `json:"tunnelEnabled"` // 用户期望状态
@@ -400,26 +404,29 @@ type Node struct {
 
 // Rule 跨主机转发规则（含运行态）。
 type Rule struct {
-	ID          uint                         `json:"id"`
-	Name        string                       `json:"name"`
-	Enabled     bool                         `json:"enabled"`
-	SrcHostID   uint                         `json:"srcHostId"`
-	SrcHostName string                       `json:"srcHostName"`
-	SrcMeshIP   string                       `json:"srcMeshIp"`
-	ListenAddr  string                       `json:"listenAddr"`
-	ListenPort  int                          `json:"listenPort"`
-	DstHostID   uint                         `json:"dstHostId"`
-	DstHostName string                       `json:"dstHostName"`
-	DstMeshIP   string                       `json:"dstMeshIp"`
-	DstAddr     string                       `json:"dstAddr"`
-	DstPort     int                          `json:"dstPort"`
-	Protocol    string                       `json:"protocol"`
-	SourceCIDRs string                       `json:"sourceCidrs"`
-	Status      string                       `json:"status"`
-	ActiveConns int64                        `json:"activeConns"`
-	BytesIn     uint64                       `json:"bytesIn"`
-	BytesOut    uint64                       `json:"bytesOut"`
-	Listeners   []portforward.ListenerStatus `json:"listeners,omitempty"`
+	ID          uint   `json:"id"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	SrcHostID   uint   `json:"srcHostId"`
+	SrcHostName string `json:"srcHostName"`
+	SrcMeshIP   string `json:"srcMeshIp"`
+	ListenAddr  string `json:"listenAddr"`
+	ListenPort  int    `json:"listenPort"`
+	DstHostID   uint   `json:"dstHostId"`
+	DstHostName string `json:"dstHostName"`
+	DstMeshIP   string `json:"dstMeshIp"`
+	DstAddr     string `json:"dstAddr"`
+	DstPort     int    `json:"dstPort"`
+	Protocol    string `json:"protocol"`
+	SourceCIDRs string `json:"sourceCidrs"`
+	Status      string `json:"status"`
+	ActiveConns int64  `json:"activeConns"`
+	BytesIn     uint64 `json:"bytesIn"`
+	BytesOut    uint64 `json:"bytesOut"`
+	// LatencyUs 跨主机转发的估算中继 RTT（微秒）= 入口 RTT + 目标 RTT。
+	// 两端任一没有有效测量时为 0；本机端按 0ms 参与计算。
+	LatencyUs int64                        `json:"latencyUs"`
+	Listeners []portforward.ListenerStatus `json:"listeners,omitempty"`
 }
 
 // Stats 组网汇总。
@@ -449,6 +456,9 @@ func (s *Service) OverviewRaw(listeners map[uint][]portforward.ListenerStatus) (
 	for _, h := range hosts {
 		byID[h.ID] = h
 	}
+	// 控制面 RTT 快照：节点卡片显示自身到面板的 RTT，规则再用两端之和估算中继 RTT。
+	rttByHost := make(map[uint]int64, len(hosts))
+	rttKnown := make(map[uint]bool, len(hosts))
 	for _, h := range hosts {
 		n := Node{
 			ID: h.ID, Name: h.Name, MeshIP: h.MeshIP, PublicIP: firstNonEmpty(h.Host, h.RemoteIP),
@@ -459,6 +469,16 @@ func (s *Service) OverviewRaw(listeners map[uint][]portforward.ListenerStatus) (
 			TunnelRx: h.TunnelRxBytes, TunnelTx: h.TunnelTxBytes,
 		}
 		n.Online = h.Local || (h.AgentStatus == "online" && s.exec != nil && s.exec.Online(h.ID))
+		if h.Local {
+			// 本机到面板就是同进程，视为 0ms 已知。
+			rttKnown[h.ID] = true
+		} else if n.Online && s.exec != nil {
+			if us := s.exec.RTT(h.ID); us > 0 {
+				n.RttUs = us
+				rttByHost[h.ID] = us
+				rttKnown[h.ID] = true
+			}
+		}
 		// 面板侧隧道的实时收发/丢包优先于 Agent 上次上报的累计值：
 		// 隧道断开时 Agent 报不上来，但面板知道自己这条连接断了。
 		if s.tun != nil {
@@ -509,6 +529,10 @@ func (s *Service) OverviewRaw(listeners map[uint][]portforward.ListenerStatus) (
 		}
 		rule.Listeners = listeners[r.HostID]
 		rule.Status = ruleStatus(r.Enabled, src, dst, rule.Listeners)
+		// 中继 RTT 估算：入口 → 面板 → 目标，往返相加。两端都已知才算有效。
+		if rttKnown[src.ID] && rttKnown[dst.ID] {
+			rule.LatencyUs = rttByHost[src.ID] + rttByHost[dst.ID]
+		}
 		rules = append(rules, rule)
 		stats.TotalRules++
 		if rule.Status == portforward.StatusActive {

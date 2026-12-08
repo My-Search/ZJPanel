@@ -84,6 +84,38 @@ func TestNormalizeRefsLimitsAndDropsInvalid(t *testing.T) {
 	}
 }
 
+// 引用必须接受 Windows 盘符路径（Agent 主机文件选择器返回 C:\... 时不能被丢弃）。
+func TestNormalizeRefsAcceptsWindowsDrivePath(t *testing.T) {
+	out := normalizeRefs([]model.OpsAgentRef{
+		{Kind: "file", HostID: 1, Path: `C:\Users\zhuangjie\app.conf`},
+		{Kind: "dir", HostID: 1, Path: `D:\data\`},
+	})
+	if len(out) != 2 {
+		t.Fatalf("应保留 2 个 Windows 路径引用，实际 %d: %+v", len(out), out)
+	}
+	if out[0].Path != `C:\Users\zhuangjie\app.conf` {
+		t.Fatalf("文件路径应原样保留，实际 %q", out[0].Path)
+	}
+	if out[1].Path != `D:\data` {
+		t.Fatalf("目录路径应只去尾部反斜杠，实际 %q", out[1].Path)
+	}
+}
+
+func TestSplitRefPath(t *testing.T) {
+	cases := []struct{ in, parent, base string }{
+		{`C:\Users\z\a.conf`, `C:\Users\z`, "a.conf"},
+		{`D:\a.conf`, `D:\`, "a.conf"},
+		{"/opt/app/a.conf", "/opt/app", "a.conf"},
+		{"/a.conf", "/", "a.conf"},
+	}
+	for _, c := range cases {
+		parent, base := splitRefPath(c.in)
+		if parent != c.parent || base != c.base {
+			t.Fatalf("splitRefPath(%q) = %q, %q；应为 %q, %q", c.in, parent, base, c.parent, c.base)
+		}
+	}
+}
+
 // unixAbsTemp 返回以 / 开头的临时目录：引用路径契约是 Unix 绝对路径（远程主机同样语义）。
 // Windows 下把 C:\... 转成 /... 并切到该盘根目录，保证 os.Stat 解析到同一位置。
 func unixAbsTemp(t *testing.T) string {

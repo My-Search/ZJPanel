@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -71,6 +73,11 @@ type conn struct {
 	c    *websocket.Conn
 	mu   sync.Mutex
 	done chan struct{} // serve 返回后关闭；换绑要等旧连接彻底停止写库再清字段
+
+	// 控制面 RTT：tick 带 seq 下发，Agent 立即回 pong 带同一个 seq。
+	// 存微秒，避免局域网 0ms 被误判为「没有测量」。
+	rttUs atomic.Int64
+	rttAt atomic.Int64 // 最近一次 pong 的墙钟纳秒
 }
 
 func (c *conn) send(v any) error {
@@ -253,6 +260,41 @@ func (s *Service) Online(hostID uint) bool {
 	return true
 }
 
+// RTT 主机 ↔ 面板控制面往返时间（微秒）。返回 0 表示没有测量/已过期。
+//
+// 只接受最近 45s 内的 pong：连接还在但网络半开时，旧值不能一直冒充实时延迟。
+func (s *Service) RTT(hostID uint) int64 {
+	s.mu.Lock()
+	c := s.conns[hostID]
+	s.mu.Unlock()
+	if c == nil {
+		return 0
+	}
+	at := c.rttAt.Load()
+	if at == 0 || time.Since(time.Unix(0, at)) > 45*time.Second {
+		return 0
+	}
+	return c.rttUs.Load()
+}
+
+// onPong 处理 tick 的即时回执，用面板侧发出的 seq 反算 RTT。
+func (s *Service) onPong(c *conn, msg map[string]any) {
+	raw, ok := msg["seq"].(string)
+	if !ok {
+		return
+	}
+	seq, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || seq <= 0 {
+		return
+	}
+	d := time.Since(time.Unix(0, seq))
+	if d <= 0 || d > 60*time.Second {
+		return
+	}
+	c.rttUs.Store(d.Microseconds())
+	c.rttAt.Store(time.Now().UnixNano())
+}
+
 // LatestMetrics 最近一次指标。
 func (s *Service) LatestMetrics(hostID uint) *Metrics {
 	s.mu.Lock()
@@ -319,8 +361,16 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 
 	// 服务端定时下发 tick：Agent 侧读超时 30s，面板重启/网络半开时能在一个
 	// tick 周期内发现断连并重连，而不是等应用层心跳 90s 超时才恢复。
+	//
+	// tick 带面板侧 seq，新 Agent 会立即回 pong；旧 Agent 忽略 seq，不影响兼容。
+	// RTT 走控制面，只反映「主机 ↔ 面板」链路，转发弧线再用入口+目标两份估算。
 	done := make(chan struct{})
 	defer close(done)
+	sendTick := func() bool {
+		// seq 用字符串传：UnixNano 超过 float64 精度，往返会被 JSON 舍入。
+		seq := strconv.FormatInt(time.Now().UnixNano(), 10)
+		return ac.send(map[string]any{"type": "tick", "seq": seq}) == nil
+	}
 	go func() {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
@@ -329,7 +379,7 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			case <-done:
 				return
 			case <-t.C:
-				if err := ac.send(map[string]any{"type": "tick"}); err != nil {
+				if !sendTick() {
 					return
 				}
 			}
@@ -388,6 +438,8 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 		case "hello":
 			s.onHello(hostID, ac, msg, tokenToSend, clientIP)
 			go s.flushQueued(hostID)
+		case "pong":
+			s.onPong(ac, msg)
 		case "heartbeat":
 			s.onHeartbeat(hostID, msg)
 		case "metrics":
@@ -605,7 +657,7 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 		return false
 	}
 	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
-	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse"
+	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" && cap != "fsresolve"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。

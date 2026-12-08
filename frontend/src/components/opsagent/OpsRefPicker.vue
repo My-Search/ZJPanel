@@ -100,19 +100,25 @@
         <template v-for="(c, i) in crumbs" :key="c.path">
           <button
             type="button" class="orp-crumb" :class="{ cur: i === crumbs.length - 1 }"
-            :title="i === 0 ? '根目录' : c.path" @click="navigateTo(c.path)"
+            :title="i === 0 ? rootLabel : c.path" @click="navigateTo(c.path)"
           >
             <HomeOutlined v-if="i === 0" />
             <span v-else class="orp-crumb-txt">{{ c.label }}</span>
           </button>
-          <span v-if="i < crumbs.length - 1" class="orp-crumb-sep">/</span>
+          <span v-if="i < crumbs.length - 1" class="orp-crumb-sep">{{ sep }}</span>
         </template>
+      </div>
+      <div v-if="roots.length > 1 || sep === '\\'" class="orp-roots">
+        <button
+          v-for="r in roots" :key="r" type="button" class="orp-root"
+          :class="{ active: currentRoot === r }" @click="navigateTo(r)"
+        >{{ r }}</button>
       </div>
       <input
         ref="pathInput"
         v-model="dirPath"
         class="orp-input"
-        placeholder="/opt/a → 打开或补全路径；完整文件路径可直接引用"
+        :placeholder="pathPlaceholder"
         @keydown.esc.stop="emit('close')"
         @keydown.enter.prevent="onPathEnter"
         @keydown.up.prevent="moveActive(-1)"
@@ -207,7 +213,8 @@ interface SearchResult { apps: RefOption[]; sites: RefOption[]; hosts: RefOption
 interface DirEntry { name: string; path: string; isDir: boolean; size?: number }
 interface DirListing {
   hostId: number; hostName: string; path: string; parent: string; prefix: string
-  exact: boolean; isFile?: boolean; fileSize?: number; entries: DirEntry[]
+  roots?: string[]; sep?: string; exact: boolean; isFile?: boolean; fileSize?: number
+  truncated?: boolean; entries: DirEntry[]
 }
 type BrowseRow = { type: 'parent' } | { type: 'exact' } | { type: 'exact-file' } | { type: 'entry'; entry: DirEntry }
 
@@ -343,48 +350,91 @@ function enterDirHosts() {
 
 // ---- 目录：文件浏览器 ----
 const dirHostID = ref<number>(props.defaultHostId || props.hosts[0]?.id || 0)
-const dirPath = ref('/opt/')
+const dirPath = ref('')
 const dirData = ref<DirListing | null>(null)
 const dirLoading = ref(false)
 const dirError = ref('')
 const pathInput = ref<HTMLInputElement | null>(null)
-const pathInputWatch = () => { active.value = 0; clearTimeout(dirTimer); dirTimer = window.setTimeout(loadDirs, 180) }
+const roots = ref<string[]>([])
+const sep = ref('/')
+const firstRoot = computed(() => roots.value[0] || (sep.value === '\\' ? 'C:\\' : '/'))
 let dirTimer: number | undefined
 let dirSeq = 0
+let applyingPath = false // loadDirs 回填输入框时抑制 watch，避免同一路径重复请求
 
+const stripTrail = (p: string) => p.replace(/[\\/]+$/, '')
+const isDriveRoot = (p: string) => /^[A-Za-z]:$/.test(stripTrail(p))
+const sameOrUnder = (p: string, root: string) => {
+  const rc = stripTrail(root)
+  if (!rc) return p.startsWith('/')
+  return p === rc || p.startsWith(rc + sep.value)
+}
+
+// 浏览定位：exact 时当前路径就是目录；前缀补全/文件时用父目录做面包屑。
+const cwd = computed(() => {
+  const d = dirData.value
+  if (!d) return dirPath.value.trim() || firstRoot.value
+  if (d.isFile) return d.parent || firstRoot.value
+  return d.exact ? (d.path || firstRoot.value) : (d.parent || firstRoot.value)
+})
+// 当前可浏览起点：fileRoots 场景取包含当前路径的最近根，否则就是盘符/根。
+const currentRoot = computed(() => {
+  const p = cwd.value || ''
+  const hit = roots.value.filter(r => sameOrUnder(p, r))
+  return hit.sort((a, b) => b.length - a.length)[0] || firstRoot.value
+})
+const rootLabel = computed(() => currentRoot.value || firstRoot.value)
+const pathPlaceholder = computed(() => sep.value === '\\'
+  ? 'C:\\Users → 打开或补全路径；完整文件路径可直接引用'
+  : '/opt/a → 打开或补全路径；完整文件路径可直接引用')
+// 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示。
+const upTarget = computed(() => {
+  const p = String(cwd.value || '')
+  const root = currentRoot.value
+  if (!p || !root) return ''
+  const rc = stripTrail(root)
+  if (p === root || p === rc) return ''
+  const parent = stripTrail(p).replace(/[\\/][^\\/]+$/, '')
+  if (!parent) return ''
+  if (parent === sep.value) return rc ? '' : parent // Unix 根下的一级目录仍可回到 /
+  if (parent === rc) return root
+  if (rc && !parent.startsWith(rc + sep.value)) return ''
+  return parent
+})
+const parentPath = computed(() => upTarget.value)
+const crumbs = computed(() => {
+  const raw = String(cwd.value || '')
+  const out: { label: string; path: string }[] = [{ label: rootLabel.value, path: rootLabel.value }]
+  const winDrive = /^[A-Za-z]:/.test(raw)
+  const parts = raw.split(/[\\/]+/).filter(Boolean)
+  let acc = ''
+  if (winDrive) acc = (parts.shift() || '') + sep.value
+  const rc = stripTrail(rootLabel.value)
+  const fsRoot = !rc || isDriveRoot(rootLabel.value)
+  for (const name of parts) {
+    acc = acc ? stripTrail(acc) + sep.value + name : sep.value + name
+    if (fsRoot) { out.push({ label: name, path: acc }); continue }
+    if (acc === rc) continue // fileRoots 根自身已由首段代表
+    if (acc.startsWith(rc + sep.value)) out.push({ label: name, path: acc })
+  }
+  return out
+})
 const rows = computed<BrowseRow[]>(() => {
   const d = dirData.value
   if (!d) return []
   const out: BrowseRow[] = []
-  if (cwd.value !== '/') out.push({ type: 'parent' })
+  if (upTarget.value) out.push({ type: 'parent' })
   if (d.exact && d.path) out.push({ type: 'exact' })
   if (d.isFile && d.path) out.push({ type: 'exact-file' })
   for (const e of d.entries || []) out.push({ type: 'entry', entry: e })
   return out
 })
-// 浏览定位：exact 时当前路径就是目录；前缀补全/文件时用父目录做面包屑。
-const cwd = computed(() => {
-  const d = dirData.value
-  if (!d) return dirPath.value || '/'
-  return d.exact ? (d.path || '/') : (d.parent || '/')
-})
-const parentPath = computed(() => {
-  const p = cwd.value || '/'
-  if (p === '/') return '/'
-  const i = p.lastIndexOf('/')
-  return i <= 0 ? '/' : p.slice(0, i)
-})
-const crumbs = computed(() => {
-  const p = cwd.value || '/'
-  const parts = p.split('/').filter(Boolean)
-  const out = [{ label: '/', path: '/' }]
-  let acc = ''
-  for (const part of parts) {
-    acc += '/' + part
-    out.push({ label: part, path: acc })
-  }
-  return out
-})
+const pathInputWatch = () => {
+  if (applyingPath) { applyingPath = false; return }
+  active.value = 0
+  clearTimeout(dirTimer)
+  dirTimer = window.setTimeout(loadDirs, 180)
+}
 
 const maxSelect = computed(() => props.maxSelect ?? 8)
 const selected = ref<OpsRef[]>([])
@@ -446,10 +496,21 @@ function confirmSelection() {
   if (!selected.value.length) return
   emit('pick', selected.value.slice())
 }
+function resetBrowse() {
+  dirData.value = null
+  dirError.value = ''
+  roots.value = []
+  sep.value = '/'
+  if (dirPath.value !== '') {
+    applyingPath = true
+    dirPath.value = ''
+  }
+}
 function onHostChange() {
   selected.value = []
   limitHint.value = ''
   active.value = 0
+  resetBrowse()
   void loadDirs()
 }
 function rowKey(row: BrowseRow) {
@@ -467,8 +528,8 @@ function enterDirPath(hostID?: number) {
   if (!dirHostID.value) { enterDirHosts(); return }
   stage.value = 'dirpath'
   active.value = 0
-  if (!dirPath.value || !dirPath.value.startsWith('/')) dirPath.value = '/opt/'
-  nextTick(() => { pathInput.value?.focus(); pathInput.value?.select() })
+  resetBrowse()
+  nextTick(() => { pathInput.value?.focus() })
   void loadDirs()
 }
 function backToSearch() {
@@ -476,9 +537,13 @@ function backToSearch() {
   emit('search')
   nextTick(() => scrollBox.value?.scrollTo({ top: 0 }))
 }
+function ensureDir(p: string): string {
+  const trimmed = String(p || '').replace(/[\\/]+$/, '')
+  return trimmed === '' ? sep.value : trimmed + sep.value
+}
 function navigateTo(p: string) {
   if (!p) return
-  const dir = p === '/' ? '/' : p.replace(/\/+$/, '') + '/'
+  const dir = ensureDir(p)
   if (dirPath.value === dir) {
     void loadDirs()
   } else {
@@ -487,7 +552,7 @@ function navigateTo(p: string) {
   nextTick(() => pathInput.value?.focus())
 }
 function goParent() {
-  navigateTo(parentPath.value || '/')
+  if (upTarget.value) navigateTo(upTarget.value)
 }
 // 路径框回车：先取一次最新目录（避免 180ms 防抖期间按回车用到旧列表），再执行当前行动作。
 async function onPathEnter(e: KeyboardEvent) {
@@ -511,20 +576,23 @@ function defaultActiveIndex() {
 }
 async function loadDirs() {
   if (!dirHostID.value) return
-  if (!dirPath.value.startsWith('/')) {
-    dirData.value = null
-    dirError.value = '请输入绝对路径（/ 开头）'
-    return
-  }
   dirLoading.value = true
   dirError.value = ''
   const my = ++dirSeq
+  const raw = dirPath.value.trim()
   try {
     const r = await getQuiet<DirListing>(
-      `/api/opsagent/refs/dirs?hostId=${dirHostID.value}&path=${encodeURIComponent(dirPath.value)}&limit=300`,
+      `/api/opsagent/refs/dirs?hostId=${dirHostID.value}&path=${encodeURIComponent(raw)}&limit=300`,
     )
     if (my !== dirSeq) return
     dirData.value = r
+    sep.value = r.sep || (String(r.path || '').includes('\\') ? '\\' : '/')
+    if (Array.isArray(r.roots) && r.roots.length) roots.value = r.roots
+    // 初始空路径从主机返回的起点（Windows 盘符 / Unix 根）回填输入框；用户正在输入前缀时不改写。
+    if (raw === '' && dirPath.value === '' && r.path) {
+      applyingPath = true
+      dirPath.value = r.exact ? ensureDir(r.path) : r.path
+    }
     active.value = defaultActiveIndex()
     nextTick(() => { scrollBox.value?.scrollTo({ top: 0 }); scrollActive() })
   } catch (e: any) {
@@ -580,6 +648,14 @@ defineExpose({ moveActive, selectActive, handleKey })
 .orp-crumb.cur { color: var(--color-ink); font-weight: 600; }
 .orp-crumb-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orp-crumb-sep { color: var(--color-slate); opacity: .5; font-size: 10px; flex-shrink: 0; }
+.orp-roots { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px 0; flex-shrink: 0; }
+.orp-root {
+  border: 1px solid var(--border-card, rgba(128,128,128,.28)); background: transparent;
+  color: var(--color-ink); border-radius: 6px; padding: 1px 7px; font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace; cursor: pointer;
+}
+.orp-root:hover { border-color: #8b5cf6; color: #8b5cf6; }
+.orp-root.active { border-color: #8b5cf6; color: #8b5cf6; background: rgba(139,92,246,.12); }
 .orp-input {
   margin: 6px 12px 0; padding: 7px 10px; font-size: 12.5px; font-family: ui-monospace, Consolas, monospace;
   border: 1px solid var(--border-card, rgba(128,128,128,.28)); border-radius: 7px;

@@ -11,11 +11,14 @@ func TestSupportsCaps(t *testing.T) {
 	if !supportsCaps("windows", winNew, "transfer") || !supportsCaps("windows", winNew, "portfwd") || !supportsCaps("windows", winNew, "shell") || !supportsCaps("windows", winNew, "browse") {
 		t.Fatal("Windows Agent 应支持文件传输、目录浏览、端口转发与终端")
 	}
+	if !supportsCaps("windows", append(winNew, "fsresolve"), "fsresolve") {
+		t.Fatal("新版 Agent 应支持跨平台路径解析 fsresolve")
+	}
 	if supportsCaps("windows", winNew, "defense") || supportsCaps("darwin", winNew, "firewall") {
 		t.Fatal("Windows/macOS 不应具备 Linux 特权能力")
 	}
 	// 旧版 Agent 无 caps：Linux 保留 legacy 能力，但不支持 transfer/shell。
-	if !supportsCaps("linux", nil, "defense") || supportsCaps("linux", nil, "transfer") || supportsCaps("linux", nil, "shell") {
+	if !supportsCaps("linux", nil, "defense") || supportsCaps("linux", nil, "transfer") || supportsCaps("linux", nil, "shell") || supportsCaps("linux", nil, "fsresolve") {
 		t.Fatal("旧版 Linux Agent 的 legacy 能力判断错误")
 	}
 	if supportsCaps("windows", nil, "defense") {
