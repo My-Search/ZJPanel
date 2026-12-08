@@ -372,6 +372,74 @@ func (s *Server) registerHostRoutes() {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "output": res.Output, "confirmed": true})
 	})
 
+	// 换绑：把这条主机记录改由另一台机器接管。
+	//
+	// 典型场景：旧机器要下线/重装系统，希望沿用它的名称、组网地址、端口转发与
+	// 防火墙策略，而不是删记录重建再配一遍。这里的语义是「记录 = 一个管理对象，
+	// 机器可以换」：作废旧机器凭据、清掉机器相关字段，发一条新的引导 token。
+	// 新机器执行返回的安装命令后连上来即自动转正（hello 里 claimed=true）。
+	g.POST("/:id/agent/rebind", func(c *gin.Context) {
+		id := idParam(c)
+		var req struct{ PanelUrl string }
+		_ = c.ShouldBindJSON(&req)
+		var h model.SshHost
+		if err := s.db.First(&h, id).Error; err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+			return
+		}
+		if h.Local {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不运行 Agent，无需换绑"})
+			return
+		}
+		if s.Agent.ActiveForHost(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再换绑"})
+			return
+		}
+
+		// 1) 作废旧机器凭据并断开它（如果还在线）；隧道连接也要立刻关掉，
+		//    否则新机器回连前面板还会把组网流量发给旧机器。
+		s.Agent.ResetBinding(id)
+		if s.MeshTunnel != nil {
+			s.MeshTunnel.CloseHost(id)
+		}
+
+		// 2) 清空机器相关字段，保留管理态（名称/分组/标签/组网地址/隧道开关/
+		//    端口转发/防火墙策略）。SSH 地址与凭据是机器绑定的，必须一起清掉，
+		//    否则记录会变成「SSH 指向旧机器、Agent 来自新机器」的半残状态。
+		tunnelStatus := "disabled"
+		if h.TunnelEnabled {
+			tunnelStatus = "pending" // 等新机器回连后由 welcome 重新建链
+		}
+		upd := map[string]any{
+			"auth_type": "none", "host": "", "port": 0, "username": "",
+			"password_enc": "", "private_key_enc": "", "passphrase_enc": "",
+			"agent_status": "pending", "agent_id": "", "agent_version": "", "agent_proto": "",
+			"agent_caps": "", "hostname": "", "os": "", "os_arch": "", "os_name": "", "os_version": "",
+			"kernel": "", "device_model": "", "cpu_model": "", "cores": 0, "remote_ip": "",
+			"agent_last_seen": nil, "claimed": false,
+			"tunnel_status": tunnelStatus, "tunnel_name": "", "tunnel_error": "",
+			"tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
+		}
+		if err := s.db.Model(&model.SshHost{}).Where("id = ?", id).Updates(upd).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		// 3) 巡检结果与排队中的指令都属于旧机器，留着会误导「当前状态」
+		//    或在新机器上执行旧机器的待办动作。
+		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
+		_ = s.db.Where("host_id = ? AND status = ?", id, "queued").Delete(&model.AgentCommand{}).Error
+		if s.Mesh != nil {
+			s.Mesh.ResetIndex()
+		}
+
+		tok := s.Agent.IssueBootstrap(id)
+		s.audit(c, "host.agent.rebind", h.Name)
+		resp := s.agentInstallResponse(c, id, tok, req.PanelUrl)
+		resp["name"] = h.Name
+		resp["meshIp"] = h.MeshIP
+		c.JSON(http.StatusOK, resp)
+	})
+
 	g.POST("/:id/agent/upgrade", func(c *gin.Context) {
 		if s.Agent.ActiveForHost(idParam(c)) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再升级"})
@@ -658,25 +726,30 @@ func (s *Server) registerHostRoutes() {
 		// 命令安装的主机同样默认加入组网：Agent 回连拿到 welcome 就会建隧道。
 		s.meshJoinByDefault(h.ID)
 		tok := s.Agent.IssueBootstrap(h.ID)
-		base := orPanelURL(c, req.PanelURL)
-		shURL := base + "/api/agent/install.sh?token=" + tok
-		psURL := base + "/api/agent/install.ps1?token=" + tok
-		commands := map[string]string{
-			"linux":   fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
-			"darwin":  fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
-			"windows": fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '%s' | iex"`, psURL),
-		}
-		defaultOS := browserOS(c.GetHeader("User-Agent"))
-		if defaultOS == "" {
-			defaultOS = "linux"
-		}
 		s.audit(c, "host.agent.register", fmt.Sprintf("%d", h.ID))
-		c.JSON(http.StatusOK, gin.H{
-			"ok": true, "id": h.ID, "token": tok,
-			"command": commands[defaultOS], "commands": commands, "defaultOS": defaultOS,
-			"scriptUrl": shURL, "psScriptUrl": psURL,
-		})
+		c.JSON(http.StatusOK, s.agentInstallResponse(c, h.ID, tok, req.PanelURL))
 	})
+}
+
+// agentInstallResponse 生成「命令安装 / 换绑」共用的响应：引导 token + 三平台一行命令 + 脚本地址。
+func (s *Server) agentInstallResponse(c *gin.Context, hostID uint, tok, panelURL string) gin.H {
+	base := orPanelURL(c, panelURL)
+	shURL := base + "/api/agent/install.sh?token=" + tok
+	psURL := base + "/api/agent/install.ps1?token=" + tok
+	commands := map[string]string{
+		"linux":   fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
+		"darwin":  fmt.Sprintf(`curl -fsSL "%s" | sudo sh`, shURL),
+		"windows": fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '%s' | iex"`, psURL),
+	}
+	defaultOS := browserOS(c.GetHeader("User-Agent"))
+	if defaultOS == "" {
+		defaultOS = "linux"
+	}
+	return gin.H{
+		"ok": true, "id": hostID, "token": tok,
+		"command": commands[defaultOS], "commands": commands, "defaultOS": defaultOS,
+		"scriptUrl": shURL, "psScriptUrl": psURL,
+	}
 }
 
 // installAgent 通过 SSH 注入 Agent：探测架构 → 生成脚本 → 执行 → 输出回显。

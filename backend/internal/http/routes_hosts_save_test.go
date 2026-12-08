@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -34,7 +35,12 @@ func newHostSaveServer(t *testing.T) *hostSaveServer {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}); err != nil {
+	// :memory: 每个连接都是独立库；WebSocket 测试的 handler 跑在别的 goroutine，
+	// 必须限制成单连接，否则会拿到空库报 "no such table"。
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}, &model.AgentBootstrap{}, &model.HostCheck{}, &model.AgentCommand{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	gin.SetMode(gin.TestMode)
@@ -164,6 +170,109 @@ func TestUpgradeAgentOffline(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "不在线") {
 		t.Errorf("应说明 Agent 不在线，实际 %s", w.Body.String())
+	}
+}
+
+// 换绑：保留主机身份（名称/分组/组网地址/隧道期望态），清掉机器相关的
+// SSH 凭据与 Agent 信息，并让旧凭据立刻失效、新 token 仍绑定同一条记录。
+func TestAgentRebindKeepsHostIdentity(t *testing.T) {
+	h := newHostSaveServer(t)
+	seen := time.Now()
+	host := model.SshHost{
+		Name: "生产机", Group: "华东", Tags: "core",
+		Host: "10.1.1.5", Port: 2222, Username: "root", AuthType: "password",
+		PasswordEnc: "enc:pw", PrivateKeyEnc: "enc:key", PassphraseEnc: "enc:pass",
+		AgentStatus: "online", AgentVersion: "1.6.5", AgentProto: "1", AgentID: "agent-old",
+		AgentCaps: "metrics,tunnel", AgentLastSeen: &seen, RemoteIP: "203.0.113.9", Hostname: "old-box",
+		Claimed: true, MeshIP: "10.10.0.9", TunnelEnabled: true, TunnelStatus: "up",
+		TunnelName: "zj0", TunnelError: "old", TunnelRxBytes: 11, TunnelTxBytes: 22,
+	}
+	if err := h.db.Create(&host).Error; err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := h.db.Create(&model.HostCheck{HostID: host.ID, Kind: "audit", OK: true}).Error; err != nil {
+		t.Fatalf("create check: %v", err)
+	}
+	if err := h.db.Create(&model.AgentCommand{ID: "cmd-old", HostID: host.ID, Kind: "fw.apply", Status: "queued"}).Error; err != nil {
+		t.Fatalf("create command: %v", err)
+	}
+	oldTok := h.s.Agent.IssueBootstrap(host.ID)
+	if id, _, ok := h.s.Agent.ResolveToken(oldTok); !ok || id != host.ID {
+		t.Fatalf("旧引导 token 应绑定主机 %d，实际 id=%d ok=%v", host.ID, id, ok)
+	}
+
+	w := h.do(t, http.MethodPost, "/api/hosts/"+strconv.Itoa(int(host.ID))+"/agent/rebind",
+		map[string]any{"panelUrl": "https://panel.example.com"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("换绑应成功，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		ID       uint              `json:"id"`
+		Token    string            `json:"token"`
+		Name     string            `json:"name"`
+		MeshIP   string            `json:"meshIp"`
+		Command  string            `json:"command"`
+		Command2 map[string]string `json:"commands"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v %s", err, w.Body.String())
+	}
+	if resp.ID != host.ID || resp.Name != "生产机" || resp.MeshIP != "10.10.0.9" {
+		t.Errorf("响应应回显主机身份: id=%d name=%q meshIp=%q", resp.ID, resp.Name, resp.MeshIP)
+	}
+	if resp.Token == "" || resp.Command == "" || len(resp.Command2) != 3 {
+		t.Errorf("应返回新 token 与三平台命令: token=%q command=%q commands=%d", resp.Token, resp.Command, len(resp.Command2))
+	}
+
+	var got model.SshHost
+	if err := h.db.First(&got, host.ID).Error; err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	// 身份与管理态保留
+	if got.Name != "生产机" || got.Group != "华东" || got.Tags != "core" {
+		t.Errorf("名称/分组/标签应保留: name=%q group=%q tags=%q", got.Name, got.Group, got.Tags)
+	}
+	if got.MeshIP != "10.10.0.9" || !got.TunnelEnabled {
+		t.Errorf("组网地址与隧道开关应保留: meshIp=%q tunnel=%v", got.MeshIP, got.TunnelEnabled)
+	}
+	if got.TunnelStatus != "pending" {
+		t.Errorf("隧道应回到 pending 等新机器建链，实际 %q", got.TunnelStatus)
+	}
+	// 机器相关字段清空
+	if got.Host != "" || got.Port != 0 || got.Username != "" || got.AuthType != "none" ||
+		got.PasswordEnc != "" || got.PrivateKeyEnc != "" || got.PassphraseEnc != "" {
+		t.Errorf("SSH 地址与凭据应清空: host=%q port=%d user=%q auth=%q", got.Host, got.Port, got.Username, got.AuthType)
+	}
+	if got.AgentStatus != "pending" || got.AgentVersion != "" || got.AgentProto != "" ||
+		got.AgentID != "" || got.AgentCaps != "" || got.AgentLastSeen != nil || got.RemoteIP != "" || got.Hostname != "" {
+		t.Errorf("旧机器 Agent 信息应清空: status=%q ver=%q id=%q hostname=%q", got.AgentStatus, got.AgentVersion, got.AgentID, got.Hostname)
+	}
+	if got.Claimed {
+		t.Error("换绑后应回到待认领状态")
+	}
+	if got.TunnelName != "" || got.TunnelError != "" || got.TunnelRxBytes != 0 || got.TunnelTxBytes != 0 {
+		t.Errorf("旧机器隧道运行时信息应清空: name=%q err=%q rx=%d tx=%d", got.TunnelName, got.TunnelError, got.TunnelRxBytes, got.TunnelTxBytes)
+	}
+	if got.TokenHash != "" {
+		t.Error("旧机器长期凭据应作废")
+	}
+	// 旧引导 token 失效，新 token 仍是同一条主机记录
+	if _, _, ok := h.s.Agent.ResolveToken(oldTok); ok {
+		t.Error("旧引导 token 换绑后应失效")
+	}
+	if id, boot, ok := h.s.Agent.ResolveToken(resp.Token); !ok || id != host.ID || !boot {
+		t.Errorf("新引导 token 应绑定主机 %d，实际 id=%d bootstrap=%v ok=%v", host.ID, id, boot, ok)
+	}
+	// 巡检结果属于旧机器
+	var checks int64
+	h.db.Model(&model.HostCheck{}).Where("host_id = ?", host.ID).Count(&checks)
+	if checks != 0 {
+		t.Errorf("旧机器巡检结果应清除，剩余 %d 条", checks)
+	}
+	var cmds int64
+	h.db.Model(&model.AgentCommand{}).Where("host_id = ? AND status = ?", host.ID, "queued").Count(&cmds)
+	if cmds != 0 {
+		t.Errorf("旧机器排队指令应清除，剩余 %d 条", cmds)
 	}
 }
 

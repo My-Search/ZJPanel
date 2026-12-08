@@ -134,6 +134,20 @@ func (s *Service) Accept(ctx context.Context, hostID uint, conn *websocket.Conn)
 	}
 }
 
+// CloseHost 关闭该主机当前的隧道连接（删主机/换绑时用），并取消其读循环。
+// Accept 的 defer 只删自己，这里先摘表再关，旧连接不会被误留。
+func (s *Service) CloseHost(hostID uint) {
+	s.mu.Lock()
+	tc := s.tunnels[hostID]
+	delete(s.tunnels, hostID)
+	s.mu.Unlock()
+	if tc != nil {
+		tc.cancel()
+		// 换绑场景旧机器可能已卸载/断网，不等 close 握手，直接断 TCP。
+		_ = tc.conn.CloseNow()
+	}
+}
+
 // route 按目的地址把包转发给目标主机。
 func (s *Service) route(pkt []byte, from *tunnelConn) {
 	dst, err := IPv4Dst(pkt)

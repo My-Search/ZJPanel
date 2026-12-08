@@ -63,8 +63,9 @@ var quietKinds = map[string]bool{
 }
 
 type conn struct {
-	c  *websocket.Conn
-	mu sync.Mutex
+	c    *websocket.Conn
+	mu   sync.Mutex
+	done chan struct{} // serve 返回后关闭；换绑要等旧连接彻底停止写库再清字段
 }
 
 func (c *conn) send(v any) error {
@@ -300,7 +301,7 @@ func (s *Service) ServeAuth(c *websocket.Conn, clientIP string) {
 
 func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first map[string]any, clientIP string) {
 	defer c.Close(websocket.StatusNormalClosure, "")
-	ac := &conn{c: c}
+	ac := &conn{c: c, done: make(chan struct{})}
 
 	s.mu.Lock()
 	if old, ok := s.conns[hostID]; ok {
@@ -331,6 +332,8 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 	}()
 
 	defer func() {
+		// 先让等待方（换绑）知道这条连接已不再处理消息，再清理连接级资源。
+		close(ac.done)
 		removed := false
 		s.mu.Lock()
 		if cur, ok := s.conns[hostID]; ok && cur == ac {
@@ -820,6 +823,42 @@ func (s *Service) MarkUninstalled(hostID uint) {
 		}
 	}
 	s.mu.Unlock()
+}
+
+// ResetBinding 让一条主机记录改由另一台机器接管。
+//
+// 只作废旧机器绑定的凭据并断开在线连接；名称/分组/组网地址/隧道开关/端口转发/
+// 防火墙策略等「管理态」不动，机器相关字段由调用方清空。
+func (s *Service) ResetBinding(hostID uint) {
+	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Update("token_hash", "").Error
+	// 旧机器的引导 token 不能继续换取新凭据。
+	_ = s.db.Where("host_id = ?", hostID).Delete(&model.AgentBootstrap{}).Error
+	s.mu.Lock()
+	for k, v := range s.boot {
+		if v.hostID == hostID {
+			delete(s.boot, k)
+		}
+	}
+	old := s.conns[hostID]
+	// 先摘连接记录再关闭：serve 的 defer 只在「自己仍是当前连接」时标离线，
+	// 这里由调用方统一把状态置为 pending（等待新机器回连）。
+	delete(s.conns, hostID)
+	delete(s.alive, hostID)
+	delete(s.metrics, hostID)
+	s.mu.Unlock()
+	if old != nil {
+		old.mu.Lock()
+		// 不做优雅关闭：旧机器可能已经卸载/断电，等对端回 close 帧会白等几秒。
+		// 直接断 TCP 足够——旧凭据已作废，它即使重连也过不了认证。
+		_ = old.c.CloseNow()
+		old.mu.Unlock()
+		// 等旧连接退出读循环：否则它手里刚读到的心跳/hello 可能在调用方清空
+		// Agent 字段之后又把状态写回 online，留下「已换绑但显示在线」的假象。
+		select {
+		case <-old.done:
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // Claim 认领命令安装的主机（补名字）。

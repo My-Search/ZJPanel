@@ -402,6 +402,7 @@
                     <a-button v-if="current.outdated" :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> 升级 Agent</a-button>
                     <a-button v-else :loading="reinstalling" @click="reinstallAgent"><SyncOutlined /> 重新安装 Agent</a-button>
                   </template>
+                  <a-button v-if="!current.local" @click="openRebind">换绑到其它主机</a-button>
                   <a-popconfirm
                     v-if="!current.local" title="确认卸载该主机的 Agent？卸载成功后才能删除记录。"
                     @confirm="uninstallAgent"
@@ -414,6 +415,9 @@
                 </a-space>
                 <div v-if="!current.local && current.online" class="hint">
                   {{ current.outdated ? '有新版本：这里显示升级；回连时也会自动升级。' : '已是最新版本：重新安装用于修复 Agent 二进制或服务异常。' }}
+                </div>
+                <div v-if="!current.local" class="hint">
+                  换绑：旧机器下线/重装后，把这条记录（连同组网 IP、端口转发与防火墙策略配置）交给另一台机器，不必删记录重建。
                 </div>
               </a-form>
             </div>
@@ -468,28 +472,38 @@
           <a-input v-model:value="reg.panelUrl" :placeholder="defaultPanelUrl" />
         </a-form-item>
         <a-button type="primary" :loading="regLoading" @click="genCommand">生成安装命令</a-button>
-        <template v-if="regCommand">
-          <a-tabs v-model:activeKey="regOS" size="small" class="reg-tabs">
-            <a-tab-pane key="linux" tab="Linux">
-              <div class="cmd-box mono">{{ regCommands.linux || regCommand }}</div>
-            </a-tab-pane>
-            <a-tab-pane key="darwin" tab="macOS">
-              <div class="cmd-box mono">{{ regCommands.darwin || regCommand }}</div>
-            </a-tab-pane>
-            <a-tab-pane key="windows" tab="Windows">
-              <a-alert
-                type="warning" show-icon message="请以管理员身份打开 PowerShell 后执行；脚本会安装为 Windows 服务。"
-                style="margin-bottom: 8px"
-              />
-              <div class="cmd-box mono">{{ regCommands.windows || regCommand }}</div>
-            </a-tab-pane>
-          </a-tabs>
-          <a-space style="margin-top: 8px">
-            <a-button size="small" @click="copyCmd">复制当前命令</a-button>
-            <a-button size="small" type="link" :href="regActiveScriptUrl" target="_blank">查看脚本全文（可审阅）</a-button>
-            <a-button size="small" type="link" @click="regOpen = false; load()">完成（回连后出现在列表）</a-button>
-          </a-space>
+        <InstallCommandBox
+          v-if="regReady" v-model:active-key="regOS"
+          :commands="regCommands" :script-url="regScriptUrl" :ps-script-url="regPsScriptUrl"
+        >
+          <a-button size="small" type="link" @click="regOpen = false; load()">完成（回连后出现在列表）</a-button>
+        </InstallCommandBox>
+      </a-form>
+    </a-modal>
+
+    <!-- 换绑：同一条主机记录改由另一台机器接管 -->
+    <a-modal v-model:open="rebindOpen" title="换绑到其它主机" :footer="null" :width="narrow ? '94vw' : 720">
+      <a-alert type="warning" show-icon :message="`换绑后「${rebindHostName}」这条记录由新机器接管`">
+        <template #description>
+          <ul class="rebind-tips">
+            <li>旧机器上的 Agent 会被立即断开，凭据作废（建议先在旧机器卸载，避免它反复重连失败）。</li>
+            <li>这台主机的 SSH 地址与凭据会被清空（它们属于旧机器）。</li>
+            <li>名称、分组、组网 IP、隧道开关、端口转发规则保留，新机器回连后自动下发；防火墙策略保留，但需要在新机器上重新应用（首次连接时防火墙上尚无规则）。</li>
+            <li>防御检查结果会被清除；事件历史保留。</li>
+          </ul>
         </template>
+      </a-alert>
+      <a-form layout="vertical" style="margin-top: 14px">
+        <a-form-item label="面板地址（新机器访问面板用的地址）">
+          <a-input v-model:value="rebindPanelUrl" :placeholder="defaultPanelUrl" />
+        </a-form-item>
+        <a-button type="primary" :loading="rebindLoading" @click="genRebind">生成换绑安装命令</a-button>
+        <InstallCommandBox
+          v-if="rebindReady" v-model:active-key="rebindOS"
+          :commands="rebindCommands" :script-url="rebindScriptUrl" :ps-script-url="rebindPsScriptUrl"
+        >
+          <a-button size="small" type="link" @click="rebindOpen = false; load()">完成（新机器回连后自动转正）</a-button>
+        </InstallCommandBox>
       </a-form>
     </a-modal>
 
@@ -516,6 +530,7 @@ import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
+import InstallCommandBox from '../components/InstallCommandBox.vue'
 import MeshPanel from './MeshPage.vue'
 import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
 import { useRoute } from 'vue-router'
@@ -606,12 +621,23 @@ const panelUrl = ref('')
 const regOpen = ref(false)
 const regLoading = ref(false)
 const reg = reactive<any>({ name: '', group: '', panelUrl: '' })
-const regCommand = ref('')
+const regReady = ref(false)
 const regCommands = ref<Record<string, string>>({})
 const regOS = ref('linux')
 const regScriptUrl = ref('')
 const regPsScriptUrl = ref('')
-const regActiveScriptUrl = computed(() => regOS.value === 'windows' ? regPsScriptUrl.value : regScriptUrl.value)
+
+// 换绑：同一条主机记录改由另一台机器接管（保留组网/转发/防火墙等管理态）。
+const rebindOpen = ref(false)
+const rebindLoading = ref(false)
+const rebindHostId = ref(0)
+const rebindHostName = ref('')
+const rebindPanelUrl = ref('')
+const rebindReady = ref(false)
+const rebindCommands = ref<Record<string, string>>({})
+const rebindOS = ref('linux')
+const rebindScriptUrl = ref('')
+const rebindPsScriptUrl = ref('')
 
 const defaultPanelUrl = `${location.protocol}//${location.host}`
 
@@ -1145,7 +1171,7 @@ const openRegister = () => {
   reg.name = ''
   reg.group = ''
   reg.panelUrl = ''
-  regCommand.value = ''
+  regReady.value = false
   regCommands.value = {}
   regOS.value = 'linux'
   regScriptUrl.value = ''
@@ -1158,7 +1184,7 @@ const genCommand = async () => {
     const r = await post<any>('/api/agent/register', reg)
     regCommands.value = r.commands || {}
     regOS.value = r.defaultOS || 'linux'
-    regCommand.value = r.command || regCommands.value[regOS.value] || ''
+    regReady.value = true
     regScriptUrl.value = r.scriptUrl || ''
     regPsScriptUrl.value = r.psScriptUrl || ''
     await load()
@@ -1166,9 +1192,35 @@ const genCommand = async () => {
     message.error(e?.response?.data?.error || '生成失败')
   } finally { regLoading.value = false }
 }
-const copyCmd = async () => {
-  const cmd = regCommands.value[regOS.value] || regCommand.value
-  try { await navigator.clipboard.writeText(cmd); message.success('已复制') } catch { message.warning('复制失败，请手动选择') }
+
+const openRebind = () => {
+  if (!current.value || current.value.local) return
+  rebindHostId.value = current.value.id
+  rebindHostName.value = current.value.name || `#${current.value.id}`
+  rebindPanelUrl.value = ''
+  rebindReady.value = false
+  rebindCommands.value = {}
+  rebindOS.value = 'linux'
+  rebindScriptUrl.value = ''
+  rebindPsScriptUrl.value = ''
+  rebindOpen.value = true
+}
+// genRebind 生成命令的同时后端已经完成换绑（作废旧凭据、清机器字段），
+// 所以必须由用户显式点按钮，不能随弹窗打开自动执行。
+const genRebind = async () => {
+  rebindLoading.value = true
+  try {
+    const r = await post<any>(`/api/hosts/${rebindHostId.value}/agent/rebind`, { panelUrl: rebindPanelUrl.value })
+    rebindCommands.value = r.commands || {}
+    rebindOS.value = r.defaultOS || 'linux'
+    rebindReady.value = true
+    rebindScriptUrl.value = r.scriptUrl || ''
+    rebindPsScriptUrl.value = r.psScriptUrl || ''
+    message.success('已作废旧机器凭据，把命令拿到新机器上执行即可')
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || '换绑失败')
+  } finally { rebindLoading.value = false }
 }
 
 let unsub: (() => void) | null = null
@@ -1235,7 +1287,6 @@ watch(tab, (v) => {
   font-size: 11px; color: var(--color-corporate-blue);
   background: var(--bg-selected); border-radius: 4px; padding: 1px 5px;
 }
-.reg-tabs { margin-top: 12px; }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .host-item {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px;
@@ -1354,8 +1405,8 @@ watch(tab, (v) => {
 .ban-input { width: min(260px, 100%); }
 .ban-ttl { width: 120px; }
 .ban-table { max-width: 560px; }
-.cmd-box { margin-top: 12px; padding: 10px; border-radius: 8px; background: rgba(15,23,42,.06); font-size: 12px; word-break: break-all; }
 .out-box { max-height: 60vh; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(15,23,42,.06); font-size: 12px; white-space: pre-wrap; }
+.rebind-tips { margin: 0; padding-left: 16px; line-height: 1.7; }
 /* 深色模式：图标色块转半透明底色，状态胶囊文字提亮，保持与浅色同一套语义色 */
 html[data-theme='dark'] .def-card { border-color: #303030; }
 html[data-theme='dark'] .def-card:hover { border-color: #3f3f3f; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
@@ -1442,7 +1493,7 @@ html[data-theme='dark'] .sep { color: #475569; }
 @media (max-width: 767px) {
   .stat { height: auto; min-height: 72px; }
   .stat-value { font-size: 20px; }
-  .cmd-box, .out-box { font-size: 11px; }
+  .out-box { font-size: 11px; }
   .detail-head { padding-top: 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin: 2px 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav-list) { flex-wrap: nowrap; }
