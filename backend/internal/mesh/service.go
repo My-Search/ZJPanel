@@ -1,11 +1,11 @@
 // Package mesh 主机虚拟组网的控制面。
 //
-// 这里说的「组网」是**逻辑覆盖网**，不是三层隧道：
-//   - 每台主机分配一个 10.10.0.0/24 内的虚拟 IP，作为跨主机转发的目标标识；
-//   - 面板不做 TUN/路由注入，宿主机上 ping 不通，也不接管系统路由表；
-//   - 真正的数据面是 relay 包的面板中继：两端 Agent 都出站连面板，字节流由面板透传。
+// 组网有两层含义，分别由两个数据面承载：
+//   - 跨主机端口转发：两端 Agent 出站连面板，字节流经 relay 包透传（不需要 TUN）；
+//   - 三层隧道：开启 TunnelEnabled 的主机由 Agent 建 TUN 网卡并注入 10.10.0.0/24
+//     路由，IP 包经 meshtun 包在面板转发。开启后宿主机可直接 ping 通组网地址。
 //
-// 因此本包只负责：虚拟 IP 分配、组网概览聚合、跨主机规则的中继准入查询。
+// 本包只负责控制面：虚拟 IP 分配、隧道开关与准入、组网概览聚合、端口转发规则的中继准入。
 package mesh
 
 import (
@@ -45,8 +45,18 @@ type Service struct {
 	exec  AgentExec
 	relay *relay.Service
 	pf    *portforwardpanel.Service
+	tun   TunnelRouter
 
 	mu sync.Mutex // 串行化虚拟 IP 分配，保证唯一
+}
+
+// TunnelRouter 隧道数据面的面板侧能力（由 meshtun.Service 实现）。
+// 用接口而不是具体类型，避免 mesh 与 meshtun 互相依赖（meshtun 反向调用本包做准入）。
+type TunnelRouter interface {
+	// Online 该主机当前是否有活跃隧道。
+	Online(hostID uint) bool
+	// StatsFor 单台主机的隧道收发统计。
+	StatsFor(hostID uint) (rx, tx, drops uint64, up bool, ok bool)
 }
 
 func New(db *gorm.DB, exec AgentExec) *Service {
@@ -61,6 +71,9 @@ func (s *Service) SetRelay(r *relay.Service) { s.relay = r }
 
 // Relay 返回中继服务。
 func (s *Service) Relay() *relay.Service { return s.relay }
+
+// SetTunnelRouter 注入隧道数据面（用于概览里展示隧道状态与流量）。
+func (s *Service) SetTunnelRouter(t TunnelRouter) { s.tun = t }
 
 // ==================== 虚拟 IP 分配 ====================
 
@@ -162,6 +175,138 @@ func (s *Service) AuthorizeEntry(hostID, specID uint) (relay.RelaySpec, error) {
 	}, nil
 }
 
+// ==================== 隧道准入与开关 ====================
+
+// AuthorizeTunnel 隧道数据面的准入：主机必须存在、已开启隧道、有组网地址、
+// 且 Agent 在线并具备 tunnel 能力。
+//
+// 与 AuthorizeEntry 的区别：那个按「规则」准入（需要 specID），隧道连接没有规则，
+// 只按主机准入，因此单独一个方法。
+func (s *Service) AuthorizeTunnel(hostID uint) (netip.Addr, error) {
+	var h model.SshHost
+	if err := s.db.Select("id", "local", "mesh_ip", "tunnel_enabled", "agent_caps", "agent_status").
+		First(&h, hostID).Error; err != nil {
+		return netip.Addr{}, fmt.Errorf("主机不存在")
+	}
+	if h.Local {
+		return netip.Addr{}, fmt.Errorf("内置本机不参与隧道")
+	}
+	if !h.TunnelEnabled {
+		return netip.Addr{}, fmt.Errorf("该主机未启用隧道")
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(h.MeshIP))
+	if err != nil || !addr.Is4() {
+		return netip.Addr{}, fmt.Errorf("该主机没有可用的组网地址")
+	}
+	if !hasCap(h.AgentCaps, "tunnel") {
+		return netip.Addr{}, fmt.Errorf("Agent 缺少 tunnel 能力，请升级 Agent")
+	}
+	return addr, nil
+}
+
+// ResolveMeshIP 按组网地址反查主机 ID（隧道转发时查路由表用）。
+// 返回 0 表示该地址不属于任何主机。
+func (s *Service) ResolveMeshIP(addr netip.Addr) uint {
+	if !addr.Is4() {
+		return 0
+	}
+	var h model.SshHost
+	// 只匹配开启了隧道的主机：未开隧道的主机收不到包，查出来也没意义。
+	if err := s.db.Select("id").
+		Where("mesh_ip = ? AND tunnel_enabled = ?", addr.String(), true).
+		First(&h).Error; err != nil {
+		return 0
+	}
+	return h.ID
+}
+
+// SetTunnelEnabled 开启/关闭某台主机的隧道，并把期望状态下发给 Agent。
+//
+// 返回后 DB 里的 TunnelEnabled 已更新；实际建链由 Agent 收到指令后完成，
+// 状态经 tunnel_status 回报写入 TunnelStatus。
+func (s *Service) SetTunnelEnabled(hostID uint, enabled bool) error {
+	var h model.SshHost
+	if err := s.db.First(&h, hostID).Error; err != nil {
+		return fmt.Errorf("主机不存在")
+	}
+	if h.Local {
+		return fmt.Errorf("内置本机不参与隧道（面板容器内不建 TUN）")
+	}
+	if enabled {
+		if !s.exec.Online(hostID) {
+			return fmt.Errorf("Agent 不在线，无法开启隧道")
+		}
+		if !hasCap(h.AgentCaps, "tunnel") {
+			return fmt.Errorf("Agent 缺少 tunnel 能力，请先升级 Agent")
+		}
+		// 开启隧道要求有组网地址；没有就现分配一个。
+		ip, err := s.EnsureMeshIP(hostID)
+		if err != nil {
+			return err
+		}
+		h.MeshIP = ip
+	}
+
+	status := "disabled"
+	if enabled {
+		status = "pending"
+	}
+	if err := s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
+		Updates(map[string]any{
+			"tunnel_enabled": enabled,
+			"tunnel_status":  status,
+			"tunnel_error":   "",
+		}).Error; err != nil {
+		return err
+	}
+
+	// 下发到 Agent。失败只回滚期望状态，不让 DB 与 Agent 长期不一致。
+	params := map[string]any{
+		"enabled": enabled,
+		"meshIp":  h.MeshIP,
+		"mtu":     tunnelMTU,
+	}
+	if _, err := s.exec.Exec(hostID, "tunnel_apply", params, 20*time.Second); err != nil {
+		_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
+			Updates(map[string]any{"tunnel_enabled": !enabled, "tunnel_status": "error", "tunnel_error": err.Error()})
+		return fmt.Errorf("下发隧道配置失败: %w", err)
+	}
+	return nil
+}
+
+// tunnelMTU 隧道 MTU。1420 给 TCP over TLS 留足头部空间，避免底层分片。
+const tunnelMTU = 1420
+
+// OnTunnelStatus Agent 上报隧道状态时落库。
+//
+// 纯流量帧不带 status（只更新字节数），所以 status 为空时不能整体跳过，
+// 否则 Agent 断开后 UI 上就再也看不到断线前的用量。
+func (s *Service) OnTunnelStatus(hostID uint, status, name, errMsg string, rx, tx uint64) {
+	updates := map[string]any{"tunnel_rx_bytes": rx, "tunnel_tx_bytes": tx}
+	if status != "" {
+		updates["tunnel_status"] = status
+		updates["tunnel_name"] = name
+		updates["tunnel_error"] = truncate(errMsg, 500)
+	}
+	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Updates(updates)
+}
+
+// TunnelEnabled 主机是否开启了隧道（供 HTTP 层做前置校验）。
+func (s *Service) TunnelEnabled(hostID uint) bool {
+	var h model.SshHost
+	if err := s.db.Select("tunnel_enabled").First(&h, hostID).Error; err != nil {
+		return false
+	}
+	return h.TunnelEnabled
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
 // ==================== 概览聚合 ====================
 
 // Node 组网中的一个节点（主机）。
@@ -177,6 +322,16 @@ type Node struct {
 	AgentCaps string `json:"agentCaps"`
 	RelayCap  bool   `json:"relayCap"`
 	AgentVer  string `json:"agentVersion"`
+
+	// ---- 三层隧道 ----
+	TunnelEnabled bool   `json:"tunnelEnabled"` // 用户期望状态
+	TunnelCap     bool   `json:"tunnelCap"`     // Agent 是否具备 tunnel 能力
+	TunnelStatus  string `json:"tunnelStatus"`  // disabled|pending|up|down|error
+	TunnelName    string `json:"tunnelName"`    // 网卡名（zj0 / ZJPanel / utunN）
+	TunnelError   string `json:"tunnelError"`
+	TunnelRx      uint64 `json:"tunnelRx"` // 主机 → 面板
+	TunnelTx      uint64 `json:"tunnelTx"` // 面板 → 主机
+	TunnelDrops   uint64 `json:"tunnelDrops"`
 }
 
 // Rule 跨主机转发规则（含运行态）。
@@ -212,6 +367,12 @@ type Stats struct {
 	ActiveConns int64  `json:"activeConns"`
 	BytesIn     uint64 `json:"bytesIn"`
 	BytesOut    uint64 `json:"bytesOut"`
+
+	// ---- 三层隧道 ----
+	TunnelEnabled int    `json:"tunnelEnabled"` // 开启隧道的主机数
+	TunnelUp      int    `json:"tunnelUp"`      // 隧道真正连上的主机数
+	TunnelRx      uint64 `json:"tunnelRx"`
+	TunnelTx      uint64 `json:"tunnelTx"`
 }
 
 // OverviewRaw 组网总览：节点 + 跨主机规则 + 统计。
@@ -229,13 +390,39 @@ func (s *Service) OverviewRaw(listeners map[uint][]portforward.ListenerStatus) (
 			ID: h.ID, Name: h.Name, MeshIP: h.MeshIP, PublicIP: firstNonEmpty(h.Host, h.RemoteIP),
 			OS: h.OS, OSName: h.OSName, Local: h.Local, AgentCaps: h.AgentCaps,
 			RelayCap: hasCap(h.AgentCaps, "relay"), AgentVer: h.AgentVersion,
+			TunnelEnabled: h.TunnelEnabled, TunnelCap: hasCap(h.AgentCaps, "tunnel"),
+			TunnelStatus: h.TunnelStatus, TunnelName: h.TunnelName, TunnelError: h.TunnelError,
+			TunnelRx: h.TunnelRxBytes, TunnelTx: h.TunnelTxBytes,
 		}
 		n.Online = h.Local || (h.AgentStatus == "online" && s.exec != nil && s.exec.Online(h.ID))
+		// 面板侧隧道的实时收发/丢包优先于 Agent 上次上报的累计值：
+		// 隧道断开时 Agent 报不上来，但面板知道自己这条连接断了。
+		if s.tun != nil {
+			if rx, tx, drops, up, ok := s.tun.StatsFor(h.ID); ok {
+				n.TunnelRx, n.TunnelTx, n.TunnelDrops = rx, tx, drops
+				if up {
+					n.TunnelStatus = "up"
+				} else if n.TunnelStatus == "up" {
+					n.TunnelStatus = "down"
+				}
+			} else if n.TunnelEnabled && n.TunnelStatus == "up" {
+				// 期望开启但面板侧没有连接：已经掉线。
+				n.TunnelStatus = "down"
+			}
+		}
 		nodes = append(nodes, n)
 		stats.TotalNodes++
 		if n.Online {
 			stats.OnlineNodes++
 		}
+		if n.TunnelEnabled {
+			stats.TunnelEnabled++
+		}
+		if n.TunnelStatus == "up" {
+			stats.TunnelUp++
+		}
+		stats.TunnelRx += n.TunnelRx
+		stats.TunnelTx += n.TunnelTx
 	}
 
 	var rows []model.PortForward

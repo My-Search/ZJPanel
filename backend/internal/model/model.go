@@ -73,10 +73,22 @@ type SshHost struct {
 	PortFwdRevision     int64 `gorm:"not null;default:0" json:"portFwdRevision"`
 	PortFwdSyncRequired bool  `gorm:"not null;default:false" json:"portFwdSyncRequired"`
 
-	// ---- 虚拟组网（逻辑覆盖网） ----
-	// MeshIP 是面板内的逻辑地址（10.10.0.0/24），用于跨主机转发的目标寻址与拓扑展示；
-	// 不做 TUN/路由注入，宿主机上不可 ping。分配在 mesh.Service 内加锁保证唯一。
+	// ---- 虚拟组网 ----
+	// MeshIP 是组网地址（10.10.0.0/24），分配在 mesh.Service 内加锁保证唯一。
+	// 开启隧道的主机在宿主机上会建 TUN 网卡并注入该网段路由，因此可直接 ping；
+	// 未开隧道时它只是跨主机端口转发的目标标识。
 	MeshIP string `gorm:"size:45;not null;default:''" json:"meshIp"`
+
+	// ---- 三层隧道（按主机开关） ----
+	// TunnelEnabled 是用户的期望状态；TunnelStatus 是 Agent 上报的实际状态。
+	// 两者分开存：面板重启或 Agent 掉线时，期望值不丢，回连后自动重建隧道。
+	TunnelEnabled bool   `gorm:"not null;default:false" json:"tunnelEnabled"`
+	TunnelStatus  string `gorm:"size:16;not null;default:''" json:"tunnelStatus"` // disabled|pending|up|down|error
+	TunnelName    string `gorm:"size:64;not null;default:''" json:"tunnelName"`   // 实际网卡名（zj0 / ZJPanel / utunN）
+	TunnelError   string `gorm:"size:512;not null;default:''" json:"tunnelError"`
+	// 隧道收发字节（Agent 上报的累计值，面板只做展示，不参与对账）。
+	TunnelRxBytes uint64 `gorm:"not null;default:0" json:"tunnelRxBytes"`
+	TunnelTxBytes uint64 `gorm:"not null;default:0" json:"tunnelTxBytes"`
 }
 
 // AgentBootstrap 一次性引导 token 的哈希。
@@ -112,6 +124,7 @@ type HostTransfer struct {
 	TargetName   string     `gorm:"size:64" json:"targetName"`
 	SourcePath   string     `gorm:"size:1024" json:"sourcePath"`
 	TargetPath   string     `gorm:"size:1024" json:"targetPath"`
+	IsDir        bool       `gorm:"not null;default:false" json:"isDir"`
 	Size         int64      `gorm:"not null;default:0" json:"size"`
 	Transferred  int64      `gorm:"not null;default:0" json:"transferred"`
 	SHA256       string     `gorm:"size:64" json:"sha256"`

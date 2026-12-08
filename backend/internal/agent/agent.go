@@ -131,7 +131,13 @@ type Service struct {
 	// 交互式终端：面板侧会话与 Agent shell 的桥接（按 hostID + 会话 ID 索引）。
 	shellMu sync.Mutex
 	shells  map[string]*ShellStream
+
+	// tunnelStatus 隧道状态回报回调（由 boot 注入 mesh 服务）。
+	tunnelStatus TunnelStatusHook
 }
+
+// tunnelMTU 隧道 MTU，与 mesh 包保持一致（1420）。
+const tunnelMTU = 1420
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
 	s := &Service{
@@ -388,8 +394,39 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			s.onShellOutput(hostID, msg)
 		case "shell_exit":
 			s.onShellExit(hostID, msg)
+		case "tunnel_status":
+			s.onTunnelStatus(hostID, msg)
 		}
 	}
+}
+
+// TunnelStatusHook 隧道状态回报的落库回调（由 boot 注入 mesh 服务）。
+// 用回调而不是直接依赖 mesh 包：agent 是底层包，不能反向依赖控制面。
+type TunnelStatusHook func(hostID uint, status, name, errMsg string, rx, tx uint64)
+
+// SetTunnelStatusHook 注册隧道状态回调。
+func (s *Service) SetTunnelStatusHook(fn TunnelStatusHook) {
+	s.mu.Lock()
+	s.tunnelStatus = fn
+	s.mu.Unlock()
+}
+
+// onTunnelStatus Agent 上报隧道状态。
+func (s *Service) onTunnelStatus(hostID uint, msg map[string]any) {
+	s.mu.Lock()
+	fn := s.tunnelStatus
+	s.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	var rx, tx uint64
+	if v, ok := msg["rx"].(float64); ok {
+		rx = uint64(v)
+	}
+	if v, ok := msg["tx"].(float64); ok {
+		tx = uint64(v)
+	}
+	fn(hostID, str(msg["status"]), str(msg["name"]), str(msg["error"]), rx, tx)
 }
 
 func (s *Service) SetPortForwardSyncHook(fn func(uint)) {
@@ -492,6 +529,18 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	welcome := map[string]any{
 		"type": "welcome", "hostId": hostID, "proto": Proto,
 		"token": newToken, "version": version,
+	}
+	// 隧道期望状态随 welcome 下发：面板重启或 Agent 掉线重连后，
+	// Agent 能自行恢复隧道，不必等用户再点一次开关。
+	if supportsCaps(goos, caps, "tunnel") {
+		var h model.SshHost
+		if err := s.db.Select("mesh_ip", "tunnel_enabled").First(&h, hostID).Error; err == nil {
+			welcome["tunnel"] = map[string]any{
+				"enabled": h.TunnelEnabled,
+				"meshIp":  h.MeshIP,
+				"mtu":     tunnelMTU,
+			}
+		}
 	}
 	_ = ac.send(welcome)
 	// 回连即检查：面板内置的 Agent 版本更新时立即自动升级（失败有冷却，不会刷屏重试）

@@ -20,6 +20,7 @@ import (
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/mesh"
+	"zjpanel/backend/internal/meshtun"
 	"zjpanel/backend/internal/metrics"
 	"zjpanel/backend/internal/middleware"
 	"zjpanel/backend/internal/model"
@@ -63,6 +64,7 @@ type Server struct {
 	Agent       *agent.Service
 	PortForward *portforwardpanel.Service
 	Mesh        *mesh.Service
+	MeshTunnel  *meshtun.Service
 	Cert        *cert.Service
 	Updater     *update.Service
 	Plugins     *plugin.Manager

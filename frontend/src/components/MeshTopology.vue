@@ -7,11 +7,11 @@
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--color-action-blue)" />
           </marker>
         </defs>
-        <!-- 全互联虚线隧道 -->
+        <!-- 全互联虚线隧道：开启隧道且已连通的节点之间才画实线，其余为浅色 -->
         <line
           v-for="l in tunnelLines" :key="'t' + l.key"
           :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2"
-          class="tunnel"
+          class="tunnel" :class="l.up ? 'up' : 'idle'"
         />
         <!-- 跨主机转发弧线 -->
         <path
@@ -61,6 +61,14 @@
             {{ n.local ? '面板本机' : n.relayCap ? '中继就绪' : '需升级' }}
           </span>
         </div>
+        <!-- 隧道状态：开启后宿主机可直接 ping 该节点 -->
+        <div v-if="!n.local" class="node-tunnel" :class="tunnelTone(n)">
+          <span class="tdot" />
+          <span>{{ tunnelLabel(n) }}</span>
+          <span v-if="n.tunnelStatus === 'up'" class="mono tbytes">
+            ↓{{ shortBytes(n.tunnelRx) }} ↑{{ shortBytes(n.tunnelTx) }}
+          </span>
+        </div>
         <div v-if="ruleCountOf(n.id)" class="node-foot">
           {{ ruleCountOf(n.id) }} 条跨主机转发
         </div>
@@ -104,9 +112,9 @@ const layout = computed(() => {
   const list = props.nodes || []
   const cx = width.value / 2
   const cy = height.value / 2
-  // 节点卡片半宽约 84px、半高约 40px：留出完整边距，避免贴边被裁。
+  // 节点卡片半宽约 84px、半高约 50px（含隧道状态行）：留出完整边距，避免贴边被裁。
   const rx = Math.max(80, cx - 108)
-  const ry = Math.max(70, cy - 62)
+  const ry = Math.max(70, cy - 72)
   // 1~2 个节点时不绕圈（单点落在顶边很别扭），横向居中排开。
   if (list.length <= 2) {
     return list.map((n, i) => {
@@ -130,19 +138,48 @@ const byId = computed(() => {
   return m
 })
 
-// 全互联隧道：节点不多时全连，多了会糊成一片，改为只连有转发关系的对。
+// 全互联隧道：节点不多时全连，多了会糊成一片。
+// 两端都开着隧道且已连通时画实线（up），否则浅色虚线表示「可选但未建立」。
 const tunnelLines = computed(() => {
   const list = layout.value
   const out: any[] = []
   if (list.length <= 8) {
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
-        out.push({ key: `${list[i].id}-${list[j].id}`, x1: list[i].x, y1: list[i].y, x2: list[j].x, y2: list[j].y })
+        const up = list[i].tunnelStatus === 'up' && list[j].tunnelStatus === 'up'
+        out.push({
+          key: `${list[i].id}-${list[j].id}`,
+          x1: list[i].x, y1: list[i].y, x2: list[j].x, y2: list[j].y, up,
+        })
       }
     }
   }
   return out
 })
+
+// 隧道状态 → 色调 / 文案（与 MeshPage 的开关列表保持一致，以实际状态优先）。
+const tunnelTone = (n: any) => {
+  if (n.tunnelStatus === 'up') return 'up'
+  if (!n.tunnelEnabled) return 'off'
+  return n.tunnelStatus === 'error' ? 'error' : 'pending'
+}
+const tunnelLabel = (n: any) => {
+  if (n.tunnelStatus === 'up') return '隧道已连通'
+  if (!n.tunnelEnabled) return n.tunnelCap ? '隧道未开启' : 'Agent 不支持隧道'
+  switch (n.tunnelStatus) {
+    case 'error': return '隧道异常'
+    case 'down': return '隧道已断开'
+    default: return '隧道建立中'
+  }
+}
+// 拓扑里空间有限：只显示一位小数的 K/M。
+const shortBytes = (n: number) => {
+  const v = n || 0
+  if (v < 1024) return String(v)
+  if (v < 1024 * 1024) return (v / 1024).toFixed(0) + 'K'
+  if (v < 1024 * 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'M'
+  return (v / 1024 / 1024 / 1024).toFixed(1) + 'G'
+}
 
 // 转发弧线：同向多条规则做垂直偏移，避免完全重叠。
 const forwardEdges = computed(() => {
@@ -208,7 +245,8 @@ const measure = () => {
   width.value = Math.max(320, w)
   // 高度按实际可用宽度决定（嵌入右栏时窗口宽不代表画布宽）：
   // 太窄时压低高度，避免大片空白把规则表顶到屏幕外。
-  height.value = w < 720 ? Math.max(280, Math.round(w * 0.62)) : 340
+  // 节点卡片含隧道状态行后约 100px 高，环形布局还要留上下边距。
+  height.value = w < 720 ? Math.max(340, Math.round(w * 0.72)) : 400
 }
 onMounted(() => {
   measure()
@@ -240,6 +278,9 @@ watch(() => props.narrow, measure)
   stroke-width: 1.5;
   stroke-dasharray: 5 6;
 }
+/* 隧道已连通：加粗 + 提高不透明度，与「未建立」一眼区分 */
+.tunnel.up { stroke-opacity: 0.85; stroke-width: 2.5; }
+.tunnel.idle { stroke-opacity: 0.18; stroke-dasharray: 3 8; }
 .forward {
   stroke: var(--color-action-blue);
   stroke-width: 2;
@@ -293,6 +334,19 @@ watch(() => props.narrow, measure)
 .node-sub .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .caps { flex: none; color: var(--color-confirm-green); }
 .caps.warn { color: #f59e0b; }
+/* 节点卡片里的隧道状态行 */
+.node-tunnel {
+  margin-top: 5px; display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; color: var(--color-slate);
+}
+.node-tunnel .tdot { width: 6px; height: 6px; border-radius: 50%; background: #cbd5e1; flex: none; }
+.node-tunnel.up { color: #047857; }
+.node-tunnel.up .tdot { background: #10b981; }
+.node-tunnel.pending { color: #b45309; }
+.node-tunnel.pending .tdot { background: #f59e0b; }
+.node-tunnel.error { color: #b91c1c; }
+.node-tunnel.error .tdot { background: #ef4444; }
+.node-tunnel .tbytes { margin-left: auto; font-size: 10px; opacity: .85; }
 .node-foot {
   margin-top: 5px; padding-top: 4px; border-top: 1px dashed var(--border-card);
   font-size: 10px; color: var(--color-slate);

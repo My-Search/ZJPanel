@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/mesh"
+	"zjpanel/backend/internal/meshtun"
 	"zjpanel/backend/internal/relay"
 )
 
@@ -54,6 +56,21 @@ func (s *Server) registerAgentRelayRoutes() {
 			_ = svc.AcceptEntry(c.Request.Context(), conn, h, c.ClientIP())
 		case "target":
 			_ = svc.AcceptTarget(c.Request.Context(), conn, h, c.ClientIP())
+		case "tunnel":
+			// 三层隧道：hostId 一律以 token 为准，Agent 自报值不参与准入。
+			if s.MeshTunnel == nil {
+				_ = meshtun.WriteReady(c.Request.Context(), conn, fmt.Errorf("面板未启用隧道"))
+				return
+			}
+			// 先做准入再回执：未开隧道的主机连上来要立刻被拒，而不是先收包再丢。
+			if _, err := s.Mesh.AuthorizeTunnel(hostID); err != nil {
+				_ = meshtun.WriteReady(c.Request.Context(), conn, err)
+				return
+			}
+			if err := meshtun.WriteReady(c.Request.Context(), conn, nil); err != nil {
+				return
+			}
+			_ = s.MeshTunnel.Accept(c.Request.Context(), hostID, conn)
 		default:
 			_ = conn.Close(4004, "bad role")
 		}
@@ -79,6 +96,22 @@ func (s *Server) registerMeshRoutes() {
 			return
 		}
 		s.audit(c, "mesh.sync", "all")
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	// 三层隧道开关：按主机启用/关闭，期望状态下发 Agent 后由 Agent 建/拆 TUN。
+	g.POST("/tunnel/:id/:action", func(c *gin.Context) {
+		hostID := idParam(c)
+		action := c.Param("action")
+		if action != "enable" && action != "disable" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "未知操作: " + action})
+			return
+		}
+		if err := s.Mesh.SetTunnelEnabled(hostID, action == "enable"); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		s.audit(c, "mesh.tunnel."+action, strconv.Itoa(int(hostID)))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 

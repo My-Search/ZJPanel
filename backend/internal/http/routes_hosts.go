@@ -115,6 +115,8 @@ func (s *Server) registerHostRoutes() {
 				"os": h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "kernel": h.Kernel,
 				"deviceModel": h.DeviceModel, "cpuModel": h.CPUModel, "cores": h.Cores,
 				"hostname": h.Hostname, "caps": h.AgentCaps, "meshIp": h.MeshIP,
+				"tunnelEnabled": h.TunnelEnabled, "tunnelStatus": h.TunnelStatus,
+				"tunnelName": h.TunnelName, "tunnelError": h.TunnelError,
 				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 				"panelVersion": buildinfo.Version,
 			})

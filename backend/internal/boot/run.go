@@ -189,7 +189,7 @@ func Run() {
 	// 端口转发：本机进程内 Manager + 远程 Agent RPC；Firewall 放行由 pf_allow 局部刷新。
 	portFwdSvc := initPortForward(cfg, db, agentSvc, eventBus)
 	// 虚拟组网：mesh 控制面（虚拟 IP + 概览）+ relay 中继数据面（跨主机端口转发）。
-	meshSvc := initMesh(db, agentSvc, portFwdSvc)
+	meshSvc, tunSvc := initMesh(db, agentSvc, portFwdSvc)
 	// 防御检查定时跑并落库：即使没人打开页面，刷新后也有最近一次的审计结果。
 	agentSvc.StartAuditScheduler(6 * time.Hour)
 
@@ -276,6 +276,7 @@ func Run() {
 	srv.Agent = agentSvc
 	srv.PortForward = portFwdSvc
 	srv.Mesh = meshSvc
+	srv.MeshTunnel = tunSvc
 	srv.Cert = certSvc
 	srv.Updater = updater
 	srv.Plugins = pluginMgr

@@ -98,14 +98,18 @@ func flagValue(args []string, name string) string {
 // 内核放行改为 Windows 防火墙入站规则（见 portfwd_firewall_windows.go）。
 func agentCaps() []string {
 	// browse 是全平台只读目录浏览，供面板路径选择器使用（fileRoots 非空时受限）。
+	// transferdir 是目录（递归）传输；旧 Agent 只认单文件，面板据此拦截，避免把
+	// 目录帧流当成一个文件写坏目标机。
 	// relay 是跨主机转发的面板中继接入，纯用户态出站 WS，Linux/Windows 都支持。
+	// tunnel 是三层隧道（TUN 网卡 + 路由注入）：Linux /dev/net/tun、Windows Wintun、
+	// macOS utun，三平台都具备。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "transfer", "browse", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "shell"}
+		return []string{"metrics", "transfer", "transferdir", "browse", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
-		return []string{"metrics", "transfer", "browse", "upgrade", "portfwd", "relay", "shell"}
+		return []string{"metrics", "transfer", "transferdir", "browse", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
-		return []string{"metrics", "transfer", "browse", "upgrade", "shell"}
+		return []string{"metrics", "transfer", "transferdir", "browse", "upgrade", "relay", "tunnel", "shell"}
 	}
 }
 

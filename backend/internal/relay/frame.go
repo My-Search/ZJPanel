@@ -30,11 +30,12 @@ const dialTimeout = 5 * time.Second
 //
 //	role=entry  入口 Agent 发起，声明要转发到哪个主机、目标地址与协议。
 //	role=target 目标 Agent 收到 relay_accept 后发起，带面板下发的一次性 ticket。
+//	role=tunnel 开启三层隧道的主机发起，本连接承载该主机进出的全部 IP 包。
 type hello struct {
-	Role     string `json:"role"` // entry | target
+	Role     string `json:"role"` // entry | target | tunnel
 	Ticket   string `json:"ticket,omitempty"`
 	StreamID string `json:"streamId,omitempty"`
-	HostID   uint   `json:"hostId,omitempty"` // entry：入口主机
+	HostID   uint   `json:"hostId,omitempty"` // entry：入口主机；tunnel：隧道主机
 	SpecID   uint   `json:"specId,omitempty"` // entry：规则 ID（用于事件与限流键）
 	DstHost  uint   `json:"dstHostId,omitempty"`
 	DstAddr  string `json:"dstAddr,omitempty"`
@@ -58,6 +59,9 @@ func (h hello) validate() error {
 		if h.Ticket == "" || h.StreamID == "" {
 			return fmt.Errorf("target 缺少 ticket 或 streamId")
 		}
+	case "tunnel":
+		// 隧道连接的 hostId 由面板从 token 反查后回填（见 routes_mesh.go），
+		// Agent 侧不传或传错都不影响准入。
 	default:
 		return fmt.Errorf("未知角色: %s", h.Role)
 	}

@@ -67,7 +67,7 @@
               {{ current.name }}
               <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
               <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
-              <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" title="组网逻辑地址：只用于跨主机转发的目标标识，宿主机上 ping 不通">
+              <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" :title="meshPillTitle(current)">
                 <ApartmentOutlined /> {{ current.meshIp }}
               </span>
             </div>
@@ -521,6 +521,15 @@ import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } fro
 import { useRoute } from 'vue-router'
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
+
+// meshPillTitle 组网地址的说明：开了隧道才能 ping 通，否则只是转发目标标识。
+// 直接写在 tooltip 里，避免用户 ping 不通时以为是故障。
+const meshPillTitle = (h: any) => {
+  if (!h) return ''
+  if (h.tunnelStatus === 'up') return `组网地址 ${h.meshIp}：隧道已连通，可直接 ping`
+  if (h.tunnelEnabled) return `组网地址 ${h.meshIp}：隧道已开启但当前未连通（${h.tunnelError || h.tunnelStatus || '等待 Agent'}）`
+  return `组网地址 ${h.meshIp}：仅用于跨主机转发的目标标识，开启隧道后才能 ping 通`
+}
 
 // 终端通道：没有 SSH 凭据一律走 Agent 交互终端。
 // Windows 主机默认不开 SSH 服务，Agent 在线时优先 ConPTY（更可靠）；

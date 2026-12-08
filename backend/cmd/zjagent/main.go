@@ -70,6 +70,19 @@ type client struct {
 	shells  map[string]*agentShellSession
 }
 
+// activeClient 当前活跃的控制连接，供没有 client 引用的辅助 goroutine
+// （隧道状态上报）发消息。单连接模型下只需要一个指针。
+var (
+	activeClientMu sync.RWMutex
+	activeClient   *client
+)
+
+func setActiveClient(c *client) {
+	activeClientMu.Lock()
+	activeClient = c
+	activeClientMu.Unlock()
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -209,6 +222,7 @@ func runAgent(args []string) {
 	c := &client{cfg: cfg, seen: map[string]string{}}
 	c.host, _ = os.Hostname()
 	c.agentID = readOrCreateID()
+	setActiveClient(c)
 	if hasCap("portfwd") {
 		// 端口转发运行期事件走现有 event 通道，面板会写入主机事件流并发布 portfwd.* 总线事件。
 		setPortForwardEventReporter(func(ev portforward.Event) {
@@ -365,6 +379,17 @@ func (c *client) connect(ctx context.Context) error {
 				relayRT.setHostID(uint(id))
 				relayRT.setConfig(relayAgentConfig(c.cfg.Panel, c.cfg.Token))
 			}
+			// 隧道只需要面板地址与 token；主机身份由面板按 token 反查。
+			tunnelRT.setConfig(tunnelAgentConfig(c.cfg.Panel, c.cfg.Token))
+			// 隧道期望状态随 welcome 下发：面板重启/Agent 重连后自动恢复，
+			// 不必再等一条 tunnel_apply（否则面板重启会让隧道永久断开）。
+			if hasCap("tunnel") {
+				if enabled, meshIP, mtu, ok := tunnelConfigFromWelcome(msg); ok {
+					if enabled {
+						go tunnelRT.Apply(true, meshIP, mtu)
+					}
+				}
+			}
 		case "cmd":
 			var cm cmdMsg
 			_ = json.Unmarshal(data, &cm)
@@ -456,6 +481,8 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return portfwdStatusCmd(p)
 	case "relay_accept":
 		return relayAcceptCmd(p)
+	case "tunnel_apply":
+		return tunnelApplyCmd(p)
 	case "ban_ip":
 		return banIP(p)
 	case "unban_ip":

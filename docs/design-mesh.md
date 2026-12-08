@@ -11,18 +11,35 @@
 - 位于 NAT 之后、没有公网入站端口的主机（如家庭宽带下的 Windows 桌面）无法被反向访问；
 - 「把美西服务器的 8080 转发到我本机的 3000」这类跨主机需求无法表达，只能手工在目标机上开反向隧道。
 
-## 2. 非目标（重要）
+## 2. 两条数据面（重要）
 
-**不做三层隧道。** 本功能不是 VPN，也不是 WireGuard/EasyTier/Tailscale：
+组网有两种用法，共用同一套虚拟 IP 分配，但数据面完全不同：
 
-- 不创建 TUN/TAP 设备，不注入路由，不接管系统网络栈；
-- `10.10.0.0/24` 是**面板内的逻辑地址**，仅用于「跨主机转发的目标标识」与拓扑展示，
-  在宿主机上 `ping 10.10.0.3` 不通；
-- 不做 NAT 穿透打洞。主机间流量**始终经面板中转**，因此带宽受面板出口限制。
+### 2.1 端口转发（默认，零特权）
 
-这样做的理由是它与现有架构一致：项目所有跨主机能力（文件传输、Agent 控制）都建立在
-「Agent 出站连面板」之上，没有引入新的特权面（不需要 `/dev/net/tun`、内核模块、
-Windows 驱动签名），单容器部署模型不变。
+不建 TUN、不注入路由，`10.10.0.0/24` 只是**面板内的逻辑地址**，用于「跨主机转发的目标标识」
+与拓扑展示。宿主机 `ping 10.10.0.3` **不通**。
+
+数据面是 `relay` 包：两端 Agent 出站连面板，面板做字节透传。
+
+### 2.2 三层隧道（按主机开启，可 ping）
+
+开启某台主机的隧道后，Agent 会：
+
+1. 创建 TUN 网卡（Linux `/dev/net/tun`、Windows Wintun、macOS `utun`）；
+2. 配置地址 `10.10.0.x/24` 与路由 `10.10.0.0/24 dev <tun>`；
+3. 开一条长连 WSS 到 `/api/agent/relay`（首帧 `role=tunnel`）；
+4. 双向转发原始 IP 包。
+
+此时宿主机可以 `ping 10.10.0.3`，也能直接跑任意 IP 协议（ICMP/TCP/UDP/…），
+不再需要为每个端口建转发规则。
+
+面板侧只做**按目的地址查表转发**：读 IPv4 头 dst → 查 `ssh_hosts.mesh_ip` → 写到目标主机的隧道。
+IP 包头自带源/目的，天然多路复用，**不需要流多路复用**（这是与 `relay` 包最大的结构差异）。
+
+### 2.3 共同限制
+
+不做 NAT 穿透打洞。主机间流量**始终经面板中转**，因此带宽受面板出口限制。
 
 ## 3. 拓扑
 
@@ -105,20 +122,51 @@ TCP 用 `websocket.NetConn` 适配成 `net.Conn`；UDP 用自实现的 `udpPacke
 
 ## 9. 已知限制
 
-1. 带宽受面板出口限制，大流量场景（如视频流）不适合。
+1. 带宽受面板出口限制，大流量场景（如视频流）不适合（端口转发与隧道都经面板）。
 2. UDP 每会话一条 WS，高并发短会话场景开销明显。
-3. `10.10.0.x` 不可直接 `ping`，只用于规则寻址与拓扑展示。
-4. macOS Agent 暂无 `relay` 能力位（与 `portfwd` 一致）。
+3. 隧道仅支持 IPv4（组网网段是 IPv4）；IPv6 留后续。
+4. 隧道未开启时 `10.10.0.x` 不可 `ping`，只用于规则寻址与拓扑展示。
+5. macOS Agent 暂无 `relay` 能力位（与 `portfwd` 一致），但支持 `tunnel`。
+6. 内置「本机」不参与隧道：面板容器内不建 TUN（避免容器额外特权）。
+7. 隧道 TUN 读取用 20ms 轮询而非 epoll（字符设备不被 Go netpoller 支持），
+   空闲时有极低开销。
+8. Windows 首次开隧道会安装 Wintun 驱动，企业环境若有驱动白名单策略会失败（会明确报错）。
 
 ## 10. 代码位置
 
 | 关注点 | 位置 |
 |--------|------|
-| 中继协议与配对 | `backend/internal/relay/` |
-| 虚拟 IP / 概览 / 规则 CRUD | `backend/internal/mesh/` |
+| 中继协议与配对（端口转发） | `backend/internal/relay/` |
+| 三层隧道数据面（面板路由 + Agent 收发） | `backend/internal/meshtun/` |
+| TUN 设备三平台实现 | `backend/internal/tun/`（`tun_linux.go` / `tun_windows.go` / `tun_darwin.go`） |
+| Agent 侧隧道编排与状态上报 | `backend/cmd/zjagent/tunnel.go` |
+| Wintun 驱动内嵌与释放 | `backend/cmd/zjagent/wintun_windows.go` + `backend/cmd/zjagent/wintun/` |
+| 虚拟 IP / 概览 / 规则 CRUD / 隧道开关 | `backend/internal/mesh/` |
 | 拨号抽象 | `backend/internal/portforward/dialer.go` |
 | 跨主机规则校验 | `backend/internal/portforward/panel/service.go` |
-| Agent 侧接入 | `backend/cmd/zjagent/relay.go` |
+| Agent 侧接入（端口转发中继） | `backend/cmd/zjagent/relay.go` |
 | HTTP | `backend/internal/http/routes_mesh.go` |
 | 装配 | `backend/internal/boot/mesh.go` |
 | 前端 | `frontend/src/views/MeshPage.vue`（作为组件嵌入 `HostsPage.vue`）、`components/MeshTopology.vue`、`components/MeshForwardModal.vue` |
+
+## 11. 三平台 TUN 实现差异
+
+| 平台 | 设备 | 包格式 | 配置方式 | 权限 |
+|------|------|--------|----------|------|
+| Linux | `/dev/net/tun` + `TUNSETIFF`（`IFF_TUN` + `IFF_NO_PI`） | 裸 IP 包 | `ip addr/route` | root（CAP_NET_ADMIN） |
+| Windows | Wintun 驱动（签名 DLL） | 裸 IP 包 | `netsh interface ipv4` | LocalSystem |
+| macOS | `utun` control socket（`AF_SYSTEM`） | 前后各 4 字节地址族头 | `ifconfig` / `route` | root |
+
+**Wintun 分发**：预编译 `wintun.dll` 压缩内嵌进 Agent 二进制（`go:embed`），
+启动隧道前释放到 exe 同目录。许可为 WireGuard LLC 的 Prebuilt Binaries License，
+允许随调用其 API 的软件分发（§3d），要求保留许可文本 —— `wintun-LICENSE.txt` 一并释放。
+
+**Linux/macOS 的读取方式**：TUN 是字符设备，Go 的 netpoller 不支持（`read: not pollable`），
+因此 fd 设为非阻塞 + `unix.Read/unix.Write`，遇 `EAGAIN` 短暂轮询。
+轮询必须能被取消（`Device.ReadPacket(ctx)`），否则关隧道/断线时读 goroutine
+会卡在「无包可读」的循环里，导致 `RunAgent` 永不返回、隧道不再重连。
+
+**只跑 IPv4**：建卡时关闭该网卡的 IPv6（Linux `disable_ipv6`、Windows
+`netsh interface ipv6 set interface admin=disable`），Agent 侧也跳过非 IPv4 帧。
+否则内核会自动发 IPv6 路由器通告/邻居请求，这些帧经隧道到面板只会被判非法包丢弃，
+在 UI 上表现为「有丢包但 ping 通」，误导排查。
