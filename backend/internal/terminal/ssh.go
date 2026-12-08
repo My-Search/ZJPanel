@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"sync"
 
-	"gorm.io/gorm"
 	"golang.org/x/crypto/ssh"
+	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -58,6 +58,12 @@ func dialSSH(host model.SshHost, box *pkg.SecretBox) (*ssh.Client, error) {
 			}
 		}
 		cfg.Auth = append(cfg.Auth, ssh.PublicKeys(signer))
+	case "none":
+		// 命令安装 / 仅 Agent 的主机没有 SSH 凭据：文件与命令应走 Agent，
+		// 不能把它当成「未知认证类型」抛给运维 Agent，让人误以为是配置写错。
+		return nil, fmt.Errorf("主机未配置 SSH 凭据（Agent 托管主机），请通过主机 Agent 操作")
+	case "local":
+		return nil, fmt.Errorf("内置本机不支持 SSH 连接")
 	default:
 		return nil, fmt.Errorf("未知认证类型: %s", host.AuthType)
 	}

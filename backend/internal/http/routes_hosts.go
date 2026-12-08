@@ -693,6 +693,9 @@ func (s *Server) registerHostRoutes() {
 		if err != nil {
 			return
 		}
+		// fs_read 的文件内容（base64）走控制 WS 回传，默认 32KB 读取上限不够；
+		// 与 Agent 侧同步放宽到 16MB（单文件原始上限 8MB）。
+		conn.SetReadLimit(16 << 20)
 		if haveTok {
 			s.Agent.Serve(hostID, conn, bootstrap, c.ClientIP())
 			return

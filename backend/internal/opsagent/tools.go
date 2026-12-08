@@ -595,6 +595,10 @@ func (s *Service) toolHostExec(args map[string]any) string {
 	if h.Local {
 		return "错误: 内置本机不支持 SSH 执行（本机操作请使用结构化工具）"
 	}
+	if h.AuthType == "none" {
+		return fmt.Sprintf("错误: 主机 #%d「%s」是 Agent 托管主机，未配置 SSH 凭据，host_exec 不可用；"+
+			"请改用结构化工具，或在主机设置中补充 SSH 凭据", hostID, h.Name)
+	}
 	client, err := terminal.DialHostByID(s.db, s.box, hostID)
 	if err != nil {
 		return "错误: SSH 连接失败: " + err.Error()
@@ -612,8 +616,18 @@ func (s *Service) toolHostExec(args map[string]any) string {
 	case <-time.After(time.Duration(timeout) * time.Second):
 		return "错误: 执行超时（" + strconv.Itoa(timeout) + " 秒），命令可能仍在目标机运行，请检查"
 	}
-	if runErr != nil && strings.TrimSpace(out) == "" {
-		return "错误: " + runErr.Error()
+	if runErr != nil {
+		// 退出码非零也是有效结果：必须把 stdout/stderr 一起回给模型。
+		// 否则像 `cd ... && grep ... && mysql ...` 这类 && 链在 grep 不匹配时
+		// 会静默退出 1，模型只看到「Process exited with status 1」，无法定位。
+		msg := strings.TrimSpace(out)
+		hint := ""
+		if msg == "" {
+			msg = "（命令没有产生 stdout/stderr）"
+			hint = "\n提示: 非零退出且没有任何输出，常见原因是 && 链中的前置命令（cd/grep/test 等）静默失败；" +
+				"请拆开逐段执行，或用 set -x 重跑一次定位。"
+		}
+		return "错误: " + runErr.Error() + "\n输出:\n" + trunc(msg, 8000) + hint
 	}
 	s.audit("opsagent.host_exec", fmt.Sprintf("host=%d cmd=%s", hostID, trunc(command, 200)))
 	return trunc(strings.TrimSpace(out), 8000)
@@ -706,6 +720,12 @@ func numOf(v any) int64 {
 	case int64:
 		return x
 	case int:
+		return int64(x)
+	case uint:
+		return int64(x)
+	case uint64:
+		return int64(x)
+	case uint32:
 		return int64(x)
 	case json.Number:
 		n, _ := x.Int64()

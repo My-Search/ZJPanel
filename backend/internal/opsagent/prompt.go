@@ -204,6 +204,8 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 - 只改少量内容用 edit_file 精确替换（old_string 需与原文逐字符一致；多处匹配时补上下文或 replace_all=true），不要用 write_file 整体重写
 - 新建文件或确需整体覆盖/追加才用 write_file；大文件先用 read_file 分页确认
 - hostId 不填时默认会话绑定主机，未绑定则面板本机；操作前先确认路径与影响范围
+- 路径按目标主机的平台填写：Windows 用 D:\...（或 D:/...），Linux/macOS 用 /...；不要改成另一种分隔符
+- Agent 托管主机（无 SSH 凭据）的读写走主机 Agent，需 Agent 在线且已升级；Agent 离线时先查主机状态，不要误以为是路径写错
 
 # 外部 MCP 工具
 名称以 ext_ 开头的是第三方 MCP（如 GitHub）的工具，属于外部系统。

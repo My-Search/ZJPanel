@@ -306,6 +306,8 @@ func (c *client) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// fs_read 的文件内容走控制 WS 回传，默认 32KB 读取上限会把正文截断/拒绝。
+	conn.SetReadLimit(16 << 20)
 	if c.conn != nil {
 		_ = c.conn.Close(websocket.StatusNormalClosure, "")
 	}
@@ -447,11 +449,15 @@ func (c *client) handleCmd(cm cmdMsg) {
 
 	ok, out := c.exec(cm.Kind, cm.Params)
 
+	// 大结果（fs_read 的文件内容）不进去重缓存：500 条 × 8MB 会把 Agent 内存打满。
+	// 丢弃缓存只会让极少数重发指令重新执行一次，不影响正确性。
 	c.seenMu.Lock()
-	if len(c.seen) > 500 { // 防无限增长：清空重建即可，重复指令会重新执行一次
-		c.seen = map[string]string{}
+	if len(out) <= 64<<10 {
+		if len(c.seen) > 500 { // 防无限增长：清空重建即可，重复指令会重新执行一次
+			c.seen = map[string]string{}
+		}
+		c.seen[cm.ID] = out
 	}
-	c.seen[cm.ID] = out
 	c.seenMu.Unlock()
 
 	_ = c.send(map[string]any{"type": "cmdResult", "id": cm.ID, "kind": cm.Kind, "ok": ok, "output": out})
@@ -514,6 +520,10 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return c.upgrade(p)
 	case "fs_list":
 		return c.fsListCmd(p)
+	case "fs_read":
+		return c.fsReadCmd(p)
+	case "fs_write":
+		return c.fsWriteCmd(p)
 	case "transfer_source":
 		return c.transferSourceCmd(p)
 	case "transfer_sink":

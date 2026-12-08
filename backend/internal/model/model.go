@@ -63,7 +63,7 @@ type SshHost struct {
 	CPUModel    string `gorm:"size:128;not null;default:''" json:"cpuModel"`
 	Cores       int    `gorm:"not null;default:0" json:"cores"`
 	Hostname    string `gorm:"size:128;not null;default:''" json:"hostname"`
-	// Agent 能力位（逗号分隔）：metrics,transfer,transferdir,browse,fsresolve,upgrade,defense,audit,firewall,portfwd,relay,tunnel,shell。
+	// Agent 能力位（逗号分隔）：metrics,transfer,transferdir,browse,fsresolve,fsread,fswrite,upgrade,defense,audit,firewall,portfwd,relay,tunnel,shell。
 	// 旧版 Linux Agent 不上报 caps，面板按 legacy 能力兜底。
 	AgentCaps string `gorm:"size:255;not null;default:''" json:"agentCaps"`
 	TokenHash string `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里

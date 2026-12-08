@@ -65,6 +65,7 @@ var securityEventKinds = map[string]bool{
 // host-event，组网页面因此不断自激刷新，必须静默。
 var quietKinds = map[string]bool{
 	"fs_list":        true,
+	"fs_read":        true, // 文件内容不进 agent_commands（体积大且可能含敏感数据）
 	"portfwd_status": true,
 	"relay_accept":   true,
 }
@@ -657,7 +658,8 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 		return false
 	}
 	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
-	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" && cap != "fsresolve"
+	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" &&
+		cap != "fsresolve" && cap != "fsread" && cap != "fswrite"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。

@@ -16,10 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"zjpanel/backend/internal/fsbrowse"
 	"zjpanel/backend/internal/mcp"
+	"zjpanel/backend/internal/model"
 )
 
-// MCP 文件工具：read_file / write_file / edit_file。默认操作面板本机；带 hostId 时走该主机的 SFTP。
+// MCP 文件工具：read_file / write_file / edit_file。默认操作面板本机；带 hostId 时
+// 优先走该主机在线 Agent 的 fs_read/fs_write（agent-only 主机无需 SSH 凭据），
+// Agent 离线或版本过旧再回退该主机的 SFTP。
 // 三个工具成功时统一返回紧凑 JSON（路径、范围/替换数、内容或写入字节数），不再拼接说明性长文本。
 // read_file 自动识别图片（常见图片扩展名或魔数），压缩后以 MCP image 内容块返回；
 // 文本读取有字节/行数上限并支持 offset/limit，避免把超大日志一次性灌给模型。
@@ -181,15 +185,9 @@ func (s *Service) ToolReadFile(args map[string]any) (*mcp.ToolResult, error) {
 	if filePath == "" {
 		return nil, fmt.Errorf("path 与 url 至少填一个")
 	}
-	if hostID > 0 {
-		if !strings.HasPrefix(filePath, "/") {
-			return nil, fmt.Errorf("指定主机上的路径必须是绝对路径（以 / 开头）")
-		}
-	} else {
-		if err := validateLocalFilePath(filePath); err != nil {
-			return nil, err
-		}
-		filePath = resolveLocalPath(filePath)
+	filePath, err := s.resolveFileTarget(hostID, filePath)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkForbiddenPath(filePath); err != nil {
 		return nil, err
@@ -229,15 +227,9 @@ func (s *Service) ToolWriteFile(args map[string]any) (*mcp.ToolResult, error) {
 	if len(content) > maxWriteBytes {
 		return nil, fmt.Errorf("写入内容超过 %dKB 上限，请拆分后再写", maxWriteBytes/1024)
 	}
-	if hostID > 0 {
-		if !strings.HasPrefix(filePath, "/") {
-			return nil, fmt.Errorf("指定主机上的路径必须是绝对路径（以 / 开头）")
-		}
-	} else {
-		if err := validateLocalFilePath(filePath); err != nil {
-			return nil, err
-		}
-		filePath = resolveLocalPath(filePath)
+	filePath, err := s.resolveFileTarget(hostID, filePath)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkForbiddenPath(filePath); err != nil {
 		return nil, err
@@ -250,14 +242,8 @@ func (s *Service) ToolWriteFile(args map[string]any) (*mcp.ToolResult, error) {
 		}
 		mode = os.FileMode(v)
 	}
-	if hostID > 0 {
-		if err := s.writeRemoteFile(hostID, filePath, content, appendMode, mode); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := writeLocalFile(filePath, content, appendMode, mode); err != nil {
-			return nil, err
-		}
+	if err := s.writeFilePath(hostID, filePath, content, appendMode, mode); err != nil {
+		return nil, err
 	}
 	s.audit("opsagent.file.write", fmt.Sprintf("host=%d path=%s bytes=%d append=%v", hostID, filePath, len(content), appendMode))
 	return jsonResult(writeFileOutput{
@@ -294,15 +280,9 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 	if oldString == "" {
 		return nil, fmt.Errorf("old_string 不能为空；删除整段内容请提供至少一行原文作为锚点")
 	}
-	if hostID > 0 {
-		if !strings.HasPrefix(filePath, "/") {
-			return nil, fmt.Errorf("指定主机上的路径必须是绝对路径（以 / 开头）")
-		}
-	} else {
-		if err := validateLocalFilePath(filePath); err != nil {
-			return nil, err
-		}
-		filePath = resolveLocalPath(filePath)
+	filePath, err := s.resolveFileTarget(hostID, filePath)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkForbiddenPath(filePath); err != nil {
 		return nil, err
@@ -349,14 +329,8 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 	if len(updated) > maxEditBytes {
 		return nil, fmt.Errorf("编辑后内容超过 %dKB 上限，请拆分后再改", maxEditBytes/1024)
 	}
-	if hostID > 0 {
-		if err := s.writeRemoteFile(hostID, filePath, updated, false, 0); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := writeLocalFile(filePath, updated, false, 0); err != nil {
-			return nil, err
-		}
+	if err := s.writeFilePath(hostID, filePath, updated, false, 0); err != nil {
+		return nil, err
 	}
 	s.audit("opsagent.file.edit", fmt.Sprintf("host=%d path=%s replacements=%d old=%d new=%d", hostID, filePath, count, len(oldString), len(newString)))
 	return jsonResult(editFileOutput{
@@ -370,10 +344,61 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 
 // ---- 读取实现 ----
 
+// resolveFileTarget 规范化文件工具的目标路径并校验绝对路径：
+//   - hostID=0 或主机是内置「本机」：按面板本机路径处理（解析符号链接后再做敏感路径检查）；
+//   - 远程主机：接受 Unix 的 / 与 Windows 盘符/UNC 写法，原样交给目标主机按自身平台解析。
+//
+// 此前远程路径硬编码「必须以 / 开头」，Windows 主机传 D:\... 会被直接拒绝。
+func (s *Service) resolveFileTarget(hostID uint, filePath string) (string, error) {
+	if hostID > 0 {
+		host, err := s.refHost(hostID)
+		if err != nil {
+			return "", err
+		}
+		if host.Local {
+			if err := validateLocalFilePath(filePath); err != nil {
+				return "", err
+			}
+			return resolveLocalPath(filePath), nil
+		}
+		if !fsbrowse.IsAbs(filePath) {
+			return "", fmt.Errorf("主机 #%d 上的路径必须是绝对路径（Linux/macOS 以 / 开头，Windows 以盘符或 \\\\ 开头）: %s", hostID, filePath)
+		}
+		return filePath, nil
+	}
+	if err := validateLocalFilePath(filePath); err != nil {
+		return "", err
+	}
+	return resolveLocalPath(filePath), nil
+}
+
 func (s *Service) readFilePath(hostID uint, filePath string, max int) ([]byte, int64, bool, error) {
 	if hostID > 0 {
-		return s.readRemoteFile(hostID, filePath, max)
+		host, err := s.refHost(hostID)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		if !host.Local {
+			// Agent 托管主机（authType=none）优先走 Agent：不需要 SSH 凭据，
+			// 也不会因为目标机没开 SSH 而失败。旧 Agent 没有 fsread 能力时才回退 SFTP。
+			if s.agent != nil && s.agent.Online(hostID) && s.agent.Supports(hostID, "fsread") {
+				res, err := s.agent.FsRead(hostID, filePath, max, 30*time.Second)
+				if err != nil {
+					return nil, 0, false, fmt.Errorf("读取失败: %w", err)
+				}
+				return res.Data, res.Size, res.IsDir, nil
+			}
+			if !hostHasSSH(host) {
+				return nil, 0, false, fmt.Errorf("主机 #%d 未配置 SSH 凭据，且 Agent 不在线或版本过旧，无法读取文件；请确认主机 Agent 在线并升级到最新版本", hostID)
+			}
+			return s.readRemoteFile(host, filePath, max)
+		}
 	}
+	return readLocalFile(filePath, max)
+}
+
+// readLocalFile 读面板本机（或内置「本机」伪主机）文件。
+func readLocalFile(filePath string, max int) ([]byte, int64, bool, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
@@ -399,15 +424,15 @@ func (s *Service) readFilePath(hostID uint, filePath string, max int) ([]byte, i
 	return data, st.Size(), false, nil
 }
 
-func (s *Service) readRemoteFile(hostID uint, filePath string, max int) ([]byte, int64, bool, error) {
+func (s *Service) readRemoteFile(host *model.SshHost, filePath string, max int) ([]byte, int64, bool, error) {
 	if s.sftp == nil {
 		return nil, 0, false, fmt.Errorf("SSH 文件通道未初始化")
 	}
-	cli, err := s.sftp.Client(hostID)
+	cli, err := s.sftp.Client(host.ID)
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("连接主机 #%d 失败: %w", hostID, err)
+		return nil, 0, false, fmt.Errorf("连接主机 #%d 失败: %w", host.ID, err)
 	}
-	f, err := cli.Open(filePath)
+	f, err := cli.Open(sftpHostPath(host, filePath))
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
 	}
@@ -556,19 +581,22 @@ func (s *Service) readImageURL(raw string) (*mcp.ToolResult, error) {
 	}}, nil
 }
 
-func (s *Service) writeRemoteFile(hostID uint, filePath, content string, appendMode bool, mode os.FileMode) error {
+func (s *Service) writeRemoteFile(host *model.SshHost, filePath, content string, appendMode bool, mode os.FileMode) error {
 	if s.sftp == nil {
 		return fmt.Errorf("SSH 文件通道未初始化")
 	}
-	cli, err := s.sftp.Client(hostID)
+	cli, err := s.sftp.Client(host.ID)
 	if err != nil {
-		return fmt.Errorf("连接主机 #%d 失败: %w", hostID, err)
+		return fmt.Errorf("连接主机 #%d 失败: %w", host.ID, err)
 	}
+	remotePath := sftpHostPath(host, filePath)
 	if !appendMode {
-		if err := cli.MkdirAll(path.Dir(filePath)); err != nil {
-			return err
+		if dir := parentHostDir(remotePath); dir != "." {
+			if err := cli.MkdirAll(dir); err != nil {
+				return err
+			}
 		}
-		f, err := cli.Create(filePath)
+		f, err := cli.Create(remotePath)
 		if err != nil {
 			return err
 		}
@@ -581,11 +609,11 @@ func (s *Service) writeRemoteFile(hostID uint, filePath, content string, appendM
 			return cerr
 		}
 		if mode != 0 {
-			_ = cli.Chmod(filePath, mode)
+			_ = cli.Chmod(remotePath, mode)
 		}
 		return nil
 	}
-	f, err := cli.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_APPEND)
+	f, err := cli.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_APPEND)
 	if err != nil {
 		return err
 	}
@@ -598,9 +626,77 @@ func (s *Service) writeRemoteFile(hostID uint, filePath, content string, appendM
 		return cerr
 	}
 	if mode != 0 {
-		_ = cli.Chmod(filePath, mode)
+		_ = cli.Chmod(remotePath, mode)
 	}
 	return nil
+}
+
+// writeFilePath 按主机类型选择写入通道：本机 os、在线 Agent fs_write、SSH/SFTP 回退。
+// 与 readFilePath 对称，agent-only 主机不因为缺少 SSH 凭据而无法写文件。
+func (s *Service) writeFilePath(hostID uint, filePath, content string, appendMode bool, mode os.FileMode) error {
+	if hostID > 0 {
+		host, err := s.refHost(hostID)
+		if err != nil {
+			return err
+		}
+		if !host.Local {
+			if s.agent != nil && s.agent.Online(hostID) && s.agent.Supports(hostID, "fswrite") {
+				if _, err := s.agent.FsWrite(hostID, filePath, []byte(content), appendMode, mode, 30*time.Second); err != nil {
+					return fmt.Errorf("写入失败: %w", err)
+				}
+				return nil
+			}
+			if !hostHasSSH(host) {
+				return fmt.Errorf("主机 #%d 未配置 SSH 凭据，且 Agent 不在线或版本过旧，无法写入文件；请确认主机 Agent 在线并升级到最新版本", hostID)
+			}
+			return s.writeRemoteFile(host, filePath, content, appendMode, mode)
+		}
+	}
+	return writeLocalFile(filePath, content, appendMode, mode)
+}
+
+func hostHasSSH(host *model.SshHost) bool {
+	return host != nil && (host.AuthType == "password" || host.AuthType == "key")
+}
+
+// sftpHostPath 把主机侧路径统一成 SFTP 服务端更稳妥的 / 分隔形式。
+// Windows OpenSSH 的 sftp 子系统接受 /；同时 path.Dir 这类 Unix 语义工具也不会误拆。
+func sftpHostPath(host *model.SshHost, filePath string) string {
+	if (host != nil && host.OS == "windows") || isWindowsAbsPath(filePath) {
+		return strings.ReplaceAll(filePath, `\`, "/")
+	}
+	return filePath
+}
+
+// isWindowsAbsPath 盘符开头的绝对路径（C:\ 或 C:/）。主机 OS 字段可能因
+// Agent 从未上线而未知，此时仍能识别 Windows 路径并做 SFTP 分隔符归一。
+func isWindowsAbsPath(p string) bool {
+	if len(p) < 3 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && (p[2] == '/' || p[2] == '\\')
+}
+
+// parentHostDir 跨平台取父目录：兼容 / 与 \，盘符根返回 C:\，其余空路径返回 "."。
+func parentHostDir(p string) string {
+	trimmed := strings.TrimRight(p, `/\`)
+	if trimmed == "" {
+		return "."
+	}
+	if i := strings.LastIndexAny(trimmed, `/\`); i > 0 {
+		dir := trimmed[:i]
+		if len(dir) == 2 && dir[1] == ':' {
+			return dir + "/" // D:\a.txt 的父目录是盘符根 D:/
+		}
+		return dir
+	} else if i == 0 {
+		return trimmed[:1]
+	}
+	if len(trimmed) == 2 && trimmed[1] == ':' {
+		return trimmed + "/"
+	}
+	return "."
 }
 
 func writeLocalFile(filePath, content string, appendMode bool, mode os.FileMode) error {
@@ -658,7 +754,10 @@ func resolveLocalPath(p string) string {
 }
 
 func checkForbiddenPath(filePath string) error {
-	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(filePath)))
+	// 分隔符归一同时兼容本机与远程 Windows 路径；面板运行在 Linux 时
+	// filepath.ToSlash 不会处理反斜杠，这里显式替换。
+	clean := strings.ToLower(strings.ReplaceAll(filePath, `\`, "/"))
+	clean = path.Clean(clean)
 	base := path.Base(clean)
 	switch {
 	case base == "shadow", base == "gshadow", base == "secret.key", strings.HasPrefix(base, "zjpanel.db"):
