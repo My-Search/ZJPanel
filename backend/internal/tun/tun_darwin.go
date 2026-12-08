@@ -34,6 +34,8 @@ type darwinDevice struct {
 	f    *os.File // 仅用于关闭
 	fd   int
 	name string
+	// rbuf 读缓冲：比最大包长多 4 字节留给地址族头，避免高频读时反复分配。
+	rbuf []byte
 	// wbuf 写缓冲：避免每次发包都分配。容量 = 4 字节头 + 最大包长。
 	wbuf []byte
 }
@@ -87,7 +89,6 @@ func Open(cfg Config) (Device, error) {
 		return closeOnErr(fmt.Errorf("读取 utun 网卡名失败: %w", gerr))
 	}
 
-	mtu := normalizeMTU(cfg.MTU)
 	// 与 Linux 同理：utun 是字符设备，Go netpoller 不支持，必须非阻塞 +
 	// unix.Read/unix.Write 轮询。这里从 os.NewFile 手里 dup 一份 fd 专用于读写。
 	if err := unix.SetNonblock(fd, true); err != nil {
@@ -103,7 +104,8 @@ func Open(cfg Config) (Device, error) {
 		f:    os.NewFile(uintptr(fd), name), // 仅用于关闭
 		fd:   dupFD,
 		name: name,
-		wbuf: make([]byte, 4+mtu+64),
+		rbuf: make([]byte, 4+65535),
+		wbuf: make([]byte, 4+65535),
 	}, nil
 }
 
@@ -111,15 +113,13 @@ func (d *darwinDevice) Name() string { return d.name }
 
 // ReadPacket 读一个包并剥掉 4 字节地址族头。非阻塞 + EAGAIN 短轮询。
 func (d *darwinDevice) ReadPacket(ctx context.Context, buf []byte) (int, error) {
-	// 先读到内部缓冲（多 4 字节），再拷出纯 IP 包。
-	tmp := make([]byte, len(buf)+4)
 	for {
-		n, err := unix.Read(d.fd, tmp)
+		n, err := unix.Read(d.fd, d.rbuf)
 		if err == nil {
 			if n <= 4 {
 				return 0, nil // 空包/异常短包
 			}
-			return copy(buf, tmp[4:n]), nil
+			return copy(buf, d.rbuf[4:n]), nil
 		}
 		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 			select {
