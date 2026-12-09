@@ -45,6 +45,7 @@ const MAIN_MENUS: { key: string; title: string; icon: FunctionalComponent }[] = 
   { key: '/apps', title: '应用', icon: ClusterOutlined },
   { key: '/nginx', title: 'Nginx', icon: CodeOutlined },
   { key: '/hosts', title: '主机', icon: CloudServerOutlined },
+  { key: '/browser', title: '浏览器', icon: GlobalOutlined },
   { key: '/certs', title: '证书', icon: SafetyCertificateOutlined },
   { key: '/monitor', title: '监控', icon: DashboardOutlined },
   { key: '/waf', title: 'WAF', icon: SafetyOutlined },

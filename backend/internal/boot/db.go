@@ -37,7 +37,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// 导致 /api/sites 等读取接口 500。
 	repairLegacyComposeIDs(db)
 	if err := db.AutoMigrate(
-		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
+		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.BrowserProfile{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
 		&model.AgentBootstrap{},
 		&model.Site{}, &model.ComposeProject{},
 		&model.AcmeAccount{}, &model.DnsCredential{}, &model.CertTask{}, &model.CertInfo{}, &model.CertRun{},

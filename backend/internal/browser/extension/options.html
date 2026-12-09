@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZJPanel Browser Bridge 设置</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="options">
+  <main class="card">
+    <h1>ZJPanel 浏览器桥</h1>
+    <p class="lead">把当前浏览器的标签页接入 ZJPanel。配对完成后，MCP / AI 运维智能体只能看到人工明确开放给它的标签页。</p>
+
+    <div id="status" class="status">读取状态…</div>
+
+    <label>
+      <span>面板地址</span>
+      <input id="panelUrl" type="url" placeholder="https://panel.example.com" autocomplete="off">
+      <small>面板的访问地址；如有安全入口（/zjpanel），请按实际访问地址完整填写。</small>
+    </label>
+
+    <label>
+      <span>配对令牌</span>
+      <input id="token" type="password" placeholder="zbp_..." autocomplete="off">
+      <small>在面板「浏览器 → 配对浏览器」生成，明文只展示一次。</small>
+    </label>
+
+    <label>
+      <span>显示名称（可选）</span>
+      <input id="name" type="text" placeholder="工作机 Chrome" autocomplete="off">
+    </label>
+
+    <div class="actions">
+      <button id="save" class="primary">保存并连接</button>
+      <button id="reconnect">重新连接</button>
+      <button id="openPanel">打开面板浏览器页</button>
+    </div>
+
+    <section class="tips">
+      <h2>工作方式</h2>
+      <ul>
+        <li>扩展通过出站 WebSocket 连接面板，不在本机开放入站端口。</li>
+        <li>Agent 操作页面时使用 Chrome DevTools Protocol；标签页出现调试提示条属于正常现象。</li>
+        <li>人工打开或新建的标签页默认对 Agent 不可见，可在面板「浏览器」页切换可见性。</li>
+        <li>Agent 新建的标签页默认可见；关闭可见性后 MCP 立即无法列出或操作该标签页。</li>
+      </ul>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

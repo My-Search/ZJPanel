@@ -29,6 +29,19 @@ type ApiKey struct {
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
 
+// BrowserProfile 浏览器扩展配对凭据。面板只存 token 哈希，明文仅在生成/轮换时展示一次。
+// 一个 Profile 对应一个浏览器扩展安装（可来自不同浏览器/配置），同一 Profile 只保留最新连接。
+type BrowserProfile struct {
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	Name      string     `gorm:"size:64" json:"name"`
+	TokenHash string     `gorm:"size:64;uniqueIndex" json:"-"`
+	Version   string     `gorm:"size:32" json:"version"`
+	Browser   string     `gorm:"size:128" json:"browser"`
+	UserAgent string     `gorm:"size:512" json:"userAgent"`
+	CreatedAt time.Time  `json:"createdAt"`
+	LastSeen  *time.Time `json:"lastSeen"`
+}
+
 // SshHost 主机：既是 SSH 终端的目标，也是 Agent 管理的宿主。
 // 一张表承载两种形态（未装 Agent / 已装 Agent），避免「终端主机」与「受管主机」两套清单。
 type SshHost struct {

@@ -1,6 +1,6 @@
 # ZJPanel
 
-Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主机 Agent + Docker 容器管理 + MCP + 证书自动化（certd 式管线）+ 插件化扩展**，单容器 Docker 部署。
+Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主机 Agent + 浏览器 Agent 接管 + Docker 容器管理 + MCP + 证书自动化（certd 式管线）+ 插件化扩展**，单容器 Docker 部署。
 
 ## 界面预览
 
@@ -22,6 +22,7 @@ Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主
 | **Compose 导入** | 「应用 → 通过 docker-compose.yml 文件导入」文件夹选择向导（宿主机目录默认映射 `/opt:/opt`，容器内路径=宿主机路径），解析服务与发布端口导入为反代站点；同目录的多份 `docker-compose.<name>.yml` 视为该应用的一级/二级文件：一级固定名优先（目录里只有变体时按名排序第一个提升为一级），二级在项目卡片里默认收起、点开展开，up/down/restart 只作用于所选文件；二级与一级共用目录下的 `zjpanel.json`（顶层 `file` 记一级、`sites[].file` 记二级站点归属）；站点声明写入目录下 `zjpanel.json`，面板变化自动写回，迁移时扫目录即恢复；「添加网站」弹窗另有「关联已有网站」页签：把面板里尚无应用归属的已有网站一键挂到本项目（只补归属并写回声明，不改反代目标/SSL/维护状态），按反代端口（compose 发布端口 / 运行中容器端口）与静态目录判定疑似项，疑似网站置顶标注并默认勾选；「更多 → 删除」二次确认后删除关联网站并把项目从面板列表移除（容器与目录不动，`zjpanel.json` 保留，下次经导入向导「按声明恢复」即可重新管理）；「更多 → 标记停用/恢复正常」声明应用运维状态，停用应用的关联网站掉线不告警、不计入安全中心（探测仍按常规频率）；「一切安好？」二次确认后现场复检全部网站，把网站全 down 的应用置停用、有站点可用的应用置正常，并回显变更清单与方向 |
 | **主机** | 一台机器一个对象：SSH 主机管理与终端合并；SSH 添加时可选「立即安装 Agent」，也可用面板生成的一行命令安装；Agent 出站反连（首帧 hello 认证 + 长期 token），15s 心跳上报负载/内存/磁盘/连接/SSH 会话/端口；详情页概览/防御/防火墙/端口转发/事件/终端/设置七个 Tab，Agent 版本落后可见并支持一键升级与卸载（ack 成功才删记录；升级后会盯 Agent 是否真的以新版本回连，没生效就写一条主机事件说明原因，Windows 由 Agent 自身的 `upgrade-helper` 子进程停服/替换/改 SCM binPath/启动，失败回滚旧版本），并支持**换绑**：旧机器卸载/报废后，同一条记录（名称/分组/组网 IP/隧道开关/端口转发规则/防火墙策略/事件历史）可交给另一台机器，生成命令时作废旧 token、清空旧 SSH 凭据与机器信息、断开旧连接，新机器回连自动认领并恢复隧道与转发（防火墙策略需在新机器「立即应用」；内置本机不支持）；面板内置 Agent 更新时主机回连会**自动升级**（默认开，`ZJPANEL_AGENT_AUTOUPDATE=0` 关闭；与手动升级共用冷却通道，10 分钟起、连续失败指数退避封顶 1 小时）；内置「本机」伪主机不在主机列表展示（容器内 Shell 走「终端」页的「本地终端」，本机防火墙/端口转发入口随之隐藏，记录本身保留供插件/AI 使用）。防御页含 SSH/账号/持久化/暴露面/Webshell 五类只读基线检查（结果按主机落库，刷新/切换主机不丢；Agent 在线时每 6 小时自动检查），以及**前置云防火墙**：单一总开关（开启后公网入站默认拒绝，仅白名单端口可达），端口规则的来源支持多个 IPv4/IPv6 地址或 CIDR（一行粘贴 Cloudflare 等 CDN 的全部网段即可），IPv4/IPv6 动态封禁集合（`ban_v4`/`ban_v6`，TTL 到期自动解封），独立表 `inet zjpanel` 不触碰系统已有规则；回环、Docker 网桥/容器网段、私网（RFC1918/CGNAT/IPv6 ULA）结构性天然放行，FORWARD 链 `priority -5` 抢在 Docker 之前按 DNAT 前原始端口拦截；规则增删改即下发，1.5s 探活后自动确认，180s 未确认自动回滚到上一版；host 网络容器需 `cap_add: NET_ADMIN` 且镜像内置 nftables；**端口转发**在防火墙 Tab 旁独立管理：TCP/UDP 用户态 L4 转发（目标支持 `127.0.0.1`、来源 CIDR 下沉内核 `pf_allow` 子链、PROXY v1/v2、连接上限、目标热更新、TCP 半关闭），本机映射由面板进程监听、远程由 `zjagent` 执行，变更按主机 revision 全量下发，Agent 回连/重启与备份恢复后自动对账；**三层隧道**（按主机开关，组网页「三层隧道」列表控制）：开启后 Agent 建 TUN 网卡（Linux `/dev/net/tun`、Windows Wintun 驱动随 Agent 内嵌分发、macOS `utun`）并注入 `10.10.0.0/24` 路由，IP 包经面板按目的地址查表转发，因此宿主机可直接 `ping 10.10.0.x` 并跑任意 IP 协议，不必为每个端口建转发规则；隧道状态（连通/建立中/异常）、网卡名与收发字节在组网页与拓扑上展示，期望状态随 welcome 下发，Agent 或面板重启后自动恢复；内置「本机」不参与隧道（容器内不建 TUN）；终端 Tab 内嵌单会话终端，自带文件上传/下载/在线编辑与底部资源条（文件面板走 SFTP，仅对有 SSH 凭据的非 Windows 主机提供；Windows 主机与 Agent 终端不显示该面板）；Agent 支持三平台：Linux（systemd，保留全部防火墙/防御/审计/端口转发能力）、Windows（原生服务，`sc failure` 自动重启）、macOS（LaunchDaemon）；Windows/macOS 提供指标、富系统信息（系统名/版本/内核/机型/CPU/核数）、主机间文件传输、文件内容读写（fs_read/fs_write）、端口转发（Windows 自动写防火墙入站规则）与自动升级，交互终端全平台可用（Windows ConPTY、macOS/Linux PTY，无 SSH 凭据的主机也能开）；防火墙/防御托管仍仅 Linux。所有平台 Agent 二进制在构建期压缩嵌入面板（`internal/agentbin`），运行时不从 GitHub 下载。**跨主机文件传输**：面板中转的 HTTP 流式传输，不落盘、不开放入站端口，源/目标 Agent 各自计算 SHA256，目标写临时文件校验后原子替换；支持单文件与**目录递归传输**（源端预扫描精确字节数，自描述帧流复用同一通道；符号链接/设备等非常规文件跳过，条目上限 20 万）、目录目标、覆盖开关、取消与历史记录，源/目标路径可在对应主机上**点选浏览**（Agent `fs_list` 只读列目录，受 `fileRoots` 约束；旧 Agent 无 `browse` 能力位时仍可手填），入口在主机列表「跨主机传输」。概览每 5 秒自动刷新，在线状态以 60 秒内心跳为准 |
 | **组网** | 主机虚拟组网与跨主机端口转发可视化：每台主机分配 `10.10.0.0/24` 内的虚拟 IP，**两条数据面**：①默认零特权——虚拟 IP 仅作目标标识与拓扑展示，跨主机规则复用 `port_forwards` 表（`dst_host_id`/`dst_addr`/`relay`），入口主机监听公网端口后，字节流经**面板中继**送达目标主机 Agent，由它拨本地端口（默认 `127.0.0.1`）——两端都出站连面板，目标机无需任何公网入站，支持 TCP 与 UDP（一条 WS 一条流，UDP 按客户端会话分连接并保留数据报边界），中继准入以面板数据为准（不信任 Agent 上报的目标），ticket 一次性 10 分钟；②**三层隧道**（按主机开关，默认关）——Agent 建 TUN 网卡并注入路由，宿主机可直接 `ping 10.10.0.x` 并跑任意 IP 协议，见「主机」行；组网视图并入「主机」页（列表头「虚拟组网」按钮切换右侧详情区，不占独立菜单）：可视化拓扑画布（SVG 自动环形布局、可拖拽、转发弧线与端口标签联动规则表、隧道连通着色；隧道开关直接在节点卡片上，从节点右缘圆点拖到另一台主机即新建一条「本机为入口」的转发，弧线箭头表示流向、标签写明两端端口，双击标签进入编辑）；新建主机默认加入虚拟组网（创建即分配组网地址并置为开启，Agent 首次回连自动建隧道，不需要的可在节点卡片上关掉）+ 规则表 + 新建弹窗 + 隧道开关列表；单机端口转发 Tab 中跨主机规则标注「跨主机」并置为只读，点「在组网中管理」跳到主机页组网视图。设计见 `docs/design-mesh.md` |
+| **浏览器** | Chrome/Edge MV3 扩展接入真实浏览器：左侧菜单「浏览器」可实时查看 Agent 操作状态、标签页列表与页面截图；人工新增/打开/恢复的标签页**默认对 Agent 不可见**，可在列表中逐个开启可见性，Agent 新建标签页默认可见；扩展出站 WSS 首帧 token 配对接入（不入站端口、不开 Chrome 远程调试端口），页面操作走 `chrome.debugger` CDP（导航/快照/点击/输入/按键/滚动/下拉/执行 JS/整页截图）；MCP 核心工具 `browser_admin`（status/tabs/open/activate/close/navigate/back/forward/reload/snapshot/click/type/press/hover/scroll/select/wait/logs/clear_logs/eval）与 `browser_screenshot`（MCP image 内容块）；面板对隐藏标签二次校验，扩展侧再按 `source=agent` 校验一次；每次 Agent 操作经 WS 广播活动时间线并自动回传 JPEG 预览；Agent `open` 的新标签从 `about:blank` 起附加调试器，`logs` 可读首屏 console/JS 异常/失败请求，已存在标签首次附加前的事件需先 reload；关闭面板页面只停 UI 订阅，不影响扩展 WS、内置 Agent 会话或 MCP 浏览器操作（关闭整个浏览器才会离线）。设计见 `docs/design-browser-bridge.md` |
 | **Docker** | 容器/镜像/网络/卷管理，日志跟随、exec 终端（底部资源条：CPU/内存/网络上下行/进程数，按需 3s 采样）、镜像拉取（WS 进度） |
 | **证书** | certd 式管线：申请（HTTP-01/DNS-01，lego 多 DNS 提供商）→ 部署目标（本机 nginx / SSH 上传 / 本地脚本，可插件扩展）→ cron 自动续期；证书仓库 + 运行历史实时日志 |
 | **请求地图** | access log 增量解析 + GeoLite2 城市级聚合（城市/国家/坐标），ECharts 世界地图 + 城市散点 + 流向线，WS 实时刷新；地区屏蔽/开放规则默认只影响展示与统计，勾选「同时真实拦截」后同步为 nginx geo 真实 444/403（画矩形/多边形时按 world.json 国界求交换算成国家集合，GeoIP 只有国家级精度；白名单始终放行；未生效时界面明确提示「拦截未生效」） |
@@ -101,7 +102,7 @@ cd backend && go build -o zjpanel ./cmd/zjpanel
 { "mcpServers": { "zjpanel": { "url": "http://面板IP:9000/mcp", "headers": { "X-Api-Key": "<key>" } } } }
 ```
 
-v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）。旧工具仍保留在 `/mcp` 兼容，但标记 legacy；内置 AI 运维默认只注入域工具 + 文件/通知/概览等基础工具。
+v1.2 起核心能力收敛为 8 个域级工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）、`browser_admin`（真实浏览器标签页；只对人工开放给 Agent 的标签生效，含 snapshot/交互/console/network 诊断）。另有只读 `browser_screenshot` 返回 MCP image 内容块。旧工具仍保留在 `/mcp` 兼容，但标记 legacy；内置 AI 运维默认只注入域工具 + 文件/通知/概览等基础工具。
 
 **插件工具默认收纳**：插件启用后，其 `RegisterMCPToolWithOptions` 声明的工具自动归入 `plugin:<插件ID>` 组，不出现在 `/mcp` 的 `tools/list` 中。调用方需要时：
 
@@ -175,9 +176,10 @@ ZJPanel/
 │   ├── cmd/zjagent/        # 主机 Agent（单二进制；Linux systemd / Windows 服务 / macOS launchd）
 │   ├── internal/agentbin/  # 全平台 Agent 压缩包 go:embed（构建期生成，运行时零 GitHub 依赖）
 │   ├── internal/agentproto/# 面板与 Agent 共享协议类型（避免 Agent 打进 GORM/WS）
+│   ├── internal/browser/extension/ # Chrome/Edge MV3 扩展源码（运行时 go:embed 打 zip 供面板下载）
 │   ├── sdk/plugin/         # 插件 SDK（稳定接口）
 │   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/
-│   │                       # agent(含 transfer)/mcp/extmcp/opsagent/llm/cleanup/plugin/update/portforward/relay/mesh/firewall/http
+│   │                       # agent(含 transfer)/browser/mcp/extmcp/opsagent/llm/cleanup/plugin/update/portforward/relay/mesh/firewall/http
 │   └── plugins/            # 内置插件：notifywebhook / webhooks / dbadmin / cronjobs / cloudflare
 └── frontend/               # Vue3 + TS + Ant Design Vue
 ```
@@ -191,5 +193,6 @@ ZJPanel/
 - SSH 密码/私钥、ACME 账户私钥、DNS 凭证均 AES-256-GCM 加密落库，v2 密文带 AAD 字段绑定（密文不可跨字段互换），启动时自动从旧格式无感升级；主密钥默认 `data/secret.key`，可用 `ZJPANEL_SECRET_KEY`（`openssl rand -hex 32`）改为环境注入实现密钥与数据分离
 - 会话与登录时的密码哈希绑定：修改密码后其他设备全部下线，带外篡改用户表哈希所签发的会话在哈希还原后立即失效
 - MCP API Key 仅存哈希；API Key 只能访问 `/mcp`，不能访问面板 UI 与 WS；v1.2 起按 `read / write / admin` 作用域收敛（旧 Key 未设置按 admin 兼容），危险动作还需 `confirm=true`；全部 MCP 调用写 `mcp.tool.call` 审计（参数脱敏），请按需签发并妥善保管
+- 浏览器桥：扩展只出站连接面板，配对令牌仅存 SHA-256、首帧 hello 认证；人工标签默认 `agentVisible=false`，MCP 工具侧和扩展侧双重校验，隐藏标签无法被列举/操作；Agent 被禁止操作面板自身 origin，`browser_admin eval` 标记 destructive（admin Key + `confirm=true` 或内置 Agent 确认门控）
 - 主机间文件传输：面板中转流式转发（不落盘、不开入站端口）；数据面用 10 分钟一次性 ticket（`X-Transfer-Ticket` 头，绑定传输/主机/角色），源/目标 Agent 各算 SHA256，目标写同目录临时文件、校验一致后原子 rename；单文件上限 `ZJPANEL_TRANSFER_MAX_MB`（默认 10240）；Agent 可选 `fileRoots` 限制可读写根目录。反代到面板自身的站点 conf 由面板自动注入 `proxy_request_buffering off` / `proxy_buffering off` / `client_max_body_size 0`（普通站点不受影响），避免 nginx 把上传请求体缓冲到 `client_body_temp_path` 占用容器磁盘、以及被全局 512m 截成 413；Agent 数据面不设响应头超时（源端上传要等整条流结束才回 200，60s 会把大文件误判为失败）。路径选择走只读目录浏览：面板本机 `GET /api/fs/browse`、Agent 主机 `GET /api/hosts/:id/fs/browse`（Agent 指令 `fs_list`，能力位 `browse`，与 `fileRoots` 同一约束），实现共用 `internal/fsbrowse`
 - 全部变更操作记录审计日志（设置 → 审计）

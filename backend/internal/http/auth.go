@@ -14,6 +14,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/backup"
+	"zjpanel/backend/internal/browser"
 	"zjpanel/backend/internal/cert"
 	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/docker"
@@ -62,6 +63,7 @@ type Server struct {
 	Security    *security.Service
 	WAF         *waf.Service
 	Agent       *agent.Service
+	Browser     *browser.Service
 	PortForward *portforwardpanel.Service
 	Mesh        *mesh.Service
 	MeshTunnel  *meshtun.Service
