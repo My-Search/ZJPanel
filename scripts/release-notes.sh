@@ -43,11 +43,24 @@ else
 fi
 
 # 标签注解第一行作为版本概述（如 "v1.7.0：MCP 插件工具按组收纳"）。
-TAG_SUBJECT="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents:subject)' 2>/dev/null || true)"
-TAG_SUMMARY="${TAG_SUBJECT#${TAG}：}"
-TAG_SUMMARY="${TAG_SUMMARY#${TAG}:}"
-TAG_SUMMARY="$(printf '%s' "$TAG_SUMMARY" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-[[ "$TAG_SUMMARY" == "$TAG" ]] && TAG_SUMMARY=""
+# 注意：CI 的 checkout 可能把 tag 落成指向 commit 的轻量标签，此时
+# %(contents:subject) 会返回提交说明——不能拿它冒充版本概述，否则正文首行
+# 会变成 "feat(xxx): ..." 且与下面的新增条目重复。只接受真正的 tag 对象；
+# 若是轻量标签，先从 origin 强拉一次注记（本地离线/无远端时静默跳过）。
+TAG_OBJTYPE="$(git for-each-ref "refs/tags/${TAG}" --format='%(objecttype)' 2>/dev/null || true)"
+if [[ "$TAG_OBJTYPE" != "tag" ]]; then
+  if git fetch --force --quiet origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1; then
+    TAG_OBJTYPE="$(git for-each-ref "refs/tags/${TAG}" --format='%(objecttype)' 2>/dev/null || true)"
+  fi
+fi
+TAG_SUMMARY=""
+if [[ "$TAG_OBJTYPE" == "tag" ]]; then
+  TAG_SUBJECT="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents:subject)')"
+  TAG_SUMMARY="${TAG_SUBJECT#${TAG}：}"
+  TAG_SUMMARY="${TAG_SUMMARY#${TAG}:}"
+  TAG_SUMMARY="$(printf '%s' "$TAG_SUMMARY" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  [[ "$TAG_SUMMARY" == "$TAG" ]] && TAG_SUMMARY=""
+fi
 
 # cut_rune 按字符（非字节）截断，中文不会被截成半个字。
 cut_rune() {

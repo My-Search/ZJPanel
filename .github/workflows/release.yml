@@ -118,6 +118,10 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+      # checkout 在 tag 事件下可能把 ref 落成轻量标签，导致读不到注解里的版本概述。
+      # 显式按注记对象强拉一次，保证 release-notes.sh 能取到 tag message。
+      - name: Fetch tag annotation
+        run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
       - uses: actions/download-artifact@v4
         with:
           name: zjpanel-binaries
