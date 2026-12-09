@@ -241,15 +241,17 @@ func (m *Manager) extDir(id string) string {
 // ---- 列表 / 安装 / 卸载 ----
 
 type PluginInfo struct {
-	ID          string           `json:"id"`
-	Name        string           `json:"name"`
-	Version     string           `json:"version"`
-	Description string           `json:"description"`
-	Enabled     bool             `json:"enabled"`
-	Builtin     bool             `json:"builtin"`
-	Running     bool             `json:"running"`
-	Menu        []sdk.Menu       `json:"menu,omitempty"`
-	Settings    []sdk.SettingDef `json:"settings,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	// MCPToolsSummary 收纳组说明（只描述 MCP 工具面），与 Description 分开暴露。
+	MCPToolsSummary string           `json:"mcpToolsSummary,omitempty"`
+	Enabled         bool             `json:"enabled"`
+	Builtin         bool             `json:"builtin"`
+	Running         bool             `json:"running"`
+	Menu            []sdk.Menu       `json:"menu,omitempty"`
+	Settings        []sdk.SettingDef `json:"settings,omitempty"`
 }
 
 // List 插件清单（DB 记录 ∪ 内置 ∪ 目录）。
@@ -270,7 +272,8 @@ func (m *Manager) List() []PluginInfo {
 		seen[meta.ID] = true
 		out = append(out, PluginInfo{
 			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
-			Enabled: enabled, Builtin: builtin, Running: isRunning,
+			MCPToolsSummary: meta.MCPToolsSummary,
+			Enabled:         enabled, Builtin: builtin, Running: isRunning,
 			Menu: meta.Menu, Settings: meta.Settings,
 		})
 	}

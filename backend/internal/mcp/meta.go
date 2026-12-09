@@ -95,7 +95,7 @@ func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, e
 		}
 		inner = m
 	}
-	t := reg.Get(name)
+	t, resolved := reg.Resolve(name, inner)
 	if t == nil {
 		return nil, nil, fmt.Errorf("工具不存在: %s（先调用 %s 查看可用工具）", name, ExpandToolsName)
 	}
@@ -105,7 +105,7 @@ func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, e
 	if t.Group == "" {
 		return nil, nil, fmt.Errorf("工具 %s 已直接出现在工具列表中，无需经 %s 调用", name, CallToolName)
 	}
-	return t, inner, nil
+	return t, resolved, nil
 }
 
 // expandToolsHandler 处理 expand_tools：无 group 返回组清单，有 group 返回工具定义。

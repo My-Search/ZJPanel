@@ -76,13 +76,13 @@ func New() sdk.Plugin {
 
 func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
-		ID:          "cloudflare",
-		Name:        "Cloudflare 管理",
-		Version:     "0.1.0",
-		Description: "配置 Cloudflare API Token 后管理域名与 DNS 记录（增删改查、代理/TTL），并查看账号下已部署的 Workers 脚本与路由",
+		ID:              "cloudflare",
+		Name:            "Cloudflare 管理",
+		Version:         "0.1.0",
+		Description:     "配置 Cloudflare API Token 后管理域名与 DNS 记录（增删改查、代理/TTL），并查看账号下已部署的 Workers 脚本与路由",
 		MCPToolsSummary: "6 个工具，与面板页能力一致：列域名 / 列 DNS 记录 / 新建 / 更新 / 删除 DNS 记录 / 列 Workers 脚本与路由。",
-		Permissions: []string{"http"},
-		Menu:        []sdk.Menu{{Title: "Cloudflare", Icon: "cloud", Path: "/"}},
+		Permissions:     []string{"http"},
+		Menu:            []sdk.Menu{{Title: "Cloudflare", Icon: "cloud", Path: "/"}},
 		Settings: []sdk.SettingDef{
 			{Key: "api_token", Title: "Cloudflare API Token", Type: "password",
 				Help: "推荐。在 https://dash.cloudflare.com/profile/api-tokens 创建；权限需包含 Zone.Zone Read、Zone.DNS Edit、Account.Workers Scripts Read（查看 Workers 需要）"},

@@ -120,6 +120,11 @@ type Context interface {
 	RegisterMCPTool(name, description string, inputSchema map[string]any, handler func(args map[string]any) (string, error))
 	// RegisterMCPToolWithOptions 声明带风险元数据的 MCP 工具；只读工具务必显式 Mutating=false。
 	RegisterMCPToolWithOptions(name, description string, inputSchema map[string]any, opts MCPToolOptions, handler func(args map[string]any) (string, error))
+	// RegisterMCPToolAlias 声明旧工具名兼容入口：按 oldName 直调等价于调 newName 并补 defaults
+	// （调用方显式传的同名参数优先）。用于工具改名或把多个单工具收敛成一个 action 工具后，
+	// 让外接客户端不必改配置。别名不进 tools/list，也不出现在 expand_tools 清单。
+	// newName 写完整工具名（含插件前缀）。
+	RegisterMCPToolAlias(oldName, newName string, defaults map[string]any)
 	// SubscribeEvent 订阅面板事件（sitecheck.down / sitecheck.up / cert.issued / cert.expiring / cert.failed / site.created 等）。
 	SubscribeEvent(topic string, fn func(payload map[string]any))
 	// RegisterDNSProvider 注册证书 DNS 提供商（出现在申请向导中）。

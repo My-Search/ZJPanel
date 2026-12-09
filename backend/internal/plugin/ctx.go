@@ -134,8 +134,22 @@ func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSche
 		c.Logf("MCP 工具注册失败: %v", err)
 		return
 	}
+	// 兼容改名：插件里若自带前缀（旧行为是直接拼接，得到 cronjobs_cronjobs_list），
+	// 用旧名直调的外接客户端仍能命中同一个工具。
+	if trimmed := strings.TrimPrefix(name, c.id+"_"); trimmed != name {
+		c.mgr.mcp.RegisterAlias(c.id+"_"+name, mcp.AliasSpec{Target: full})
+	}
 	c.rt.mcpNames = append(c.rt.mcpNames, full)
 	c.Logf("注册 MCP 工具 %s", full)
+}
+
+// RegisterMCPToolAlias 声明旧工具名兼容入口（详见 sdk.Context 同名方法注释）。
+func (c *ctxImpl) RegisterMCPToolAlias(oldName, newName string, defaults map[string]any) {
+	if oldName == "" || newName == "" {
+		return
+	}
+	c.mgr.mcp.RegisterAlias(oldName, mcp.AliasSpec{Target: newName, Defaults: defaults})
+	c.Logf("注册 MCP 工具别名 %s → %s", oldName, newName)
 }
 
 // Notify 发送统一通知（Source 记为插件 ID；服务未注入时为空操作）。

@@ -279,7 +279,7 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if call.Name == mcp.CallToolName {
 		return s.dispatchNestedPanelTool(ctx, sess, args)
 	}
-	tool := s.reg.Get(call.Name)
+	tool, toolArgs := s.reg.Resolve(call.Name, args)
 	if tool == nil {
 		return toolOutcome{Text: "工具不存在: " + call.Name}
 	}
@@ -291,7 +291,7 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		return toolOutcome{Text: "该工具属于收纳组 " + tool.Group + "，请先调用 " +
 			mcp.ExpandToolsName + " 展开，再用 " + mcp.CallToolName + " 调用"}
 	}
-	return s.executePanelTool(ctx, sess, tool, args, "")
+	return s.executePanelTool(ctx, sess, tool, toolArgs, "")
 }
 
 // dispatchNestedPanelTool 执行 call_tool：解析目标工具后复用面板工具的风险门控。

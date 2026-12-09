@@ -153,6 +153,9 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 			id, _ := args["id"].(string)
 			return p.runTask(id)
 		})
+	// 旧工具名兼容：cronjobs_list → cronjobs_list（旧名 cronjobs_cronjobs_list）
+	ctx.RegisterMCPToolAlias("cronjobs_cronjobs_list", "cronjobs_list", nil)
+	ctx.RegisterMCPToolAlias("cronjobs_cronjobs_run", "cronjobs_run", nil)
 	return nil
 }
 

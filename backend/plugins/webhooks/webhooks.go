@@ -145,6 +145,9 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 			id, _ := args["id"].(string)
 			return p.runHook(id)
 		})
+	// 旧工具名兼容：list_webhooks → list（旧名 webhooks_list_webhooks）
+	ctx.RegisterMCPToolAlias("webhooks_list_webhooks", "webhooks_list", nil)
+	ctx.RegisterMCPToolAlias("webhooks_trigger_webhook", "webhooks_trigger", nil)
 	return nil
 }
 

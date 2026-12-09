@@ -125,6 +125,8 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	api("POST", "/redis/key/ttl", p.apiRedisKeyTTL)
 
 	p.registerMCP(ctx)
+	// 旧工具名兼容：v1.2 起 dbadmin 的 MCP 工具只有 dbadmin_query 一个（action 形态）。
+	ctx.RegisterMCPToolAlias("dbadmin_list_connections", "dbadmin_query", map[string]any{"action": "connections"})
 	ctx.Logf("数据库管理插件已启动，共 %d 个连接", len(p.conns))
 	return nil
 }

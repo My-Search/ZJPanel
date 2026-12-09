@@ -71,7 +71,7 @@
 
     <a-card v-if="groups.length" title="插件工具组（默认收纳）" size="small" style="margin-bottom: 12px">
       <a-alert type="info" show-icon style="margin-bottom: 12px"
-        message="插件启用后其 MCP 工具自动归入 plugin:<插件ID> 组并默认收纳，不出现在 /mcp tools/list。调用方先 expand_tools 取得工具定义，再用 call_tool 执行；插件停用后组自动消失。" />
+        message="插件启用后其 MCP 工具自动归入 plugin:<插件ID> 组并默认收纳，不出现在 /mcp tools/list。调用方先 expand_tools 取得工具定义，再用 call_tool 执行；插件停用后组自动消失。组说明只描述真正注册成 MCP 工具的能力，插件页里更完整的功能（如数据库行编辑、DDL）不在此列。" />
       <a-table :data-source="groups" :columns="groupCols" size="small" row-key="key" :pagination="false">
         <template #bodyCell="{ column }">
           <template v-if="column.key === 'state'"><a-tag color="orange">收纳中</a-tag></template>

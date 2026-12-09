@@ -174,6 +174,49 @@ func TestBuildGroupPrompt(t *testing.T) {
 	}
 }
 
+// TestToolAliasResolve 旧工具名别名：按旧名直调命中现工具，并补上预设参数；
+// 调用方显式传的参数优先于预设值。
+func TestToolAliasResolve(t *testing.T) {
+	reg := NewRegistry()
+	_ = reg.Register(&Tool{
+		Name: "dbadmin_query", Description: "数据库只读查询", Owner: "dbadmin",
+		Group: "plugin:dbadmin", Category: "db",
+		Handler: func(args map[string]any) (string, error) { return `{"ok":true}`, nil },
+	})
+	reg.RegisterAlias("dbadmin_list_connections", AliasSpec{
+		Target: "dbadmin_query", Defaults: map[string]any{"action": "connections"},
+	})
+
+	tool, args := reg.Resolve("dbadmin_list_connections", map[string]any{"conn": "local"})
+	if tool == nil || tool.Name != "dbadmin_query" {
+		t.Fatalf("别名应解析到目标工具: %+v", tool)
+	}
+	if args["action"] != "connections" || args["conn"] != "local" {
+		t.Fatalf("别名参数合并异常: %+v", args)
+	}
+	if tool, args := reg.Resolve("dbadmin_list_connections", map[string]any{"action": "query"}); args["action"] != "query" {
+		t.Fatalf("调用方显式参数应优先: %+v args=%+v", tool, args)
+	}
+
+	// 别名不污染工具清单：tools/list 与组内展开都看不到它。
+	for _, x := range reg.VisibleTools() {
+		if x.Name == "dbadmin_list_connections" {
+			t.Fatalf("别名不应出现在 tools/list")
+		}
+	}
+	for _, x := range reg.GroupTools("plugin:dbadmin") {
+		if x.Name == "dbadmin_list_connections" {
+			t.Fatalf("别名不应出现在 expand_tools 清单")
+		}
+	}
+
+	// 插件停用后别名随目标工具一起消失。
+	reg.UnregisterByOwner("dbadmin")
+	if tool, _ := reg.Resolve("dbadmin_list_connections", nil); tool != nil {
+		t.Fatalf("目标工具下线后别名应失效")
+	}
+}
+
 func TestJSONRPCToolsListAndNestedCall(t *testing.T) {
 	reg := newTestRegistry()
 	srv := NewServer(reg)
