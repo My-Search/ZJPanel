@@ -44,14 +44,6 @@
             <span class="orp-dir-btn" title="浏览该主机下的文件/目录" @click.stop="enterDirPath(r.id)"><FolderOpenOutlined /></span>
           </button>
         </template>
-        <button
-          type="button" class="orp-item orp-action" :class="{ active: active === dirActionIndex }"
-          @mouseenter="active = dirActionIndex" @click="enterDirHosts"
-        >
-          <FolderOpenOutlined class="orp-ico dir" />
-          <span class="orp-name">主机文件/目录…</span>
-          <span class="orp-hint">浏览并选择文件或文件夹</span>
-        </button>
         <div v-if="loading" class="orp-empty"><LoadingOutlined spin /> 搜索中…</div>
         <div v-else-if="!hasAny" class="orp-empty">没有匹配的资源，可直接输入 @ 继续搜索</div>
       </div>
@@ -234,8 +226,8 @@ const scrollBox = ref<HTMLElement | null>(null)
 
 const siteOffset = computed(() => data.value.apps.length)
 const hostOffset = computed(() => data.value.apps.length + data.value.sites.length)
-const dirActionIndex = computed(() => hostOffset.value + data.value.hosts.length)
-const hasAny = computed(() => !!(data.value.apps.length || data.value.sites.length || data.value.hosts.length))
+const flatCount = computed(() => data.value.apps.length + data.value.sites.length + data.value.hosts.length)
+const hasAny = computed(() => flatCount.value > 0)
 
 // ---- 资源搜索（@ 后面的输入实时过滤；防抖 120ms） ----
 let timer: number | undefined
@@ -247,7 +239,7 @@ async function loadSearch(q: string) {
     const r = await getQuiet<SearchResult>(`/api/opsagent/refs/search?q=${encodeURIComponent(q)}&limit=6`)
     if (my !== seq) return
     data.value = { apps: r.apps || [], sites: r.sites || [], hosts: r.hosts || [] }
-    if (active.value >= dirActionIndex.value + 1) active.value = 0
+    if (active.value > flatCount.value) active.value = 0
   } catch {
     if (my === seq) data.value = { apps: [], sites: [], hosts: [] }
   } finally {
@@ -274,7 +266,7 @@ function pickRef(r: RefOption) {
 
 // ---- 键盘导航（由 textarea 的 keydown 转发；本组件输入框也自行处理） ----
 function navSize() {
-  if (stage.value === 'search') return dirActionIndex.value + 1
+  if (stage.value === 'search') return flatCount.value
   if (stage.value === 'dirhosts') return filteredHosts.value.length
   return rows.value.length
 }
@@ -286,7 +278,6 @@ function moveActive(delta: number) {
 }
 function selectActive() {
   if (stage.value === 'search') {
-    if (active.value === dirActionIndex.value) { enterDirHosts(); return }
     const flat = [...data.value.apps, ...data.value.sites, ...data.value.hosts]
     const r = flat[active.value]
     if (r) pickRef(r)
@@ -711,7 +702,6 @@ defineExpose({ moveActive, selectActive, handleKey })
   color: var(--color-slate); font-size: 11px;
 }
 .orp-enter:hover { background: rgba(139,92,246,.14); color: #8b5cf6; }
-.orp-action { border-top: 1px dashed var(--border-card, rgba(128,128,128,.2)); border-radius: 0; margin-top: 4px; }
 .orp-foot {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 8px 12px;
   border-top: 1px solid var(--border-card, rgba(128,128,128,.16));

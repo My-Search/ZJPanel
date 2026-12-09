@@ -597,7 +597,7 @@ const canSend = computed(() => !!input.value.trim() || composerAttachments.value
 
 // ---- 资源引用（@ 应用/网站/主机/文件/目录）----
 // 交互：输入框打 @ 打开选择器；@ 后的文字实时过滤应用/网站/主机；
-// 选择「主机文件/目录」进入文件浏览器（先主机、再逐层浏览），勾选文件/文件夹后统一确认引用。
+// 主机行右侧文件夹按钮直接进入该主机的文件浏览器（逐层浏览），勾选文件/文件夹后统一确认引用。
 const MAX_REFS = 8
 const composerEl = ref<HTMLElement | null>(null)
 const inputWrapEl = ref<HTMLElement | null>(null)
