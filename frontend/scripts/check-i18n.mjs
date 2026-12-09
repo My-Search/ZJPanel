@@ -1,6 +1,7 @@
-// 双语 catalog 门禁：key 集合、占位符必须完全一致。
+// 双语 catalog 门禁：key 集合、占位符必须完全一致，消息语法必须可被 vue-i18n 编译。
 // 覆盖主面板 src/i18n/locales/<locale>/*.json 与内置插件页 plugin-assets/<id>/dist/i18n/<locale>.json。
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { baseCompile } from '@intlify/message-compiler'
 
 const root = new URL('../src/i18n/locales/', import.meta.url)
 const pluginRoot = new URL('../../plugin-assets/', import.meta.url)
@@ -52,7 +53,29 @@ function compare(label, zh, en) {
   }
 }
 
-compare('面板', readLocaleDir(new URL('zh-CN/', root)), readLocaleDir(new URL('en-US/', root)))
+// 面板文案由 vue-i18n 在首次 t() 时编译：@ 是链接语法、{{x}} 是嵌套占位符，
+// 普通文本里出现会被判为非法并让整块渲染失败（如弹窗只剩空遮罩）。
+function checkMessageSyntax(label, catalogs) {
+  for (const [file, tree] of Object.entries(catalogs)) {
+    for (const [key, value] of flatten(tree)) {
+      const errs = []
+      try {
+        baseCompile(value, { location: false, onError: (e) => errs.push(e) })
+      } catch (e) {
+        errs.push(e)
+      }
+      if (errs.length) {
+        console.error(`${label}/${file}: ${key} 消息语法非法（${errs[0].message}）; 字面 @ 请写成 {'@'}，字面 {{x}} 请拆成 {'{{'}x{'}}'}`)
+        failed = true
+      }
+    }
+  }
+}
+
+const zhPanel = readLocaleDir(new URL('zh-CN/', root))
+const enPanel = readLocaleDir(new URL('en-US/', root))
+compare('面板', zhPanel, enPanel)
+checkMessageSyntax('面板', zhPanel)
 
 for (const dirent of readdirSync(pluginRoot, { withFileTypes: true })) {
   if (!dirent.isDirectory() || dirent.name.startsWith('_')) continue

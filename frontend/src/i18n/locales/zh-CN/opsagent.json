@@ -95,7 +95,7 @@
       "badResponse": "上传响应异常"
     },
     "ref": {
-      "picker": "引用资源（应用/网站/主机/文件/目录），也可在输入框直接打 @",
+      "picker": "引用资源（应用/网站/主机/文件/目录），也可在输入框直接打 {'@'}",
       "remove": "移除引用",
       "limit": "最多引用 {n} 个资源，已忽略超出部分",
       "dirTitle": "目录引用：{name}（发送后模型可读取该目录内容）",
@@ -105,7 +105,7 @@
       "hostTitle": "主机引用：{name}"
     },
     "composer": {
-      "placeholder": "描述任务…（@ 引用应用/网站/主机文件或目录；可直接粘贴文件或图片）",
+      "placeholder": "描述任务…（{'@'} 引用应用/网站/主机文件或目录；可直接粘贴文件或图片）",
       "hintContinue": "任务已停止 · 点继续接着跑",
       "hintQueue": "Enter 排队发送 · Shift+Enter 换行",
       "hintSend": "Enter 发送 · Shift+Enter 换行",

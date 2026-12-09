@@ -197,7 +197,7 @@
         "httpsHint": "Request a certificate on the Certificates page to deploy automatically",
         "remark": "Note",
         "maintenanceHtml": "Site maintenance page HTML (leave empty for global template)",
-        "maintenanceHtmlPlaceholder": "Custom maintenance page (supports {{domain}} {{time}} {{message}} variables)"
+        "maintenanceHtmlPlaceholder": "Custom maintenance page (supports {'{{'}domain{'}}'} {'{{'}time{'}}'} {'{{'}message{'}}'} variables)"
       },
       "confirm": {
         "title": "Site configuration (advanced mode)",

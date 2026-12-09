@@ -197,7 +197,7 @@
         "httpsHint": "证书可在「证书」页申请后自动部署",
         "remark": "备注",
         "maintenanceHtml": "站点维护页 HTML（留空使用全局模板）",
-        "maintenanceHtmlPlaceholder": "自定义维护页（支持 {{domain}} {{time}} {{message}} 变量）"
+        "maintenanceHtmlPlaceholder": "自定义维护页（支持 {'{{'}domain{'}}'} {'{{'}time{'}}'} {'{{'}message{'}}'} 变量）"
       },
       "confirm": {
         "title": "站点配置（高级模式）",

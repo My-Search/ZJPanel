@@ -95,7 +95,7 @@
       "badResponse": "Unexpected upload response"
     },
     "ref": {
-      "picker": "Reference resources (apps, sites, hosts, files, directories); you can also type @ in the input box",
+      "picker": "Reference resources (apps, sites, hosts, files, directories); you can also type {'@'} in the input box",
       "remove": "Remove reference",
       "limit": "You can reference at most {n} resources; extras were ignored",
       "dirTitle": "Directory reference: {name} (the model can read this directory after sending)",
@@ -105,7 +105,7 @@
       "hostTitle": "Host reference: {name}"
     },
     "composer": {
-      "placeholder": "Describe the task… (@ to reference apps, sites, host files or directories; you can paste files or images directly)",
+      "placeholder": "Describe the task… ({'@'} to reference apps, sites, host files or directories; you can paste files or images directly)",
       "hintContinue": "Task stopped · Click continue to resume",
       "hintQueue": "Enter to queue · Shift+Enter for a new line",
       "hintSend": "Enter to send · Shift+Enter for a new line",
