@@ -14,6 +14,7 @@ import (
 
 	maxminddb "github.com/oschwald/maxminddb-golang"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
@@ -141,11 +142,11 @@ func (s *Service) SetMaskState(cfg logmap.MaskConfig) {
 			// 单测/未装配完整依赖时不做 GeoIP 预检（cidrsFor 依赖 cfg.DataDir）。
 		} else if _, err := s.cidrsFor(codes[0]); err != nil {
 			enabled = false
-			warning = "GeoIP 库不可用，无法按国家生成拦截规则：" + err.Error()
+			warning = i18n.L("security.warn.geoip_unavailable", map[string]any{"error": err.Error()})
 		}
 	}
 	if cfg.Enforce && cfg.Mode != logmap.MaskModeOff && !enabled && warning == "" {
-		warning = "当前规则未匹配到任何国家（GeoIP 为国家级精度），无法真实拦截"
+		warning = i18n.L("security.warn.no_country_match", nil)
 	}
 	s.maskMu.Lock()
 	if !enabled {
@@ -724,11 +725,11 @@ func renderRealIP(p *Policy, supported bool) (string, []string) {
 	}
 	if len(p.RealIPFrom) == 0 {
 		return "# 真实 IP 还原：未配置可信网段，已跳过\n\n",
-			[]string{"已启用真实 IP 还原但可信网段为空，配置未下发"}
+			[]string{i18n.L("security.warn.realip_no_trusted", nil)}
 	}
 	if !supported {
 		return "# 真实 IP 还原：当前 nginx 未安装或未编译 http_realip_module，已跳过\n\n",
-			[]string{"当前 nginx 未安装或未编译 http_realip_module，真实 IP 还原未生效（日志仍记录直连地址）"}
+			[]string{i18n.L("security.warn.realip_unsupported", nil)}
 	}
 	var b strings.Builder
 	b.WriteString("# 真实 IP 还原：仅信任下列 CDN/反代网段送来的 " + p.RealIPHeader + "\n")
@@ -764,7 +765,7 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 	for _, blk := range p.BlockCountries {
 		cidrs, err := s.cidrsFor(blk.Value)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("国家 %s 无法生成规则：%v", blk.Value, err))
+			warnings = append(warnings, i18n.L("security.warn.country_rule_failed", map[string]any{"country": blk.Value, "error": err}))
 			continue
 		}
 		b.WriteString("    # 封禁国家 " + blk.Value + "\n")
@@ -785,7 +786,7 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 		for _, code := range maskCountries {
 			cidrs, err := s.cidrsFor(code)
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("地区屏蔽国家 %s 无法生成规则：%v", code, err))
+				warnings = append(warnings, i18n.L("security.warn.mask_country_rule_failed", map[string]any{"country": code, "error": err}))
 				continue
 			}
 			for _, c := range cidrs {
@@ -926,7 +927,7 @@ func (s *Service) DryRun(kind, value string) (*DryRunResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.buckets) == 0 {
-		res.Warning = "暂无最近请求数据"
+		res.Warning = i18n.L("security.warn.dryrun_no_data", nil)
 		return res, nil
 	}
 
@@ -968,11 +969,11 @@ func (s *Service) DryRun(kind, value string) (*DryRunResult, error) {
 	}
 	switch {
 	case res.Requests == 0:
-		res.Warning = "近 5 分钟没有该来源的请求，封禁收益为零"
+		res.Warning = i18n.L("security.warn.dryrun_no_requests", nil)
 	case res.OKPct >= 30:
-		res.Warning = fmt.Sprintf("该来源近 5 分钟仍有 %.0f%% 正常请求（2xx），封禁很可能误伤真实用户", res.OKPct)
+		res.Warning = i18n.L("security.warn.dryrun_risky", map[string]any{"pct": fmt.Sprintf("%.0f", res.OKPct)})
 	default:
-		res.Warning = "正常请求占比低，可以封禁"
+		res.Warning = i18n.L("security.warn.dryrun_safe", nil)
 	}
 	return res, nil
 }

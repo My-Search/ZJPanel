@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"zjpanel/backend/internal/cert/dns"
 	"zjpanel/backend/internal/cert/targets"
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/inheritedmcp"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
@@ -45,6 +47,7 @@ type runtime struct {
 	cronIDs      []any
 	mcpNames     []string
 	manifest     *Manifest
+	imcp         *inheritedmcp.Runtime // 插件继承的远程 MCP（官方 MCP 等）
 }
 
 type Manager struct {
@@ -173,13 +176,17 @@ func (m *Manager) Enable(id string) error {
 
 	rt := &runtime{id: id, p: p, manifest: mf, ctx: &ctxImpl{mgr: m, id: id, rt: nil}}
 	rt.ctx.rt = rt
+	rt.imcp = inheritedmcp.New(id, mf.Name, filepath.Join(m.cfg.DataDir, "plugins-data", id), m.mcp)
 	if err := safeInit(p, rt.ctx); err != nil {
+		rt.imcp.Stop()
 		return fmt.Errorf("OnInit 失败: %w", err)
 	}
 
 	m.mu.Lock()
 	m.running[id] = rt
 	m.mu.Unlock()
+	// 先用磁盘快照注册工具，再异步刷新；不阻塞面板启动。
+	rt.imcp.Start()
 
 	// DB 记录
 	var rec model.PluginRecord
@@ -222,6 +229,9 @@ func (m *Manager) Disable(id string) error {
 	for _, cid := range rt.cronIDs {
 		m.rmCron(cid)
 	}
+	if rt.imcp != nil {
+		rt.imcp.Stop()
+	}
 	m.mcp.UnregisterByOwner(id)
 	m.dns.UnregisterByOwner(id)
 	m.tgt.UnregisterByOwner(id)
@@ -229,6 +239,20 @@ func (m *Manager) Disable(id string) error {
 	slog.Info("插件已停用", "id", id)
 	m.bus.Publish("plugin.disabled", map[string]any{"id": id})
 	return nil
+}
+
+// SyncInheritedMCP 手动重新拉取某插件继承 MCP 的工具清单（插件须处于运行中）。
+func (m *Manager) SyncInheritedMCP(ctx context.Context, id, serverID string) (inheritedmcp.Status, error) {
+	m.mu.RLock()
+	rt := m.running[id]
+	m.mu.RUnlock()
+	if rt == nil {
+		return inheritedmcp.Status{}, fmt.Errorf("插件未运行: %s", id)
+	}
+	if rt.imcp == nil {
+		return inheritedmcp.Status{}, fmt.Errorf("插件未声明继承 MCP: %s", id)
+	}
+	return rt.imcp.Sync(ctx, serverID)
 }
 
 // StopAll 面板退出时回收全部运行中插件的运行时资源（OnShutdown + cron/MCP/证书注册项），
@@ -258,6 +282,9 @@ func (m *Manager) StopAll() {
 		}
 		for _, cid := range rt.cronIDs {
 			m.rmCron(cid)
+		}
+		if rt.imcp != nil {
+			rt.imcp.Stop()
 		}
 		m.mcp.UnregisterByOwner(id)
 		m.dns.UnregisterByOwner(id)
@@ -289,6 +316,8 @@ type PluginInfo struct {
 	Running         bool             `json:"running"`
 	Menu            []sdk.Menu       `json:"menu,omitempty"`
 	Settings        []sdk.SettingDef `json:"settings,omitempty"`
+	// InheritedMCP 插件继承的远程 MCP 同步状态（仅运行中的插件有值）。
+	InheritedMCP []inheritedmcp.Status `json:"inheritedMcp,omitempty"`
 }
 
 // List 插件清单（默认中文；内部管理场景兼容旧调用）。
@@ -315,11 +344,16 @@ func (m *Manager) list(loc i18n.Locale) []PluginInfo {
 		if loc != "" {
 			meta = localizeMeta(meta, loc)
 		}
+		var imcpStatus []inheritedmcp.Status
+		if rt := running[meta.ID]; rt != nil && rt.imcp != nil {
+			imcpStatus = rt.imcp.Statuses()
+		}
 		out = append(out, PluginInfo{
 			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
 			MCPToolsSummary: meta.MCPToolsSummary,
 			Enabled:         enabled, Builtin: builtin, Running: isRunning,
 			Menu: meta.Menu, Settings: meta.Settings,
+			InheritedMCP: imcpStatus,
 		})
 	}
 	// 内置（含未启用的）
@@ -550,16 +584,17 @@ func (m *Manager) loadExternal(id, dir string) (sdk.Plugin, error) {
 func sdkExports() interp.Exports {
 	return interp.Exports{
 		"zjpanel/backend/sdk/plugin": map[string]reflect.Value{
-			"Plugin":      reflect.ValueOf((*sdk.Plugin)(nil)),
-			"Meta":        reflect.ValueOf((*sdk.Meta)(nil)),
-			"MetaI18n":    reflect.ValueOf((*sdk.MetaI18n)(nil)),
-			"SettingI18n": reflect.ValueOf((*sdk.SettingI18n)(nil)),
-			"Menu":        reflect.ValueOf((*sdk.Menu)(nil)),
-			"SettingDef":  reflect.ValueOf((*sdk.SettingDef)(nil)),
-			"FieldDef":    reflect.ValueOf((*sdk.FieldDef)(nil)),
-			"Context":     reflect.ValueOf((*sdk.Context)(nil)),
-			"DNSProvider": reflect.ValueOf((*sdk.DNSProvider)(nil)),
-			"DeployArgs":  reflect.ValueOf((*sdk.DeployArgs)(nil)),
+			"Plugin":       reflect.ValueOf((*sdk.Plugin)(nil)),
+			"Meta":         reflect.ValueOf((*sdk.Meta)(nil)),
+			"MetaI18n":     reflect.ValueOf((*sdk.MetaI18n)(nil)),
+			"SettingI18n":  reflect.ValueOf((*sdk.SettingI18n)(nil)),
+			"Menu":         reflect.ValueOf((*sdk.Menu)(nil)),
+			"SettingDef":   reflect.ValueOf((*sdk.SettingDef)(nil)),
+			"FieldDef":     reflect.ValueOf((*sdk.FieldDef)(nil)),
+			"InheritedMCP": reflect.ValueOf((*sdk.InheritedMCP)(nil)),
+			"Context":      reflect.ValueOf((*sdk.Context)(nil)),
+			"DNSProvider":  reflect.ValueOf((*sdk.DNSProvider)(nil)),
+			"DeployArgs":   reflect.ValueOf((*sdk.DeployArgs)(nil)),
 			// 哨兵错误变量：Yaegi 惯例用可寻址的 Elem 值导出
 			"ErrExecTimeout": reflect.ValueOf(&sdk.ErrExecTimeout).Elem(),
 			"ErrExecStopped": reflect.ValueOf(&sdk.ErrExecStopped).Elem(),

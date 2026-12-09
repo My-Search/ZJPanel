@@ -86,7 +86,8 @@
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
-import { get, fmtVer } from '../api'
+import { get, getQuiet, put, fmtVer } from '../api'
+import { browserLocale, currentLocale, hasLocaleOverride, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
 import { useAuth } from '../store/auth'
 import { useTheme, type ThemeMode } from '../store/theme'
@@ -195,6 +196,32 @@ const loadVersion = async () => {
   try { version.value = (await get<any>('/api/update/current')).version } catch { /* ignore */ }
 }
 
+// 登录后同步语言偏好：
+//   - 尚无偏好 → 用当前浏览器语言落一次 manual 种子，之后访问不再自动覆盖；
+//   - auto → 每次打开面板把浏览器语言写回；
+//   - manual → 只同步本地镜像，服务端值变化时即时切 UI（不多写库）。
+const isLocaleCode = (v?: string): v is LocaleCode => v === 'zh-CN' || v === 'en-US'
+const syncLocalePreference = async () => {
+  if (hasLocaleOverride()) return // 调试覆盖不写生产设置
+  try {
+    const st = await getQuiet<{ mode?: string; locale?: string; initialized?: boolean }>('/api/settings/locale')
+    const browser = browserLocale()
+    if (!st?.initialized) {
+      await put('/api/settings/locale', { mode: 'manual', locale: browser }, { silent: true })
+      storeLocaleMirror('manual', browser)
+      return
+    }
+    if (st.mode === 'auto') {
+      await put('/api/settings/locale', { mode: 'auto', locale: browser }, { silent: true })
+      storeLocaleMirror('auto', browser)
+      return
+    }
+    const manual = isLocaleCode(st.locale) ? st.locale : browser
+    storeLocaleMirror('manual', manual)
+    if (manual !== currentLocale()) setLocale(manual)
+  } catch { /* 静默：未登录/网络波动由统一拦截器兜底 */ }
+}
+
 // 路由开始/结束统一驱动进度条：菜单点击、浏览器前进后退、代码内跳转都覆盖。
 // 120ms 内完成的导航（命中预热/本地缓存）不画骨架，避免每次切换闪一下。
 let removeNavBefore: (() => void) | undefined
@@ -204,6 +231,7 @@ onMounted(() => {
   syncViewport()
   mq.addEventListener('change', syncViewport)
   loadVersion()
+  syncLocalePreference()
   menus.load()
   useNotify().fetchUnread()
   scheduleIdlePrefetch()

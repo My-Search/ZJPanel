@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // compiledRule 运行态规则：内置规则挂函数，自定义规则挂预编译正则。
@@ -78,7 +80,7 @@ func (e *Engine) Rebuild(rules []Rule, mode string) []string {
 		} else {
 			re, err := Compile(r.Pattern)
 			if err != nil {
-				warns = append(warns, fmt.Sprintf("规则 %s 已跳过：%v", r.Name, err))
+				warns = append(warns, i18n.L("waf.warn.rule_skipped", map[string]any{"rule": r.Name, "error": err}))
 				continue
 			}
 			c.re = re

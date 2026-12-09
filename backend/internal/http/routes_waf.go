@@ -73,7 +73,7 @@ func (s *Server) registerWafRoutes() {
 			return
 		}
 		s.audit(c, "waf.rule.add", r.ID+" "+r.Name)
-		c.JSON(http.StatusOK, gin.H{"ok": true, "rule": r, "config": s.WAF.View()})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "rule": r, "config": localizeWafView(s.WAF.View(), localeOf(c))})
 	})
 
 	g.DELETE("/rule/:id", func(c *gin.Context) {

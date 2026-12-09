@@ -108,7 +108,7 @@ import { useAuth } from '../store/auth'
 const router = useRouter()
 const auth = useAuth()
 const { t } = useI18n()
-const uiLocale = antdLocale()
+const uiLocale = computed(() => antdLocale())
 const initialized = ref(true)
 const username = ref('')
 const password = ref('')

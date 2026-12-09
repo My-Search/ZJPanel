@@ -170,6 +170,12 @@ func TestNaming(t *testing.T) {
 	if ExposedName("s", "a b/c") != "ext_s_a_b_c" {
 		t.Fatalf("清洗不符: %s", ExposedName("s", "a b/c"))
 	}
+	// 插件继承 MCP 的 prefix 可能很长（插件 ID + 声明 ID），必须仍压进 64。
+	hugePrefix := strings.Repeat("p", 60) + "_"
+	huge := ComposeToolName(hugePrefix, "execute")
+	if len(huge) > 64 || huge != ComposeToolName(hugePrefix, "execute") {
+		t.Fatalf("超长 prefix 命名不符: len=%d name=%s", len(huge), huge)
+	}
 }
 
 func TestProviderSyncToolsFilterAndCall(t *testing.T) {

@@ -237,3 +237,58 @@ func TestZoneNameResolvesOnColdCache(t *testing.T) {
 		t.Fatalf("查询失败时应返回空串, got %q", got)
 	}
 }
+
+func TestInheritedMCPDef(t *testing.T) {
+	p := newTestPlugin()
+	p.officialMCP = true
+
+	def, ok := p.inheritedMCPDef()
+	if !ok {
+		t.Fatal("有 API Token 且开关开启时应声明官方 MCP")
+	}
+	if def.ID != "official" || def.Transport != "http" || def.AuthMode != "bearer" || def.URL != officialMCPURL {
+		t.Fatalf("官方 MCP 声明字段不符: %+v", def)
+	}
+	if def.Token != "test-token" {
+		t.Fatalf("留空 official_mcp_token 应复用 api_token，实际 %q", def.Token)
+	}
+	if len(def.ReadOnlyTools) != 1 || def.ReadOnlyTools[0] != "search" || def.MaxTools != 100 {
+		t.Fatalf("只读清单/工具上限不符: %+v", def)
+	}
+
+	p.officialMCPToken = "mcp-token"
+	p.officialMCPURL = "https://example.com/mcp"
+	def, _ = p.inheritedMCPDef()
+	if def.Token != "mcp-token" || def.URL != "https://example.com/mcp" {
+		t.Fatalf("专用 Token/端点未生效: %+v", def)
+	}
+
+	p.officialMCP = false
+	if _, ok := p.inheritedMCPDef(); ok {
+		t.Fatal("开关关闭时不应声明官方 MCP")
+	}
+
+	p.officialMCP = true
+	p.token = ""
+	p.officialMCPToken = ""
+	if _, ok := p.inheritedMCPDef(); ok {
+		t.Fatal("无任何 API Token 时不应声明官方 MCP")
+	}
+}
+
+func TestOfficialMCPSettingDefaults(t *testing.T) {
+	meta := New().Meta()
+	var found bool
+	for _, sd := range meta.Settings {
+		if sd.Key != "official_mcp" {
+			continue
+		}
+		found = true
+		if sd.Type != "switch" || sd.Default != "true" {
+			t.Fatalf("official_mcp 应默认开启: %+v", sd)
+		}
+	}
+	if !found {
+		t.Fatal("缺少 official_mcp 设置项")
+	}
+}

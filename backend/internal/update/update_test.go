@@ -1,8 +1,14 @@
 package update
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // 面板 tag 为 4 段版本（x.y.z.w），splitSemver 必须保留全部 4 位参与比较。
@@ -149,5 +155,44 @@ func TestSplitSemver(t *testing.T) {
 	}
 	if got := splitSemver("0.1.8.0-rc1"); got != [4]int{0, 1, 8, 0} {
 		t.Errorf("splitSemver(0.1.8.0-rc1) = %v, want [0 1 8 0]", got) // 非数字后缀截断
+	}
+}
+
+func TestContainerImageTag(t *testing.T) {
+	if got := containerImageTag(&releaseInfo{Tag: "v1.10.1", Version: "1.10.1"}); got != "v1.10.1" {
+		t.Errorf("GitHub 清单 tag = %q", got)
+	}
+	if got := containerImageTag(&releaseInfo{Version: "1.10.1"}); got != "v1.10.1" {
+		t.Errorf("自定义清单按版本拼 tag = %q", got)
+	}
+}
+
+// 检查更新与实际更新共用短缓存清单，避免两次 GitHub 往返；过期后重新拉取。
+func TestFetchReleaseCached(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write([]byte(`{"tag_name":"v9.9.9","html_url":"https://example.com/rel","body":"notes"}`))
+	}))
+	defer srv.Close()
+	s := &Service{cfg: &pkg.Config{UpdateURL: srv.URL}}
+
+	first, err := s.fetchReleaseCached()
+	if err != nil || first.Version != "9.9.9" {
+		t.Fatalf("首次拉取失败: %v %#v", err, first)
+	}
+	second, err := s.fetchReleaseCached()
+	if err != nil || second.Version != "9.9.9" {
+		t.Fatalf("缓存拉取失败: %v %#v", err, second)
+	}
+	if n := atomic.LoadInt32(&hits); n != 1 {
+		t.Fatalf("有效期内应只请求一次，实际 %d 次", n)
+	}
+	s.cacheAt = time.Now().Add(-releaseCacheTTL - time.Second)
+	if _, err := s.fetchReleaseCached(); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&hits); n != 2 {
+		t.Fatalf("缓存过期应重新请求，实际 %d 次", n)
 	}
 }

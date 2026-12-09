@@ -25,5 +25,8 @@
   "notify.security.kind.l4": "L4 attack",
   "notify.security.body_generic": "A security event was detected. Open Security Center for details.",
   "notify.waf.title": "WAF alert: {rule}",
-  "notify.waf.body_generic": "{ip} matched a WAF rule ({site}). Open the WAF page for details."
+  "notify.waf.body": "{ip} matched rule \"{rule}\" (site {site}); snippet: {snippet}. Open the WAF page for details.",
+  "notify.waf.body_generic": "{ip} matched a WAF rule ({site}). Open the WAF page for details.",
+  "notify.opsagent.throttle.title": "Event run throttled",
+  "notify.opsagent.throttle.body": "Event {event} hit the background session limit ({limit}); no analysis session was created."
 }

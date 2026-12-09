@@ -25,5 +25,8 @@
   "notify.security.kind.l4": "L4 攻击",
   "notify.security.body_generic": "检测到安全事件，请到安全中心查看详情。",
   "notify.waf.title": "WAF 告警：{rule}",
-  "notify.waf.body_generic": "{ip} 命中规则（{site}），请到 WAF 页面查看详情。"
+  "notify.waf.body": "{ip} 命中规则「{rule}」（站点 {site}），片段：{snippet}。请到 WAF 页面查看详情。",
+  "notify.waf.body_generic": "{ip} 命中规则（{site}），请到 WAF 页面查看详情。",
+  "notify.opsagent.throttle.title": "事件触发被限流",
+  "notify.opsagent.throttle.body": "事件 {event} 触发时后台会话已达上限（{limit}），未创建分析会话。"
 }

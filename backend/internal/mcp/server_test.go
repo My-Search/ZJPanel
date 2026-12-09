@@ -262,3 +262,41 @@ func TestJSONRPCToolsListAndNestedCall(t *testing.T) {
 		t.Fatalf("嵌套调用结果不符: %s", callResp.Body.String())
 	}
 }
+
+func TestToolCallCtxAndReplace(t *testing.T) {
+	// CallCtx 必须把调用方 ctx 交给 CtxRichHandler；Call 走 Background 兜底。
+	reg := NewRegistry()
+	_ = reg.Register(&Tool{
+		Name: "net_probe", Owner: "demo",
+		CtxRichHandler: func(ctx context.Context, args map[string]any) (*ToolResult, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return &ToolResult{Content: []Content{{Type: "text", Text: "ok"}}}, nil
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := reg.Get("net_probe").CallCtx(ctx, nil); err == nil {
+		t.Fatal("CallCtx 应把已取消的 ctx 传给 CtxRichHandler")
+	}
+	if res, err := reg.Get("net_probe").Call(nil); err != nil || res == nil || res.Content[0].Text != "ok" {
+		t.Fatalf("Call 应回退 Background: res=%+v err=%v", res, err)
+	}
+
+	// Replace 原子替换：冲突时不删除旧工具。
+	_ = reg.Register(&Tool{Name: "old_a", Owner: "demo", Handler: func(map[string]any) (string, error) { return "old", nil }})
+	_ = reg.Register(&Tool{Name: "taken", Owner: "core", Handler: func(map[string]any) (string, error) { return "taken", nil }})
+	if err := reg.Replace([]string{"old_a"}, []*Tool{{Name: "taken", Owner: "demo"}}); err == nil {
+		t.Fatal("与组外工具重名应拒绝 Replace")
+	}
+	if reg.Get("old_a") == nil {
+		t.Fatal("Replace 失败时不应删除旧工具")
+	}
+	if err := reg.Replace([]string{"old_a"}, []*Tool{{Name: "new_a", Owner: "demo"}}); err != nil {
+		t.Fatalf("Replace 失败: %v", err)
+	}
+	if reg.Get("old_a") != nil || reg.Get("new_a") == nil {
+		t.Fatal("Replace 应移除旧工具并注册新工具")
+	}
+}

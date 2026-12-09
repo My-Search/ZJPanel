@@ -825,7 +825,12 @@ func (s *Service) build(w *win, l4 L4Stat, now time.Time, activeCritical, active
 
 	evs := make([]Event, 0, 20)
 	for i := len(s.events) - 1; i >= 0 && len(evs) < 20; i-- {
-		evs = append(evs, s.events[i])
+		ev := s.events[i]
+		// 内部 Kind 是稳定中文 token（事件订阅/节流依赖它）；快照出口按当前偏好语言渲染。
+		if key := securityKindKey(ev.Kind); key != "" {
+			ev.Kind = i18n.L(key, nil)
+		}
+		evs = append(evs, ev)
 	}
 
 	return Snapshot{

@@ -38,16 +38,21 @@ type Port struct {
 }
 
 // Event 主机侧事件（SSH 爆破、登录成功等）。
+// Kind/Detail 保留为可直接展示的兜底文本；KindParams/DetailCode/DetailParams 为结构化增量字段：
+// 新版 Agent 与面板生产端写入展示码，REST 出口按请求语言渲染，旧版忽略未知字段不受影响。
 type Event struct {
-	ID        int64     `json:"id"`
-	Time      time.Time `json:"time"`
-	HostID    uint      `json:"hostId"`
-	Kind      string    `json:"kind"`
-	Severity  string    `json:"severity"`
-	IP        string    `json:"ip,omitempty"`
-	User      string    `json:"user,omitempty"`
-	Detail    string    `json:"detail"`
-	Count     int       `json:"count"`
-	Action    string    `json:"action,omitempty"` // banned/alert 等已采取的动作
-	MappingID uint      `json:"mappingId,omitempty"`
+	ID           int64          `json:"id"`
+	Time         time.Time      `json:"time"`
+	HostID       uint           `json:"hostId"`
+	Kind         string         `json:"kind"`
+	KindParams   map[string]any `json:"kindParams,omitempty"`
+	Severity     string         `json:"severity"`
+	IP           string         `json:"ip,omitempty"`
+	User         string         `json:"user,omitempty"`
+	Detail       string         `json:"detail"`
+	DetailCode   string         `json:"detailCode,omitempty"`
+	DetailParams map[string]any `json:"detailParams,omitempty"`
+	Count        int            `json:"count"`
+	Action       string         `json:"action,omitempty"` // banned/alert 等已采取的动作
+	MappingID    uint           `json:"mappingId,omitempty"`
 }

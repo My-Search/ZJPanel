@@ -872,6 +872,10 @@ func toolRank(srv Server, name string) int {
 	return 2
 }
 
+// NormalizeSchema 第三方 inputSchema 常见缺 type/properties，补齐以兼容模型网关。
+// 导出给「插件继承 MCP」复用同一套归一化规则。
+func NormalizeSchema(in map[string]any) map[string]any { return normalizeSchema(in) }
+
 // normalizeSchema 第三方 inputSchema 常见缺 type/properties，补齐以兼容模型网关。
 func normalizeSchema(in map[string]any) map[string]any {
 	out := map[string]any{}
@@ -965,6 +969,30 @@ func (p *Provider) envForTest(srv Server) (map[string]string, error) {
 		out[k] = v
 	}
 	return out, nil
+}
+
+// PlainHeaders 组装明文 Server 的鉴权与附加请求头（Token/SecretHeaders 均为明文）。
+// 供「插件继承 MCP」在内存中使用，不经过 SecretBox；配置须先通过 Server.Validate。
+func PlainHeaders(srv Server) map[string]string {
+	out := map[string]string{}
+	for k, v := range srv.Headers {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	if srv.RequiresAuth() && srv.Token != "" {
+		if srv.AuthMode == AuthHeader {
+			out[strings.TrimSpace(srv.AuthHeader)] = srv.Token
+		} else {
+			out["Authorization"] = "Bearer " + srv.Token
+		}
+	}
+	for k, v := range srv.SecretHeaders {
+		if strings.TrimSpace(k) != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // headersFor 组装鉴权与附加请求头。sealed=true 时 srv.Token/SecretHeaders 为密文。

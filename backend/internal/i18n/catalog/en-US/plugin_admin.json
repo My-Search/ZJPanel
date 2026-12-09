@@ -7,5 +7,6 @@
   "plugin.admin.error.disable_failed": "Failed to disable the plugin",
   "plugin.admin.error.uninstall_failed": "Failed to uninstall the plugin",
   "plugin.admin.error.settings_read_failed": "Failed to load plugin settings",
-  "plugin.admin.error.settings_save_failed": "Failed to save plugin settings"
+  "plugin.admin.error.settings_save_failed": "Failed to save plugin settings",
+  "plugin.admin.error.inherited_mcp_sync_failed": "Failed to sync the plugin's inherited MCP"
 }

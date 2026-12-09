@@ -7,5 +7,6 @@
   "plugin.admin.error.disable_failed": "停用插件失败",
   "plugin.admin.error.uninstall_failed": "卸载插件失败",
   "plugin.admin.error.settings_read_failed": "读取插件设置失败",
-  "plugin.admin.error.settings_save_failed": "保存插件设置失败"
+  "plugin.admin.error.settings_save_failed": "保存插件设置失败",
+  "plugin.admin.error.inherited_mcp_sync_failed": "同步插件继承 MCP 失败"
 }

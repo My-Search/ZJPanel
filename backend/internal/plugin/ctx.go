@@ -17,6 +17,7 @@ import (
 	"zjpanel/backend/internal/cert/dns"
 	"zjpanel/backend/internal/cert/targets"
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/inheritedmcp"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
@@ -163,6 +164,29 @@ func (c *ctxImpl) RegisterMCPToolAlias(oldName, newName string, defaults map[str
 	}
 	c.mgr.mcp.RegisterAlias(oldName, mcp.AliasSpec{Target: newName, Defaults: defaults})
 	c.Logf("注册 MCP 工具别名 %s → %s", oldName, newName)
+}
+
+// RegisterInheritedMCP 声明由插件继承的远程 MCP Server（详见 sdk.Context 同名方法注释）。
+// 凭据只进入运行时内存；工具在插件启用后自动拉取并归入 plugin:<插件ID> 收纳组。
+func (c *ctxImpl) RegisterInheritedMCP(def sdk.InheritedMCP) error {
+	if c.rt == nil || c.rt.imcp == nil {
+		return fmt.Errorf("继承 MCP 运行时未就绪")
+	}
+	return c.rt.imcp.Add(inheritedmcp.Def{
+		ID:            def.ID,
+		Name:          def.Name,
+		Transport:     def.Transport,
+		URL:           def.URL,
+		AuthMode:      def.AuthMode,
+		Token:         def.Token,
+		AuthHeader:    def.AuthHeader,
+		Headers:       def.Headers,
+		TimeoutSec:    def.TimeoutSec,
+		Proxy:         def.Proxy,
+		AllowPrivate:  def.AllowPrivate,
+		ReadOnlyTools: def.ReadOnlyTools,
+		MaxTools:      def.MaxTools,
+	})
 }
 
 // Notify 发送统一通知（Source 记为插件 ID；服务未注入时为空操作）。

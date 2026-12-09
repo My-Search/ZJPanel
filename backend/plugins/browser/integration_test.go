@@ -179,6 +179,7 @@ func (f *fakeCtx) RegisterMCPTool(string, string, map[string]any, func(map[strin
 func (f *fakeCtx) RegisterMCPToolWithOptions(string, string, map[string]any, sdk.MCPToolOptions, func(map[string]any) (string, error)) {
 }
 func (f *fakeCtx) RegisterMCPToolAlias(string, string, map[string]any) {}
+func (f *fakeCtx) RegisterInheritedMCP(sdk.InheritedMCP) error         { return nil }
 func (f *fakeCtx) SubscribeEvent(string, func(map[string]any))         {}
 func (f *fakeCtx) RegisterDNSProvider(string, string, []sdk.FieldDef, func(map[string]string) (sdk.DNSProvider, error)) {
 }

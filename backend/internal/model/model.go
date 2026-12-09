@@ -356,12 +356,15 @@ type MetricSample struct {
 	Load1    float64   `json:"load1"`
 }
 
+// AuditLog 审计日志。Action 保持稳定机器 token（落库语言中立）；
+// ActionLabel 是读取时按当前语言填充的展示标签，不落库。
 type AuditLog struct {
-	ID     uint      `gorm:"primaryKey" json:"id"`
-	Time   time.Time `gorm:"index" json:"time"`
-	Action string    `gorm:"size:128" json:"action"`
-	Detail string    `gorm:"type:text" json:"detail"`
-	IP     string    `gorm:"size:64" json:"ip"`
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	Time        time.Time `gorm:"index" json:"time"`
+	Action      string    `gorm:"size:128" json:"action"`
+	ActionLabel string    `gorm:"-" json:"actionLabel,omitempty"`
+	Detail      string    `gorm:"type:text" json:"detail"`
+	IP          string    `gorm:"size:64" json:"ip"`
 }
 
 // Notification 统一通知（站内信）：Type 即消息类型（事件主题/插件自定义），ReadAt 为空表示未读。

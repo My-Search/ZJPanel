@@ -209,12 +209,21 @@ func (s *Server) registerUpdateRoutes() {
 		c.JSON(http.StatusOK, gin.H{"version": update.CurrentVersion()})
 	})
 	g.POST("/check", func(c *gin.Context) {
-		res, err := s.Updater.Check()
+		res, err := s.Updater.CheckFast()
 		if err != nil {
 			failErr(c, http.StatusBadRequest, "update.check_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
+	})
+	// 逐版本日志独立拉取：检查先快速返回版本结论，日志晚到不阻塞「有无更新」。
+	g.POST("/changelog", func(c *gin.Context) {
+		entries, changelogErr, err := s.Updater.Changelog()
+		if err != nil {
+			failErr(c, http.StatusBadRequest, "update.changelog_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"changelog": entries, "changelogError": changelogErr})
 	})
 	g.POST("/apply", func(c *gin.Context) {
 		msg, err := s.Updater.Apply()
@@ -294,16 +303,18 @@ func (s *Server) registerPluginRoutes() {
 			return
 		}
 		// 失败同样留痕：detail 记来源 URL 与原因，便于排查仓库是否公开、地址是否有效。
-		failDetail := req.URL + " 失败: "
+		auditFailed := func(err error) string {
+			return i18n.L("audit.github_install_failed", map[string]any{"url": req.URL, "error": err.Error()})
+		}
 		data, source, err := plugin.DownloadGitHubZip(req.URL)
 		if err != nil {
-			s.audit(c, "plugin.install.github", failDetail+err.Error())
+			s.audit(c, "plugin.install.github", auditFailed(err))
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
 		id, err := s.Plugins.InstallZip(data)
 		if err != nil {
-			s.audit(c, "plugin.install.github", failDetail+err.Error())
+			s.audit(c, "plugin.install.github", auditFailed(err))
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
@@ -361,6 +372,17 @@ func (s *Server) registerPluginRoutes() {
 	}
 	g.PUT("/:id/settings", savePluginSettings)
 	g.POST("/:id/settings", savePluginSettings)
+
+	// 插件继承 MCP：手动刷新某个 Server 的工具清单（如官方 MCP 工具集变化）。
+	g.POST("/:id/inherited-mcp/:sid/sync", func(c *gin.Context) {
+		st, err := s.Plugins.SyncInheritedMCP(c.Request.Context(), c.Param("id"), c.Param("sid"))
+		if err != nil {
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.inherited_mcp_sync_failed", err)
+			return
+		}
+		s.audit(c, "plugin.inherited_mcp.sync", c.Param("id")+"/"+c.Param("sid"))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "status": st})
+	})
 
 	// 插件 API 动态派发
 	s.r.Any("/api/plugin/:id/*path", s.auth.Require(), func(c *gin.Context) {
@@ -789,7 +811,7 @@ func (s *Server) registerMCPTools() {
 			if limit <= 0 {
 				limit = 20
 			}
-			return jstr(s.Agent.RecentEvents(uint(numOf(args["hostId"])), limit)), nil
+			return jstr(localizeHostEvents(s.Agent.RecentEvents(uint(numOf(args["hostId"])), limit), i18n.LastSeen())), nil
 		})
 	reg("host_check", "对某台主机执行一次防御基线检查（只读审计，不改系统配置，结果落库）。kind: ssh=SSH 基线 accounts=账号 persistence=持久化 exposure=暴露面 webshell=后门特征",
 		map[string]any{
@@ -1179,7 +1201,7 @@ func (s *Server) registerMCPTools() {
 	if s.Plugins != nil {
 		_ = s.MCPReg.Register(&mcp.Tool{
 			Name:        "plugin_manage",
-			Description: "管理插件：action=list 列出插件（含设置定义）；get_config 读取插件配置 JSON；set_config 提交配置 JSON（password 留 ******** 表示不修改）；enable/disable 启停；install_github 从 GitHub 安装；uninstall 卸载外部插件",
+			Description: "管理插件：action=list 列出插件（含设置定义与继承 MCP 同步状态）；get_config 读取插件配置 JSON；set_config 提交配置 JSON（password 留 ******** 表示不修改）；enable/disable 启停；install_github 从 GitHub 安装；uninstall 卸载外部插件",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1200,7 +1222,7 @@ func (s *Server) registerMCPTools() {
 			},
 			Owner: "core", Category: "plugin", Mutating: true,
 			Actions: map[string]mcp.ActionSpec{
-				"list":           {Desc: "列出全部插件及运行状态"},
+				"list":           {Desc: "列出全部插件、运行状态与继承 MCP 同步状态"},
 				"get_config":     {Desc: "读取插件设置定义与当前值（password 掩码）"},
 				"set_config":     {Mutating: true, Scope: "write", Desc: "保存插件配置并重启插件"},
 				"enable":         {Mutating: true, Scope: "write", Desc: "启用插件"},

@@ -6,21 +6,50 @@
     <title>ZJPanel</title>
     <meta name="description" content="ZJPanel — self-hosted infrastructure panel" />
     <!--
-      首屏语言引导：与 src/i18n 的协商规则保持同一顺序（zh*→中文，en*→英文，其余→英文）。
-      在业务 JS 之前写入 html lang，避免屏幕阅读器/拼写检查先按错误语言解析。
+      首屏语言引导：与 src/i18n 的协商规则保持同一顺序。
+      优先级：?lang= 调试 > 后端注入的手动偏好 > localStorage 镜像（开发模式兜底）> 浏览器。
+      注入为自动/未初始化时走浏览器；在业务 JS 之前写入 html lang，避免屏幕阅读器/拼写检查先按错误语言解析。
     -->
     <script>
       (function () {
         try {
-          var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
-          var override = new URLSearchParams(location.search).get('lang')
-          if (override) tags = [override]
-          var lang = 'en-US'
-          for (var i = 0; i < tags.length; i++) {
-            var tag = String(tags[i] || '')
-            if (/^zh($|-)/i.test(tag)) { lang = 'zh-CN'; break }
-            if (/^en($|-)/i.test(tag)) { lang = 'en-US'; break }
+          var supported = { 'zh-CN': 1, 'en-US': 1 }
+          function normalize(tag) {
+            tag = String(tag || '').toLowerCase()
+            if (/^zh($|-)/.test(tag)) return 'zh-CN'
+            if (/^en($|-)/.test(tag)) return 'en-US'
+            return ''
           }
+          function fromBrowser() {
+            var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
+            for (var i = 0; i < tags.length; i++) {
+              var loc = normalize(tags[i])
+              if (loc) return loc
+            }
+            return 'en-US'
+          }
+          var override = new URLSearchParams(location.search).get('lang')
+          var lang = ''
+          if (override) {
+            lang = normalize(override)
+          }
+          var injected = window.__ZJPANEL_LOCALE__
+          if (!lang && injected) {
+            // 后端注入存在时以服务端为准：手动模式用固定语言；自动/未初始化走浏览器。
+            if (injected.initialized && injected.mode === 'manual' && supported[injected.locale]) {
+              lang = injected.locale
+            } else {
+              lang = fromBrowser()
+            }
+          }
+          if (!lang && !injected) {
+            // 开发服务器（Vite）没有后端注入：用设置页保存过的镜像兜底。
+            try {
+              var mirror = JSON.parse(localStorage.getItem('zjpanel-locale') || 'null')
+              if (mirror && mirror.mode === 'manual' && supported[mirror.locale]) lang = mirror.locale
+            } catch (e) { /* 忽略损坏的镜像 */ }
+          }
+          if (!lang) lang = fromBrowser()
           document.documentElement.lang = lang
         } catch (e) { document.documentElement.lang = 'en-US' }
       })()
@@ -60,10 +89,10 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ZJPanel" />
-    <script type="module" crossorigin src="/assets/index-CI9iwk66.js"></script>
+    <script type="module" crossorigin src="/assets/index-DRlXjgkm.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-XKyaHtl9.js">
-    <link rel="modulepreload" crossorigin href="/assets/api-CsIg55U2.js">
-    <link rel="modulepreload" crossorigin href="/assets/pinia-BNqx-ues.js">
+    <link rel="modulepreload" crossorigin href="/assets/api-CAtkpOQu.js">
+    <link rel="modulepreload" crossorigin href="/assets/pinia-DAIufbk8.js">
     <link rel="stylesheet" crossorigin href="/assets/index-Cl66yHEU.css">
   </head>
   <body>

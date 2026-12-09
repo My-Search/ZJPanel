@@ -87,7 +87,7 @@ func TestBruteforceThreshold(t *testing.T) {
 		t.Fatalf("达阈值应恰好上报 1 条，实际 %d 条", len(evs))
 	}
 	ev := evs[0]
-	if ev["count"] != 10 || ev["kind"] != "ssh_bruteforce" || ev["severity"] != "warning" {
+	if ev["count"] != 10 || ev["kind"] != "ssh_bruteforce" || ev["severity"] != "warn" {
 		t.Fatalf("事件内容异常: %+v", ev)
 	}
 	// 同窗口内继续失败（未到 2 倍阈值）：不再重复上报
@@ -111,8 +111,8 @@ func TestBruteforceCritical(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("应报 2 次（阈值 + 升级），实际 %d: %+v", len(evs), evs)
 	}
-	if evs[0]["severity"] != "warning" || evs[1]["severity"] != "critical" {
-		t.Fatalf("级别应从 warning 升级到 critical: %+v", evs)
+	if evs[0]["severity"] != "warn" || evs[1]["severity"] != "critical" {
+		t.Fatalf("级别应从 warn 升级到 critical: %+v", evs)
 	}
 	if evs[1]["count"] != 20 {
 		t.Fatalf("升级事件计数应为 20: %+v", evs[1])

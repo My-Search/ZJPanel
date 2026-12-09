@@ -18,8 +18,11 @@ func localeMiddleware() gin.HandlerFunc {
 		}
 		loc := i18n.Negotiate(explicit, c.GetHeader("Accept-Language"))
 		c.Set(ctxLocaleKey, loc)
-		// 后台任务没有请求上下文，这里持续刷新“最近浏览器语言”快照。
-		i18n.SetLastSeen(loc)
+		// 只有显式语言（面板前端 header / WS query）才刷新后台任务语言；
+		// 纯 Accept-Language（HTML 导航、外部调用）只决定本次回应，不污染偏好。
+		if explicit != "" {
+			i18n.SetLastSeen(loc)
+		}
 		c.Next()
 	}
 }

@@ -15,9 +15,9 @@
       "stop": "Stop",
       "refresh": "Refresh",
       "newTab": "New tab",
-      "snapshot": "Page Snapshot",
-      "logs": "Diagnostics Log",
-      "refreshPreview": "Refresh Frame",
+      "snapshot": "Snapshot",
+      "logs": "Logs",
+      "refreshPreview": "Refresh",
       "close": "Close",
       "clearLogs": "Clear Logs"
     },
@@ -43,6 +43,7 @@
       "noTabs": "No tabs yet",
       "loadingFrame": "Loading frame…",
       "frameFailed": "Failed to load frame: {error}",
+      "fullscreen": "View full screen (drag, pinch to zoom)",
       "meta": "tabId={tabId} · Created {created} · Last used {lastUsed}",
       "placeholder": "Create a tab on the left, or let the agent open a page through MCP",
       "placeholderStopped": "Click Start, or let the agent run browser_admin directly"

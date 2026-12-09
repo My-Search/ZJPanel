@@ -595,11 +595,17 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	// 成或败都进主机事件，失败时把具体原因摆给用户，而不是只显示「还是旧版本」。
 	if ur, ok := msg["upgradeResult"].(map[string]any); ok && len(ur) > 0 {
 		if urOK, _ := ur["ok"].(bool); urOK {
-			s.EmitEvent(hostID, Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "info",
-				Detail: i18n.L("agent.event.upgrade_ok", map[string]any{"version": str(ur["target"])})})
+			ver := str(ur["target"])
+			s.EmitEvent(hostID, Event{Kind: "upgrade", Severity: "info",
+				DetailCode:   "agent.event.upgrade_ok",
+				DetailParams: map[string]any{"version": ver},
+				Detail:       i18n.L("agent.event.upgrade_ok", map[string]any{"version": ver})})
 		} else {
-			s.EmitEvent(hostID, Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "warn",
-				Detail: i18n.L("agent.event.upgrade_failed", map[string]any{"error": str(ur["error"])})})
+			errText := str(ur["error"])
+			s.EmitEvent(hostID, Event{Kind: "upgrade", Severity: "warn",
+				DetailCode:   "agent.event.upgrade_failed",
+				DetailParams: map[string]any{"error": errText},
+				Detail:       i18n.L("agent.event.upgrade_failed", map[string]any{"error": errText})})
 		}
 	}
 
@@ -648,7 +654,7 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 		}
 	}
 	slog.Info("Agent 上线", "host", hostID, "version", version, "os", goos+"/"+arch)
-	s.emitSystem(hostID, "Agent 上线", "info", str(msg["hostname"])+" "+version)
+	s.emitSystem(hostID, "online", "info", str(msg["hostname"])+" "+version)
 }
 
 // supportsCaps 平台/能力位判断。旧版 Linux Agent 不上报 caps，按 legacy 能力
@@ -708,6 +714,10 @@ func (s *Service) onEvent(hostID uint, msg map[string]any) {
 	if json.Unmarshal(raw, &e) != nil {
 		return
 	}
+	// 老 Agent 用 warning 表示 warn；统一成前端识别的事件级别。
+	if e.Severity == "warning" {
+		e.Severity = "warn"
+	}
 	s.EmitEvent(hostID, e)
 }
 
@@ -736,21 +746,24 @@ func (s *Service) EmitEvent(hostID uint, e Event) {
 	// 安全类事件进事件总线：AI 运维（opsagent）订阅 host.security 自动分析处置
 	if securityEventKinds[e.Kind] && s.bus != nil {
 		s.bus.Publish("host.security", map[string]any{
-			"hostId":   e.HostID,
-			"kind":     e.Kind,
-			"severity": e.Severity,
-			"ip":       e.IP,
-			"user":     e.User,
-			"count":    e.Count,
-			"action":   e.Action,
-			"detail":   e.Detail,
-			"time":     e.Time.Format(time.RFC3339),
+			"hostId":       e.HostID,
+			"kind":         e.Kind,
+			"severity":     e.Severity,
+			"ip":           e.IP,
+			"user":         e.User,
+			"count":        e.Count,
+			"action":       e.Action,
+			"detail":       e.Detail,
+			"detailCode":   e.DetailCode,
+			"detailParams": e.DetailParams,
+			"time":         e.Time.Format(time.RFC3339),
 		})
 	}
 	// 端口转发运行期事件（目标不可达、会话超限等）同样进入总线，供 AI/Webhook 订阅。
 	if strings.HasPrefix(e.Kind, "portfwd.") && s.bus != nil {
 		s.bus.Publish(e.Kind, map[string]any{
 			"hostId": e.HostID, "kind": e.Kind, "detail": e.Detail,
+			"detailCode": e.DetailCode, "detailParams": e.DetailParams,
 			"mappingId": e.MappingID,
 			"severity":  e.Severity, "time": e.Time.Format(time.RFC3339),
 		})
@@ -771,7 +784,10 @@ func (s *Service) onResult(hostID uint, msg map[string]any) {
 		_ = s.db.Model(&model.AgentCommand{}).Where("id = ?", id).
 			Updates(map[string]any{"status": status, "output": res.Output, "error": res.Error, "acked_at": &now})
 		// 指令结果也进事件流：卸载/加固这类动作必须留痕
-		s.emitSystem(hostID, "指令完成："+kind, "info", firstLine(res.Output+res.Error))
+		s.emitSystemEvent(hostID, Event{
+			Kind: "command_done", KindParams: map[string]any{"kind": kind},
+			Severity: "info", Detail: firstLine(res.Output + res.Error),
+		})
 	}
 
 	s.mu.Lock()
@@ -856,13 +872,29 @@ func (s *Service) markOffline(hostID uint) {
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
 		Update("agent_status", "offline")
 	slog.Info("Agent 下线", "host", hostID)
-	s.emitSystem(hostID, "Agent 下线", "warn", "连接已断开，等待 Agent 回连")
+	s.emitSystemEvent(hostID, Event{
+		Kind: "offline", Severity: "warn",
+		DetailCode: "agent.event.detail.offline",
+		Detail:     i18n.L("agent.event.detail.offline", nil),
+	})
 }
 
+// emitSystem 快速写一条只有兜底文本的系统事件（Kind 使用稳定 code，REST 出口本地化）。
 func (s *Service) emitSystem(hostID uint, kind, severity, detail string) {
+	s.emitSystemEvent(hostID, Event{Kind: kind, Severity: severity, Detail: detail})
+}
+
+// emitSystemEvent 写系统事件（kind/detail 可带展示 code 与参数），广播 host-event。
+func (s *Service) emitSystemEvent(hostID uint, e Event) {
+	e.HostID = hostID
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
 	s.mu.Lock()
 	s.evSeq++
-	e := Event{ID: s.evSeq, Time: time.Now(), HostID: hostID, Kind: kind, Severity: severity, Detail: detail}
+	if e.ID == 0 {
+		e.ID = s.evSeq
+	}
 	ring := append(s.events[hostID], e)
 	if len(ring) > 200 {
 		ring = ring[len(ring)-200:]

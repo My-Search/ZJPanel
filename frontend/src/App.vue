@@ -12,7 +12,8 @@ import { antdLocale } from './i18n'
 import { useTheme } from './store/theme'
 
 const ui = useTheme()
-const uiLocale = antdLocale()
+// 运行期切换语言时 AntD 组件内建文案要立即跟随，因此用 computed 读全局 locale。
+const uiLocale = computed(() => antdLocale())
 // 企业简洁风：浅色单主蓝 #1e40af（链接/选中同源），深色提亮为 #3b82f6 保证对比度。
 // 圆角：控件 8px（按钮/输入），卡片/弹窗 12px 由全局 CSS 与组件 token 补齐。
 const antdTheme = computed(() => {

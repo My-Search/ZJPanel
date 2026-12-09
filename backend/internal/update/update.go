@@ -34,14 +34,24 @@ var versionTagRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 //   - 非容器/本地：二进制式更新。从 GitHub Release 下载当前平台二进制，校验后原子替换自身并重启，
 //     dist 内嵌一并生效；重启方式见 restart_*.go（Linux syscall.Exec 原位替换，PID 不变）。
 
+// releaseCacheTTL 版本清单短缓存：检查更新后用户通常马上点更新，
+// 复用清单可省掉一次 GitHub API 往返（弱网下可达数十秒）；超时后重新拉取。
+const releaseCacheTTL = 2 * time.Minute
+
 type Service struct {
 	cfg       *pkg.Config
 	container *containerUpdater // 非 nil = compose 容器环境，走镜像式更新
 
 	mu sync.Mutex // 防并发重复更新
+
+	cacheMu sync.Mutex
+	cache   *releaseInfo
+	cacheAt time.Time
 }
 
-func New(cfg *pkg.Config) *Service { return &Service{cfg: cfg, container: detectContainer(cfg)} }
+func New(cfg *pkg.Config) *Service {
+	return &Service{cfg: cfg, container: detectContainer(cfg)}
+}
 
 func CurrentVersion() string { return buildinfo.Version }
 
@@ -188,11 +198,24 @@ func extractAssetSHA256(assetsAny any, targetName string) string {
 	return ""
 }
 
-func (s *Service) Check() (map[string]any, error) {
+// fetchReleaseCached 拉取版本清单并短缓存；并发调用共用同一次远端请求（避免检查与更新各拉一遍）。
+func (s *Service) fetchReleaseCached() (*releaseInfo, error) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.cache != nil && time.Since(s.cacheAt) < releaseCacheTTL {
+		info := *s.cache
+		return &info, nil
+	}
 	info, err := s.fetchRelease()
 	if err != nil {
 		return nil, err
 	}
+	s.cache, s.cacheAt = info, time.Now()
+	return info, nil
+}
+
+// checkResult 生成检查结果；不拉逐版本日志（由调用方按需追加/单独拉取）。
+func (s *Service) checkResult(info *releaseInfo) (map[string]any, bool) {
 	available := semverLess(CurrentVersion(), info.Version)
 	mode := "binary"
 	if s.container != nil {
@@ -202,10 +225,54 @@ func (s *Service) Check() (map[string]any, error) {
 		"current": CurrentVersion(), "latest": info.Version, "updateAvailable": available,
 		"url": info.DownloadURL, "notes": info.Notes, "releaseUrl": info.HTMLURL, "mode": mode,
 	}
+	return res, available
+}
+
+// CheckFast 面板页使用的快速检查：只拉小体积版本清单，日志由独立接口异步加载。
+func (s *Service) CheckFast() (map[string]any, error) {
+	info, err := s.fetchReleaseCached()
+	if err != nil {
+		return nil, err
+	}
+	res, _ := s.checkResult(info)
+	return res, nil
+}
+
+// Check 完整检查（MCP/内部调用）：清单 + 逐版本日志，保持单次返回。
+func (s *Service) Check() (map[string]any, error) {
+	info, err := s.fetchReleaseCached()
+	if err != nil {
+		return nil, err
+	}
+	res, available := s.checkResult(info)
 	if available {
 		res["changelog"], res["changelogError"] = s.changelog(info)
 	}
 	return res, nil
+}
+
+// Changelog 仅拉取区间更新日志（面板页检查后异步调用）；无更新或清单拉取失败时返回错误。
+func (s *Service) Changelog() ([]ChangelogEntry, string, error) {
+	info, err := s.fetchReleaseCached()
+	if err != nil {
+		return nil, "", err
+	}
+	if !semverLess(CurrentVersion(), info.Version) {
+		return []ChangelogEntry{}, "", nil
+	}
+	entries, errMsg := s.changelog(info)
+	if entries == nil {
+		entries = []ChangelogEntry{}
+	}
+	return entries, errMsg, nil
+}
+
+// containerImageTag 容器更新目标 tag：GitHub 用原始 tag，自定义清单按版本号拼 v 前缀。
+func containerImageTag(info *releaseInfo) string {
+	if info.Tag != "" {
+		return info.Tag
+	}
+	return "v" + info.Version
 }
 
 // changelog 汇总「当前版本之后、最新版本及之前」的更新日志。
@@ -223,7 +290,7 @@ func (s *Service) changelog(info *releaseInfo) ([]ChangelogEntry, string) {
 			}
 		}
 		if err != nil {
-			return entries, "更新日志拉取失败: " + err.Error()
+			return entries, i18n.L("update.changelog_fetch_failed", map[string]any{"error": err.Error()})
 		}
 		return entries, ""
 	}
@@ -281,8 +348,8 @@ func isDevVersion(v string) bool {
 // ==================== GitHub Release 日志 ====================
 
 const (
-	githubReleasesPerPage = 100
-	githubReleasesMaxPage = 5   // 最多回溯 500 个 Release，避免清单异常时无限翻页
+	githubReleasesPerPage = 30
+	githubReleasesMaxPage = 5   // 最多回溯 150 个 Release，避免清单异常时无限翻页
 	maxChangelogEntries   = 100 // 与前端折叠列表规模匹配；dev 构建另走单条
 )
 
@@ -298,7 +365,8 @@ type githubRelease struct {
 }
 
 // fetchGitHubChangelog 分页拉取 GitHub Release 列表并汇总区间内版本；dev 构建只看最新版。
-// 整轮最多 25s：翻页不累计成分钟级等待（检查更新接口另有版本清单请求，前端超时 60s）。
+// 每页只取 30 条（GitHub 返回全文正文，100 条可达 1.5MB）；版本区间跨页时再继续拉取，
+// 整轮最多 25s。不按单条时间序提前止页，避免回移植的低版本 release 截断后续日志。
 func fetchGitHubChangelog(repo, current, latest string) ([]ChangelogEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -427,19 +495,16 @@ func (s *Service) Apply() (string, error) {
 	}
 	defer s.mu.Unlock()
 
-	info, err := s.fetchRelease()
+	info, err := s.fetchReleaseCached()
 	if err != nil {
 		return "", err
 	}
 
 	// compose 容器环境：走镜像式更新（固化 compose tag → 清理本地旧镜像 → 重建时由 compose 拉取），
-	// 版本固化 + 旧缓存清理，down/up 之后不再回退。
+	// 版本固化 + 旧缓存清理，down/up 之后不再回退。检查阶段的预拉取若仍在进行则先取消，
+	// 避免与 compose 并发拉同一镜像；已下载层会被正式拉取续传。
 	if s.container != nil {
-		tag := info.Tag
-		if tag == "" {
-			tag = "v" + info.Version // 自定义清单无 tag 时按版本号拼镜像 tag
-		}
-		return s.container.apply(tag)
+		return s.container.apply(containerImageTag(info))
 	}
 
 	url := info.DownloadURL

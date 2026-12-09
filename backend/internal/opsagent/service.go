@@ -2211,7 +2211,10 @@ func (s *Service) handleEvent(topic string, payload map[string]any) {
 	if s.backgroundRunCount() >= maxBackgroundConcurrent {
 		if s.notify != nil {
 			s.notify.Send("opsagent", notify.Input{Type: "opsagent", Level: "warn",
-				Title: "事件触发被限流", Body: fmt.Sprintf("事件 %s 触发时后台会话已达上限（%d），未创建分析会话。", entry.Key, maxBackgroundConcurrent)})
+				Title: i18n.L("notify.opsagent.throttle.title", nil),
+				Body: i18n.L("notify.opsagent.throttle.body", map[string]any{
+					"event": entry.Key, "limit": maxBackgroundConcurrent,
+				})})
 		}
 		return
 	}

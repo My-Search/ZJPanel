@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 )
 
@@ -242,11 +243,11 @@ func (s *Service) runTransfer(t *transferSession) {
 		return
 	}
 	if err != nil {
-		s.failTransfer(t, "源端指令失败: "+err.Error())
+		s.failTransfer(t, i18n.L("agent.transfer.error.source_cmd_failed", map[string]any{"error": err.Error()}))
 		return
 	}
 	if !res.OK {
-		s.failTransfer(t, "源端拒绝传输: "+firstLine(res.Output))
+		s.failTransfer(t, i18n.L("agent.transfer.error.source_rejected", map[string]any{"output": firstLine(res.Output)}))
 		return
 	}
 	var info struct {
@@ -256,7 +257,7 @@ func (s *Service) runTransfer(t *transferSession) {
 		IsDir bool   `json:"isDir"`
 	}
 	if err := json.Unmarshal([]byte(res.Output), &info); err != nil || info.Size < 0 {
-		s.failTransfer(t, "源端返回的文件信息非法")
+		s.failTransfer(t, i18n.L("agent.transfer.error.source_info_invalid", nil))
 		return
 	}
 	t.size = info.Size
@@ -265,7 +266,7 @@ func (s *Service) runTransfer(t *transferSession) {
 	// 前端可能把目录当普通路径手填进来：以源 Agent 的实际判定为准，
 	// 目标端不具备目录能力时尽早失败，而不是把帧流写成一个坏文件。
 	if t.isDir && !s.Supports(t.targetHost, "transferdir") {
-		s.failTransfer(t, "目标主机 Agent 版本过旧，不支持目录传输，请先升级")
+		s.failTransfer(t, i18n.L("agent.transfer.error.target_agent_old", nil))
 		return
 	}
 	t.fileName = strings.TrimSpace(info.Name)
@@ -285,12 +286,12 @@ func (s *Service) runTransfer(t *transferSession) {
 	}
 	if err != nil {
 		s.abortHost(t.sourceHost, idStr)
-		s.failTransfer(t, "目标端指令失败: "+err.Error())
+		s.failTransfer(t, i18n.L("agent.transfer.error.target_cmd_failed", map[string]any{"error": err.Error()}))
 		return
 	}
 	if !res.OK {
 		s.abortHost(t.sourceHost, idStr)
-		s.failTransfer(t, "目标端拒绝传输: "+firstLine(res.Output))
+		s.failTransfer(t, i18n.L("agent.transfer.error.target_rejected", map[string]any{"output": firstLine(res.Output)}))
 		return
 	}
 	var sinkInfo struct {
@@ -309,14 +310,14 @@ func (s *Service) runTransfer(t *transferSession) {
 		select {
 		case m := <-t.sourceDone:
 			if m.Error != "" {
-				s.failTransfer(t, "源端传输失败: "+m.Error)
+				s.failTransfer(t, i18n.L("agent.transfer.error.source_stream_failed", map[string]any{"error": m.Error}))
 				return
 			}
 			srcDone = m
 		case m := <-t.sinkStaged:
 			if m.Error != "" {
 				s.abortHost(t.sourceHost, idStr)
-				s.failTransfer(t, "目标端传输失败: "+m.Error)
+				s.failTransfer(t, i18n.L("agent.transfer.error.target_stream_failed", map[string]any{"error": m.Error}))
 				return
 			}
 			sinkDone = m
@@ -324,7 +325,7 @@ func (s *Service) runTransfer(t *transferSession) {
 			return
 		case <-deadline.C:
 			s.abortHost(t.targetHost, idStr)
-			s.failTransfer(t, "传输超时")
+			s.failTransfer(t, i18n.L("agent.transfer.error.timeout", nil))
 			return
 		}
 	}
@@ -335,7 +336,7 @@ func (s *Service) runTransfer(t *transferSession) {
 	}
 	if !strings.EqualFold(srcDone.SHA256, sinkDone.SHA256) {
 		s.abortHost(t.targetHost, idStr)
-		s.failTransfer(t, "SHA256 校验不一致，目标临时文件已丢弃")
+		s.failTransfer(t, i18n.L("agent.transfer.error.sha_mismatch", nil))
 		return
 	}
 	s.transferDB(t.id, map[string]any{"status": "verifying", "sha256": srcDone.SHA256, "transferred": t.size})
@@ -346,16 +347,26 @@ func (s *Service) runTransfer(t *transferSession) {
 	}
 	res, err = s.Exec(t.targetHost, "transfer_commit", map[string]any{"id": idStr}, 30*time.Second)
 	if err != nil {
-		s.failTransfer(t, "提交落盘失败: "+err.Error())
+		s.failTransfer(t, i18n.L("agent.transfer.error.commit_failed", map[string]any{"error": err.Error()}))
 		return
 	}
 	if !res.OK {
-		s.failTransfer(t, "提交落盘失败: "+firstLine(res.Output))
+		s.failTransfer(t, i18n.L("agent.transfer.error.commit_rejected", map[string]any{"output": firstLine(res.Output)}))
 		return
 	}
 	s.finishTransfer(t, "success", "", srcDone.SHA256)
-	s.emitSystem(t.sourceHost, "文件传输完成", "info", fmt.Sprintf("%s:%s → %s:%s", t.sourceName, t.sourcePath, t.targetName, t.targetPath))
-	s.emitSystem(t.targetHost, "文件传输完成", "info", fmt.Sprintf("%s:%s ← %s", t.targetName, t.targetPath, t.sourceName))
+	s.emitSystemEvent(t.sourceHost, Event{
+		Kind: "transfer_done", Severity: "info",
+		DetailCode:   "agent.event.detail.transfer_sent",
+		DetailParams: map[string]any{"sourceName": t.sourceName, "sourcePath": t.sourcePath, "targetName": t.targetName, "targetPath": t.targetPath},
+		Detail:       i18n.L("agent.event.detail.transfer_sent", map[string]any{"sourceName": t.sourceName, "sourcePath": t.sourcePath, "targetName": t.targetName, "targetPath": t.targetPath}),
+	})
+	s.emitSystemEvent(t.targetHost, Event{
+		Kind: "transfer_done", Severity: "info",
+		DetailCode:   "agent.event.detail.transfer_received",
+		DetailParams: map[string]any{"targetName": t.targetName, "targetPath": t.targetPath, "sourceName": t.sourceName},
+		Detail:       i18n.L("agent.event.detail.transfer_received", map[string]any{"targetName": t.targetName, "targetPath": t.targetPath, "sourceName": t.sourceName}),
+	})
 }
 
 func (s *Service) transferProgressLoop(t *transferSession) {
@@ -382,7 +393,7 @@ func (s *Service) transferProgressLoop(t *transferSession) {
 			if time.Since(last) > transferNoProgressTimeout {
 				s.abortHost(t.sourceHost, strconv.FormatUint(uint64(t.id), 10))
 				s.abortHost(t.targetHost, strconv.FormatUint(uint64(t.id), 10))
-				s.failTransfer(t, "传输长时间无进度")
+				s.failTransfer(t, i18n.L("agent.transfer.error.stalled", nil))
 				return
 			}
 		}
@@ -434,14 +445,14 @@ func (s *Service) TransferSource(w http.ResponseWriter, r *http.Request) {
 	}
 	cl := r.ContentLength
 	if cl > t.maxBytes || (t.size > 0 && cl >= 0 && cl != t.size) {
-		s.failTransfer(t, "源文件大小与预期不一致或超过上限")
+		s.failTransfer(t, i18n.L("agent.transfer.error.size_mismatch", nil))
 		http.Error(w, "bad content length", http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("X-Accel-Buffering", "no")
 	n, err := io.Copy(t.pw, &transferCountReader{r: r.Body, t: t, sink: false})
 	if err != nil {
-		s.failTransfer(t, "源端上传失败: "+err.Error())
+		s.failTransfer(t, i18n.L("agent.transfer.error.source_upload_failed", map[string]any{"error": err.Error()}))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -482,7 +493,7 @@ func (s *Service) TransferSink(w http.ResponseWriter, r *http.Request) {
 
 	n, err := io.Copy(w, &transferCountReader{r: t.pr, t: t, sink: true})
 	if err != nil {
-		s.failTransfer(t, "目标端下载失败: "+err.Error())
+		s.failTransfer(t, i18n.L("agent.transfer.error.target_download_failed", map[string]any{"error": err.Error()}))
 		return
 	}
 	if t.size > 0 && n != t.size {

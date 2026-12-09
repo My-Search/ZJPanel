@@ -5,6 +5,20 @@
   <a-card size="small" class="settings-card">
     <a-tabs :activeKey="activeTab" @update:activeKey="onTabChange">
       <a-tab-pane key="general" :tab="t('settings.tabs.general')">
+        <a-card size="small" :title="t('settings.locale.title')" style="margin-bottom: 16px">
+          <a-form layout="inline">
+            <a-form-item :label="t('settings.locale.label')">
+              <a-select
+                v-model:value="localeSel"
+                :options="localeOptions"
+                :loading="localeSaving"
+                style="width: 220px"
+                @change="onLocaleChange"
+              />
+            </a-form-item>
+          </a-form>
+          <div class="dim" style="margin-top: 8px">{{ t('settings.locale.hint') }}</div>
+        </a-card>
         <a-card size="small" :title="t('settings.entry.title')" style="margin-bottom: 16px">
           <a-alert type="warning" show-icon style="margin-bottom: 12px"
             :message="t('settings.entry.alert')" />
@@ -41,17 +55,18 @@
               {{ info?.mode === 'container' ? t('settings.update.applyContainer') : t('settings.update.applyBinary') }}
             </a-button>
           </a-space>
-          <a-alert v-if="restarting" type="info" show-icon
-            :message="info?.mode === 'container'
-              ? t('settings.update.restartingContainer')
-              : t('settings.update.restartingBinary')" />
+          <a-alert v-if="restarting" type="info" show-icon :message="restartingMessage" />
           <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
             :message="info.updateAvailable
               ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })
               : t('settings.update.upToDate', { current: fmtVer(info.current) })" />
           <a-alert v-if="isDevBuild" type="warning" show-icon
             :message="t('settings.update.devBuild')" />
-          <a-card v-if="info?.updateAvailable && changelog.length" size="small" class="changelog-card">
+          <a-card v-if="info?.updateAvailable && changelogLoading" size="small" class="changelog-card">
+            <a-spin size="small" />
+            <span class="dim" style="margin-left: 8px">{{ t('settings.update.changelogLoading') }}</span>
+          </a-card>
+          <a-card v-else-if="info?.updateAvailable && changelog.length" size="small" class="changelog-card">
             <template #title>
               {{ t('settings.update.changelog') }}
               <span class="dim changelog-hint">{{ t('settings.update.changelogHint', { from: fmtVer(info.current), to: fmtVer(info.latest), n: changelog.length }) }}</span>
@@ -72,8 +87,10 @@
               </a-collapse-panel>
             </a-collapse>
           </a-card>
-          <a-alert v-else-if="info?.updateAvailable" type="info" show-icon
-            :message="info.changelogError ? t('settings.update.changelogErrorPartial', { error: info.changelogError }) : t('settings.update.noNotes')" />
+          <a-alert v-else-if="info?.updateAvailable && !changelogLoading" type="info" show-icon
+            :message="changelogFailed
+              ? t('settings.update.changelogUnavailable')
+              : info.changelogError ? t('settings.update.changelogErrorPartial', { error: info.changelogError }) : t('settings.update.noNotes')" />
           <a-alert v-if="info?.updateAvailable && changelog.length && info?.changelogError" type="warning" show-icon
             :message="t('settings.update.changelogErrorMore', { error: info.changelogError })" />
           <a-alert type="info" show-icon
@@ -113,6 +130,9 @@
         <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }" :scroll="{ x: 760 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
+            <template v-else-if="column.key === 'action'">
+              <span :title="record.action">{{ record.actionLabel || record.action }}</span>
+            </template>
           </template>
         </a-table>
       </a-tab-pane>
@@ -363,6 +383,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined } from '@ant-design/icons-vue'
 import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } from '../api'
+import { browserLocale, currentLocale, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { fmtDate, fmtDuration } from '../utils/format'
 import { useAuth } from '../store/auth'
 import AceEditor from '../components/AceEditor.vue'
@@ -409,11 +430,59 @@ const onAiMenuClick = ({ key }: { key: string | number }) => {
   aiDropdownOpen.value = false // 选完收起（当前 antd 版本菜单项点击不会自动收起，显式关闭）
 }
 const settings = ref<any>({})
+
+// ---- 界面语言：auto = 每次打开面板跟随浏览器；zh-CN/en-US = 手动固定 ----
+const localeSel = ref<string>('')
+const localeSaving = ref(false)
+const isLocaleCode = (v?: string): v is LocaleCode => v === 'zh-CN' || v === 'en-US'
+const localeOptions = computed(() => [
+  { value: 'auto', label: t('settings.locale.auto') },
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', label: 'English' },
+])
+const applyLocaleState = (st: { mode?: string; locale?: string; initialized?: boolean } | null | undefined) => {
+  if (!st?.initialized) {
+    localeSel.value = isLocaleCode(currentLocale()) ? currentLocale() : browserLocale()
+  } else if (st.mode === 'auto') {
+    localeSel.value = 'auto'
+  } else {
+    localeSel.value = isLocaleCode(st.locale) ? st.locale : browserLocale()
+  }
+}
+const onLocaleChange = async (v: string | number) => {
+  const value = String(v)
+  localeSel.value = value
+  const mode = value === 'auto' ? 'auto' : 'manual'
+  const loc: LocaleCode = value === 'auto' ? browserLocale() : (value as LocaleCode)
+  localeSaving.value = true
+  try {
+    await put('/api/settings/locale', { mode, locale: loc })
+    storeLocaleMirror(mode, loc)
+    setLocale(loc)
+    message.success(t('settings.locale.saved'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('settings.locale.saveFailed'))
+  } finally {
+    localeSaving.value = false
+  }
+}
 const version = ref('')
 const info = ref<any>(null)
 const checking = ref(false)
 const applying = ref(false)
 const restarting = ref(false)
+const changelogLoading = ref(false)
+const changelogFailed = ref(false)
+const restartElapsed = ref(0)
+let restartTick: number | undefined
+const restartingMessage = computed(() => {
+  const base = info.value?.mode === 'container'
+    ? t('settings.update.restartingContainer')
+    : t('settings.update.restartingBinary')
+  return restartElapsed.value > 0
+    ? `${base} ${t('settings.update.restartingElapsed', { duration: fmtDuration(restartElapsed.value) })}`
+    : base
+})
 // 检查更新返回的逐版本日志（新版本在前）；无更新时不展示
 type ChangelogEntry = {
   version: string
@@ -875,18 +944,20 @@ const load = async () => {
   }
   loading.value = true
   try {
-    // 四个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
+    // 五个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
     // quiet 拉取：单项失败只在设置主体失败时提示，避免一次刷多条 toast。
-    const [setR, verR, auditR, tplR] = await Promise.allSettled([
+    const [setR, verR, auditR, tplR, locR] = await Promise.allSettled([
       getQuiet<any>('/api/settings'),
       getQuiet<any>('/api/update/current'),
       getQuiet<any[]>('/api/settings/audit'),
       getQuiet<any>('/api/sites/maintenance-template'),
+      getQuiet<any>('/api/settings/locale'),
     ])
     if (setR.status === 'fulfilled') settings.value = setR.value || {}
     if (verR.status === 'fulfilled') version.value = verR.value?.version || ''
     if (auditR.status === 'fulfilled') audit.value = auditR.value || []
     if (tplR.status === 'fulfilled' && tplR.value) maintTemplate.value = tplR.value.content
+    if (locR.status === 'fulfilled') applyLocaleState(locR.value)
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     loadBackup()
     loadEntry()
@@ -895,13 +966,35 @@ const load = async () => {
 
 const checkUpdate = async () => {
   checking.value = true
+  changelogLoading.value = false
+  changelogFailed.value = false
   try {
-    // 检查含版本清单 + 逐版本日志两次远端请求，放宽默认 30s 超时
-    info.value = await post('/api/update/check', undefined, { timeout: 60000 })
-    // 默认展开最新一版说明，其余版本由用户按需展开
-    openVersions.value = changelog.value.length ? [changelog.value[0].version] : []
+    // 检查只拉版本清单（快速返回）；逐版本日志随后异步拉取，不再让「有无更新」等日志。
+    const res = await post<any>('/api/update/check', undefined, { timeout: 25000 })
+    info.value = { ...res, changelog: [], changelogError: '' }
+    openVersions.value = []
+    if (res?.updateAvailable) await loadChangelog()
   } catch { /* ignore */ } finally {
     checking.value = false
+  }
+}
+const loadChangelog = async () => {
+  changelogLoading.value = true
+  try {
+    const r = await post<any>('/api/update/changelog', undefined, { timeout: 45000, silent: true })
+    if (info.value) {
+      info.value = {
+        ...info.value,
+        changelog: Array.isArray(r?.changelog) ? r.changelog : [],
+        changelogError: r?.changelogError || '',
+      }
+      // 默认展开最新一版说明，其余版本由用户按需展开
+      openVersions.value = changelog.value.length ? [changelog.value[0].version] : []
+    }
+  } catch {
+    changelogFailed.value = true
+  } finally {
+    changelogLoading.value = false
   }
 }
 const applyUpdate = async () => {
@@ -918,21 +1011,32 @@ const applyUpdate = async () => {
 const waitRestart = async () => {
   const oldVersion = version.value || info.value?.current || ''
   restarting.value = true
-  for (let i = 0; i < 90; i++) {
-    await new Promise(r => setTimeout(r, 2000))
-    try {
-      const resp = await fetch('/api/update/current', { credentials: 'same-origin' })
-      if (!resp.ok) continue
-      const v = (await resp.json())?.version
-      if (v && v !== oldVersion) {
-        message.success(t('settings.update.updatedToast', { version: v }))
-        setTimeout(() => location.reload(), 1200)
-        return
-      }
-    } catch { /* 重启中，稍后重试 */ }
+  restartElapsed.value = 0
+  restartTick = window.setInterval(() => { restartElapsed.value++ }, 1000)
+  // 容器更新要在宿主机拉取新镜像后重建，慢网可能超过 3 分钟；给足 10 分钟。
+  const maxTries = info.value?.mode === 'container' ? 300 : 90
+  try {
+    for (let i = 0; i < maxTries; i++) {
+      await new Promise(r => setTimeout(r, 2000))
+      try {
+        const resp = await fetch('/api/update/current', { credentials: 'same-origin' })
+        if (!resp.ok) continue
+        const v = (await resp.json())?.version
+        if (v && v !== oldVersion) {
+          message.success(t('settings.update.updatedToast', { version: v }))
+          setTimeout(() => location.reload(), 1200)
+          return
+        }
+      } catch { /* 重启中，稍后重试 */ }
+    }
+    message.warning(t('settings.update.timeoutToast'))
+  } finally {
+    if (restartTick !== undefined) {
+      window.clearInterval(restartTick)
+      restartTick = undefined
+    }
+    restarting.value = false
   }
-  message.warning(t('settings.update.timeoutToast'))
-  restarting.value = false
 }
 const saveMaint = async () => {
   await put('/api/sites/maintenance-template', { content: maintTemplate.value })

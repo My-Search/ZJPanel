@@ -10,6 +10,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { get } from '../api'
+import { currentLocale } from '../i18n'
 
 const route = useRoute()
 // 面板版本号做 iframe 缓存戳：升级后 URL 变化，绕过浏览器/中间层对旧 HTML 的缓存。
@@ -23,7 +24,11 @@ onMounted(async () => {
 const frameSrc = computed(() => {
   const id = route.params.id as string
   const sub = (route.query.path as string) || '/'
-  const bust = ver.value ? (sub.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(ver.value) : ''
+  // v 为缓存戳；lang 让插件页 zjp-i18n.js 跟随面板手动语言（否则它会自己按浏览器协商）。
+  const params: string[] = []
+  if (ver.value) params.push('v=' + encodeURIComponent(ver.value))
+  params.push('lang=' + encodeURIComponent(currentLocale()))
+  const bust = params.length ? (sub.includes('?') ? '&' : '?') + params.join('&') : ''
   return `/plugin-assets/${id}${sub}${bust}`
 })
 </script>

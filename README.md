@@ -4,7 +4,14 @@ Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主
 
 ## 界面语言
 
-界面跟随浏览器语言自动协商：中文浏览器（`zh*`）显示简体中文，其他浏览器显示英文；无语言信息时回落英文。主面板、内置插件的名称/菜单/设置/页面，以及后端 API 错误、通知和任务日志使用同一套协商结果。当前不提供手动语言开关；新增语言只需在前后端 locale 注册表与 catalog 中加一项。
+面板把语言偏好持久化在 `settings` 表（`ui.locale`），默认“手动”：
+
+- **首次访问**且尚无偏好时，用当时的浏览器语言写入一次；之后访问不再自动覆盖；
+- **手动模式（默认）**：面板 UI、API 回应、站内信/邮件/webhook、任务日志与后端事件固定使用该语言；
+- **自动模式**：每次打开面板跟随浏览器语言，并把当前语言写回偏好；后台任务沿用最近一次访问语言；
+- 设置 → 常规 → 界面语言 可切换 简体中文 / English / 自动。`?lang=` 仅作调试覆盖，不写偏好。
+
+手动语言由后端强制（不依赖每个请求的语言头），面板重启后、首个请求前产生的通知也不会掉回英文。已生成的历史通知/审计 detail 保持原语言，不重译；新增语言只需在前后端 locale 注册表与 catalog 中加一项。
 
 ## 界面预览
 
@@ -39,7 +46,7 @@ Go + Vue3 + TypeScript 服务器管理面板：**nginx 管理 + SSH 终端 + 主
 | **AI 运维智能体** | 顶栏「管理 Agent」多会话工作台：会话在服务器后台运行（页面刷新/关闭不中断，面板重启标记中断可续聊）；**运行中可排队发送**（消息落库排队、刷新/切后台不丢，当前任务结束后由后端逐条自动发送，也可单条「立即发送」打断当前任务优先下发）；**流式会话渲染**（SSE 流式调用 → WS delta 帧打字机输出，markdown 按块增量渲染/完成后语法高亮，思考模型的推理过程折叠卡展示，工具调用按回合折叠成「已工作 N 秒」摘要条，底部锚定式自动滚动）；工具层直接复用 MCP 工具注册表（含 **read_file / write_file / edit_file**：默认读面板本机，带 `hostId` 时优先走该主机在线 Agent 的 `fs_read`/`fs_write`（Windows 盘符与 Linux `/` 路径都支持），Agent 离线或版本过旧回退 SFTP；read_file 支持文本分页与图片路径/URL，图片按长边 1800px、1.6MB 预算高清压缩后以 MCP image 块回传；edit_file 按 old_string 精确替换（多处匹配需 replace_all）；三个工具成功结果统一为紧凑 JSON，write_file / edit_file 标记处置类走确认门控），**会话可 @ 引用资源**（应用/网站/主机/主机文件或目录；主机文件浏览器支持逐层进入、面包屑跳转、勾选文件/文件夹后统一确认，可跨目录多选（Windows 从盘符、Linux/macOS 从 / 根开始，在线 Agent 走 fs_list 解析主机侧路径），发送时由服务端解析成资源事实注入模型上下文，引用随消息/排队持久化），**会话消息可粘贴或选择图片/文件随文字一起发送**（图片上传即压缩落盘，普通文件原样保存且文本内容随消息内联给模型，二进制文件只提示元数据；消息/排队持久化附件引用，刷新/切后台不丢；LLM 以多模态 content 数组回传图片）；**支持 ask_user 结构化提问**（1-4 题、每题 2-4 选项、多选与自定义输入，回答后同一工具调用继续）与 **只读子代理 subagent**（默认后台异步、可批量派发；独立子会话与工具轨迹，父时间线单行卡片可点击查看详情，运行中/完成状态胶囊居中显示在输入框上方；完成后以通知消息唤醒父会话并附报告，父会话有子代理运行时保持运行中；**统一后台任务**：host_exec 默认前台阻塞等待 180 秒，超时自动转后台继续运行并返回 cmd:<id>，工作台输入框上方实时显示运行中命令、可展开尾部输出或手动终止；await 可混合等待后台命令与子代理（targets=["cmd:12","sub:34"]，省略=全部运行中任务），cancel 终止；本轮结束时仍有后台任务会插入系统提醒，模型必须 await 或 cancel 后才能收尾；subagent_list 查看子代理状态；子代理不能变更配置/文件、不能发通知/提问/嵌套）；**会话可下载为 Markdown**（后端导出全量消息，不受当前加载页数限制），三级防御模式（仅观察→执行前确认→自动处置，默认仅观察，处置类操作全程审计）为**会话级设置**：工作台创建会话时选择、空闲时可切换；定时巡检任务各自指定；事件自动创建的会话用设置页的默认模式；可订阅系统事件（站点宕机/证书失败/备份结束/SSH 爆破/Web 扫描、爆破、CC、L4、面板登录爆破等细分安全事件）自动建会话分析与处置；**定时巡检**（crontab 触发，8 类巡检项：安全态势/主机防御基线/证书到期/站点可用性/应用状态/容器/资源水位/备份，支持自定义巡检指令，输出巡检报告+摘要通知）；**上下文自动压缩**（估算超窗口 75% 或模型报上下文超限时，把早期对话压成摘要注入上下文，原始记录保留不丢，LLM 请求带指数退避重试 ≤10 次，工作台实时显示上下文用量，模型窗口默认 300k 可配）；持久长期记忆（跨会话）；**外部 MCP**（设置 → 运维Agent → 外部 MCP）可接入第三方 MCP Server（如 GitHub）：支持 Streamable HTTP、旧版 HTTP+SSE 与 stdio 三种传输，可直接粘贴 Claude/Cursor/VS Code 的 MCP JSON 导入，工具以 `ext_` 前缀全量注入新会话（不设数量上限）；支持只读清单与三级模式门控、Token/敏感 Header/敏感 Env 加密不回显、后台自动会话默认禁用处置类外部工具；运维 Agent 自带 `extmcp_list/import/remove/sync` 工具，可在会话中查看、添加、删除、同步 MCP（stdio 总开关需管理员显式开启）；**运维知识库**（设置 → 运维Agent → 知识库，人工维护操作规范/手册，Agent 经 kb_search / kb_read 工具查阅，勾选「常驻」的条目每次会话自动注入系统提示词，注入总量有上限保护）；**消息级操作**（每条消息 hover：复制文本 / 以此为切点分叉成新会话（复制该点之前的消息、工具轨迹与图片附件，原会话不动）/ 回退到此处——截断该点之后的消息、排队项与任务清单，并把该点之后所有 write_file、edit_file 的完整调用参数导出成可复制的 markdown 清单贴在回退点下方（清单不进模型上下文），用户复制给模型即可按参数还原文件）；**可选思考强度**（OpenAI 兼容 `reasoning_effort`）：设置页可增删候选强度（预设 none/minimal/low/medium/high/xhigh/max，可添加网关自定义值）并配置默认强度——默认「模型默认」不发送 reasoning_effort，由模型/网关自身决定，默认值被移除时自动回落到更高档、没有更高再回落更低档；会话级可选择思考强度（含模型默认），新会话默认取配置值，运行中锁定、空闲可切换）；可选开启经 SSH 在主机执行任意命令（默认关） |
 | **插件** | 内置/外部插件同一 SDK：菜单页、HTTP 路由、cron、事件订阅、MCP 工具、证书 DNS 提供商与部署目标注册；zip 上传安装，Yaegi 解释执行 |
 | **备份与恢复** | 云端为主存储：打包（数据库/证书/安全策略/插件数据/Nginx 配置/Compose 应用目录整目录）→ 可选 age 加密（密码加密落库，可用 age 命令行离线恢复）→ 自动上传云盘（WebDAV / Google Drive / OneDrive，云端默认保留最近 2 份，可在远程存储配置中调整，0 = 不清理；每次上传成功后清理更旧包）→ 按本地保留份数清理旧包（本地 0 份 = 同步完立即删本地）；创建/上传/下载/恢复均为后台任务，WS 实时进度 + 断线快照补帧；定时备份支持 cron 频率，结果经事件总线推站内信/webhook；恢复直接覆盖原位（完成后需重启面板/重载 nginx） |
-| **更新** | 面板一键更新：容器部署走镜像式（compose 固定具体版本 tag + 启动自愈清理本地旧镜像，down/up 不回退），本地直跑走二进制式（`ZJPANEL_GH_MIRROR` 加速）；另有 `update.sh`（宿主机执行，同步容器镜像） |
+| **更新** | 面板一键更新：检查先只拉小体积版本清单并快速出结论，逐版本日志走独立接口异步加载（分页瘦身），检查结果清单短缓存供一键更新复用；容器部署走镜像式（compose 固定具体版本 tag + 启动自愈清理本地旧镜像，down/up 不回退），本地直跑走二进制式（`ZJPANEL_GH_MIRROR` 加速）；另有 `update.sh`（宿主机执行，同步容器镜像） |
 
 ## 快速部署（Linux 服务器）
 
@@ -82,7 +89,7 @@ docker compose up -d
 - **容器部署**（检测到 docker.sock 且自身为 compose 容器）：把本目录 `docker-compose.yml` 的 image 固定为新版本 tag（留 `.bak`）→ 清理本地同名旧镜像（含 `:latest` 缓存）→ 重建容器时由 `compose up` 拉取新镜像。`docker compose down/up` 后不再回退；重建期间站点/面板短暂中断约数秒。此外面板**每次启动都会自愈**：即使你是通过二进制热更或 `update.sh` 升级上来的，新进程启动后也会自动把 compose 固定到当前版本并清理本地旧缓存，杜绝回退。compose 路径按 `ZJPANEL_DEPLOY_DIR` → compose 标签 → `/opt/zjpanel` 默认路径依次查找（默认 `/opt:/opt` 挂载下容器内可见）。
 - **本地直跑**（非容器）：从 GitHub Release 下载当前平台二进制，校验后原地替换并以 exec 重启（PID 不变，站点不中断）；下载缓慢时可用 `ZJPANEL_GH_MIRROR`（如 `https://ghfast.top`）加速。
 
-版本清单读取 GitHub Release（`api.github.com/repos/My-Search/ZJPanel/releases/latest`），推 `v*` tag 即发布新版本。检查到新版本时，页面直接列出**当前版本到最新版本之间每个 Release 的更新日志**（GitHub 正文按 Markdown 渲染、按版本折叠），无需跳转 Release 页面；也可在清单 JSON 里用可选的 `changelog` 数组（`[{version,date,notes,url}]`，新版本在前）为自定义源提供逐版本日志，或用 `notes` 只说明最新版。
+版本清单读取 GitHub Release（`api.github.com/repos/My-Search/ZJPanel/releases/latest`），推 `v*` tag 即发布新版本。**检查更新分两步**：先只拉 14KB 版本清单返回「有无更新」，再异步拉取**当前版本到最新版本之间每个 Release 的更新日志**（GitHub 列表每页 30 条，GitHub 正文按 Markdown 渲染、按版本折叠），无需跳转 Release 页面；检查结果清单缓存 2 分钟，一键更新直接复用，避免再等一次 GitHub 往返。自定义源也可在清单 JSON 里用可选的 `changelog` 数组（`[{version,date,notes,url}]`，新版本在前）提供逐版本日志，或用 `notes` 只说明最新版。
 
 ## 本地开发
 
@@ -116,6 +123,8 @@ v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选�
 收纳只影响工具清单可见性，不改变权限：API Key 的 `read / write / admin` 作用域、危险动作 `confirm=true`、审计都按被调用的目标工具执行。插件停用/卸载后组自动消失；外接客户端按工具名直调仍兼容，内置 AI 运维则强制走 `expand_tools` + `call_tool`。例如内置「Agent浏览器」插件提供的工具在 `plugin:browser` 组中，先展开该组再调用 `browser_admin`。
 
 组说明取自插件 `Meta.MCPToolsSummary`（外部插件 `plugin.yaml` 的 `mcpToolsSummary`），只描述真正注册成 MCP 工具的能力，不复用插件描述——避免模型照着「含前端页的完整能力」去调用不存在的工具。工具名统一 `<插件ID>_<工具名>`，插件内部重复写前缀会自动去重。
+
+**插件继承官方 MCP**：插件可在 `OnInit` 通过 `ctx.RegisterInheritedMCP(...)` 声明 HTTP/SSE 型远程 MCP（如 Cloudflare 官方 `https://mcp.cloudflare.com/mcp`，Code Mode 仅 `search`/`execute` 两个工具）。面板自动拉取工具清单，以 `<插件ID>_<声明ID>_<远端工具名>` 并入该插件收纳组；AI 运维与外部 `/mcp` 客户端同样经 `expand_tools` / `call_tool` 使用。URL、Token 与开关由插件自己的设置表单维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 读写），不进入设置页「外部 MCP」。未显式列入 `ReadOnlyTools` 的远端工具默认按处置类门控；工具数超过 `MaxTools`（默认 100）直接拒绝同步，防止 `?codemode=false` 灌入数千工具。工具快照只缓存清单与端点摘要，不保存 Token。Cloudflare 插件默认开启，可在插件设置关闭。
 
 API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作（危险动作还需显式 `confirm=true`）。旧 Key 未设置作用域时按 admin 兼容；建议新 Key 默认 read，按需升级。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。
 
@@ -165,7 +174,7 @@ func (p *P) OnInit(ctx sdk.Context) error {
 func (p *P) OnShutdown() {}
 ```
 
-参考实现：`backend/plugins/notifywebhook/`（Webhook 通知：事件订阅 + MCP 工具 + 声明式设置）；`backend/plugins/cloudflare/`（第三方 API 代理型插件：凭证设置 + 域名/DNS 管理页 + 六个 MCP 工具，前端页在 `plugin-assets/cloudflare/dist/`）；`backend/plugins/browser/`（编译内置插件：直接用 chromedp 驱动镜像内置无头 Chromium，提供 `browser_admin` MCP 工具与插件页，不依赖外部浏览器）。
+参考实现：`backend/plugins/notifywebhook/`（Webhook 通知：事件订阅 + MCP 工具 + 声明式设置）；`backend/plugins/cloudflare/`（第三方 API 代理型插件：凭证设置 + 域名/DNS 管理页 + 六个精选 MCP 工具，并在设置开启时继承 Cloudflare 官方 MCP 的 search/execute；前端页在 `plugin-assets/cloudflare/dist/`）；`backend/plugins/browser/`（编译内置插件：直接用 chromedp 驱动镜像内置无头 Chromium，提供 `browser_admin` MCP 工具与插件页，不依赖外部浏览器）。
 
 ### 插件国际化
 
@@ -200,7 +209,7 @@ ZJPanel/
 │   ├── internal/agentproto/# 面板与 Agent 共享协议类型（避免 Agent 打进 GORM/WS）
 │   ├── sdk/plugin/         # 插件 SDK（稳定接口）
 │   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/
-│   │                       # agent(含 transfer)/mcp/extmcp/opsagent/llm/cleanup/plugin/update/portforward/relay/mesh/firewall/http
+│   │                       # agent(含 transfer)/mcp/extmcp/inheritedmcp/opsagent/llm/cleanup/plugin/update/portforward/relay/mesh/firewall/http
 │   └── plugins/            # 内置插件：notifywebhook / webhooks / dbadmin / cronjobs / cloudflare / browser
 └── frontend/               # Vue3 + TS + Ant Design Vue
 ```
@@ -214,6 +223,7 @@ ZJPanel/
 - SSH 密码/私钥、ACME 账户私钥、DNS 凭证均 AES-256-GCM 加密落库，v2 密文带 AAD 字段绑定（密文不可跨字段互换），启动时自动从旧格式无感升级；主密钥默认 `data/secret.key`，可用 `ZJPANEL_SECRET_KEY`（`openssl rand -hex 32`）改为环境注入实现密钥与数据分离
 - 会话与登录时的密码哈希绑定：修改密码后其他设备全部下线，带外篡改用户表哈希所签发的会话在哈希还原后立即失效
 - MCP API Key 仅存哈希；API Key 只能访问 `/mcp`，不能访问面板 UI 与 WS；v1.2 起按 `read / write / admin` 作用域收敛（旧 Key 未设置按 admin 兼容），危险动作还需 `confirm=true`；全部 MCP 调用写 `mcp.tool.call` 审计（参数脱敏），请按需签发并妥善保管
+- 插件继承 MCP（如 Cloudflare 官方 MCP）：Token 由插件设置（密文）读取后只在内存使用；工具快照只存清单与端点/头名摘要，不含 Token；未显式声明为只读的远端工具按处置类处理，`read` Key 不可调用；远端工具数超上限时拒绝同步
 - 主机间文件传输：面板中转流式转发（不落盘、不开入站端口）；数据面用 10 分钟一次性 ticket（`X-Transfer-Ticket` 头，绑定传输/主机/角色），源/目标 Agent 各算 SHA256，目标写同目录临时文件、校验一致后原子 rename；单文件上限 `ZJPANEL_TRANSFER_MAX_MB`（默认 10240）；Agent 可选 `fileRoots` 限制可读写根目录。反代到面板自身的站点 conf 由面板自动注入 `proxy_request_buffering off` / `proxy_buffering off` / `client_max_body_size 0`（普通站点不受影响），避免 nginx 把上传请求体缓冲到 `client_body_temp_path` 占用容器磁盘、以及被全局 512m 截成 413；Agent 数据面不设响应头超时（源端上传要等整条流结束才回 200，60s 会把大文件误判为失败）。路径选择走只读目录浏览：面板本机 `GET /api/fs/browse`、Agent 主机 `GET /api/hosts/:id/fs/browse`（Agent 指令 `fs_list`，能力位 `browse`，与 `fileRoots` 同一约束），实现共用 `internal/fsbrowse`
 - Agent浏览器：Chromium 运行在面板容器内（root 容器下必须 `--no-sandbox`，无头容器常规约束），仅监听本机随机 CDP 端口、不暴露入站调试口；导航 URL 仅允许 http/https/about:blank，拒绝 `file://` 等可读本机文件的 scheme；`eval` 标记为 destructive，外部 MCP 需 admin Key + `confirm=true`，内置 Agent 走会话级确认门控。浏览器使用独立 profile，启动时不携带人工面板会话 Cookie；插件停用/设置变更/空闲超时都会关闭进程
 - 全部变更操作记录审计日志（设置 → 审计）

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"embed"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -68,9 +69,9 @@ func (s *Server) RegisterStatic(r *gin.Engine) {
 			return
 		}
 		if b, err := fs.ReadFile(sub, "index.html"); err == nil {
-			if entry != "" {
-				b = injectEntryBase(b, entry)
-			}
+			// 偏好与安全入口都注入到 <head> 之后：首屏内联脚本在业务 JS 前即可读到，
+			// 手动语言不会出现“先按浏览器渲染再切换”的闪动。
+			b = injectRuntimeConfig(b, entry, s.LocalePreference())
 			c.Header("Cache-Control", "no-cache")
 			c.Data(http.StatusOK, "text/html; charset=utf-8", b)
 			return
@@ -118,10 +119,13 @@ func acceptsGzip(header string) bool {
 	return strings.Contains(header, "gzip")
 }
 
-// injectEntryBase 在 index.html 的 <head> 后注入运行时 base，供前端 router/401 跳转使用。
-// entry 已在保存时严格校验为 [A-Za-z0-9_/-]，无注入风险。
-func injectEntryBase(html []byte, entry string) []byte {
-	script := []byte(`<script>window.__ZJPANEL_BASE__=` + jsString(entry) + `;</script>`)
+// injectRuntimeConfig 在 index.html 的 <head> 后注入运行时 base 与语言偏好：
+//   - __ZJPANEL_BASE__ 供前端 router/401 跳转使用（entry 保存时已严格校验）；
+//   - __ZJPANEL_LOCALE__ 供首屏内联脚本决定语言（manual 用固定语言，auto/未初始化走浏览器）。
+func injectRuntimeConfig(html []byte, entry string, pref localePreferenceDTO) []byte {
+	prefJSON, _ := json.Marshal(pref)
+	script := []byte(`<script>window.__ZJPANEL_BASE__=` + jsString(entry) +
+		`;window.__ZJPANEL_LOCALE__=` + string(prefJSON) + `;</script>`)
 	idx := bytes.Index(html, []byte("<head>"))
 	if idx < 0 {
 		return html

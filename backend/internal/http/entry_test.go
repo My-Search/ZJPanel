@@ -69,9 +69,14 @@ func TestUnderEntry(t *testing.T) {
 
 func TestInjectEntryBase(t *testing.T) {
 	html := []byte("<html><head><title>x</title></head><body></body></html>")
-	out := injectEntryBase(html, "/admin-x7k2")
+	out := injectRuntimeConfig(html, "/admin-x7k2", localePreferenceDTO{
+		Mode: "manual", Locale: "zh-CN", Initialized: true,
+	})
 	if !bytes.Contains(out, []byte(`window.__ZJPANEL_BASE__="/admin-x7k2"`)) {
 		t.Fatalf("未正确注入 base: %s", out)
+	}
+	if !bytes.Contains(out, []byte(`window.__ZJPANEL_LOCALE__={"mode":"manual","locale":"zh-CN","initialized":true}`)) {
+		t.Fatalf("未正确注入语言偏好: %s", out)
 	}
 	// 注入位置必须在 <head> 之后、业务脚本之前（这里仅校验在 title 之前）。
 	if bytes.Index(out, []byte("__ZJPANEL_BASE__")) > bytes.Index(out, []byte("<title>")) {

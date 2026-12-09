@@ -366,7 +366,7 @@ func (s *Service) callTool(ctx context.Context, tool *mcp.Tool, args map[string]
 				ch <- outcome{err: fmt.Errorf("工具执行异常: %v", r)}
 			}
 		}()
-		res, err := tool.Call(args)
+		res, err := tool.CallCtx(ctx, args)
 		ch <- outcome{res: res, err: err}
 	}()
 	var timeoutC <-chan time.Time

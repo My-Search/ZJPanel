@@ -21,6 +21,15 @@
     "installedToast": "已安装 {id}，点击启用运行",
     "uninstalledToast": "已卸载",
     "settingsSavedToast": "已保存并重启插件",
+    "inheritedMcp": {
+      "label": "继承 MCP · {name}",
+      "tools": "{count} 个工具",
+      "syncing": "同步中",
+      "failed": "同步失败",
+      "syncedAt": "上次同步：{time}",
+      "sync": "刷新工具",
+      "syncSuccess": "继承 MCP 已刷新"
+    },
     "githubPlaceholder": "owner/repo 或 https://github.com/owner/repo"
   }
 }

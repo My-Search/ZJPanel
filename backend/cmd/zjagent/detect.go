@@ -409,7 +409,7 @@ func (t *attackTracker) observeFail(ip, user string, emit func(map[string]any)) 
 	arr = append(arr, now)
 	t.fails[ip] = arr
 	cnt := len(arr)
-	sev := "warning"
+	sev := "warn"
 	if cnt >= pol.SSH.MaxFails*2 {
 		sev = "critical"
 	}
@@ -429,23 +429,41 @@ func (t *attackTracker) observeFail(ip, user string, emit func(map[string]any)) 
 	// 封禁与上报都在锁外（emit 走网络/spool，ban 走 nft 命令）
 	action := "alert"
 	protection := ""
-	if ipProtected(ip, pol) {
+	banErr := ""
+	whitelisted := ipProtected(ip, pol)
+	if whitelisted {
 		protection = "；该地址在保护名单内（回环/面板/私网/白名单），未封禁"
 	} else if pol.Enabled && pol.SSH.AutoBan {
 		if ok, msg := banIP(map[string]any{"ip": ip, "seconds": pol.SSH.BanSeconds}); ok {
 			action = "banned"
 			protection = "；" + msg
 		} else {
+			banErr = msg
 			protection = "；自动封禁失败：" + msg
 		}
 	}
+	// 结构化展示码：新面板按当前语言渲染；detail 保留中文原文供旧面板/日志兜底。
+	detailCode := "agent.event.detail.ssh_bruteforce"
+	detailParams := map[string]any{"minutes": int(win.Minutes()), "count": cnt, "user": user}
+	switch {
+	case whitelisted:
+		detailCode = "agent.event.detail.ssh_bruteforce_whitelisted"
+	case action == "banned":
+		detailCode = "agent.event.detail.ssh_bruteforce_banned"
+		detailParams["seconds"] = pol.SSH.BanSeconds
+	case banErr != "":
+		detailCode = "agent.event.detail.ssh_bruteforce_ban_failed"
+		detailParams["error"] = banErr
+	}
 	emit(map[string]any{
-		"kind":     "ssh_bruteforce",
-		"severity": sev,
-		"ip":       ip,
-		"user":     user,
-		"count":    cnt,
-		"action":   action,
+		"kind":         "ssh_bruteforce",
+		"severity":     sev,
+		"ip":           ip,
+		"user":         user,
+		"count":        cnt,
+		"action":       action,
+		"detailCode":   detailCode,
+		"detailParams": detailParams,
 		"detail": fmt.Sprintf("%d 分钟内 %d 次 SSH 认证失败（最近尝试用户 %s）%s",
 			int(win.Minutes()), cnt, user, protection),
 	})
@@ -466,12 +484,14 @@ func (t *attackTracker) observeAccept(ip, user string, emit func(map[string]any)
 		return
 	}
 	emit(map[string]any{
-		"kind":     "ssh_breakin",
-		"severity": "critical",
-		"ip":       ip,
-		"user":     user,
-		"count":    cnt,
-		"action":   "alert",
+		"kind":         "ssh_breakin",
+		"severity":     "critical",
+		"ip":           ip,
+		"user":         user,
+		"count":        cnt,
+		"action":       "alert",
+		"detailCode":   "agent.event.detail.ssh_breakin",
+		"detailParams": map[string]any{"ip": ip, "user": user},
 		"detail": fmt.Sprintf("IP %s 近期达过爆破阈值，现已成功登录（用户 %s），疑似爆破成功，请立即核查该账号与登录来源",
 			ip, user),
 	})

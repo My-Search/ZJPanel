@@ -304,7 +304,9 @@ func (s *Service) record(hits []Hit) {
 		off.last = h.Time
 		minutes := s.settings.banMinutes(off.count)
 		s.banned[hp.IP] = h.Time.Add(time.Duration(minutes) * time.Minute)
-		bans = append(bans, BanRequest{IP: hp.IP, Minutes: minutes, Reason: hp.RuleName})
+		// 封禁原因落库/展示时用当前偏好的规则名（内置规则名在 catalog，旧自定义规则回退原文）。
+		reason := i18n.TOr(i18n.LastSeen(), "waf.rule."+hp.RuleID+".name", nil, hp.RuleName)
+		bans = append(bans, BanRequest{IP: hp.IP, Minutes: minutes, Reason: reason})
 	}
 	s.mu.Unlock()
 
@@ -407,12 +409,12 @@ func (s *Service) maybeNotify(h *Hit) {
 	}
 	s.lastNote[key] = nowFunc()
 	s.notifyMu.Unlock()
-	detail := fmt.Sprintf("%s 命中 %s（%s）%s", h.IP, h.RuleName, h.Site, clip(h.Snippet, 80))
-	title := i18n.L("notify.waf.title", map[string]any{"rule": h.RuleName})
-	body := detail
-	if i18n.LastSeen() != i18n.ZH && i18n.HasCJK(detail) {
-		body = i18n.T(i18n.EN, "notify.waf.body_generic", map[string]any{"ip": h.IP, "site": h.Site})
-	}
+	// 内置规则的展示名走 catalog（手动语言偏好/最近访问语言），自定义规则回退落盘名称。
+	ruleName := i18n.TOr(i18n.LastSeen(), "waf.rule."+h.RuleID+".name", nil, h.RuleName)
+	title := i18n.L("notify.waf.title", map[string]any{"rule": ruleName})
+	body := i18n.L("notify.waf.body", map[string]any{
+		"ip": h.IP, "rule": ruleName, "site": h.Site, "snippet": clip(h.Snippet, 80),
+	})
 	go fn(title, body)
 }
 

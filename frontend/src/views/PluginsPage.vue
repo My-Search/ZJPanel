@@ -20,6 +20,22 @@
           </template>
           <p class="dim">{{ p.description || t('plugins.noDescription') }}</p>
           <p class="dim">ID: {{ p.id }} · v{{ p.version || '-' }} · {{ p.builtin ? t('plugins.builtin') : t('plugins.external') }}</p>
+          <div v-if="p.inheritedMcp?.length" class="imcp">
+            <div v-for="m in p.inheritedMcp" :key="m.id" class="imcp-row">
+              <div class="imcp-head">
+                <span class="imcp-name">{{ t('plugins.inheritedMcp.label', { name: m.name }) }}</span>
+                <a-tag v-if="m.syncing" color="processing">{{ t('plugins.inheritedMcp.syncing') }}</a-tag>
+                <a-tag v-else-if="m.error" color="red">{{ t('plugins.inheritedMcp.failed') }}</a-tag>
+                <a-tag v-else color="green">{{ t('plugins.inheritedMcp.tools', { count: m.toolCount }) }}</a-tag>
+              </div>
+              <div v-if="m.error" class="imcp-err">{{ m.error }}</div>
+              <div v-else class="dim">{{ t('plugins.inheritedMcp.syncedAt', { time: syncedAtText(m) }) }}</div>
+              <a-button size="small" type="link" style="padding: 0"
+                :loading="syncingKey === `${p.id}/${m.id}`" @click="syncInherited(p, m)">
+                {{ t('plugins.inheritedMcp.sync') }}
+              </a-button>
+            </div>
+          </div>
           <a-space>
             <a-button v-if="!p.enabled" size="small" type="primary" @click="enable(p)">{{ t('common.enable') }}</a-button>
             <a-button v-else size="small" @click="disable(p)">{{ t('common.disable') }}</a-button>
@@ -48,7 +64,7 @@
       <a-form layout="vertical">
         <a-form-item v-for="s in settingsDefs" :key="s.key" :label="s.title" :help="s.help">
           <a-select v-if="s.type === 'select'" v-model:value="settingsValues[s.key]" :options="(s.options || []).map((o: string) => ({ label: o, value: o }))" />
-          <a-switch v-else-if="s.type === 'switch'" v-model:checked="settingsValues[s.key]" />
+          <a-switch v-else-if="s.type === 'switch'" :checked="settingsValues[s.key] === 'true'" @update:checked="(v: boolean) => setSwitch(s.key, v)" />
           <a-textarea v-else-if="s.type === 'textarea'" v-model:value="settingsValues[s.key]" :rows="3" />
           <a-input-password v-else-if="s.type === 'password'" v-model:value="settingsValues[s.key]" />
           <a-input v-else v-model:value="settingsValues[s.key]" />
@@ -63,6 +79,7 @@ import { onActivated, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { get, post, del, upload } from '../api'
+import { fmtDateTime } from '../utils/format'
 import { usePluginMenu } from '../store/pluginMenu'
 
 const { t } = useI18n()
@@ -75,6 +92,7 @@ const settingsValues = ref<Record<string, string>>({})
 const githubOpen = ref(false)
 const githubURL = ref('')
 const githubInstalling = ref(false)
+const syncingKey = ref('')
 
 const load = async () => { loading.value = true; plugins.value = await get('/api/plugins'); loading.value = false }
 // 插件安装/启停/卸载会影响侧栏菜单挂载，变更后联动刷新菜单缓存
@@ -119,6 +137,23 @@ const saveSettings = async () => {
   settingsOpen.value = false
   load()
 }
+// 插件设置值统一为字符串：switch 的 "true"/"false" 不能被 a-switch 直接当真值绑定。
+const setSwitch = (key: string, v: boolean) => { settingsValues.value[key] = v ? 'true' : 'false' }
+const syncedAtText = (m: any) => {
+  if (!m?.syncedAt) return '-'
+  const d = new Date(m.syncedAt)
+  return d.getFullYear() > 2000 ? fmtDateTime(d) : '-'
+}
+const syncInherited = async (p: any, m: any) => {
+  syncingKey.value = `${p.id}/${m.id}`
+  try {
+    await post(`/api/plugins/${p.id}/inherited-mcp/${m.id}/sync`)
+    message.success(t('plugins.inheritedMcp.syncSuccess'))
+    await load()
+  } catch { await load() /* 失败也刷新状态，错误由拦截器提示 */ } finally {
+    syncingKey.value = ''
+  }
+}
 
 onMounted(load)
 onActivated(load)
@@ -126,4 +161,10 @@ onActivated(load)
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; margin: 4px 0; }
+.imcp { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--color-border, #eee); border-radius: 6px; }
+.imcp-row { display: flex; flex-direction: column; gap: 2px; }
+.imcp-row + .imcp-row { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--color-border, #eee); }
+.imcp-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.imcp-name { font-size: 12px; font-weight: 600; }
+.imcp-err { color: #cf1322; font-size: 12px; word-break: break-all; }
 </style>

@@ -1,6 +1,7 @@
 // Package i18n 提供面板的用户可见文案国际化：locale 协商、消息目录、结构化错误。
 //
-// 语言策略：跟随浏览器。中文（zh*）→ 简体中文，其余（含英文与未支持语言）→ 英文。
+// 语言策略：面板持久化语言偏好（默认为手动，首次访问用浏览器语言落种子；
+// 也可选择自动跟随浏览器）。中文（zh*）→ 简体中文，其余（含英文与未支持语言）→ 英文。
 // 前端由 navigator.languages 协商，后端由 X-ZJPanel-Locale / Accept-Language 协商；
 // 两边规则一致，新增语言只需在 supported 里加一项并补 catalog/<code> 目录。
 package i18n
@@ -28,7 +29,14 @@ var supported = []Locale{ZH, EN}
 // 没有请求上下文，用这份快照决定生成语言；进程重启后未收到请求前回落英文。
 var lastSeen atomic.Value
 
-func init() { lastSeen.Store(string(Fallback)) }
+// forced 是手动语言偏好的服务端强制值：非空时 LastSeen 优先返回它，
+// 使后台任务不再被旁路请求（HTML/MCP/外部 API）的浏览器语言覆盖。
+var forced atomic.Value
+
+func init() {
+	lastSeen.Store(string(Fallback))
+	forced.Store("")
+}
 
 // Supported 返回受支持的语言列表（测试/调试用）。
 func Supported() []Locale { return append([]Locale(nil), supported...) }
@@ -96,15 +104,28 @@ func Negotiate(explicit, acceptLanguage string) Locale {
 	return Fallback
 }
 
-// SetLastSeen 记录最近一次浏览器语言（由 HTTP 中间件调用）。
+// SetLastSeen 记录最近一次浏览器语言（由 HTTP 中间件按显式语言头/查询参数调用）。
 func SetLastSeen(loc Locale) {
 	if _, ok := catalog[loc]; ok {
 		lastSeen.Store(string(loc))
 	}
 }
 
-// LastSeen 取后台任务使用的语言快照。
+// SetForced 设定手动语言偏好的服务端强制值（后台任务优先使用）。
+func SetForced(loc Locale) {
+	if _, ok := catalog[loc]; ok {
+		forced.Store(string(loc))
+	}
+}
+
+// ClearForced 清除强制值（切换到自动跟随浏览器模式时调用）。
+func ClearForced() { forced.Store("") }
+
+// LastSeen 取后台任务使用的语言：手动偏好 forced 优先，否则取最近一次面板访问语言。
 func LastSeen() Locale {
+	if v, ok := forced.Load().(string); ok && v != "" {
+		return Locale(v)
+	}
 	v, _ := lastSeen.Load().(string)
 	if v == "" {
 		return Fallback

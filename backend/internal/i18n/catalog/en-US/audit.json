@@ -7,5 +7,6 @@
   "audit.compose_sync": "{created} created, {updated} updated",
   "audit.compose_remove": "Removed {n} sites",
   "audit.host_defense_policy": "Saved defense policy and pushed to {n} online hosts",
-  "audit.plugin_install_failed": "Failed to install {file}: {error}"
+  "audit.plugin_install_failed": "Failed to install {file}: {error}",
+  "audit.github_install_failed": "Failed to install from {url}: {error}"
 }

@@ -32,8 +32,9 @@ try {
     --dim: #8c8c8c; --primary: #1677ff; --primary-weak: #16243f;
   }
   * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
   html[data-theme='dark'] { background: #141414; color-scheme: dark; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; overflow-x: hidden; }
   .wrap { max-width: 1240px; margin: 0 auto; padding: 16px; }
   .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   .title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -51,16 +52,27 @@ try {
   .btn.small { padding: 2px 9px; font-size: 12px; }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
   .grid { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 12px; align-items: start; }
-  @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 15px; margin-bottom: 12px; }
+  /* 两栏容器都必须能收缩：否则窄屏单列时会被标签页里的 nowrap 文本撑出横向滚动 */
+  .col-side, .col-main { min-width: 0; }
+  @media (max-width: 880px) {
+    /* 单列：把两栏从盒子里拆出来（display: contents），先预览、再标签页、最后时间线/运行信息 */
+    .grid { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+    .col-side, .col-main { display: contents; }
+    .card-viewer { order: 1; }
+    .card-tabs { order: 2; }
+    .card-activity { order: 3; }
+    .card-runtime { order: 4; }
+  }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 15px; margin-bottom: 12px; min-width: 0; }
   .card h2 { font-size: 13px; margin: 0 0 10px; color: var(--dim); font-weight: 600; letter-spacing: .02em; }
-  .tab-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; }
-  .tab-row { border: 1px solid transparent; border-radius: 8px; padding: 8px 9px; cursor: pointer; background: var(--bg); position: relative; }
+  .tab-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; -webkit-overflow-scrolling: touch; }
+  .tab-row { border: 1px solid transparent; border-radius: 8px; padding: 8px 9px; cursor: pointer; background: var(--bg); position: relative; min-width: 0; }
   .tab-row:hover { border-color: var(--border); }
   .tab-row.active { border-color: var(--primary); background: var(--primary-weak); }
   .tab-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 26px; }
   .tab-url { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-  .tab-meta { display: flex; align-items: center; gap: 5px; margin-top: 5px; font-size: 10px; color: var(--dim); }
+  .tab-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 5px; font-size: 10px; color: var(--dim); min-width: 0; }
+  .tab-meta > span:last-child { white-space: nowrap; }
   .tab-close { position: absolute; right: 6px; top: 7px; border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 14px; padding: 0 4px; }
   .tab-close:hover { color: var(--red); }
   .tag { font-size: 10px; padding: 0 6px; border-radius: 8px; background: var(--primary-weak); color: var(--primary); }
@@ -70,12 +82,16 @@ try {
   input.url:focus { outline: none; border-color: var(--primary); }
   .viewer { padding: 0; overflow: hidden; }
   .viewer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .viewer-info { min-width: 0; }
   .viewer-title { font-size: 13px; font-weight: 600; max-width: 52%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .viewer-url { color: var(--dim); font-size: 11px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .viewer-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
   .screen { background: #0f1115; min-height: 300px; display: flex; align-items: center; justify-content: center; position: relative; aspect-ratio: 1366 / 900; }
+  .screen.has-image { cursor: zoom-in; }
   .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .screen .empty { color: #8c939d; text-align: center; padding: 24px; font-size: 13px; }
+  .screen-zoom { position: absolute; right: 8px; bottom: 8px; z-index: 2; width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.45); color: #fff; font-size: 15px; line-height: 1; display: none; align-items: center; justify-content: center; cursor: pointer; }
+  .screen.has-image .screen-zoom { display: flex; }
   .banner { margin-bottom: 10px; border: 1px solid var(--orange); color: var(--orange); border-radius: 8px; padding: 8px 11px; font-size: 12px; background: transparent; word-break: break-all; }
   .meta-line { color: var(--dim); font-size: 11px; padding: 9px 12px; border-top: 1px solid var(--border); word-break: break-all; }
   .activity { display: flex; flex-direction: column; }
@@ -89,7 +105,7 @@ try {
   .act-line1 { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
   .act-action { font-weight: 600; font-family: var(--mono); }
   .act-summary { color: var(--dim); word-break: break-all; }
-  .act-line2 { color: var(--dim); font-size: 11px; margin-top: 1px; }
+  .act-line2 { color: var(--dim); font-size: 11px; margin-top: 1px; word-break: break-all; }
   .act-error { color: var(--red); font-size: 11px; word-break: break-all; }
   .act-dur { color: var(--dim); font-size: 11px; margin-left: auto; white-space: nowrap; }
   .empty { color: var(--dim); text-align: center; padding: 22px 0; font-size: 12px; }
@@ -103,7 +119,9 @@ try {
   .modal-foot { padding: 11px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
   .diag { display: flex; gap: 12px; flex-wrap: wrap; color: var(--dim); font-size: 11px; margin-bottom: 10px; }
   .pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; max-height: 44vh; overflow: auto; }
-  table.elems { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
+  /* 元素表列多、内容长：窄屏改成横向滑动，别把列挤成一条线 */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 12px; }
+  table.elems { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 0; min-width: 620px; }
   table.elems th, table.elems td { border-top: 1px solid var(--border); padding: 5px 7px; text-align: left; vertical-align: top; }
   table.elems td.ref { font-family: var(--mono); color: var(--primary); white-space: nowrap; }
   table.elems td.txt { max-width: 420px; word-break: break-all; }
@@ -113,7 +131,51 @@ try {
   .log-text { flex: 1; min-width: 0; word-break: break-all; }
   .log-row.error .log-text { color: var(--red); }
   .toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 8px 18px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.15); display: none; z-index: 40; font-size: 12px; max-width: 80vw; }
-  .hint { color: var(--dim); font-size: 11px; margin-top: 7px; line-height: 1.55; }
+  .hint { color: var(--dim); font-size: 11px; margin-top: 7px; line-height: 1.55; overflow-wrap: anywhere; }
+  /* 全屏查看画面：按原始像素展示，超出视口可拖动/横向滚动，手机才看得清截图里的字 */
+  .fullview { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.94); display: none; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .fullview.open { display: block; }
+  .fullview img { display: block; margin: 0 auto; width: auto; height: auto; max-width: none; }
+  .fullview-close { position: fixed; top: 12px; right: 12px; z-index: 61; width: 42px; height: 42px; border-radius: 50%; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.55); color: #fff; font-size: 22px; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .fullview-close:hover { background: rgba(0,0,0,.75); }
+
+  /* ---- 窄屏（面板移动端 / 平板竖屏）专项 ---- */
+  @media (max-width: 880px) {
+    .grid .card { margin-bottom: 0; }
+    .tab-list { max-height: min(46vh, 420px); }
+    .tab-title { font-size: 14px; }
+    .tab-url { font-size: 12px; }
+    .tab-meta, .tag { font-size: 11px; }
+    .screen { min-height: 0; }
+    .screen-zoom { width: 38px; height: 38px; font-size: 17px; }
+    .viewer-title { max-width: 100%; }
+    /* iOS 对 <16px 的输入框聚焦时会自动放大整页；统一 16px 规避 */
+    input.url { font-size: 16px; }
+    .hint, .meta-line { font-size: 12px; }
+  }
+  @media (max-width: 767px) {
+    .wrap { padding: 10px 10px 16px; }
+    .topbar { margin-bottom: 10px; }
+    .toolbar { width: 100%; gap: 8px; }
+    .toolbar .btn { flex: 1 1 0; min-height: 40px; padding: 8px 10px; font-size: 14px; }
+    .btn.small { min-height: 36px; padding: 6px 10px; font-size: 12.5px; }
+    .tab-row { padding: 10px 11px; }
+    .tab-title { padding-right: 42px; }
+    .tab-close { right: 2px; top: 2px; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; font-size: 19px; line-height: 1; border-radius: 8px; }
+    .new-tab { gap: 8px; margin-top: 9px; }
+    .new-tab .btn { min-height: 40px; }
+    input.url { padding: 8px 10px; }
+    .viewer-head { padding: 10px; }
+    .viewer-info { flex: 1 1 100%; }
+    .viewer-actions { margin-left: 0; width: 100%; gap: 6px; }
+    .viewer-actions .btn { flex: 1 1 0; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+    .modal-mask { padding: 0; }
+    .modal { width: 100%; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border-radius: 0; }
+    .modal-head { padding: 12px 14px; }
+    .modal-head h3 { font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .modal-body { padding: 12px 14px; flex: 1 1 auto; }
+    .toast { top: 10px; max-width: calc(100vw - 24px); }
+  }
 </style>
 </head>
 <body>
@@ -135,8 +197,8 @@ try {
   <div id="banner" class="banner" style="display:none"></div>
 
   <div class="grid">
-    <div>
-      <div class="card">
+    <div class="col-side">
+      <div class="card card-tabs">
         <h2 data-i18n="browser.tabs.title">标签页</h2>
         <div id="tabList" class="tab-list"><div class="empty" data-i18n="browser.tabs.loading">加载中…</div></div>
         <div class="new-tab">
@@ -145,17 +207,17 @@ try {
         </div>
         <div class="hint" data-i18n-html="browser.hint.mcp">Agent 也可通过 MCP 工具 <b>browser_admin</b> 操作；首次动作会自动启动浏览器。</div>
       </div>
-      <div class="card">
+      <div class="card card-runtime">
         <h2 data-i18n="browser.section.runtime">运行信息</h2>
         <div id="engineMeta" class="hint">—</div>
         <div class="hint" data-i18n="browser.hint.settings">可在「插件 → Agent浏览器 → 设置」调整可执行文件、空闲回收、动作超时、标签页上限与额外启动参数。</div>
       </div>
     </div>
 
-    <div>
-      <div class="card viewer">
+    <div class="col-main">
+      <div class="card card-viewer viewer">
         <div class="viewer-head">
-          <div style="min-width:0">
+          <div class="viewer-info">
             <div id="viewerTitle" class="viewer-title" data-i18n="browser.viewer.noTab">未选择标签页</div>
             <div id="viewerURL" class="viewer-url">—</div>
           </div>
@@ -165,14 +227,15 @@ try {
             <button class="btn small" onclick="refreshPreview(true)" data-i18n="browser.action.refreshPreview">刷新画面</button>
           </div>
         </div>
-        <div class="screen">
+        <div id="screenBox" class="screen" onclick="openFullPreview()" data-i18n-title="browser.viewer.fullscreen">
           <img id="screen" alt="" style="display:none">
           <div id="screenEmpty" class="empty" data-i18n="browser.viewer.empty">浏览器未启动或无标签页</div>
+          <button class="screen-zoom" onclick="openFullPreview()" data-i18n-title="browser.viewer.fullscreen" data-i18n-aria-label="browser.viewer.fullscreen">⤢</button>
         </div>
         <div class="meta-line" id="tabMeta">—</div>
       </div>
 
-      <div class="card">
+      <div class="card card-activity">
         <h2 style="display:flex;justify-content:space-between"><span data-i18n="browser.timeline.title">操作时间线</span><span id="actCount" style="font-weight:400"></span></h2>
         <div id="activity" class="activity"><div class="empty" data-i18n="browser.timeline.empty">暂无操作</div></div>
       </div>
@@ -192,6 +255,10 @@ try {
   </div>
 </div>
 <div id="toast" class="toast"></div>
+<div id="fullview" class="fullview" onclick="if(event.target===this)closeFullPreview()">
+  <button class="fullview-close" onclick="closeFullPreview()" data-i18n-title="browser.action.close" data-i18n-aria-label="browser.action.close">×</button>
+  <img id="fullImg" alt="">
+</div>
 
 <script>
 const API = '/api/plugin/browser';
@@ -407,12 +474,15 @@ async function refreshPreview(force) {
       throw new Error(msg || ('HTTP ' + r.status));
     }
     const blob = await r.blob();
-    if (previewURL) URL.revokeObjectURL(previewURL);
+    const oldURL = previewURL;
     previewURL = URL.createObjectURL(blob);
     const img = $('#screen');
     img.src = previewURL;
     img.style.display = 'block';
     $('#screenEmpty').style.display = 'none';
+    $('#screenBox').classList.add('has-image');
+    if ($('#fullview').classList.contains('open')) $('#fullImg').src = previewURL;
+    if (oldURL) URL.revokeObjectURL(oldURL);
   } catch (err) {
     previewDisabledUntil = Date.now() + 5000;
     showScreenEmpty(ZJPI18n.t('browser.viewer.frameFailed', { error: err.message }));
@@ -424,10 +494,31 @@ async function refreshPreview(force) {
 function showScreenEmpty(msg) {
   const img = $('#screen');
   img.style.display = 'none';
+  $('#screenBox').classList.remove('has-image');
+  closeFullPreview();
   const e = $('#screenEmpty');
   e.style.display = 'block';
   e.textContent = msg;
 }
+
+// 手机上看不清 1366×900 的截图：全屏按原始像素展示，可拖动/滚动，双指再放大。
+function openFullPreview() {
+  if (!previewURL || $('#screen').style.display === 'none') return;
+  $('#fullImg').src = previewURL;
+  $('#fullview').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeFullPreview() {
+  $('#fullview').classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if ($('#fullview').classList.contains('open')) closeFullPreview();
+  else if ($('#modalMask').classList.contains('open')) closeModal();
+});
 
 function fmtTime(v) {
   if (!v) return '—';
@@ -466,7 +557,7 @@ async function loadSnapshot() {
       ' · ' + esc(ZJPI18n.t('browser.metrics.network', { count: ZJPI18n.fmtNumber(d.network || 0) })) +
       ' · ' + esc(ZJPI18n.t('browser.metrics.failures', { count: ZJPI18n.fmtNumber(d.failures || 0) })) + '</span></div>' +
       '<div class="pre">' + esc(out.text || '') + '</div>' +
-      (rows ? '<table class="elems"><thead><tr><th>' + esc(ZJPI18n.t('browser.snapshot.colRef')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colTag')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colText')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colCoords')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colStatus')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '');
+      (rows ? '<div class="table-wrap"><table class="elems"><thead><tr><th>' + esc(ZJPI18n.t('browser.snapshot.colRef')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colTag')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colText')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colCoords')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colStatus')) + '</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '');
   } catch (err) {
     $('#modalBody').innerHTML = '<div class="banner" style="display:block">' + esc(err.message) + '</div>';
   }

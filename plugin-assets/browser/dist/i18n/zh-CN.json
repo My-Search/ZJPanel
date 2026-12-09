@@ -43,6 +43,7 @@
       "noTabs": "还没有标签页",
       "loadingFrame": "画面加载中…",
       "frameFailed": "画面获取失败：{error}",
+      "fullscreen": "全屏查看（可拖动、双指缩放）",
       "meta": "tabId={tabId} · 创建于 {created} · 最近操作 {lastUsed}",
       "placeholder": "在左侧新建标签页，或让 Agent 通过 MCP 打开页面",
       "placeholderStopped": "点击「启动」或直接让 Agent 执行 browser_admin"

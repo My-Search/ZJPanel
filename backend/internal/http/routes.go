@@ -791,7 +791,39 @@ func (s *Server) registerSettingsRoutes() {
 			failErr(c, http.StatusInternalServerError, "settings.audit_failed", err)
 			return
 		}
+		// action 是语言中立的机器 token；展示标签按当前语言在读取时填充。
+		loc := localeOf(c)
+		for i := range logs {
+			logs[i].ActionLabel = auditActionLabel(loc, logs[i].Action)
+		}
 		c.JSON(http.StatusOK, logs)
+	})
+
+	// 语言偏好：mode=manual（默认，固定语言）| auto（跟随浏览器）。
+	// GET 供设置页/前端启动同步；PUT 保存并即时热应用（后台通知语言随之切换）。
+	g.GET("/locale", func(c *gin.Context) {
+		c.JSON(http.StatusOK, s.LocalePreference())
+	})
+	g.PUT("/locale", func(c *gin.Context) {
+		var req struct {
+			Mode   string `json:"mode"`
+			Locale string `json:"locale"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		loc := i18n.Normalize(req.Locale)
+		if loc == "" {
+			fail(c, http.StatusBadRequest, "settings.locale_invalid", nil)
+			return
+		}
+		if err := s.saveLocalePreference(req.Mode, loc); err != nil {
+			failErr(c, http.StatusInternalServerError, "settings.save_failed", err)
+			return
+		}
+		mode := i18n.NormalizeMode(req.Mode)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "mode": mode, "locale": loc, "initialized": true})
 	})
 
 	// 安全入口：读取当前入口路径（未配置为空串，表示不启用）

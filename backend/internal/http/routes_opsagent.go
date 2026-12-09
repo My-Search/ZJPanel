@@ -433,10 +433,17 @@ func (s *Server) registerOpsAgentRoutes() {
 
 	// ---- 配置（模型 + 防御默认 + 事件订阅） ----
 	g.GET("/config", func(c *gin.Context) {
+		loc := localeOf(c)
+		events := make([]opsagent.EventDesc, len(opsagent.EventCatalog))
+		copy(events, opsagent.EventCatalog)
+		for i := range events {
+			events[i].Group = i18n.TOr(loc, events[i].GroupKey, nil, events[i].Group)
+			events[i].Desc = i18n.TOr(loc, events[i].DescKey, nil, events[i].Desc)
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"llm":    s.OpsAgent.LLMView(),
 			"agent":  s.OpsAgent.AgentConfig(),
-			"events": opsagent.EventCatalog,
+			"events": events,
 		})
 	})
 	g.PUT("/config", func(c *gin.Context) {

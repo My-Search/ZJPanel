@@ -62,6 +62,7 @@
   "ssh.test_failed": "SSH connection test failed",
   "settings.audit_failed": "Failed to load audit logs",
   "settings.entry_path_invalid": "Invalid security entry path",
+  "settings.locale_invalid": "Invalid interface language preference",
   "settings.save_failed": "Failed to save settings",
   "notify.settings_save_failed": "Failed to save notification settings",
   "notify.test_failed": "Failed to send the test email"

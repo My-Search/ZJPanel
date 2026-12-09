@@ -66,7 +66,16 @@ func T(loc Locale, key string, params map[string]any) string {
 	return key
 }
 
-// L 用最近一次浏览器协商结果生成后台任务文案（通知、日志、邮件）。
+// TOr 同 T，但 key 缺失时返回 fallback。用于动态 key（规则名、事件码等）：
+// 新增规则/旧数据没有词条时保留原文，而不是把 key 暴露给用户。
+func TOr(loc Locale, key string, params map[string]any, fallback string) string {
+	if v, ok := Lookup(loc, key); ok {
+		return render(v, params)
+	}
+	return fallback
+}
+
+// L 用后台任务语言（手动偏好优先，否则最近一次浏览器协商结果）生成文案。
 func L(key string, params map[string]any) string {
 	return T(LastSeen(), key, params)
 }

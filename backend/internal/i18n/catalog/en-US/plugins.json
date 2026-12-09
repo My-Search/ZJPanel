@@ -16,7 +16,7 @@
 
   "plugin.cloudflare.name": "Cloudflare Management",
   "plugin.cloudflare.description": "Manage zones and DNS records (list/create/update/delete, proxy/TTL) with a Cloudflare API token, and view Workers scripts and routes in the account.",
-  "plugin.cloudflare.mcpToolsSummary": "6 tools matching the plugin page: list zones / list DNS records / create / update / delete DNS record / list Workers scripts and routes.",
+  "plugin.cloudflare.mcpToolsSummary": "6 curated tools (list zones / list DNS records / create / update / delete DNS record / Workers). When \"Inherit official MCP\" is on, also includes search/execute covering the entire Cloudflare API (API token required).",
   "plugin.cloudflare.menu./": "Cloudflare",
   "plugin.cloudflare.settings.api_token.title": "Cloudflare API Token",
   "plugin.cloudflare.settings.api_token.help": "Recommended. Create one at https://dash.cloudflare.com/profile/api-tokens. Required permissions: Zone.Zone Read, Zone.DNS Edit, Account.Workers Scripts Read (for Workers).",
@@ -28,6 +28,12 @@
   "plugin.cloudflare.settings.account_id.help": "Account ID used to view Workers. Leave empty to auto-select the first accessible account (recommended when there are multiple accounts).",
   "plugin.cloudflare.settings.api_base.title": "API endpoint (optional)",
   "plugin.cloudflare.settings.api_base.help": "Leave empty to use https://api.cloudflare.com/client/v4; set a custom address when accessing through a proxy or accelerator.",
+  "plugin.cloudflare.settings.official_mcp.title": "Inherit Cloudflare official MCP",
+  "plugin.cloudflare.settings.official_mcp.help": "When on, the plugin connects to the official Streamable HTTP MCP and adds search/execute to this plugin's MCP group. Requires the token below or the API Token above. When off, only the 6 curated tools remain.",
+  "plugin.cloudflare.settings.official_mcp_token.title": "Official MCP token (optional)",
+  "plugin.cloudflare.settings.official_mcp_token.help": "Leave empty to reuse the Cloudflare API Token above. Set a dedicated token when the official MCP needs broader permissions (for example Account Resources: Read). Tokens with Client IP Address Filtering are not supported by the official MCP.",
+  "plugin.cloudflare.settings.official_mcp_url.title": "Official MCP endpoint (optional)",
+  "plugin.cloudflare.settings.official_mcp_url.help": "Leave empty to use https://mcp.cloudflare.com/mcp; set your own Streamable HTTP endpoint when using a reverse proxy or accelerator. Do not use ?codemode=false (it registers thousands of tools and the panel will reject it).",
 
   "plugin.cronjobs.name": "Scheduled Jobs",
   "plugin.cronjobs.description": "Scheduled job management: cron scheduling / manual run / live logs while running (SSE with polling fallback) / optional timeout (unlimited by default, manually stoppable) / history / remote execution on SSH hosts from the Hosts page. Replaces standalone crontab management.",

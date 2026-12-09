@@ -102,6 +102,9 @@ func Run() {
 		return
 	}
 	migrateCredentialV2(db, box, cfg.DataDir)
+	// 语言偏好：在服务启动前灌入，确保面板重启后、首个请求前产生的通知/日志
+	// 就使用保存的语言（手动强制，自动则沿用上次访问语言）。
+	applyLocalePreference(db)
 	site.EnsureDefaults(cfg)
 
 	hub := ws.NewHub()

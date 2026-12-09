@@ -38,20 +38,31 @@ func fnvSuffix(raw string) string {
 
 // ExposedName 生成暴露名：ext_<serverId>_<cleanTool>；超长时确定性截断并附 6 位哈希。
 func ExposedName(serverID, tool string) string {
-	prefix := "ext_" + serverID + "_"
-	clean := cleanToolName(tool)
+	return ComposeToolName("ext_"+serverID+"_", tool)
+}
+
+// ComposeToolName 通用工具名拼装：prefix（含分隔符）+ 清洗后的远端名；
+// 超长时确定性截断并附 6 位哈希。插件继承 MCP 复用同一规则。
+// 若 prefix 本身过长（超长插件 ID + 声明 ID），连 prefix 一起截断，保证结果 ≤64。
+func ComposeToolName(prefix, raw string) string {
+	clean := cleanToolName(raw)
 	if len(prefix)+len(clean) <= maxToolNameLen {
 		return prefix + clean
 	}
-	// N = 64 - len(prefix) - 1(下划线) - 6(哈希)；serverId <= 24 时 N >= 32，无越界
-	n := maxToolNameLen - len(prefix) - 1 - 6
-	if n < 1 {
-		n = 1
+	suffix := "_" + fnvSuffix(raw) // 1 下划线 + 6 哈希
+	room := maxToolNameLen - len(suffix)
+	if len(prefix) >= room {
+		// prefix 已占满可用空间：保留其前 room-1 个字符，再留 1 个字符给远端名。
+		return prefix[:room-1] + clean[:1] + suffix
 	}
+	n := room - len(prefix)
 	if n > len(clean) {
 		n = len(clean)
 	}
-	return prefix + clean[:n] + "_" + fnvSuffix(tool)
+	if n < 1 {
+		n = 1
+	}
+	return prefix + clean[:n] + suffix
 }
 
 // ToolLabel 展示用短名（github/search_repositories）。

@@ -79,13 +79,17 @@ func (s *Server) verifyAgentUpgrade(hostID uint, from, to string) {
 		ver := strings.TrimSpace(cur.AgentVersion)
 		// VersionNewer(to, ver) 为假即视为已到达（同版本或更新）。
 		if !agent.VersionNewer(to, ver) {
-			s.Agent.EmitEvent(hostID, agent.Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "info",
-				Detail: i18n.L("agent.event.upgrade_ok", map[string]any{"version": ver})})
+			s.Agent.EmitEvent(hostID, agent.Event{Kind: "upgrade", Severity: "info",
+				DetailCode:   "agent.event.upgrade_ok",
+				DetailParams: map[string]any{"version": ver},
+				Detail:       i18n.L("agent.event.upgrade_ok", map[string]any{"version": ver})})
 			return
 		}
 	}
-	s.Agent.EmitEvent(hostID, agent.Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "warn",
-		Detail: i18n.L("agent.event.upgrade_ineffective", map[string]any{"version": from})})
+	s.Agent.EmitEvent(hostID, agent.Event{Kind: "upgrade", Severity: "warn",
+		DetailCode:   "agent.event.upgrade_ineffective",
+		DetailParams: map[string]any{"version": from},
+		Detail:       i18n.L("agent.event.upgrade_ineffective", map[string]any{"version": from})})
 }
 
 // meshJoinByDefault 新建主机默认加入虚拟组网：先分配组网地址，再把期望态置为开启。
@@ -498,7 +502,7 @@ func (s *Server) registerHostRoutes() {
 
 	g.GET("/:id/events", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-		c.JSON(http.StatusOK, s.Agent.RecentEvents(idParam(c), limit))
+		c.JSON(http.StatusOK, localizeHostEvents(s.Agent.RecentEvents(idParam(c), limit), localeOf(c)))
 	})
 
 	g.GET("/:id/commands", func(c *gin.Context) {

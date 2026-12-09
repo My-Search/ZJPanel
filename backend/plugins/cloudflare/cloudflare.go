@@ -34,6 +34,9 @@ const (
 // apiBase Cloudflare API 根地址（测试时替换为 httptest 服务器）。
 var apiBase = "https://api.cloudflare.com/client/v4"
 
+// officialMCPURL Cloudflare 官方 API MCP（Code Mode：search + execute 覆盖整个 Cloudflare API）。
+const officialMCPURL = "https://mcp.cloudflare.com/mcp"
+
 // Plugin Cloudflare 管理插件。凭证在 OnInit 时从声明式设置读取，
 // 设置保存会触发插件重启，因此运行期凭证不会变化。
 type Plugin struct {
@@ -44,6 +47,10 @@ type Plugin struct {
 	globalKey string
 	accountID string
 	base      string // API 根地址（默认官方，可由设置覆盖）
+
+	officialMCP      bool   // 是否继承 Cloudflare 官方 MCP
+	officialMCPToken string // 官方 MCP 专用 Token（留空复用 token）
+	officialMCPURL   string // 官方 MCP 端点（留空用官方地址）
 
 	client *http.Client
 
@@ -79,9 +86,9 @@ func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:              "cloudflare",
 		Name:            "Cloudflare 管理",
-		Version:         "0.1.0",
+		Version:         "0.2.0",
 		Description:     "配置 Cloudflare API Token 后管理域名与 DNS 记录（增删改查、代理/TTL），并查看账号下已部署的 Workers 脚本与路由",
-		MCPToolsSummary: "6 个工具，与面板页能力一致：列域名 / 列 DNS 记录 / 新建 / 更新 / 删除 DNS 记录 / 列 Workers 脚本与路由。",
+		MCPToolsSummary: "6 个精选工具（列域名 / 列 DNS 记录 / 新建 / 更新 / 删除 DNS 记录 / Workers）；开启「继承官方 MCP」后另含 search/execute（覆盖整个 Cloudflare API，需 API Token）。",
 		Permissions:     []string{"http"},
 		Menu:            []sdk.Menu{{Title: "Cloudflare", Icon: "cloud", Path: "/"}},
 		Settings: []sdk.SettingDef{
@@ -95,6 +102,12 @@ func (p *Plugin) Meta() sdk.Meta {
 				Help: "查看 Workers 使用的账号 ID；留空自动选择第一个可访问账号（多账号时建议填写）"},
 			{Key: "api_base", Title: "API 端点（可选）", Type: "text",
 				Help: "留空使用官方 https://api.cloudflare.com/client/v4；如经反代/加速访问可改为自己的地址"},
+			{Key: "official_mcp", Title: "继承 Cloudflare 官方 MCP", Type: "switch", Default: "true",
+				Help: "开启后自动连接官方 MCP（Streamable HTTP），把 search/execute 并入本插件的 MCP 组；需配置下方 Token 或上面的 API Token。关闭后只保留 6 个精选工具。"},
+			{Key: "official_mcp_token", Title: "官方 MCP Token（可选）", Type: "password",
+				Help: "留空复用上面的 Cloudflare API Token；官方 MCP 需要更宽权限（如 Account Resources: Read）时可单独填。开启 Client IP Address Filtering 的 Token 不受官方 MCP 支持。"},
+			{Key: "official_mcp_url", Title: "官方 MCP 端点（可选）", Type: "text",
+				Help: "留空使用 https://mcp.cloudflare.com/mcp；经反代/加速时可改为自己的 Streamable HTTP 端点。请勿使用 ?codemode=false（会注册数千个工具，面板会拒绝）。"},
 		},
 	}
 }
@@ -109,6 +122,15 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	if v, err := ctx.SettingGet("api_base"); err == nil && strings.TrimSpace(v) != "" {
 		p.base = strings.TrimRight(strings.TrimSpace(v), "/")
 	}
+	// 官方 MCP 默认开启：设置不存在（老版本升级）或缺省为空时按开启处理，
+	// 用户显式保存 "false" 才关闭。
+	if v, err := ctx.SettingGet("official_mcp"); err == nil && strings.TrimSpace(v) != "" {
+		p.officialMCP = !strings.EqualFold(strings.TrimSpace(v), "false")
+	} else {
+		p.officialMCP = true
+	}
+	p.officialMCPToken, _ = ctx.SettingGet("official_mcp_token")
+	p.officialMCPURL, _ = ctx.SettingGet("official_mcp_url")
 
 	// 路由：管理面全部挂 /api/plugin/cloudflare/*（面板登录态）。
 	// 注意注册顺序：/zones/*/dns_records 系尾通配最后注册，先注册具体路径。
@@ -123,6 +145,17 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	ctx.RegisterRoute("GET", "/workers", p.apiWorkers)
 
 	registerMCP(ctx, p)
+
+	// 继承 Cloudflare 官方 MCP：工具并入 plugin:cloudflare 组，token 只在内存中交给面板。
+	if def, ok := p.inheritedMCPDef(); ok {
+		if err := ctx.RegisterInheritedMCP(def); err != nil {
+			p.ctx.Logf("声明继承官方 MCP 失败: %v", err)
+		} else {
+			p.ctx.Logf("已声明继承 Cloudflare 官方 MCP: %s", def.URL)
+		}
+	} else if p.officialMCP {
+		p.ctx.Logf("已开启官方 MCP 继承，但未配置 API Token（official_mcp_token 或 api_token），跳过")
+	}
 
 	if !p.authed() {
 		p.ctx.Logf("未配置 Cloudflare API 凭证，请在插件设置中填写 API Token")
@@ -156,6 +189,38 @@ func (p *Plugin) authModeLabel(loc i18n.Locale) string {
 		return i18n.T(loc, "plugin.cloudflare.auth.none", nil)
 	}
 	return p.authMode()
+}
+
+// inheritedMCPDef 返回当前设置下应继承的官方 MCP；关闭、无 Token 或 URL 非法时返回 false。
+// Token 优先 official_mcp_token，留空复用插件现有 api_token。
+func (p *Plugin) inheritedMCPDef() (sdk.InheritedMCP, bool) {
+	if !p.officialMCP {
+		return sdk.InheritedMCP{}, false
+	}
+	token := strings.TrimSpace(p.officialMCPToken)
+	if token == "" {
+		token = strings.TrimSpace(p.token)
+	}
+	if token == "" {
+		return sdk.InheritedMCP{}, false
+	}
+	endpoint := strings.TrimSpace(p.officialMCPURL)
+	if endpoint == "" {
+		endpoint = officialMCPURL
+	}
+	return sdk.InheritedMCP{
+		ID:         "official",
+		Name:       "Cloudflare 官方 MCP",
+		Transport:  "http",
+		URL:        endpoint,
+		AuthMode:   "bearer",
+		Token:      token,
+		TimeoutSec: 60,
+		// Code Mode 的 search 是只读检索；execute 可执行任意 API 调用，默认按处置类处理。
+		ReadOnlyTools: []string{"search"},
+		// 防 ?codemode=false 把约 3000 个端点工具灌进注册表。
+		MaxTools: 100,
+	}, true
 }
 
 // ---- Cloudflare API 客户端 ----

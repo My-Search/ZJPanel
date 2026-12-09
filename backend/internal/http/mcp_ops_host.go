@@ -8,6 +8,7 @@ import (
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
@@ -273,7 +274,7 @@ func (s *Server) regHostAdmin() {
 			if limit <= 0 {
 				limit = 20
 			}
-			return mcpJSON(s.Agent.RecentEvents(mcpUint(args, "hostId"), limit))
+			return mcpJSON(localizeHostEvents(s.Agent.RecentEvents(mcpUint(args, "hostId"), limit), i18n.LastSeen()))
 		case "commands":
 			var cmds []model.AgentCommand
 			s.db.Where("host_id = ?", mcpUint(args, "hostId")).Order("created_at desc").Limit(30).Find(&cmds)

@@ -123,6 +123,35 @@ type MCPToolOptions struct {
 	Actions     map[string]MCPActionSpec `json:"actions,omitempty"`
 }
 
+// InheritedMCP 插件继承的远程 MCP Server 声明（如 Cloudflare 官方 MCP）。
+// 面板在插件启用后连接远端、拉取工具清单，注册到 plugin:<插件ID> 收纳组，
+// AI 运维 Agent 与外部 /mcp 客户端都可用；不进入设置页「外部 MCP」配置。
+//
+// 凭据（Token/Headers）由插件从自身设置读取后传入，面板只在内存中使用，
+// 不落库、不回显；远端不可用不影响插件启用。
+type InheritedMCP struct {
+	ID   string `json:"id"`   // 插件内稳定标识（工具名与快照文件名），只允许小写字母/数字/下划线，1-24 位
+	Name string `json:"name"` // 展示名（工具描述与状态）
+
+	Transport string `json:"transport"` // http（Streamable HTTP）| sse；不支持 stdio
+	URL       string `json:"url"`
+
+	AuthMode   string            `json:"authMode"`   // none | bearer | header
+	Token      string            `json:"token"`      // 明文（仅内存）
+	AuthHeader string            `json:"authHeader"` // AuthMode=header 时的头名
+	Headers    map[string]string `json:"headers"`    // 明文附加头
+
+	TimeoutSec   int    `json:"timeoutSec"`   // 单次调用超时，默认 30，范围 5-120
+	Proxy        string `json:"proxy"`        // http(s) 代理（可选）
+	AllowPrivate bool   `json:"allowPrivate"` // 允许连私网/回环（自建 MCP 时打开）
+
+	// ReadOnlyTools 显式声明为只读的远端工具名。未列出的工具一律按处置类处理
+	// （不信任远端 annotations）。
+	ReadOnlyTools []string `json:"readOnlyTools"`
+	// MaxTools 工具数上限；0 取默认 100，超过上限直接拒绝同步（防止全量模式灌入数千工具）。
+	MaxTools int `json:"maxTools"`
+}
+
 // Context 插件运行时上下文：全部扩展点从这里声明。
 type Context interface {
 	Logf(format string, args ...any)
@@ -153,6 +182,12 @@ type Context interface {
 	// 让外接客户端不必改配置。别名不进 tools/list，也不出现在 expand_tools 清单。
 	// newName 写完整工具名（含插件前缀）。
 	RegisterMCPToolAlias(oldName, newName string, defaults map[string]any)
+	// RegisterInheritedMCP 声明一个由插件继承的远程 MCP Server（如官方 MCP）。
+	// 面板在插件启用后连接远端拉取工具清单，并以 <插件ID>_<def.ID>_<工具名> 注册到
+	// plugin:<插件ID> 收纳组，AI 运维 Agent 与外部 /mcp 客户端都可用。
+	// 凭据由插件从自身设置读取后传入，面板只在内存中使用、不落库；远端不可用不会
+	// 影响插件启用。配置变更随插件设置保存（设置保存会重启插件）自动重新同步。
+	RegisterInheritedMCP(def InheritedMCP) error
 	// SubscribeEvent 订阅面板事件（sitecheck.down / sitecheck.up / cert.issued / cert.expiring / cert.failed / site.created 等）。
 	SubscribeEvent(topic string, fn func(payload map[string]any))
 	// RegisterDNSProvider 注册证书 DNS 提供商（出现在申请向导中）。

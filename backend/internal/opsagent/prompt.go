@@ -23,28 +23,32 @@ type EventDesc struct {
 	Topic  string `json:"topic"`
 	Kind   string `json:"kind,omitempty"`
 	Attack bool   `json:"attack,omitempty"`
-	Group  string `json:"group"`
-	Desc   string `json:"desc"`
+	// Group/Desc 是中文默认值（源码可读/旧消费者兜底）；GroupKey/DescKey 是展示用的
+	// i18n key，HTTP 出口按请求语言覆盖 group/desc 后返回，Key/Topic/Kind 绝不翻译。
+	Group    string `json:"group"`
+	Desc     string `json:"desc"`
+	GroupKey string `json:"groupKey,omitempty"`
+	DescKey  string `json:"descKey,omitempty"`
 }
 
 var EventCatalog = []EventDesc{
-	{Key: "sitecheck.down", Topic: "sitecheck.down", Group: "站点可用性", Desc: "站点探测失败（宕机/超时/异常状态码）"},
-	{Key: "sitecheck.up", Topic: "sitecheck.up", Group: "站点可用性", Desc: "站点探测恢复上线"},
-	{Key: "cert.failed", Topic: "cert.failed", Group: "证书", Desc: "证书签发/续期失败"},
-	{Key: "cert.expiring", Topic: "cert.expiring", Group: "证书", Desc: "证书即将到期提醒"},
-	{Key: "cert.issued", Topic: "cert.issued", Group: "证书", Desc: "证书签发成功"},
-	{Key: "backup.done", Topic: "backup.done", Group: "备份与插件", Desc: "备份任务结束（成功或失败）"},
-	{Key: "plugin.enabled", Topic: "plugin.enabled", Group: "备份与插件", Desc: "插件启用"},
-	{Key: "plugin.disabled", Topic: "plugin.disabled", Group: "备份与插件", Desc: "插件停用"},
-	{Key: "host.security.ssh_bruteforce", Topic: "host.security", Kind: "ssh_bruteforce", Attack: true, Group: "主机安全", Desc: "SSH 爆破（短时间内多次登录失败）"},
-	{Key: "host.security.ssh_breakin", Topic: "host.security", Kind: "ssh_breakin", Attack: true, Group: "主机安全", Desc: "SSH 疑似爆破成功（异常来源登录成功）"},
-	{Key: "security.attack.scan", Topic: "security.attack", Kind: "扫描探测", Attack: true, Group: "Web 攻击", Desc: "敏感路径扫描探测"},
-	{Key: "security.attack.bruteforce", Topic: "security.attack", Kind: "暴力破解", Attack: true, Group: "Web 攻击", Desc: "Web 站点登录暴力破解"},
-	{Key: "security.attack.cc", Topic: "security.attack", Kind: "CC 攻击", Attack: true, Group: "Web 攻击", Desc: "CC 攻击（短时间内高频请求）"},
-	{Key: "security.attack.l4", Topic: "security.attack", Kind: "L4 攻击", Attack: true, Group: "Web 攻击", Desc: "L4 攻击（SYN 半连接堆积/accept 队列溢出）"},
-	{Key: "security.attack.panel_login", Topic: "security.attack", Kind: "面板登录爆破", Attack: true, Group: "Web 攻击", Desc: "面板登录暴力破解（登录限速触发）"},
-	{Key: "security.attack.site_bleed", Topic: "security.attack", Kind: "站点失血", Group: "站点异常", Desc: "站点失血（5xx 比例异常升高）"},
-	{Key: "security.attack.region_shift", Topic: "security.attack", Kind: "地区突变", Group: "站点异常", Desc: "地区突变（来源国家占比显著高于基线）"},
+	{Key: "sitecheck.down", Topic: "sitecheck.down", Group: "站点可用性", Desc: "站点探测失败（宕机/超时/异常状态码）", GroupKey: "opsagent.event.group.site", DescKey: "opsagent.event.sitecheck.down.desc"},
+	{Key: "sitecheck.up", Topic: "sitecheck.up", Group: "站点可用性", Desc: "站点探测恢复上线", GroupKey: "opsagent.event.group.site", DescKey: "opsagent.event.sitecheck.up.desc"},
+	{Key: "cert.failed", Topic: "cert.failed", Group: "证书", Desc: "证书签发/续期失败", GroupKey: "opsagent.event.group.cert", DescKey: "opsagent.event.cert.failed.desc"},
+	{Key: "cert.expiring", Topic: "cert.expiring", Group: "证书", Desc: "证书即将到期提醒", GroupKey: "opsagent.event.group.cert", DescKey: "opsagent.event.cert.expiring.desc"},
+	{Key: "cert.issued", Topic: "cert.issued", Group: "证书", Desc: "证书签发成功", GroupKey: "opsagent.event.group.cert", DescKey: "opsagent.event.cert.issued.desc"},
+	{Key: "backup.done", Topic: "backup.done", Group: "备份与插件", Desc: "备份任务结束（成功或失败）", GroupKey: "opsagent.event.group.backup_plugin", DescKey: "opsagent.event.backup.done.desc"},
+	{Key: "plugin.enabled", Topic: "plugin.enabled", Group: "备份与插件", Desc: "插件启用", GroupKey: "opsagent.event.group.backup_plugin", DescKey: "opsagent.event.plugin.enabled.desc"},
+	{Key: "plugin.disabled", Topic: "plugin.disabled", Group: "备份与插件", Desc: "插件停用", GroupKey: "opsagent.event.group.backup_plugin", DescKey: "opsagent.event.plugin.disabled.desc"},
+	{Key: "host.security.ssh_bruteforce", Topic: "host.security", Kind: "ssh_bruteforce", Attack: true, Group: "主机安全", Desc: "SSH 爆破（短时间内多次登录失败）", GroupKey: "opsagent.event.group.host_security", DescKey: "opsagent.event.host.security.ssh_bruteforce.desc"},
+	{Key: "host.security.ssh_breakin", Topic: "host.security", Kind: "ssh_breakin", Attack: true, Group: "主机安全", Desc: "SSH 疑似爆破成功（异常来源登录成功）", GroupKey: "opsagent.event.group.host_security", DescKey: "opsagent.event.host.security.ssh_breakin.desc"},
+	{Key: "security.attack.scan", Topic: "security.attack", Kind: "扫描探测", Attack: true, Group: "Web 攻击", Desc: "敏感路径扫描探测", GroupKey: "opsagent.event.group.web_attack", DescKey: "opsagent.event.security.attack.scan.desc"},
+	{Key: "security.attack.bruteforce", Topic: "security.attack", Kind: "暴力破解", Attack: true, Group: "Web 攻击", Desc: "Web 站点登录暴力破解", GroupKey: "opsagent.event.group.web_attack", DescKey: "opsagent.event.security.attack.bruteforce.desc"},
+	{Key: "security.attack.cc", Topic: "security.attack", Kind: "CC 攻击", Attack: true, Group: "Web 攻击", Desc: "CC 攻击（短时间内高频请求）", GroupKey: "opsagent.event.group.web_attack", DescKey: "opsagent.event.security.attack.cc.desc"},
+	{Key: "security.attack.l4", Topic: "security.attack", Kind: "L4 攻击", Attack: true, Group: "Web 攻击", Desc: "L4 攻击（SYN 半连接堆积/accept 队列溢出）", GroupKey: "opsagent.event.group.web_attack", DescKey: "opsagent.event.security.attack.l4.desc"},
+	{Key: "security.attack.panel_login", Topic: "security.attack", Kind: "面板登录爆破", Attack: true, Group: "Web 攻击", Desc: "面板登录暴力破解（登录限速触发）", GroupKey: "opsagent.event.group.web_attack", DescKey: "opsagent.event.security.attack.panel_login.desc"},
+	{Key: "security.attack.site_bleed", Topic: "security.attack", Kind: "站点失血", Group: "站点异常", Desc: "站点失血（5xx 比例异常升高）", GroupKey: "opsagent.event.group.site_anomaly", DescKey: "opsagent.event.security.attack.site_bleed.desc"},
+	{Key: "security.attack.region_shift", Topic: "security.attack", Kind: "地区突变", Group: "站点异常", Desc: "地区突变（来源国家占比显著高于基线）", GroupKey: "opsagent.event.group.site_anomaly", DescKey: "opsagent.event.security.attack.region_shift.desc"},
 }
 
 // expandLegacyEventKeys 把旧版「按大类订阅」的配置展开为细分事件 Key：

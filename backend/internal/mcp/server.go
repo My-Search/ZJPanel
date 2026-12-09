@@ -33,7 +33,11 @@ type Tool struct {
 	Handler func(args map[string]any) (string, error)
 	// RichHandler 需要返回图片等结构化内容时使用（文件/图片工具）；与 Handler 二选一。
 	RichHandler func(args map[string]any) (*ToolResult, error)
-	Owner       string // core | pluginId
+	// CtxHandler / CtxRichHandler 与上面两只同义，但接收调用方 context：
+	// 网络型工具（如插件继承的远程 MCP）用它才能真正响应「停止」。
+	CtxHandler     func(ctx context.Context, args map[string]any) (string, error)
+	CtxRichHandler func(ctx context.Context, args map[string]any) (*ToolResult, error)
+	Owner          string // core | pluginId
 	// Mutating 标记处置类（改变系统状态）的工具：AI 运维智能体在「仅观察」模式下
 	// 从工具表剔除、在「执行前确认」模式下拦截挂起（确认后才执行）。普通 MCP 调用不受影响。
 	Mutating bool
@@ -174,8 +178,27 @@ type ToolResult struct {
 	IsError bool
 }
 
-// Call 执行工具（优先 RichHandler），统一返回结构化结果；Handler 错误也转成 isError 文本。
+// Call 执行工具（无调用方 context；网络型工具请走 CallCtx）。
 func (t *Tool) Call(args map[string]any) (*ToolResult, error) {
+	return t.CallCtx(context.Background(), args)
+}
+
+// CallCtx 执行工具，优先使用带 context 的处理器；Handler 错误也转成 isError 文本。
+func (t *Tool) CallCtx(ctx context.Context, args map[string]any) (*ToolResult, error) {
+	if t.CtxRichHandler != nil {
+		out, err := t.CtxRichHandler(ctx, args)
+		if out == nil && err == nil {
+			out = &ToolResult{Content: []Content{{Type: "text", Text: ""}}}
+		}
+		return out, err
+	}
+	if t.CtxHandler != nil {
+		text, err := t.CtxHandler(ctx, args)
+		if err != nil {
+			return handlerErrorResult(text, err), nil
+		}
+		return &ToolResult{Content: []Content{{Type: "text", Text: text}}}, nil
+	}
 	if t.RichHandler != nil {
 		out, err := t.RichHandler(args)
 		if out == nil && err == nil {
@@ -188,14 +211,19 @@ func (t *Tool) Call(args map[string]any) (*ToolResult, error) {
 	}
 	out, err := t.Handler(args)
 	if err != nil {
-		if out != "" {
-			out = strings.TrimSpace(out + "\n错误: " + err.Error())
-		} else {
-			out = "错误: " + err.Error()
-		}
-		return &ToolResult{Content: []Content{{Type: "text", Text: out}}, IsError: true}, nil
+		return handlerErrorResult(out, err), nil
 	}
 	return &ToolResult{Content: []Content{{Type: "text", Text: out}}}, nil
+}
+
+// handlerErrorResult 把处理器错误转成模型可读的 isError 文本。
+func handlerErrorResult(out string, err error) *ToolResult {
+	if out != "" {
+		out = strings.TrimSpace(out + "\n错误: " + err.Error())
+	} else {
+		out = "错误: " + err.Error()
+	}
+	return &ToolResult{Content: []Content{{Type: "text", Text: out}}, IsError: true}
 }
 
 type Registry struct {
@@ -227,6 +255,38 @@ func (r *Registry) Register(t *Tool) error {
 		return fmt.Errorf("MCP 工具重名: %s", t.Name)
 	}
 	r.tools[t.Name] = t
+	return nil
+}
+
+// Replace 原子替换一组工具：remove 为要移除的旧工具名，add 为新工具表。
+// 先校验新工具名不与「remove 之外」的现有工具冲突，也不在 add 内重名；
+// 任何冲突则整体不生效（返回错误），避免刷新中途把旧工具删掉却装不上新工具。
+func (r *Registry) Replace(remove []string, add []*Tool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	removing := make(map[string]bool, len(remove))
+	for _, name := range remove {
+		removing[name] = true
+	}
+	adding := make(map[string]bool, len(add))
+	for _, t := range add {
+		if t == nil || t.Name == "" {
+			return fmt.Errorf("MCP 工具为空或缺少名称")
+		}
+		if adding[t.Name] {
+			return fmt.Errorf("MCP 工具重名: %s", t.Name)
+		}
+		adding[t.Name] = true
+		if _, ok := r.tools[t.Name]; ok && !removing[t.Name] {
+			return fmt.Errorf("MCP 工具重名: %s", t.Name)
+		}
+	}
+	for name := range removing {
+		delete(r.tools, name)
+	}
+	for _, t := range add {
+		r.tools[t.Name] = t
+	}
 	return nil
 }
 
@@ -343,8 +403,8 @@ func (s *Server) Handler() http.HandlerFunc {
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// MCP 客户端通常不带语言；带 X-ZJPanel-Locale/Accept-Language 时按它输出本地化描述，
 	// 否则按全局兜底英文（工具名/参数名/协议结构不变）。
+	// 注意：MCP 是外部消费方，不能改写面板语言偏好 / 后台任务语言（不调 SetLastSeen）。
 	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
-	i18n.SetLastSeen(loc)
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -422,7 +482,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}})
 			return
 		}
-		out, ev := s.invoke(caller, tool, callArgs)
+		out, ev := s.invokeCtx(r.Context(), caller, tool, callArgs)
 		s.auditCall(ev)
 		content := make([]map[string]any, 0, len(out.Content))
 		for _, c := range out.Content {
@@ -447,9 +507,14 @@ func writeRPC(w http.ResponseWriter, resp rpcResponse) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// invoke 执行一次工具调用：嵌套调用（call_tool）先解析目标工具，再把动作风险、
-// API Key 作用域与审计落到目标工具上，避免经统一入口绕过门控。
+// invoke 执行一次工具调用（无调用方 context，仅测试/兼容入口）。
 func (s *Server) invoke(caller Caller, tool *Tool, args map[string]any) (*ToolResult, AuditEvent) {
+	return s.invokeCtx(context.Background(), caller, tool, args)
+}
+
+// invokeCtx 执行一次工具调用：嵌套调用（call_tool）先解析目标工具，再把动作风险、
+// API Key 作用域与审计落到目标工具上，避免经统一入口绕过门控。
+func (s *Server) invokeCtx(ctx context.Context, caller Caller, tool *Tool, args map[string]any) (*ToolResult, AuditEvent) {
 	started := time.Now()
 	ev := AuditEvent{Caller: caller, Tool: tool.Name, Action: tool.ActionName(args), Args: args}
 	target, targetArgs := tool, args
@@ -480,7 +545,7 @@ func (s *Server) invoke(caller Caller, tool *Tool, args map[string]any) (*ToolRe
 		ev.Duration = time.Since(started)
 		return toolErrorResult("错误: " + reason), ev
 	}
-	out, err := target.Call(targetArgs)
+	out, err := target.CallCtx(ctx, targetArgs)
 	if err != nil {
 		out = toolErrorResult("错误: " + err.Error())
 	}

@@ -8,6 +8,7 @@ import (
 
 	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 )
 
@@ -105,17 +106,32 @@ func (s *Service) maybeAutoUpgrade(hostID uint, agentVer, goos, arch string) {
 		if err != nil {
 			s.markUpgradeFail(hostID)
 			slog.Warn("Agent 自动升级失败", "host", hostID, "err", err)
-			s.emitSystem(hostID, "Agent 自动升级", "warn", "升级指令失败："+err.Error())
+			s.emitSystemEvent(hostID, Event{
+				Kind: "auto_upgrade", Severity: "warn",
+				DetailCode:   "agent.event.detail.auto_upgrade_failed",
+				DetailParams: map[string]any{"error": err.Error()},
+				Detail:       i18n.L("agent.event.detail.auto_upgrade_failed", map[string]any{"error": err.Error()}),
+			})
 			return
 		}
 		if !res.OK {
 			s.markUpgradeFail(hostID)
 			slog.Warn("Agent 自动升级被拒绝", "host", hostID, "output", res.Output)
-			s.emitSystem(hostID, "Agent 自动升级", "warn", "升级未执行："+firstLine(res.Output))
+			s.emitSystemEvent(hostID, Event{
+				Kind: "auto_upgrade", Severity: "warn",
+				DetailCode:   "agent.event.detail.auto_upgrade_refused",
+				DetailParams: map[string]any{"output": firstLine(res.Output)},
+				Detail:       i18n.L("agent.event.detail.auto_upgrade_refused", map[string]any{"output": firstLine(res.Output)}),
+			})
 			return
 		}
 		s.markUpgradeOK(hostID)
-		s.emitSystem(hostID, "Agent 自动升级", "info", agentVer+" → "+panelVer+"，等待 Agent 重启回连")
+		s.emitSystemEvent(hostID, Event{
+			Kind: "auto_upgrade", Severity: "info",
+			DetailCode:   "agent.event.detail.auto_upgrade_pending",
+			DetailParams: map[string]any{"from": agentVer, "to": panelVer},
+			Detail:       i18n.L("agent.event.detail.auto_upgrade_pending", map[string]any{"from": agentVer, "to": panelVer}),
+		})
 	}()
 }
 

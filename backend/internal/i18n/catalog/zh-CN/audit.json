@@ -7,5 +7,6 @@
   "audit.compose_sync": "新建 {created} 更新 {updated}",
   "audit.compose_remove": "删除站点 {n} 个",
   "audit.host_defense_policy": "保存主动防御策略，推送 {n} 台在线主机",
-  "audit.plugin_install_failed": "{file} 安装失败: {error}"
+  "audit.plugin_install_failed": "{file} 安装失败: {error}",
+  "audit.github_install_failed": "{url} 安装失败: {error}"
 }

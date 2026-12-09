@@ -1,5 +1,7 @@
 {
   "update.check_failed": "Failed to check for updates",
+  "update.changelog_failed": "Failed to load release notes",
+  "update.changelog_fetch_failed": "Failed to load release notes: {error}",
   "update.apply_failed": "Failed to apply the update",
   "update.apply_in_progress": "An update is already in progress. Do not click again",
   "update.apply_no_download_url": "The release manifest has no download URL; run ./update.sh on the host instead",

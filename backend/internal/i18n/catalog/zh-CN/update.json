@@ -1,5 +1,7 @@
 {
   "update.check_failed": "检查更新失败",
+  "update.changelog_failed": "更新日志拉取失败",
+  "update.changelog_fetch_failed": "更新日志拉取失败: {error}",
   "update.apply_failed": "应用更新失败",
   "update.apply_in_progress": "更新已在进行中，请勿重复点击",
   "update.apply_no_download_url": "版本清单未提供下载地址，无法自更新；请在宿主机执行 ./update.sh",

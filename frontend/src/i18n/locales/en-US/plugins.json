@@ -21,6 +21,15 @@
     "installedToast": "Installed {id}. Click enable to run",
     "uninstalledToast": "Uninstalled",
     "settingsSavedToast": "Saved and restarted the plugin",
+    "inheritedMcp": {
+      "label": "Inherited MCP · {name}",
+      "tools": "{count} tools",
+      "syncing": "Syncing",
+      "failed": "Sync failed",
+      "syncedAt": "Last synced: {time}",
+      "sync": "Refresh tools",
+      "syncSuccess": "Inherited MCP refreshed"
+    },
     "githubPlaceholder": "owner/repo or https://github.com/owner/repo"
   }
 }

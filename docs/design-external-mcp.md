@@ -4,6 +4,7 @@
 > 状态：**Phase 1 与 v1.1 增量已实施，待验收**
 > 关联模块：`backend/internal/mcp`、`backend/internal/opsagent`、`backend/internal/http/routes_opsagent.go`、`backend/internal/pkg/util.go`、`backend/internal/boot/run.go`、`frontend/src/components/SettingsAiTab.vue`、`frontend/src/components/OpsAgentWorkbench.vue`
 > 目标场景：运维 Agent 在会话中可直接使用 GitHub 等第三方 MCP Server 提供的工具（查仓库、看 issue、提 PR 等）
+> 相关：**插件继承官方 MCP**（进 `plugin:<id>` 组、AI 运维与外部 `/mcp` 都可用）是另一条链路，见 `docs/design-inherited-mcp.md`；两者边界见该文 §2。
 
 ---
 
