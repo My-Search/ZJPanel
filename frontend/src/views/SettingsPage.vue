@@ -4,110 +4,112 @@
   <a-spin :spinning="loading" :wrapper-class-name="isMemoryPage ? 'fill-page' : ''">
   <a-card size="small" class="settings-card">
     <a-tabs :activeKey="activeTab" @update:activeKey="onTabChange">
-      <a-tab-pane key="general" tab="常规">
-        <a-card size="small" title="访问安全入口" style="margin-bottom: 16px">
+      <a-tab-pane key="general" :tab="t('settings.tabs.general')">
+        <a-card size="small" :title="t('settings.entry.title')" style="margin-bottom: 16px">
           <a-alert type="warning" show-icon style="margin-bottom: 12px"
-            message="启用后，访问域名根 / 或其他未知路径将返回 404，只有输入下方秘密入口路径才能打开登录页。请牢记入口地址；入口仅隐藏页面，接口仍需登录鉴权。若忘记入口，可在部署环境设置环境变量 ZJPANEL_ENTRY_OFF=1 后重启面板临时关闭。" />
+            :message="t('settings.entry.alert')" />
           <a-form layout="inline" class="entry-form">
-            <a-form-item label="入口路径">
+            <a-form-item :label="t('settings.entry.label')">
               <div class="entry-row">
-                <a-input v-model:value="entryInput" style="width: 260px" placeholder="如 /admin-x7k2（留空=关闭）" />
-                <a-button type="primary" :loading="entrySaving" @click="saveEntry">保存入口</a-button>
+                <a-input v-model:value="entryInput" style="width: 260px" :placeholder="t('settings.entry.placeholder')" />
+                <a-button type="primary" :loading="entrySaving" @click="saveEntry">{{ t('settings.entry.save') }}</a-button>
               </div>
             </a-form-item>
           </a-form>
           <div class="dim" style="margin-top: 8px">
-            当前状态：{{ entryEnabled ? `已启用，访问地址 ${origin}${entryPath}` : '未启用（根路径可直接打开登录页）' }}
+            {{ t('settings.entry.currentStatus', { status: entryEnabled ? t('settings.entry.currentEnabled', { url: origin + entryPath }) : t('settings.entry.currentDisabled') }) }}
           </div>
         </a-card>
         <a-descriptions :column="narrow ? 1 : 2" bordered size="small">
-          <a-descriptions-item label="面板版本">{{ fmtVer(version) || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="面板端口">{{ settings.port }}</a-descriptions-item>
-          <a-descriptions-item label="数据目录">{{ settings.dataDir }}</a-descriptions-item>
-          <a-descriptions-item label="Nginx 配置目录">{{ settings.nginxPrefix }}</a-descriptions-item>
-          <a-descriptions-item label="Nginx 日志目录">{{ settings.nginxLogsDir }}</a-descriptions-item>
-          <a-descriptions-item label="Nginx HTML 目录">{{ settings.nginxHtmlDir }}</a-descriptions-item>
-          <a-descriptions-item label="Compose 扫描根目录">{{ settings.composeRoot }}</a-descriptions-item>
-          <a-descriptions-item label="ACME 挑战端口">{{ settings.challengePort }}</a-descriptions-item>
-          <a-descriptions-item label="更新清单 URL" :span="narrow ? 1 : 2">{{ settings.updateUrl }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.version')">{{ fmtVer(version) || '-' }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.port')">{{ settings.port }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.dataDir')">{{ settings.dataDir }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.nginxConfDir')">{{ settings.nginxPrefix }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.nginxLogsDir')">{{ settings.nginxLogsDir }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.nginxHtmlDir')">{{ settings.nginxHtmlDir }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.composeRoot')">{{ settings.composeRoot }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.acmePort')">{{ settings.challengePort }}</a-descriptions-item>
+          <a-descriptions-item :label="t('settings.general.updateUrl')" :span="narrow ? 1 : 2">{{ settings.updateUrl }}</a-descriptions-item>
         </a-descriptions>
       </a-tab-pane>
 
-      <a-tab-pane key="update" tab="检查更新">
+      <a-tab-pane key="update" :tab="t('settings.tabs.update')">
         <a-space direction="vertical" style="width: 100%">
           <a-space>
-            <a-button type="primary" :loading="checking" @click="checkUpdate">检查更新</a-button>
+            <a-button type="primary" :loading="checking" @click="checkUpdate">{{ t('settings.update.check') }}</a-button>
             <a-button v-if="info?.updateAvailable && !isDevBuild" type="primary" danger :loading="applying" @click="applyUpdate">
-              {{ info?.mode === 'container' ? '一键更新（重建容器）' : '一键更新（下载并重启）' }}
+              {{ info?.mode === 'container' ? t('settings.update.applyContainer') : t('settings.update.applyBinary') }}
             </a-button>
           </a-space>
           <a-alert v-if="restarting" type="info" show-icon
             :message="info?.mode === 'container'
-              ? '已固定 compose 镜像版本并清理本地旧镜像，正在重建容器并拉取新镜像（站点会短暂中断），等待恢复后自动刷新页面 ...'
-              : '新版本已就位，面板正在重启，等待恢复后自动刷新页面 ...'" />
+              ? t('settings.update.restartingContainer')
+              : t('settings.update.restartingBinary')" />
           <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
-            :message="info.updateAvailable ? `发现新版本 ${fmtVer(info.latest)}（当前 ${fmtVer(info.current)}）` : `已是最新版本 ${fmtVer(info.current)}`" />
+            :message="info.updateAvailable
+              ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })
+              : t('settings.update.upToDate', { current: fmtVer(info.current) })" />
           <a-alert v-if="isDevBuild" type="warning" show-icon
-            message="当前为开发构建（本地直接运行）：一键更新不可用，本地升级请重新构建二进制；服务器部署可在面板一键更新或宿主机执行 ./update.sh。" />
+            :message="t('settings.update.devBuild')" />
           <a-card v-if="info?.updateAvailable && changelog.length" size="small" class="changelog-card">
             <template #title>
-              更新日志
-              <span class="dim changelog-hint">{{ fmtVer(info.current) }} → {{ fmtVer(info.latest) }} · {{ changelog.length }} 个版本日志</span>
+              {{ t('settings.update.changelog') }}
+              <span class="dim changelog-hint">{{ t('settings.update.changelogHint', { from: fmtVer(info.current), to: fmtVer(info.latest), n: changelog.length }) }}</span>
             </template>
             <template #extra>
-              <a v-if="info.releaseUrl" :href="info.releaseUrl" target="_blank" rel="noopener noreferrer">最新 Release</a>
+              <a v-if="info.releaseUrl" :href="info.releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('settings.update.latestRelease') }}</a>
             </template>
             <a-collapse v-model:activeKey="openVersions" ghost>
               <a-collapse-panel v-for="e in changelog" :key="e.version">
                 <template #header>
                   <span class="cl-ver">{{ fmtVer(e.version) }}</span>
                   <span v-if="e.name && e.name !== e.version && e.name !== fmtVer(e.version)" class="cl-name">{{ e.name }}</span>
-                  <span v-if="e.date" class="dim cl-date">{{ fmtDay(e.date) }}</span>
+                  <span v-if="e.date" class="dim cl-date">{{ fmtDate(e.date) }}</span>
                 </template>
                 <StreamMarkdown v-if="e.notes" :text="e.notes" />
-                <div v-else class="dim">该版本未提供更新说明。</div>
-                <a v-if="e.url" :href="e.url" target="_blank" rel="noopener noreferrer" class="cl-link">在 GitHub 查看该版本</a>
+                <div v-else class="dim">{{ t('settings.update.noNotes') }}</div>
+                <a v-if="e.url" :href="e.url" target="_blank" rel="noopener noreferrer" class="cl-link">{{ t('settings.update.viewOnGithub') }}</a>
               </a-collapse-panel>
             </a-collapse>
           </a-card>
           <a-alert v-else-if="info?.updateAvailable" type="info" show-icon
-            :message="info.changelogError ? `${info.changelogError}（不影响一键更新）` : '当前版本清单未提供更新日志。'" />
+            :message="info.changelogError ? t('settings.update.changelogErrorPartial', { error: info.changelogError }) : t('settings.update.noNotes')" />
           <a-alert v-if="info?.updateAvailable && changelog.length && info?.changelogError" type="warning" show-icon
-            :message="`${info.changelogError}（以上为已拉取到的部分日志，不影响一键更新）`" />
+            :message="t('settings.update.changelogErrorMore', { error: info.changelogError })" />
           <a-alert type="info" show-icon
             :message="info?.mode === 'container'
-              ? '容器部署：一键更新会更新 compose 镜像标签并重建容器，重建时自动拉取新镜像，更新后 down/up 不再回退；重建期间站点与面板会短暂中断（约数秒）。'
-              : '一键更新会下载新面板二进制并原地替换重启（前端随二进制一起更新），站点与 nginx 不中断；如需同步容器镜像，请在宿主机执行 ./update.sh。'" />
+              ? t('settings.update.modeContainer')
+              : t('settings.update.modeBinary')" />
           <a-alert v-if="settings.updateUrl?.includes('github.com')" type="warning" show-icon
-            message="服务器访问 GitHub 缓慢时，可在部署环境变量中设置 ZJPANEL_GH_MIRROR（如 https://ghfast.top）加速下载。" />
+            :message="t('settings.update.ghMirror')" />
         </a-space>
       </a-tab-pane>
 
-      <a-tab-pane key="maintenance" tab="全局维护页模板">
+      <a-tab-pane key="maintenance" :tab="t('settings.tabs.maintenance')">
         <div style="height: 360px; border: 1px solid var(--border-card)">
           <AceEditor v-model="maintTemplate" mode="html" />
         </div>
-        <a-button type="primary" style="margin-top: 10px" @click="saveMaint">保存模板</a-button>
-        <span class="dim" style="margin-left: 10px">{{ varHint }}；站点级可在网站编辑中覆盖</span>
+        <a-button type="primary" style="margin-top: 10px" @click="saveMaint">{{ t('settings.maintenance.save') }}</a-button>
+        <span class="dim" style="margin-left: 10px">{{ varHint }}</span>
       </a-tab-pane>
 
-      <a-tab-pane key="password" tab="账号安全">
+      <a-tab-pane key="password" :tab="t('settings.tabs.password')">
         <a-form layout="vertical" style="max-width: 380px">
-          <a-form-item label="当前用户名"><a-input :value="authName" disabled /></a-form-item>
-          <a-form-item label="新用户名（2-64位）"><a-input v-model:value="newU" /></a-form-item>
-          <a-form-item label="当前密码"><a-input-password v-model:value="unPw" /></a-form-item>
-          <a-button type="primary" @click="changeUn">修改用户名</a-button>
+          <a-form-item :label="t('settings.password.currentUsername')"><a-input :value="authName" disabled /></a-form-item>
+          <a-form-item :label="t('settings.password.newUsername')"><a-input v-model:value="newU" /></a-form-item>
+          <a-form-item :label="t('settings.password.currentPassword')"><a-input-password v-model:value="unPw" /></a-form-item>
+          <a-button type="primary" @click="changeUn">{{ t('settings.password.changeUsername') }}</a-button>
         </a-form>
         <a-divider style="max-width: 380px" />
         <a-form layout="vertical" style="max-width: 380px">
-          <a-form-item label="原密码"><a-input-password v-model:value="oldP" /></a-form-item>
-          <a-form-item label="新密码（≥8位）"><a-input-password v-model:value="newP" /></a-form-item>
-          <a-form-item label="确认新密码"><a-input-password v-model:value="newP2" @pressEnter="changePw" /></a-form-item>
-          <a-button type="primary" @click="changePw">修改</a-button>
+          <a-form-item :label="t('settings.password.oldPassword')"><a-input-password v-model:value="oldP" /></a-form-item>
+          <a-form-item :label="t('settings.password.newPassword')"><a-input-password v-model:value="newP" /></a-form-item>
+          <a-form-item :label="t('settings.password.confirmPassword')"><a-input-password v-model:value="newP2" @pressEnter="changePw" /></a-form-item>
+          <a-button type="primary" @click="changePw">{{ t('settings.password.change') }}</a-button>
         </a-form>
       </a-tab-pane>
 
-      <a-tab-pane key="audit" tab="审计日志">
+      <a-tab-pane key="audit" :tab="t('settings.tabs.audit')">
         <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }" :scroll="{ x: 760 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
@@ -120,7 +122,7 @@
       <a-tab-pane key="ai">
         <template #tab>
           <a-dropdown v-model:open="aiDropdownOpen" :trigger="['click']">
-            <span class="ai-tab-label" @click.stop>Agent运维<a-tag v-if="aiSub" class="ai-tab-tag">{{ aiSubLabel }}</a-tag><DownOutlined class="ai-tab-caret" /></span>
+            <span class="ai-tab-label" @click.stop>{{ t('settings.ai.tab') }}<a-tag v-if="aiSub" class="ai-tab-tag">{{ aiSubLabel }}</a-tag><DownOutlined class="ai-tab-caret" /></span>
             <template #overlay>
               <a-menu @click="onAiMenuClick">
                 <a-menu-item v-for="p in aiMenuPages" :key="p.key">{{ p.label }}</a-menu-item>
@@ -131,73 +133,73 @@
         <SettingsAiTab :page="aiSub || 'llm'" />
       </a-tab-pane>
 
-      <a-tab-pane key="backup" tab="备份与恢复">
+      <a-tab-pane key="backup" :tab="t('settings.tabs.backup')">
         <a-spin :spinning="backupBusy">
           <a-row :gutter="16">
             <!-- 左：定时备份 + 备份范围 + 操作 -->
             <a-col :xs="24" :md="10">
-              <a-card size="small" title="定时备份" class="backup-card">
+              <a-card size="small" :title="t('settings.backup.schedule.title')" class="backup-card">
                 <a-form layout="vertical">
                   <a-form-item>
                     <a-space>
                       <a-switch v-model:checked="schedule.enabled" />
-                      <span>按计划自动备份</span>
+                      <span>{{ t('settings.backup.schedule.enable') }}</span>
                     </a-space>
                   </a-form-item>
                   <template v-if="schedule.enabled">
-                    <a-form-item label="执行频率">
+                    <a-form-item :label="t('settings.backup.schedule.frequency')">
                       <a-select v-model:value="cronPreset" :options="cronPresets" style="width: 180px" @change="onCronPresetChange" />
                       <a-input v-if="cronPreset === 'custom'" v-model:value="schedule.cron"
-                        placeholder="cron 表达式（分 时 日 月 周），如 30 2 * * 1-5" style="margin-top: 8px" />
-                      <div class="dim" style="margin-top: 6px">下次执行：{{ schedule.nextRun ? fmtTime(schedule.nextRun) : '-' }}</div>
+                        :placeholder="t('settings.backup.schedule.cronPlaceholder')" style="margin-top: 8px" />
+                      <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.nextRun', { time: schedule.nextRun ? fmtTime(schedule.nextRun) : '-' }) }}</div>
                     </a-form-item>
-                    <a-form-item label="备份范围">
+                    <a-form-item :label="t('settings.backup.schedule.items')">
                       <a-select v-model:value="schedule.items" mode="multiple" :options="scheduleItemOptions"
-                        placeholder="留空 = 全部项目" allow-clear />
+                        :placeholder="t('settings.backup.schedule.itemsPlaceholder')" allow-clear />
                     </a-form-item>
-                    <a-form-item label="打包完成后">
+                    <a-form-item :label="t('settings.backup.schedule.afterPack')">
                       <a-space>
-                        <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">自动上传到远程存储</a-checkbox>
-                        <span v-if="!remoteReady" class="dim">需先在下方配置并连接远程存储</span>
+                        <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">{{ t('settings.backup.schedule.uploadRemote') }}</a-checkbox>
+                        <span v-if="!remoteReady" class="dim">{{ t('settings.backup.schedule.remoteFirst') }}</span>
                       </a-space>
-                      <div class="dim" style="margin-top: 6px">云端保留份数跟随远程存储配置，见下方「远程存储」卡片</div>
+                      <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.remoteKeepHint') }}</div>
                     </a-form-item>
-                    <a-form-item label="本地保留份数">
+                    <a-form-item :label="t('settings.backup.schedule.keep')">
                       <a-space>
                         <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
-                        <span class="dim">0 = 上传成功后立即删除本地（需开启自动上传）；超出自动删最旧</span>
+                        <span class="dim">{{ t('settings.backup.schedule.keepHint') }}</span>
                       </a-space>
                     </a-form-item>
                   </template>
                   <div v-if="schedule.lastRun" class="dim" style="margin-bottom: 8px">
-                    上次定时备份：{{ fmtTime(schedule.lastRun.time) }} ·
-                    {{ schedule.lastRun.ok ? '成功' : '失败' + (schedule.lastRun.error ? '：' + schedule.lastRun.error : '') }}
+                    {{ t('settings.backup.schedule.lastRun', { time: fmtTime(schedule.lastRun.time) }) }} ·
+                    {{ schedule.lastRun.ok ? t('common.success') : t('common.failed') + (schedule.lastRun.error ? t('settings.backup.schedule.errorSuffix', { error: schedule.lastRun.error }) : '') }}
                   </div>
-                  <a-button type="primary" :loading="schedSaving" @click="saveSchedule">保存定时备份</a-button>
+                  <a-button type="primary" :loading="schedSaving" @click="saveSchedule">{{ t('settings.backup.schedule.save') }}</a-button>
                 </a-form>
               </a-card>
 
-              <a-card size="small" title="备份包加密" class="backup-card">
+              <a-card size="small" :title="t('settings.backup.crypt.title')" class="backup-card">
                 <a-form layout="vertical">
                   <a-form-item>
                     <a-space>
                       <a-switch v-model:checked="crypt.enabled" />
-                      <span>上传云端前加密备份包（age 格式）</span>
+                      <span>{{ t('settings.backup.crypt.enable') }}</span>
                     </a-space>
                     <div class="dim" style="margin-top: 6px">
-                      避免云盘侧泄露明文数据；恢复时面板自动解密。灾难恢复可在无面板环境用 age 命令行 + 该密码离线解包：
-                      <code>age -d -o 备份.tar.gz 备份.tar.gz.enc</code>
+                      {{ t('settings.backup.crypt.hint') }}
+                      <code>{{ t('settings.backup.crypt.example') }}</code>
                     </div>
                   </a-form-item>
-                  <a-form-item v-if="crypt.enabled" label="加密密码">
-                    <a-input-password v-model:value="crypt.password" :placeholder="crypt.passwordSet ? '已设置，留空沿用' : ''" />
+                  <a-form-item v-if="crypt.enabled" :label="t('settings.backup.crypt.password')">
+                    <a-input-password v-model:value="crypt.password" :placeholder="crypt.passwordSet ? t('settings.backup.crypt.passwordPlaceholder') : ''" />
                   </a-form-item>
-                  <a-button :loading="cryptSaving" @click="saveCrypt">保存加密设置</a-button>
+                  <a-button :loading="cryptSaving" @click="saveCrypt">{{ t('settings.backup.crypt.save') }}</a-button>
                 </a-form>
               </a-card>
 
-              <a-card size="small" title="备份范围" class="backup-card">
-                <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">全选（完整配置迁移）</a-checkbox>
+              <a-card size="small" :title="t('settings.backup.scope.title')" class="backup-card">
+                <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">{{ t('settings.backup.scope.selectAll') }}</a-checkbox>
                 <a-checkbox-group v-model:value="backupItems" class="item-group">
                   <div v-for="it in backupItemMetas" :key="it.key" class="item-row">
                     <a-checkbox :value="it.key">
@@ -208,88 +210,86 @@
                 </a-checkbox-group>
                 <a-divider style="margin: 12px 0" />
                 <a-space>
-                  <a-button type="primary" :loading="creating" @click="createBackup">立即备份</a-button>
+                  <a-button type="primary" :loading="creating" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
                   <a-upload :show-upload-list="false" :before-upload="restoreBefore">
-                    <a-button :loading="restoring">从备份包恢复</a-button>
+                    <a-button :loading="restoring">{{ t('settings.backup.scope.restore') }}</a-button>
                   </a-upload>
                 </a-space>
-                <div class="dim" style="margin-top: 8px">
-                  配置级 + 应用目录迁移：打包面板数据库、证书、安全/WAF 策略、插件数据、Nginx 站点配置，以及 docker-compose.yml 所在的应用目录整体（编排文件、配置与挂载的本地数据）；不含 Docker 命名卷与站点上传文件。
-                </div>
+                <div class="dim" style="margin-top: 8px">{{ t('settings.backup.scope.hint') }}</div>
               </a-card>
 
-              <a-card size="small" title="远程存储" class="backup-card">
+              <a-card size="small" :title="t('settings.backup.remote.title')" class="backup-card">
                 <a-form layout="vertical">
-                  <a-form-item label="存储类型">
+                  <a-form-item :label="t('settings.backup.remote.kind')">
                     <a-select v-model:value="remote.kind" :options="remoteKindOptions" @change="onKindChange" />
                   </a-form-item>
                   <template v-if="remote.kind === 'webdav'">
-                    <a-form-item label="WebDAV 地址">
-                      <a-input v-model:value="remote.url" placeholder="https://dav.example.com/remote.php/dav/files/user" />
+                    <a-form-item :label="t('settings.backup.remote.webdavUrl')">
+                      <a-input v-model:value="remote.url" :placeholder="t('settings.backup.remote.webdavUrlPlaceholder')" />
                     </a-form-item>
                     <a-row :gutter="12">
                       <a-col :span="12">
-                        <a-form-item label="用户名">
+                        <a-form-item :label="t('settings.backup.remote.username')">
                           <a-input v-model:value="remote.username" />
                         </a-form-item>
                       </a-col>
                       <a-col :span="12">
-                        <a-form-item label="密码">
-                          <a-input-password v-model:value="remote.password" :placeholder="remote.passwordSet ? '已设置，留空沿用' : ''" />
+                        <a-form-item :label="t('settings.backup.remote.password')">
+                          <a-input-password v-model:value="remote.password" :placeholder="remote.passwordSet ? t('settings.backup.remote.passwordPlaceholder') : ''" />
                         </a-form-item>
                       </a-col>
                     </a-row>
-                    <a-form-item label="远程目录">
-                      <a-input v-model:value="remote.remoteDir" placeholder="留空存到根目录" />
+                    <a-form-item :label="t('settings.backup.remote.remoteDir')">
+                      <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirPlaceholder')" />
                     </a-form-item>
                   </template>
                   <template v-if="remote.kind === 'googledrive' || remote.kind === 'onedrive'">
                     <a-alert type="info" show-icon style="margin-bottom: 12px"
-                      :message="remote.kind === 'googledrive' ? '需自建 Google OAuth 应用' : '需自建 Azure 应用注册'"
+                      :message="remote.kind === 'googledrive' ? t('settings.backup.remote.gdAppNeeded') : t('settings.backup.remote.azAppNeeded')"
                       :description="remote.kind === 'googledrive'
-                        ? '在 Google Cloud Console 创建「Web 应用」类型的 OAuth 客户端并启用 Google Drive API，把下方回调地址加入「已获授权的重定向 URI」。面板仅申请 drive.file 权限，只能读写由面板创建的文件。'
-                        : '在 Azure 门户注册应用，添加「Web」平台并填入下方回调地址，API 权限勾选 Microsoft Graph 的 Files.ReadWrite 与 offline_access。备份会写入 OneDrive 的 ZJPanel 目录。'" />
-                    <a-form-item label="Client ID">
-                      <a-input v-model:value="remote.clientId" placeholder="OAuth 应用的客户端 ID" />
+                        ? t('settings.backup.remote.gdAppDesc')
+                        : t('settings.backup.remote.azAppDesc')" />
+                    <a-form-item :label="t('settings.backup.remote.clientId')">
+                      <a-input v-model:value="remote.clientId" :placeholder="t('settings.backup.remote.clientIdPlaceholder')" />
                     </a-form-item>
-                    <a-form-item label="Client Secret">
+                    <a-form-item :label="t('settings.backup.remote.clientSecret')">
                       <a-input-password v-model:value="remote.clientSecret"
-                        :placeholder="remote.clientSecretSet ? '已设置，留空沿用' : 'OAuth 应用的客户端密钥'" />
+                        :placeholder="remote.clientSecretSet ? t('settings.backup.remote.clientSecretSetPlaceholder') : t('settings.backup.remote.clientSecretPlaceholder')" />
                     </a-form-item>
-                    <a-form-item label="回调地址（需加入厂商白名单）">
+                    <a-form-item :label="t('settings.backup.remote.redirectUri')">
                       <a-input-group compact>
                         <a-input :value="oauthRedirect" readonly style="width: calc(100% - 68px)" />
-                        <a-button style="width: 68px" @click="copyRedirect">复制</a-button>
+                        <a-button style="width: 68px" @click="copyRedirect">{{ t('common.copy') }}</a-button>
                       </a-input-group>
                     </a-form-item>
-                    <a-form-item label="远程目录">
-                      <a-input v-model:value="remote.remoteDir" placeholder="留空存到 ZJPanel 目录" />
+                    <a-form-item :label="t('settings.backup.remote.remoteDir')">
+                      <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirOauthPlaceholder')" />
                     </a-form-item>
-                    <a-form-item label="授权状态">
+                    <a-form-item :label="t('settings.backup.remote.authStatus')">
                       <a-space wrap>
                         <a-tag :color="remote.authorized ? 'green' : 'default'">
-                          {{ remote.authorized ? `已连接${remote.account ? ' · ' + remote.account : ''}` : '未授权' }}
+                          {{ remote.authorized ? t('settings.backup.remote.connected', { account: remote.account ? ' · ' + remote.account : '' }) : t('settings.backup.remote.unauthorized') }}
                         </a-tag>
                         <a-button size="small" type="primary" ghost :loading="authorizing" @click="startOAuth">
-                          {{ remote.authorized ? '重新授权' : '授权并连接' }}
+                          {{ remote.authorized ? t('settings.backup.remote.reauthorize') : t('settings.backup.remote.authorize') }}
                         </a-button>
-                        <a-popconfirm v-if="remote.authorized" title="断开后需重新授权才能上传到该云盘，确定断开？"
-                          ok-text="断开" cancel-text="取消" @confirm="clearOAuth">
-                          <a-button size="small" danger>断开</a-button>
+                        <a-popconfirm v-if="remote.authorized" :title="t('settings.backup.remote.disconnectConfirm')"
+                          :ok-text="t('settings.backup.remote.disconnect')" :cancel-text="t('common.cancel')" @confirm="clearOAuth">
+                          <a-button size="small" danger>{{ t('settings.backup.remote.disconnect') }}</a-button>
                         </a-popconfirm>
                       </a-space>
-                      <div v-if="authorizing" class="dim" style="margin-top: 6px">已打开授权窗口，完成授权后会自动回填状态…</div>
+                      <div v-if="authorizing" class="dim" style="margin-top: 6px">{{ t('settings.backup.remote.authorizing') }}</div>
                     </a-form-item>
                   </template>
-                  <a-form-item v-if="remote.kind !== 'local'" label="云端保留份数">
+                  <a-form-item v-if="remote.kind !== 'local'" :label="t('settings.backup.remote.keep')">
                     <a-space>
                       <a-input-number v-model:value="remote.remoteKeep" :min="0" :max="999" style="width: 100px" />
-                      <span class="dim">默认 2 份；0 = 不清理。每次上传成功后自动删除更旧的 zjpanel-backup-*</span>
+                      <span class="dim">{{ t('settings.backup.remote.keepHint') }}</span>
                     </a-space>
                   </a-form-item>
                   <a-space>
-                    <a-button @click="testRemote">测试连接</a-button>
-                    <a-button type="primary" @click="saveRemote">保存远程配置</a-button>
+                    <a-button @click="testRemote">{{ t('settings.backup.remote.test') }}</a-button>
+                    <a-button type="primary" @click="saveRemote">{{ t('settings.backup.remote.save') }}</a-button>
                   </a-space>
                 </a-form>
               </a-card>
@@ -297,8 +297,8 @@
 
             <!-- 右：任务进度 + 备份记录 -->
             <a-col :xs="24" :md="14">
-              <a-card size="small" title="备份任务" class="backup-card">
-                <div v-if="!job" class="dim">暂无任务。创建备份、上传远程或恢复都会在这里实时显示进度。</div>
+              <a-card size="small" :title="t('settings.backup.job.title')" class="backup-card">
+                <div v-if="!job" class="dim">{{ t('settings.backup.job.empty') }}</div>
                 <template v-else>
                   <div style="margin-bottom: 8px">
                     <a-space wrap :size="8">
@@ -306,22 +306,24 @@
                         {{ jobStatusText }}
                       </a-tag>
                       <span>{{ jobKindText(job.kind) }}</span>
-                      <span class="dim">{{ job.target }}</span>
-                      <span v-if="job.trigger === 'schedule'" class="dim">定时触发</span>
-                      <span v-if="jobStatus === 'running'" class="dim">已运行 {{ jobElapsed }}</span>
+                      <span class="dim">{{ jobTargetText(job.target) }}</span>
+                      <span v-if="job.trigger === 'schedule'" class="dim">{{ t('settings.backup.job.scheduled') }}</span>
+                      <span v-if="jobStatus === 'running'" class="dim">{{ t('settings.backup.job.elapsed', { duration: jobElapsed }) }}</span>
                       <span v-if="jobStatus === 'error'" style="color: #ef4444">{{ job.error }}</span>
                     </a-space>
                   </div>
-                  <pre ref="jobLogEl" class="runlog">{{ jobLines.join('\n') || '等待输出…' }}</pre>
+                  <pre ref="jobLogEl" class="runlog">{{ jobLines.join('\n') || t('settings.backup.job.waiting') }}</pre>
                 </template>
                 <template v-if="jobHistory.length">
                   <a-divider style="margin: 10px 0" />
                   <a-table :data-source="jobHistory" :columns="jobHistCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'startedAt'">{{ fmtTime(record.startedAt) }}</template>
+                      <template v-if="column.key === 'kind'">{{ jobKindText(record.kind) }}</template>
+                      <template v-if="column.key === 'target'">{{ jobTargetText(record.target) }}</template>
                       <template v-if="column.key === 'status'">
                         <a-tag :color="record.status === 'success' ? 'green' : record.status === 'error' ? 'red' : 'blue'">
-                          {{ record.status === 'success' ? '成功' : record.status === 'error' ? '失败' : '进行中' }}
+                          {{ record.status === 'success' ? t('common.success') : record.status === 'error' ? t('common.failed') : t('settings.backup.job.running') }}
                         </a-tag>
                       </template>
                       <template v-if="column.key === 'duration'">{{ jobDuration(record) }}</template>
@@ -330,17 +332,17 @@
                 </template>
               </a-card>
 
-              <a-card size="small" title="备份记录">
+              <a-card size="small" :title="t('settings.backup.records.title')">
                 <a-table :data-source="backupList" :columns="backupCols" size="small" row-key="name" :pagination="{ pageSize: 10 }" :scroll="{ x: 460 }">
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'createdAt'">{{ fmtTime(record.createdAt) }}</template>
                     <template v-if="column.key === 'size'">{{ fmtBytes(record.size) }}</template>
-                    <template v-if="column.key === 'items'">{{ (record.items || []).length }} 项{{ record.encrypted ? ' 🔒' : '' }}</template>
+                    <template v-if="column.key === 'items'">{{ t('settings.backup.records.items', { n: (record.items || []).length }) }}{{ record.encrypted ? ' 🔒' : '' }}</template>
                     <template v-if="column.key === 'action'">
                       <a-space :size="4">
-                        <a-button size="small" @click="downloadBackup(record)">下载</a-button>
-                        <a-button size="small" @click="uploadRemote(record)">上传远程</a-button>
-                        <a-button size="small" danger @click="removeBackup(record)">删除</a-button>
+                        <a-button size="small" @click="downloadBackup(record)">{{ t('settings.backup.records.download') }}</a-button>
+                        <a-button size="small" @click="uploadRemote(record)">{{ t('settings.backup.records.upload') }}</a-button>
+                        <a-button size="small" danger @click="removeBackup(record)">{{ t('common.delete') }}</a-button>
                       </a-space>
                     </template>
                   </template>
@@ -358,14 +360,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
 import { DownOutlined } from '@ant-design/icons-vue'
 import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } from '../api'
+import { fmtDate, fmtDuration } from '../utils/format'
 import { useAuth } from '../store/auth'
 import AceEditor from '../components/AceEditor.vue'
 import SettingsAiTab from '../components/SettingsAiTab.vue'
 import StreamMarkdown from '../components/StreamMarkdown.vue'
 
-
+const { t } = useI18n()
 const auth = useAuth()
 const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 
@@ -383,22 +387,22 @@ const onTabChange = (k: string | number) => {
 }
 
 // ---- 运维Agent 二级菜单：tab 本身即下拉触发器，选中子页后 tab 显示子页名 ----
-const aiPages = [
-  { key: 'llm', label: '模型' },
-  { key: 'agent', label: '事件与防御' },
-  { key: 'session', label: '会话配置' },
-  { key: 'kb', label: '知识库' },
-  { key: 'memory', label: '长期记忆' },
-  { key: 'inspect', label: '定时巡检' },
-  { key: 'extmcp', label: '外部 MCP' },
-]
+const aiPages = computed(() => [
+  { key: 'llm', label: t('settings.ai.pages.llm') },
+  { key: 'agent', label: t('settings.ai.pages.agent') },
+  { key: 'session', label: t('settings.ai.pages.session') },
+  { key: 'kb', label: t('settings.ai.pages.kb') },
+  { key: 'memory', label: t('settings.ai.pages.memory') },
+  { key: 'inspect', label: t('settings.ai.pages.inspect') },
+  { key: 'extmcp', label: t('settings.ai.pages.extmcp') },
+])
 const aiSub = ref('')
 const aiDropdownOpen = ref(false)
-const aiSubLabel = computed(() => aiPages.find(p => p.key === aiSub.value)?.label || '')
+const aiSubLabel = computed(() => aiPages.value.find(p => p.key === aiSub.value)?.label || '')
 // 长期记忆页要撑满内容区（列表占满剩余高度）：只有这一页给卡片/tabs 链加 fill-page
 const isMemoryPage = computed(() => activeTab.value === 'ai' && aiSub.value === 'memory')
 // 下拉只列「可切换到的其它子页」，当前子页不出现；选中后收起菜单
-const aiMenuPages = computed(() => aiPages.filter(p => p.key !== aiSub.value))
+const aiMenuPages = computed(() => aiPages.value.filter(p => p.key !== aiSub.value))
 const onAiMenuClick = ({ key }: { key: string | number }) => {
   aiSub.value = String(key)
   activeTab.value = 'ai'
@@ -421,14 +425,10 @@ type ChangelogEntry = {
 const changelog = computed<ChangelogEntry[]>(() =>
   Array.isArray(info.value?.changelog) ? info.value.changelog : [])
 const openVersions = ref<string[]>([])
-const fmtDay = (t: string) => {
-  const d = new Date(t)
-  return Number.isNaN(d.getTime()) ? t : d.toLocaleDateString('zh-CN')
-}
 // dev 构建（本地 exe 直接运行）不支持容器式一键更新
 const isDevBuild = computed(() => /dev|^0\.0\.0/.test(version.value || '') || /dev|^0\.0\.0/.test(info.value?.current || ''))
 const maintTemplate = ref('')
-const varHint = '支持变量 {domain} {time} {message}（渲染为域名/时间/提示语）'
+const varHint = computed(() => `${t('settings.maintenance.varHint')} {domain} {time} {message}${t('settings.maintenance.varHintTail')}`)
 const oldP = ref('')
 const newP = ref('')
 const newP2 = ref('')
@@ -461,11 +461,11 @@ const saveEntry = async () => {
     entryEnabled.value = !!r.enabled
     entryInput.value = entryPath.value
     if (r.enabled) {
-      message.success(`入口已启用，即将跳转到 ${r.entryPath}`)
+      message.success(t('settings.entry.enabledToast', { path: r.entryPath }))
       // 启用后旧路径会 404，跳到新入口下的设置页（后端注入 base，前端路由正常）
       setTimeout(() => { window.location.href = r.entryPath + '/settings' }, 800)
     } else {
-      message.success('安全入口已关闭，根路径可直接访问')
+      message.success(t('settings.entry.disabledToast'))
       setTimeout(() => { window.location.href = '/settings' }, 800)
     }
   } finally { entrySaving.value = false }
@@ -482,12 +482,12 @@ const remote = ref<any>({
   enabled: false, kind: 'local', url: '', username: '', password: '', passwordSet: false, remoteDir: '',
   clientId: '', clientSecret: '', clientSecretSet: false, refreshToken: '', account: '', authorized: false, remoteKeep: 2,
 })
-const remoteKindOptions = [
-  { value: 'local', label: '仅本地' },
+const remoteKindOptions = computed(() => [
+  { value: 'local', label: t('settings.backup.remote.kindLocal') },
   { value: 'webdav', label: 'WebDAV' },
   { value: 'googledrive', label: 'Google Drive' },
   { value: 'onedrive', label: 'OneDrive' },
-]
+])
 const oauthRedirect = ref('')
 const authorizing = ref(false)
 let oauthTimer: number | undefined
@@ -496,12 +496,12 @@ let oauthTimer: number | undefined
 const computeRedirect = () => {
   oauthRedirect.value = `${location.origin}/api/backup/oauth/callback`
 }
-const backupCols = [
-  { title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 160 },
-  { title: '大小', dataIndex: 'size', key: 'size', width: 90 },
-  { title: '范围', dataIndex: 'items', key: 'items', width: 80 },
-  { title: '操作', key: 'action' },
-]
+const backupCols = computed(() => [
+  { title: t('common.time'), dataIndex: 'createdAt', key: 'createdAt', width: 160 },
+  { title: t('settings.backup.records.size'), dataIndex: 'size', key: 'size', width: 90 },
+  { title: t('settings.backup.records.scope'), dataIndex: 'items', key: 'items', width: 80 },
+  { title: t('common.actions'), key: 'action' },
+])
 const allItemsChecked = computed(() => backupItemMetas.value.length > 0 && backupItems.value.length === backupItemMetas.value.length)
 
 const loadBackup = async () => {
@@ -547,29 +547,52 @@ const nowTick = ref(Date.now())
 let jobWsOff: (() => void) | null = null
 let jobTimer: number | undefined
 let tickTimer: number | undefined
+const backupItemLabels = computed(() => {
+  const m = new Map<string, string>()
+  for (const it of backupItemMetas.value) m.set(String(it.key), String(it.label || it.key))
+  return m
+})
+
+// 任务对象的原始值对创建/恢复任务是勾选项键（database,certs,…），上传/下载则是包名。
+// 键全部命中时按当前语言展示标签，否则原样显示包名。
+const jobTargetText = (target: string) => {
+  const parts = String(target || '').split(',').map((s) => s.trim()).filter(Boolean)
+  if (!parts.length) return target || ''
+  const labels = parts.map((p) => backupItemLabels.value.get(p))
+  if (labels.some((l) => !l)) return target
+  if (backupItemMetas.value.length > 0 && parts.length === backupItemMetas.value.length) {
+    return t('settings.backup.job.allItems')
+  }
+  return labels.join(t('settings.backup.job.itemSep'))
+}
+
 const jobStatus = computed(() => job.value?.status || '')
-const jobStatusText = computed(() => jobStatus.value === 'success' ? '完成' : jobStatus.value === 'error' ? '失败' : '进行中')
+const jobStatusText = computed(() => jobStatus.value === 'success'
+  ? t('settings.backup.job.completed')
+  : jobStatus.value === 'error' ? t('common.failed') : t('settings.backup.job.running'))
 const jobElapsed = computed(() => {
   const st = job.value?.startedAt ? new Date(job.value.startedAt).getTime() : 0
   if (!st) return '-'
   const sec = Math.max(0, Math.floor((nowTick.value - st) / 1000))
-  const m = Math.floor(sec / 60), s = sec % 60
-  return m > 0 ? `${m} 分 ${s} 秒` : `${s} 秒`
+  return fmtDuration(sec)
 })
-const jobHistCols = [
-  { title: '时间', dataIndex: 'startedAt', key: 'startedAt', width: 160 },
-  { title: '类型', key: 'kind', width: 90 },
-  { title: '对象', dataIndex: 'target', ellipsis: true },
-  { title: '结果', key: 'status', width: 70 },
-  { title: '耗时', key: 'duration', width: 90 },
-]
+const jobHistCols = computed(() => [
+  { title: t('common.time'), dataIndex: 'startedAt', key: 'startedAt', width: 160 },
+  { title: t('common.type'), dataIndex: 'kind', key: 'kind', width: 90 },
+  { title: t('settings.backup.job.colTarget'), dataIndex: 'target', key: 'target', ellipsis: true },
+  { title: t('settings.backup.job.colResult'), key: 'status', width: 70 },
+  { title: t('settings.backup.job.colDuration'), key: 'duration', width: 90 },
+])
 const jobKindText = (k: string) => ({
-  create: '创建备份', upload: '上传远程', download: '远程下载', restore: '恢复',
+  create: t('settings.backup.job.kind.create'),
+  upload: t('settings.backup.job.kind.upload'),
+  download: t('settings.backup.job.kind.download'),
+  restore: t('settings.backup.job.kind.restore'),
 } as any)[k] || k
 const jobDuration = (r: any) => {
   if (!r.startedAt || !r.endedAt) return '-'
   const sec = Math.max(1, Math.round((new Date(r.endedAt).getTime() - new Date(r.startedAt).getTime()) / 1000))
-  return sec >= 60 ? `${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `${sec} 秒`
+  return fmtDuration(sec)
 }
 
 const mergeJob = (v: any) => {
@@ -582,8 +605,8 @@ const mergeJob = (v: any) => {
   if (jobLines.value.length > 2000) jobLines.value.splice(0, jobLines.value.length - 2000)
   nextTick(() => { const el = jobLogEl.value; if (el) el.scrollTop = el.scrollHeight })
   if (wasRunning && v.status && v.status !== 'running') {
-    if (v.status === 'success') message.success('备份任务完成')
-    else message.error('备份任务失败：' + (v.error || '未知错误'))
+    if (v.status === 'success') message.success(t('settings.backup.job.doneToast'))
+    else message.error(t('settings.backup.job.failToast', { error: v.error || t('settings.backup.job.unknownError') }))
     loadBackup()
   }
 }
@@ -642,7 +665,7 @@ const createBackup = async () => {
   try {
     const r = await post('/api/backup/create', { items: backupItems.value })
     if (r.ok) {
-      message.info('备份任务已开始')
+      message.info(t('settings.backup.job.startedToast'))
       await followJob()
     }
   } finally { creating.value = false }
@@ -655,7 +678,7 @@ const downloadBackup = (record: any) => {
 const uploadRemote = async (record: any) => {
   const r = await post(`/api/backup/${encodeURIComponent(record.name)}/upload-remote`)
   if (r.ok) {
-    message.info('上传任务已开始')
+    message.info(t('settings.backup.job.uploadStartedToast'))
     await followJob()
   }
 }
@@ -665,12 +688,12 @@ const schedule = ref<any>({
   enabled: false, cron: '0 3 * * *', items: [], uploadRemote: false, keep: 10, lastRun: null, nextRun: '',
 })
 const schedSaving = ref(false)
-const cronPresets = [
-  { value: '0 3 * * *', label: '每天 03:00' },
-  { value: '0 */6 * * *', label: '每 6 小时' },
-  { value: '0 4 * * 0', label: '每周日 04:00' },
-  { value: 'custom', label: '自定义' },
-]
+const cronPresets = computed(() => [
+  { value: '0 3 * * *', label: t('settings.backup.schedule.presets.daily') },
+  { value: '0 */6 * * *', label: t('settings.backup.schedule.presets.every6h') },
+  { value: '0 4 * * 0', label: t('settings.backup.schedule.presets.weekly') },
+  { value: 'custom', label: t('settings.backup.schedule.presets.custom') },
+])
 const cronPreset = ref('0 3 * * *')
 const scheduleItemOptions = computed(() => backupItemMetas.value.map((i: any) => ({ value: i.key, label: i.label })))
 const remoteReady = computed(() => {
@@ -683,7 +706,7 @@ const onCronPresetChange = () => {
   if (cronPreset.value !== 'custom') schedule.value.cron = cronPreset.value
 }
 const syncCronPreset = () => {
-  const hit = cronPresets.find((p: any) => p.value === schedule.value.cron)
+  const hit = cronPresets.value.find((p: any) => p.value === schedule.value.cron)
   cronPreset.value = hit ? hit.value : 'custom'
 }
 // ---- 备份包加密 ----
@@ -697,20 +720,20 @@ const saveCrypt = async () => {
       // 回拉脱敏视图，避免把明文密码留在前端状态里。
       const v = await getQuiet('/api/backup/crypt')
       crypt.value = { ...crypt.value, ...(v || {}), password: '' }
-      message.success('备份加密设置已保存')
+      message.success(t('settings.backup.crypt.savedToast'))
     } else {
-      message.error(r.error || '保存失败')
+      message.error(r.error || t('errors.saveFailed'))
     }
   } finally { cryptSaving.value = false }
 }
 
 const saveSchedule = async () => {
   if (!String(schedule.value.cron || '').trim()) {
-    message.warning('请填写 cron 表达式')
+    message.warning(t('settings.backup.schedule.cronRequired'))
     return
   }
   if (Number(schedule.value.keep) === 0 && !schedule.value.uploadRemote) {
-    message.warning('本地保留 0 份必须开启「自动上传到远程存储」，否则面板将没有任何本地备份')
+    message.warning(t('settings.backup.schedule.keepZeroWarning'))
     return
   }
   schedSaving.value = true
@@ -719,16 +742,16 @@ const saveSchedule = async () => {
     if (r.ok) {
       schedule.value = { ...schedule.value, ...r.schedule }
       syncCronPreset()
-      message.success('定时备份已保存')
+      message.success(t('settings.backup.schedule.savedToast'))
     } else {
-      message.error(r.error || '保存失败')
+      message.error(r.error || t('errors.saveFailed'))
     }
   } finally { schedSaving.value = false }
 }
 
 const removeBackup = async (record: any) => {
   await del(`/api/backup/${encodeURIComponent(record.name)}`)
-  message.success('已删除')
+  message.success(t('settings.backup.records.deletedToast'))
   await loadBackup()
 }
 
@@ -743,24 +766,24 @@ const restoreBefore = (file: File) => {
     .then((resp: any) => {
       const r = resp.data
       if (r.ok) {
-        message.info('恢复任务已开始，完成后建议重启面板并重载 nginx')
+        message.info(t('settings.backup.restore.startedToast'))
         followJob()
-      } else message.error(r.error || '恢复失败')
+      } else message.error(r.error || t('settings.backup.restore.failedToast'))
     })
-    .catch(() => message.error('恢复失败：备份包上传中断'))
+    .catch(() => message.error(t('settings.backup.restore.uploadFailedToast')))
     .finally(() => { restoring.value = false })
   return false
 }
 
 const testRemote = async () => {
   const r = await post('/api/backup/remote/test', remote.value)
-  if (r.ok) message.success('连接成功')
-  else message.error(r.error || '连接失败')
+  if (r.ok) message.success(t('settings.backup.remote.testSuccess'))
+  else message.error(r.error || t('settings.backup.remote.testFailed'))
 }
 
 const saveRemote = async () => {
   const r = await put('/api/backup/remote', remote.value)
-  if (r.ok) { message.success('远程配置已保存'); await loadBackup() }
+  if (r.ok) { message.success(t('settings.backup.remote.savedToast')); await loadBackup() }
   return !!r.ok
 }
 
@@ -774,20 +797,20 @@ const onKindChange = () => {
 const copyRedirect = async () => {
   try {
     await navigator.clipboard.writeText(oauthRedirect.value)
-    message.success('回调地址已复制')
+    message.success(t('settings.backup.remote.redirectCopied'))
   } catch {
-    message.warning('复制失败，请手动选择复制')
+    message.warning(t('settings.backup.remote.copyFailed'))
   }
 }
 
 // 先落库客户端凭据（授权回调要用），再打开厂商授权页，轮询授权状态。
 const startOAuth = async () => {
   if (!remote.value.clientId.trim()) {
-    message.warning('请先填写 Client ID')
+    message.warning(t('settings.backup.remote.clientIdRequired'))
     return
   }
   if (!remote.value.clientSecret.trim() && !remote.value.clientSecretSet) {
-    message.warning('请先填写 Client Secret')
+    message.warning(t('settings.backup.remote.clientSecretRequired'))
     return
   }
   if (!(await saveRemote())) return
@@ -798,7 +821,7 @@ const startOAuth = async () => {
   })
   // 以授权地址为准：后端成功时返回 { ok, url }，个别代理/旧版本可能不带 ok。
   if (!r?.url) {
-    message.error(r?.error || '无法发起授权')
+    message.error(r?.error || t('settings.backup.remote.authStartFailed'))
     return
   }
   const win = window.open(r.url, '_blank')
@@ -821,7 +844,7 @@ const startOAuth = async () => {
     if (cur?.authorized && cur?.kind === remote.value.kind) {
       window.clearInterval(oauthTimer)
       authorizing.value = false
-      message.success(`云盘授权成功${cur.account ? '：' + cur.account : ''}`)
+      message.success(t('settings.backup.remote.authSuccess', { account: cur.account ? ' · ' + cur.account : '' }))
       await loadBackup()
     }
   }, 2000)
@@ -830,17 +853,17 @@ const startOAuth = async () => {
 const clearOAuth = async () => {
   const r = await post('/api/backup/oauth/clear', {})
   if (r.ok) {
-    message.success('已断开云盘授权')
+    message.success(t('settings.backup.remote.disconnectedToast'))
     await loadBackup()
   }
 }
 
-const auditCols: any[] = [
-  { title: "时间", dataIndex: "time", key: "time", width: 170 },
-  { title: '操作', dataIndex: 'action', key: 'action', width: 200 },
-  { title: '详情', dataIndex: 'detail', key: 'detail' },
+const auditCols = computed(() => [
+  { title: t('common.time'), dataIndex: 'time', key: 'time', width: 170 },
+  { title: t('common.actions'), dataIndex: 'action', key: 'action', width: 200 },
+  { title: t('common.details'), dataIndex: 'detail', key: 'detail' },
   { title: 'IP', dataIndex: 'ip', key: 'ip', width: 130 },
-]
+])
 
 const loading = ref(false)
 
@@ -864,7 +887,7 @@ const load = async () => {
     if (verR.status === 'fulfilled') version.value = verR.value?.version || ''
     if (auditR.status === 'fulfilled') audit.value = auditR.value || []
     if (tplR.status === 'fulfilled' && tplR.value) maintTemplate.value = tplR.value.content
-    if (setR.status === 'rejected') message.error('设置加载失败，请稍后重试')
+    if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     loadBackup()
     loadEntry()
   } finally { loading.value = false }
@@ -886,7 +909,7 @@ const applyUpdate = async () => {
   try {
     const r = await post('/api/update/apply', {})
     if (!r.ok) { message.error(r.error); return }
-    message.success(r.message || '新版本已就位，面板重启中')
+    message.success(r.message || t('settings.update.appliedToast'))
     await waitRestart()
   } finally { applying.value = false }
 }
@@ -902,29 +925,29 @@ const waitRestart = async () => {
       if (!resp.ok) continue
       const v = (await resp.json())?.version
       if (v && v !== oldVersion) {
-        message.success(`面板已更新到 ${v}，即将刷新页面`)
+        message.success(t('settings.update.updatedToast', { version: v }))
         setTimeout(() => location.reload(), 1200)
         return
       }
     } catch { /* 重启中，稍后重试 */ }
   }
-  message.warning('未在预期时间内检测到版本变化，请手动刷新页面确认')
+  message.warning(t('settings.update.timeoutToast'))
   restarting.value = false
 }
 const saveMaint = async () => {
   await put('/api/sites/maintenance-template', { content: maintTemplate.value })
-  message.success('已保存')
+  message.success(t('settings.maintenance.savedToast'))
 }
 const changePw = async () => {
-  if (newP.value.length < 8) { message.warning('新密码至少 8 位'); return }
-  if (newP.value !== newP2.value) { message.warning('两次输入的新密码不一致'); return }
+  if (newP.value.length < 8) { message.warning(t('settings.password.tooShort')); return }
+  if (newP.value !== newP2.value) { message.warning(t('settings.password.mismatch')); return }
   await post('/api/auth/change-password', { old: oldP.value, new: newP.value })
-  message.success('密码已修改')
+  message.success(t('settings.password.changedToast'))
   oldP.value = newP.value = newP2.value = ''
 }
 const changeUn = async () => {
   await post('/api/auth/change-username', { username: newU.value, password: unPw.value })
-  message.success('用户名已修改')
+  message.success(t('settings.password.usernameChangedToast'))
   newU.value = unPw.value = ''
   await auth.refresh()
 }

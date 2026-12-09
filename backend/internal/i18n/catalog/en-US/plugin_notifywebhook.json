@@ -1,0 +1,6 @@
+{
+  "plugin.notifywebhook.error.hook_url_missing": "hook_url is not configured (please fill it in the plugin settings)",
+  "plugin.notifywebhook.notify.push_success": "Pushed to webhook (HTTP {code})",
+  "plugin.notifywebhook.notify.push_failed": "Push failed",
+  "plugin.notifywebhook.notify.init": "Initialization complete (hook: {url})"
+}

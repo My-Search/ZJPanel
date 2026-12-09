@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "github.com/microsoft/go-mssqldb"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type mssqlDialect struct{}
@@ -25,7 +27,7 @@ func (mssqlDialect) Validate(c *Connection) error {
 		return err
 	}
 	if strings.TrimSpace(c.User) == "" {
-		return fmt.Errorf("用户名必填（当前仅支持 SQL 登录）")
+		return i18n.E("plugin.dbadmin.error.username_required_mssql", nil)
 	}
 	return nil
 }
@@ -231,28 +233,28 @@ func (mssqlDialect) SupportsCreateDB() bool { return true }
 
 func (mssqlDialect) CreateDatabaseSQL(name, _ string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	return "CREATE DATABASE [" + strings.ReplaceAll(name, "]", "]]") + "]", nil
 }
 
 func (mssqlDialect) DropDatabaseSQL(name string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	return "DROP DATABASE [" + strings.ReplaceAll(name, "]", "]]") + "]", nil
 }
 
 func (d mssqlDialect) TruncateSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "TRUNCATE TABLE " + d.Qualify(dbName, table), nil
 }
 
 func (d mssqlDialect) DropTableSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DROP TABLE " + d.Qualify(dbName, table), nil
 }

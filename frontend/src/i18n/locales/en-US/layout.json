@@ -1,0 +1,30 @@
+{
+  "layout": {
+    "menu": {
+      "dashboard": "Dashboard",
+      "apps": "Apps",
+      "nginx": "Nginx",
+      "hosts": "Hosts",
+      "certs": "Certificates",
+      "monitor": "Monitor",
+      "waf": "WAF",
+      "mcp": "MCP",
+      "plugins": "Plugins",
+      "settings": "Settings"
+    },
+    "theme": {
+      "title": "Theme: {name}",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
+    "routeTitle": {
+      "terminal": "Terminal",
+      "map": "Request Map",
+      "login": "Sign in"
+    },
+    "logout": "Sign out",
+    "pluginTab": "Plugin · {name}",
+    "openMenu": "Open menu"
+  }
+}

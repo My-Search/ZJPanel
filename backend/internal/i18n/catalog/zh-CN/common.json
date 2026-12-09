@@ -1,0 +1,16 @@
+{
+  "errors.not_found": "未找到",
+  "errors.invalid_request": "请求参数错误",
+  "errors.unauthorized": "未登录或登录已失效",
+  "errors.forbidden": "没有权限执行此操作",
+  "errors.conflict": "操作冲突，请刷新后重试",
+  "errors.internal": "服务端内部错误",
+  "errors.invalid_plugin_id": "非法插件 ID",
+  "errors.plugin_not_found": "插件不存在: {id}",
+  "errors.bind_invalid": "请求数据格式错误",
+  "common.unknown": "未知",
+  "common.enabled": "已启用",
+  "common.disabled": "已禁用",
+  "common.running": "运行中",
+  "common.stopped": "已停止"
+}

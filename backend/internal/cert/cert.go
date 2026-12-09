@@ -28,6 +28,7 @@ import (
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/cert/dns"
 	"zjpanel/backend/internal/cert/targets"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
@@ -73,7 +74,7 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, b *bus.Bus, hub *ws.H
 	return s
 }
 
-func (s *Service) SetReloadFunc(fn func() (string, error)) { s.reloadNginx = fn }
+func (s *Service) SetReloadFunc(fn func() (string, error))                { s.reloadNginx = fn }
 func (s *Service) SetSSHDialer(fn func(hostID uint) (*ssh.Client, error)) { s.sshDialer = fn }
 
 func (s *Service) ReloadNginx() (string, error) {
@@ -176,9 +177,9 @@ type acmeUser struct {
 	key   crypto.Signer
 }
 
-func (u *acmeUser) GetEmail() string                        { return u.email }
+func (u *acmeUser) GetEmail() string                       { return u.email }
 func (u *acmeUser) GetRegistration() *acme.ExtendedAccount { return u.reg }
-func (u *acmeUser) GetPrivateKey() crypto.Signer        { return u.key }
+func (u *acmeUser) GetPrivateKey() crypto.Signer           { return u.key }
 
 // SaveAccount 新建/更新 ACME 账户（无 key 时生成 ECDSA P-256）。
 func (s *Service) SaveAccount(id uint, email, typ, dirURL, keyPEM string) (*model.AcmeAccount, error) {
@@ -388,13 +389,18 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 		return run.ID, err
 	}
 
-	lg.line("INFO", fmt.Sprintf("任务 %q 开始（域名: %s, 挑战: %s）", task.Name, strings.Join(task.DomainList(), ", "), task.Challenge))
+	lg.line("INFO", i18n.L("job.cert.task_start", map[string]any{
+		"name": task.Name, "domains": strings.Join(task.DomainList(), ", "), "challenge": task.Challenge,
+	}))
 
 	// skip 检查（certd SkipWhenSucceed 思路：未临近到期直接复用上次结果）
 	if info := s.LatestCert(taskID); info != nil && !force {
 		days := time.Until(info.NotAfter)
 		if days > time.Duration(task.RenewDaysOrDefault())*24*time.Hour {
-			lg.line("INFO", fmt.Sprintf("证书将在 %d 天后到期（%s），未到续期窗口 %d 天，跳过", int(days.Hours()/24), info.NotAfter.Format("2006-01-02"), task.RenewDaysOrDefault()))
+			lg.line("INFO", i18n.L("job.cert.skip_valid", map[string]any{
+				"days": int(days.Hours() / 24), "notAfter": info.NotAfter.Format("2006-01-02"),
+				"window": task.RenewDaysOrDefault(),
+			}))
 			return finish("skip", nil)
 		}
 	}
@@ -410,7 +416,9 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 	if err != nil {
 		return finish("error", err)
 	}
-	lg.line("INFO", fmt.Sprintf("ACME 账户 %s（%s）→ %s", acct.Email, acct.Type, cfgLego.CADirURL))
+	lg.line("INFO", i18n.L("job.cert.acme_account", map[string]any{
+		"email": acct.Email, "type": acct.Type, "url": cfgLego.CADirURL,
+	}))
 
 	// 2. 挑战
 	switch task.Challenge {
@@ -418,7 +426,7 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", fmt.Sprintf("%d", s.cfg.ChallengePort))); err != nil {
 			return finish("error", err)
 		}
-		lg.line("INFO", fmt.Sprintf("HTTP-01：挑战端口 %d（nginx 已将 /.well-known/acme-challenge 转发至此）", s.cfg.ChallengePort))
+		lg.line("INFO", i18n.L("job.cert.http01_port", map[string]any{"port": s.cfg.ChallengePort}))
 	case "dns":
 		provider, err := s.buildDNSProvider(&task, lg)
 		if err != nil {
@@ -427,7 +435,7 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 		if err := client.Challenge.SetDNS01Provider(provider); err != nil {
 			return finish("error", err)
 		}
-		lg.line("INFO", "DNS-01：TXT 记录验证（含传播检查）")
+		lg.line("INFO", i18n.L("job.cert.dns01_txt", nil))
 	default:
 		return finish("error", fmt.Errorf("未知挑战类型: %s", task.Challenge))
 	}
@@ -437,19 +445,19 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 		reg, err := client.Registration.Register(context.Background(), registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if err != nil {
 			if strings.Contains(err.Error(), "account already exists") || strings.Contains(err.Error(), "already registered") {
-				lg.line("INFO", "账户已存在，复用密钥")
+				lg.line("INFO", i18n.L("job.cert.account_reuse", nil))
 			} else {
 				return finish("error", fmt.Errorf("账户注册失败: %w", err))
 			}
 		} else {
 			user.reg = reg
 			s.db.Model(acct).Update("reg", reg.Location)
-			lg.line("INFO", "ACME 账户注册成功")
+			lg.line("INFO", i18n.L("job.cert.account_registered", nil))
 		}
 	}
 
 	// 4. 申请证书
-	lg.line("INFO", "开始申请证书……")
+	lg.line("INFO", i18n.L("job.cert.apply_start", nil))
 	res, err := client.Certificate.Obtain(context.Background(), certificate.ObtainRequest{
 		Domains: task.DomainList(),
 		Bundle:  true,
@@ -462,7 +470,9 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 	if err != nil {
 		return finish("error", err)
 	}
-	lg.line("INFO", fmt.Sprintf("申请成功：%s（有效期至 %s）", leaf.Subject.CommonName, leaf.NotAfter.Format("2006-01-02")))
+	lg.line("INFO", i18n.L("job.cert.issued", map[string]any{
+		"name": leaf.Subject.CommonName, "notAfter": leaf.NotAfter.Format("2006-01-02"),
+	}))
 
 	// 5. 落盘 + 证书仓库
 	dir := fmt.Sprintf("%s/certs/%d/%d", s.cfg.DataDir, taskID, run.ID)
@@ -491,7 +501,7 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 	// 6. 部署目标（并行，独立节点日志）
 	var deploys []DeployTargetConfig
 	if err := json.Unmarshal([]byte(task.DeployTargets), &deploys); err == nil && len(deploys) > 0 {
-		lg.line("INFO", fmt.Sprintf("执行 %d 个部署目标……", len(deploys)))
+		lg.line("INFO", i18n.L("job.cert.deploy_count", map[string]any{"n": len(deploys)}))
 		var wg sync.WaitGroup
 		var deployErrs sync.Map
 		for i, d := range deploys {
@@ -525,7 +535,7 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 			return finish("error", fmt.Errorf("证书已签发，但 %d 个部署目标失败", deployErrCount))
 		}
 	} else {
-		lg.line("INFO", "未配置部署目标，证书仅保存到仓库")
+		lg.line("INFO", i18n.L("job.cert.no_targets", nil))
 	}
 
 	s.bus.Publish("cert.issued", map[string]any{
@@ -546,7 +556,7 @@ func (s *Service) buildDNSProvider(task *model.CertTask, lg *runLogger) (challen
 	if err != nil {
 		return nil, err
 	}
-	lg.line("INFO", fmt.Sprintf("DNS 提供商: %s（%s）", def.Title, def.Name))
+	lg.line("INFO", i18n.L("job.cert.dns_provider", map[string]any{"title": def.Title, "name": def.Name}))
 	return def.Factory(cfgMap)
 }
 

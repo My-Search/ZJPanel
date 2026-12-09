@@ -3,8 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ZJPanel · 一体化运维面板</title>
-    <meta name="description" content="ZJPanel 一体化站点 · 应用 · 证书运维面板" />
+    <title>ZJPanel</title>
+    <meta name="description" content="ZJPanel — self-hosted infrastructure panel" />
+    <!--
+      首屏语言引导：与 src/i18n 的协商规则保持同一顺序（zh*→中文，en*→英文，其余→英文）。
+      在业务 JS 之前写入 html lang，避免屏幕阅读器/拼写检查先按错误语言解析。
+    -->
+    <script>
+      (function () {
+        try {
+          var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
+          var override = new URLSearchParams(location.search).get('lang')
+          if (override) tags = [override]
+          var lang = 'en-US'
+          for (var i = 0; i < tags.length; i++) {
+            var tag = String(tags[i] || '')
+            if (/^zh($|-)/i.test(tag)) { lang = 'zh-CN'; break }
+            if (/^en($|-)/i.test(tag)) { lang = 'en-US'; break }
+          }
+          document.documentElement.lang = lang
+        } catch (e) { document.documentElement.lang = 'en-US' }
+      })()
+    </script>
     <!--
       首屏主题引导：必须在任何 CSS / 业务 JS 之前同步执行，避免夜间打开/刷新时
       先以浏览器默认白底渲染再切深色（闪白）。默认深色优先，用户显式选择浅色才用浅色。

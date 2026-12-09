@@ -23,7 +23,7 @@ func TestBrowserIntegration(t *testing.T) {
 		t.Skip("设置 ZJ_TEST_BROWSER=1 才运行真实浏览器集成测试")
 	}
 	page := `<!doctype html><html><head><meta charset="utf-8"><title>浏览器测试</title></head>
-<body><h1 id="h">Hello 内置浏览器</h1>
+<body><h1 id="h">Hello Agent浏览器</h1>
 <input id="q" placeholder="输入">
 <button id="b" onclick="document.getElementById('out').textContent='clicked:'+document.getElementById('q').value">提交</button>
 <a id="pop" href="/?popup=1" target="_blank">新窗口</a>
@@ -50,7 +50,7 @@ func TestBrowserIntegration(t *testing.T) {
 	}
 
 	first := mustSnapshot(t, svc, tab.ID)
-	if !strings.Contains(first.Text, "Hello 内置浏览器") {
+	if !strings.Contains(first.Text, "Hello Agent浏览器") {
 		t.Fatalf("页面文本未包含标题: %q", first.Text)
 	}
 	inputRef, buttonRef, popRef := "", "", ""
@@ -166,6 +166,7 @@ func (f *fakeCtx) Logf(format string, args ...any) {
 	_ = fmt.Sprintf(format, args...)
 }
 func (f *fakeCtx) DataDir() string                   { return f.dir }
+func (f *fakeCtx) Locale(*http.Request) string       { return "zh-CN" }
 func (f *fakeCtx) SettingGet(string) (string, error) { return "", fmt.Errorf("未配置") }
 func (f *fakeCtx) SettingSet(string, string) error   { return nil }
 func (f *fakeCtx) RegisterRoute(string, string, http.HandlerFunc) {

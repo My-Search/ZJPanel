@@ -1,7 +1,7 @@
 <template>
-  <a-card title="Compose 项目导入" size="small">
+  <a-card :title="t('apps.composeList.title')" size="small">
     <template #extra>
-      <a-button type="primary" @click="scan">扫描目录</a-button>
+      <a-button type="primary" @click="scan">{{ t('apps.composeList.scan') }}</a-button>
     </template>
 
     <a-table :data-source="projects" :columns="cols" size="small" row-key="dir" :pagination="false" :scroll="{ x: 900 }">
@@ -12,47 +12,49 @@
           </a-tag>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-tag v-if="!record.exists" color="red">目录已消失</a-tag>
-          <a-tag v-else-if="record.imported" color="green">已导入（站点 #{{ record.siteId }}）</a-tag>
-          <a-tag v-else color="orange">未导入</a-tag>
+          <a-tag v-if="!record.exists" color="red">{{ t('apps.composeList.dirGone') }}</a-tag>
+          <a-tag v-else-if="record.imported" color="green">{{ t('apps.composeList.imported', { n: record.siteId }) }}</a-tag>
+          <a-tag v-else color="orange">{{ t('apps.composeList.notImported') }}</a-tag>
         </template>
         <template v-else-if="column.key === 'action'">
           <a-space>
-            <a-button v-if="!record.imported && record.exists" size="small" type="primary" @click="openImport(record)">导入为网站</a-button>
+            <a-button v-if="!record.imported && record.exists" size="small" type="primary" @click="openImport(record)">{{ t('apps.composeList.importAsSite') }}</a-button>
             <a-button size="small" :disabled="!record.exists" @click="action(record, 'up')">up</a-button>
             <a-button size="small" :disabled="!record.exists" @click="action(record, 'down')">down</a-button>
             <a-button size="small" :disabled="!record.exists" @click="action(record, 'restart')">restart</a-button>
-            <a-button size="small" :disabled="!record.id" @click="refresh(record)">刷新解析</a-button>
+            <a-button size="small" :disabled="!record.id" @click="refresh(record)">{{ t('apps.composeList.refreshParsing') }}</a-button>
           </a-space>
         </template>
       </template>
     </a-table>
 
-    <a-modal v-model:open="importOpen" title="导入为网站" @ok="doImport">
+    <a-modal v-model:open="importOpen" :title="t('apps.composeList.importAsSite')" @ok="doImport">
       <a-form layout="vertical">
-        <a-form-item label="项目目录"><a-input :value="importForm.dir" disabled /></a-form-item>
-        <a-form-item label="选择服务">
-          <a-select v-model:value="importForm.service" :options="serviceOptions" placeholder="选择服务" />
+        <a-form-item :label="t('apps.composeList.projectDir')"><a-input :value="importForm.dir" disabled /></a-form-item>
+        <a-form-item :label="t('apps.fields.service')">
+          <a-select v-model:value="importForm.service" :options="serviceOptions" :placeholder="t('apps.composeList.selectService')" />
         </a-form-item>
-        <a-form-item label="反代端口（该服务发布到宿主机的端口）">
-          <a-select v-model:value="importForm.port" :options="portOptions" placeholder="如 8080（发布端口）" />
+        <a-form-item :label="t('apps.composeList.portLabel')">
+          <a-select v-model:value="importForm.port" :options="portOptions" :placeholder="t('apps.composeList.portPlaceholder')" />
         </a-form-item>
-        <a-form-item label="站点域名"><a-input v-model:value="importForm.domain" placeholder="app.example.com" /></a-form-item>
+        <a-form-item :label="t('apps.fields.siteDomain')"><a-input v-model:value="importForm.domain" placeholder="app.example.com" /></a-form-item>
         <a-form-item label="HTTPS"><a-switch v-model:checked="importForm.ssl" /></a-form-item>
       </a-form>
     </a-modal>
 
     <a-modal v-model:open="outOpen" :title="outTitle" :footer="null" :width="720">
-      <pre class="compose-log">{{ outContent || '(无输出)' }}</pre>
+      <pre class="compose-log">{{ outContent || t('apps.job.noOutput') }}</pre>
     </a-modal>
   </a-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, post } from '../api'
 
+const { t } = useI18n()
 const projects = ref<any[]>([])
 const importOpen = ref(false)
 const importForm = ref<any>({})
@@ -60,13 +62,13 @@ const outOpen = ref(false)
 const outTitle = ref('')
 const outContent = ref('')
 
-const cols = [
-  { title: '项目', dataIndex: 'name', key: 'name', width: 140 },
-  { title: '目录', dataIndex: 'dir', key: 'dir' },
-  { title: '服务 / 端口', key: 'services' },
-  { title: '状态', key: 'status', width: 130 },
-  { title: '操作', key: 'action', width: 360 },
-]
+const cols = computed(() => [
+  { title: t('apps.composeList.colProject'), dataIndex: 'name', key: 'name', width: 140 },
+  { title: t('apps.fields.dir'), dataIndex: 'dir', key: 'dir' },
+  { title: t('apps.composeList.servicesPorts'), key: 'services' },
+  { title: t('common.status'), key: 'status', width: 130 },
+  { title: t('common.actions'), key: 'action', width: 360 },
+])
 
 const serviceOptions = computed(() => (importForm.value.raw?.services || []).map((s: any) => ({ label: s.name, value: s.name })))
 const portOptions = computed(() => {
@@ -77,7 +79,7 @@ const portOptions = computed(() => {
 
 const scan = async () => {
   projects.value = await get('/api/compose/scan')
-  message.success(`扫描到 ${projects.value.length} 个项目`)
+  message.success(t('apps.composeList.scanned', { n: projects.value.length }))
 }
 const openImport = (r: any) => {
   importForm.value = { dir: r.dir, raw: r, service: r.services?.[0]?.name, port: r.services?.[0]?.ports?.[0]?.split(':')[0], domain: '', ssl: false }
@@ -88,7 +90,7 @@ const doImport = async () => {
     dir: importForm.value.dir, service: importForm.value.service,
     port: importForm.value.port, domain: importForm.value.domain, ssl: importForm.value.ssl,
   })
-  message.success('已导入并创建站点')
+  message.success(t('apps.composeList.importedToast'))
   importOpen.value = false
   scan()
 }
@@ -111,7 +113,7 @@ const action = async (r: any, act: string) => {
     for (const line of job.lines || []) outContent.value += line + '\n'
     since = job.total ?? since
     if (job.status && job.status !== 'running') {
-      if (job.status === 'error') outContent.value += `\n错误: ${job.error || '未知'}`
+      if (job.status === 'error') outContent.value += t('apps.job.errorLine', { error: job.error || t('common.unknown') })
       scan()
       break
     }
@@ -121,7 +123,7 @@ const action = async (r: any, act: string) => {
 const refresh = async (r: any) => {
   const res = await post(`/api/compose/${r.id}/refresh`, {})
   if (res.error) message.error(res.error)
-  else message.success(res.message || '已刷新')
+  else message.success(res.message || t('apps.composeList.refreshed'))
   scan()
 }
 

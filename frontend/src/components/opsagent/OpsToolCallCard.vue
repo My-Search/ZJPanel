@@ -10,7 +10,7 @@
       <CaretRightFilled class="om-tc-caret" :class="{ open }" />
       <LoadingOutlined v-if="pending" spin class="om-tc-status" />
       <CheckCircleFilled v-else class="om-tc-status done" />
-      <span class="om-tc-name">{{ msg.toolName || '工具' }}</span>
+      <span class="om-tc-name">{{ msg.toolName || t('opsagentui.toolCall.toolFallback') }}</span>
       <span v-if="job" class="om-tc-job" :class="'st-' + job.status" :title="jobTitle">
         <LoadingOutlined v-if="job.status === 'running'" spin />
         <CheckCircleFilled v-else-if="job.status === 'completed'" />
@@ -20,14 +20,14 @@
       <span class="om-tc-args">{{ fmtArgs(msg.toolArgs, 88) }}</span>
     </button>
     <div v-if="open" class="om-tc-body">
-      <div class="om-tc-label">参数</div>
+      <div class="om-tc-label">{{ t('opsagentui.toolCall.args') }}</div>
       <pre class="om-tc-pre">{{ argsPretty }}</pre>
       <template v-if="msg.content">
-        <div class="om-tc-label">输出</div>
+        <div class="om-tc-label">{{ t('opsagentui.toolCall.output') }}</div>
         <pre class="om-tc-pre out">{{ msg.content }}</pre>
       </template>
       <template v-if="msg.attachments?.length">
-        <div class="om-tc-label">图片</div>
+        <div class="om-tc-label">{{ t('opsagentui.toolCall.images') }}</div>
         <div class="om-tc-imgs">
           <img
             v-for="a in msg.attachments"
@@ -51,11 +51,13 @@ export default { name: 'OpsToolCallCard' }
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CaretRightFilled, CheckCircleFilled, CloseCircleFilled, LoadingOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { attachmentUrl } from '../../store/opsagent'
 import { fmtArgs, isPending, jobOf, prettyArgs } from './meta'
 
+const { t } = useI18n()
 const props = defineProps<{ msg: OpsMessage }>()
 
 const pending = computed(() => isPending(props.msg))
@@ -64,14 +66,23 @@ const job = computed(() => {
   const j = jobOf(props.msg)
   return j && j.background ? j : null
 })
-const jobStatusLabel = computed(() => ({
-  running: '后台运行中', completed: '已完成', failed: '失败', cancelled: '已终止', interrupted: '已中断',
-} as Record<string, string>)[job.value?.status || ''] || job.value?.status || '')
-const jobTitle = computed(() => job.value
-  ? `主机 #${job.value.hostId}「${job.value.hostName}」${job.value.status === 'running' ? '仍在后台运行' : '已结束'}`
-  : '')
+const jobStatusMap = computed<Record<string, string>>(() => ({
+  running: t('opsagentui.status.runningBackground'),
+  completed: t('opsagentui.status.completed'),
+  failed: t('opsagentui.status.failed'),
+  cancelled: t('opsagentui.status.cancelled'),
+  interrupted: t('opsagentui.status.interrupted'),
+}))
+const jobStatusLabel = computed(() => jobStatusMap.value[job.value?.status || ''] || job.value?.status || '')
+const jobTitle = computed(() => {
+  const j = job.value
+  if (!j) return ''
+  return j.status === 'running'
+    ? t('opsagentui.toolCall.jobTitleRunning', { id: j.hostId, name: j.hostName })
+    : t('opsagentui.toolCall.jobTitleEnded', { id: j.hostId, name: j.hostName })
+})
 const hasAttachments = computed(() => !!props.msg.attachments?.length)
-const argsPretty = computed(() => prettyArgs(props.msg.toolArgs) || '（无参数）')
+const argsPretty = computed(() => prettyArgs(props.msg.toolArgs) || t('opsagentui.toolCall.noArgs'))
 function preview(id: number) {
   window.open(attachmentUrl(id, false), '_blank', 'noopener')
 }

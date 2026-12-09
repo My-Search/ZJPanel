@@ -16,6 +16,7 @@ import (
 
 	"zjpanel/backend/internal/cert/dns"
 	"zjpanel/backend/internal/cert/targets"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
@@ -40,6 +41,18 @@ func (c *ctxImpl) DataDir() string {
 	d := filepath.Join(c.mgr.cfg.DataDir, "plugins-data", c.id)
 	_ = os.MkdirAll(d, 0o755)
 	return d
+}
+
+// Locale 让插件 HTTP 处理器拿到与主面板一致的协商语言。
+func (c *ctxImpl) Locale(r *http.Request) string {
+	if r == nil {
+		return string(i18n.Fallback)
+	}
+	explicit := r.Header.Get("X-ZJPanel-Locale")
+	if explicit == "" {
+		explicit = r.URL.Query().Get("locale")
+	}
+	return string(i18n.Negotiate(explicit, r.Header.Get("Accept-Language")))
 }
 
 func (c *ctxImpl) SettingGet(key string) (string, error) {

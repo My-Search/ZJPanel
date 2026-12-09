@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/site"
@@ -606,14 +607,14 @@ func (s *Service) Refresh(id uint) (string, error) {
 	}
 	s.db.Model(&rec).Updates(map[string]any{"services": mustJSON(files[0].Services), "files": mustJSON(files)})
 	if !rec.Imported {
-		return "已刷新服务解析", nil
+		return i18n.L("compose.refresh_services", nil), nil
 	}
 	var sites []model.Site
 	if err := s.db.Where("compose_project_id = ?", rec.ID).Find(&sites).Error; err != nil {
 		return "", err
 	}
 	if len(sites) == 0 {
-		return "已刷新服务解析（无关联站点）", nil
+		return i18n.L("compose.refresh_services_no_sites", nil), nil
 	}
 	var fixed []string
 	for i := range sites {
@@ -644,12 +645,14 @@ func (s *Service) Refresh(id uint) (string, error) {
 		fixed = append(fixed, fmt.Sprintf("%s → %s", siteRec.Domain, siteRec.Upstream))
 	}
 	if len(fixed) == 0 {
-		return "已刷新服务解析", nil
+		return i18n.L("compose.refresh_services", nil), nil
 	}
 	if _, err := s.site.ReloadNginx(); err != nil {
 		return "", fmt.Errorf("站点 conf 已更新，但 nginx 重载失败: %w", err)
 	}
-	return fmt.Sprintf("已刷新：%d 个站点 upstream 变更并重建 conf（%s）", len(fixed), strings.Join(fixed, "、")), nil
+	return i18n.L("compose.refresh_changed", map[string]any{
+		"n": len(fixed), "list": strings.Join(fixed, ", "),
+	}), nil
 }
 
 // portFix 站点 upstream 端口是否仍在该文件里发布；失效则返回该文件第一个发布端口。

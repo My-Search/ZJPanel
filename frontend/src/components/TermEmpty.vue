@@ -18,41 +18,41 @@
           </div>
           <div class="te-line te-line-dim">
             <span class="te-ok-dot"></span>
-            <span>root@prod-web · 会话常驻后端</span>
+            <span>root@prod-web · {{ t('terminal.feature.resident') }}</span>
           </div>
         </div>
       </div>
 
       <div class="te-copy">
-        <h3 class="te-title">还没有打开的会话</h3>
-        <p class="te-sub">连接一台服务器，或打开本地终端开始操作。</p>
+        <h3 class="te-title">{{ t('terminal.empty.title') }}</h3>
+        <p class="te-sub">{{ t('terminal.empty.sub') }}</p>
       </div>
 
       <div class="te-actions">
         <!-- 已有主机：主行动是挑一台连上去 -->
         <a-dropdown v-if="hosts.length">
           <a-button type="primary" size="large">
-            新建 SSH 会话 <DownOutlined />
+            {{ t('terminal.newSsh') }} <DownOutlined />
           </a-button>
           <template #overlay>
             <a-menu>
               <a-menu-item v-for="h in hosts" :key="h.id" @click="$emit('connect', h)">
-                {{ h.name }}（{{ h.username }}@{{ h.host }}:{{ h.port }}）
+                {{ t('terminal.hostOption', { name: h.name, addr: h.username + '@' + h.host + ':' + h.port }) }}
               </a-menu-item>
             </a-menu>
           </template>
         </a-dropdown>
         <!-- 一台主机都没有：主行动改为先添加主机，避免点开空菜单 -->
-        <a-button v-else type="primary" size="large" @click="$emit('manage')">添加 SSH 主机</a-button>
-        <a-button size="large" @click="$emit('local')">本地终端</a-button>
+        <a-button v-else type="primary" size="large" @click="$emit('manage')">{{ t('terminal.empty.addHost') }}</a-button>
+        <a-button size="large" @click="$emit('local')">{{ t('terminal.local') }}</a-button>
         <!-- 已有主机时主按钮是「连一台」，主机管理收为次级入口，避免无会话时无处可管 -->
-        <a-button v-if="hosts.length" type="text" size="large" @click="$emit('manage')">管理主机</a-button>
+        <a-button v-if="hosts.length" type="text" size="large" @click="$emit('manage')">{{ t('terminal.manageHosts') }}</a-button>
       </div>
 
       <div v-if="hosts.length" class="te-hosts">
-        <span class="te-hosts-label">快速连接</span>
+        <span class="te-hosts-label">{{ t('terminal.empty.quickConnect') }}</span>
         <div class="te-hosts-list">
-          <button v-for="h in hosts" :key="h.id" type="button" class="te-host" :title="`连接到 ${h.name}`"
+          <button v-for="h in hosts" :key="h.id" type="button" class="te-host" :title="t('terminal.empty.connectTo', { name: h.name })"
             @click="$emit('connect', h)">
             <CloudServerOutlined class="te-host-ic" />
             <span class="te-host-name">{{ h.name }}</span>
@@ -62,19 +62,22 @@
       </div>
 
       <div class="te-meta">
-        <span>会话常驻后端</span><span class="te-sep">·</span>
-        <span>断线自动重连</span><span class="te-sep">·</span>
-        <span>刷新页面自动恢复</span>
+        <span>{{ t('terminal.feature.resident') }}</span><span class="te-sep">·</span>
+        <span>{{ t('terminal.feature.reconnect') }}</span><span class="te-sep">·</span>
+        <span>{{ t('terminal.feature.restore') }}</span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import { CloudServerOutlined, DownOutlined } from '@ant-design/icons-vue'
 
 defineProps<{ hosts: any[] }>()
 defineEmits<{ (e: 'connect', host: any): void; (e: 'local'): void; (e: 'manage'): void }>()
+
+const { t } = useI18n()
 </script>
 
 <style scoped>

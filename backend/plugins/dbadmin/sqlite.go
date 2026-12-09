@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	_ "github.com/glebarez/go-sqlite"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type sqliteDialect struct{}
@@ -25,23 +27,23 @@ func (sqliteDialect) DefaultPort() string { return "" }
 func (sqliteDialect) Validate(c *Connection) error {
 	p := strings.TrimSpace(c.Path)
 	if p == "" {
-		return fmt.Errorf("数据库文件路径必填")
+		return i18n.E("plugin.dbadmin.error.sqlite_path_required", nil)
 	}
 	if !filepath.IsAbs(p) {
-		return fmt.Errorf("SQLite 需使用绝对路径")
+		return i18n.E("plugin.dbadmin.error.sqlite_abs_path_required", nil)
 	}
 	clean := filepath.Clean(p)
 	for _, part := range strings.Split(filepath.ToSlash(clean), "/") {
 		if part == ".." {
-			return fmt.Errorf("路径不能包含 ..")
+			return i18n.E("plugin.dbadmin.error.sqlite_path_dotdot", nil)
 		}
 	}
 	if fi, err := os.Stat(clean); err == nil && fi.IsDir() {
-		return fmt.Errorf("路径是目录，不是数据库文件")
+		return i18n.E("plugin.dbadmin.error.sqlite_path_is_dir", nil)
 	}
 	dir := filepath.Dir(clean)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("目录不存在: %s", dir)
+		return i18n.E("plugin.dbadmin.error.sqlite_dir_not_exist", map[string]any{"dir": dir})
 	}
 	return nil
 }
@@ -194,23 +196,23 @@ func (d sqliteDialect) Schema(ctx context.Context, db *sql.DB, dbName, table str
 func (sqliteDialect) SupportsCreateDB() bool { return false }
 
 func (sqliteDialect) CreateDatabaseSQL(string, string) (string, error) {
-	return "", fmt.Errorf("SQLite 是单文件数据库，不支持建库（可直接用新路径新建连接）")
+	return "", i18n.E("plugin.dbadmin.error.sqlite_no_create_db", nil)
 }
 
 func (sqliteDialect) DropDatabaseSQL(string) (string, error) {
-	return "", fmt.Errorf("SQLite 是单文件数据库，不支持删库（可直接删除文件）")
+	return "", i18n.E("plugin.dbadmin.error.sqlite_no_drop_db", nil)
 }
 
 func (d sqliteDialect) TruncateSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DELETE FROM " + d.Qualify(dbName, table), nil
 }
 
 func (d sqliteDialect) DropTableSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DROP TABLE " + d.Qualify(dbName, table), nil
 }

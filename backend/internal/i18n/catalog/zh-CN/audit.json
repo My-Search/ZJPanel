@@ -1,0 +1,11 @@
+{
+  "audit.auth_init": "初始化管理员 {user}",
+  "audit.notify_settings": "更新通知设置",
+  "audit.compose_import": "{dir} 新建 {created} 更新 {updated}",
+  "audit.compose_adopt": "{id} 关联 {n} 个网站",
+  "audit.compose_unlink": "{id} 取消关联 {n} 个网站",
+  "audit.compose_sync": "新建 {created} 更新 {updated}",
+  "audit.compose_remove": "删除站点 {n} 个",
+  "audit.host_defense_policy": "保存主动防御策略，推送 {n} 台在线主机",
+  "audit.plugin_install_failed": "{file} 安装失败: {error}"
+}

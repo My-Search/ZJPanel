@@ -18,6 +18,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 func mongoAuthSource(c *Connection) string {
@@ -256,7 +258,7 @@ func mongoFilter(raw string) (bson.M, error) {
 	}
 	var f bson.M
 	if err := bson.UnmarshalExtJSON([]byte(raw), false, &f); err != nil {
-		return nil, fmt.Errorf("过滤条件不是合法 JSON: %w", err)
+		return nil, i18n.E("plugin.dbadmin.error.filter_json_invalid", map[string]any{"detail": err.Error()})
 	}
 	return f, nil
 }
@@ -388,7 +390,7 @@ func mongoDocFromAny(v map[string]any) (bson.M, error) {
 	}
 	var doc bson.M
 	if err := bson.UnmarshalExtJSON(b, false, &doc); err != nil {
-		return nil, fmt.Errorf("不是合法文档 JSON: %w", err)
+		return nil, i18n.E("plugin.dbadmin.error.doc_json_invalid", map[string]any{"detail": err.Error()})
 	}
 	return doc, nil
 }
@@ -413,7 +415,7 @@ func mongoDropDatabase(ctx context.Context, cli *mongo.Client, dbName string) er
 func mongoCommand(ctx context.Context, cli *mongo.Client, dbName, raw string) ([]string, [][]any, error) {
 	var cmd bson.D
 	if err := bson.UnmarshalExtJSON([]byte(strings.TrimSpace(raw)), false, &cmd); err != nil {
-		return nil, nil, fmt.Errorf("命令必须是 JSON 对象: %w", err)
+		return nil, nil, i18n.E("plugin.dbadmin.error.json_object_required", map[string]any{"detail": err.Error()})
 	}
 	var out bson.M
 	if err := cli.Database(dbName).RunCommand(ctx, cmd).Decode(&out); err != nil {

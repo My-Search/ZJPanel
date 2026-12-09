@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#141414">
-<title>404 - 页面不存在</title>
+<title data-zh="404 - 页面不存在" data-en="404 - Page not found">404</title>
 <style>
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#141414;color:#e6e6e6;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center}
 .wrap{max-width:520px;padding:32px}
@@ -12,11 +12,27 @@ h1{font-size:72px;margin:0;color:#6d8dff}
 h2{font-size:22px;margin:12px 0 8px}
 p{color:#8b95a5;margin:0 0 24px}
 a{display:inline-block;padding:10px 28px;background:#4f7cff;color:#fff;border-radius:6px;text-decoration:none}
+html[lang="zh-CN"] [data-en],html[lang="en-US"] [data-zh]{display:none}
 @media (prefers-color-scheme: light){body{background:#f5f7fa;color:#333}h1{color:#4f7cff}p{color:#888}}
 </style>
+<script>
+(function(){
+  var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
+  var lang = 'en-US'
+  for (var i = 0; i < tags.length; i++) {
+    var tag = String(tags[i] || '')
+    if (/^zh($|-)/i.test(tag)) { lang = 'zh-CN'; break }
+    if (/^en($|-)/i.test(tag)) { lang = 'en-US'; break }
+  }
+  document.documentElement.lang = lang
+  var title = document.querySelector('title')
+  if (title) title.textContent = title.getAttribute(lang === 'zh-CN' ? 'data-zh' : 'data-en')
+})()
+</script>
 </head>
 <body><div class="wrap">
-<h1>404</h1><h2>页面不存在</h2>
-<p>您访问的页面不存在或已被移除</p><a href="/">返回首页</a>
+<h1>404</h1><h2><span data-zh>页面不存在</span><span data-en>Page not found</span></h2>
+<p><span data-zh>您访问的页面不存在或已被移除</span><span data-en>The page you requested does not exist or has been removed.</span></p>
+<a href="/"><span data-zh>返回首页</span><span data-en>Back to home</span></a>
 </div></body>
 </html>

@@ -9,13 +9,13 @@
         <div class="cmd-box mono">{{ commands.darwin || '' }}</div>
       </a-tab-pane>
       <a-tab-pane key="windows" tab="Windows">
-        <a-alert type="warning" show-icon :message="windowsHint" style="margin-bottom: 8px" />
+        <a-alert type="warning" show-icon :message="hint" style="margin-bottom: 8px" />
         <div class="cmd-box mono">{{ commands.windows || '' }}</div>
       </a-tab-pane>
     </a-tabs>
     <a-space style="margin-top: 8px" wrap>
-      <a-button size="small" @click="copy">复制当前命令</a-button>
-      <a-button size="small" type="link" :href="activeScriptUrl" target="_blank">查看脚本全文（可审阅）</a-button>
+      <a-button size="small" @click="copy">{{ t('components.install.copyCurrent') }}</a-button>
+      <a-button size="small" type="link" :href="activeScriptUrl" target="_blank">{{ t('components.install.viewScript') }}</a-button>
       <slot />
     </a-space>
   </div>
@@ -23,16 +23,20 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 
-const props = withDefaults(defineProps<{
+const { t } = useI18n()
+
+const props = defineProps<{
   commands: Record<string, string>
   scriptUrl?: string
   psScriptUrl?: string
   windowsHint?: string
-}>(), {
-  windowsHint: '请以管理员身份打开 PowerShell 后执行；脚本会安装为 Windows 服务。',
-})
+}>()
+
+// 调用方未给提示时回落到内置文案（默认值不能写在 withDefaults 里：那会在 setup 之外求值）
+const hint = computed(() => props.windowsHint || t('components.install.windowsHint'))
 
 // 当前 Tab 由调用方持有（和服务端返回的 defaultOS 对齐），这里只做双向绑定。
 const active = defineModel<string>('activeKey', { default: 'linux' })
@@ -41,12 +45,12 @@ const activeScriptUrl = computed(() => (active.value === 'windows' ? props.psScr
 
 const copy = async () => {
   const cmd = props.commands[active.value] || ''
-  if (!cmd) return message.warning('当前平台没有命令')
+  if (!cmd) return message.warning(t('components.install.noCommand'))
   try {
     await navigator.clipboard.writeText(cmd)
-    message.success('已复制')
+    message.success(t('common.copied'))
   } catch {
-    message.warning('复制失败，请手动选择')
+    message.warning(t('components.copyFailed'))
   }
 }
 </script>

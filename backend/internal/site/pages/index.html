@@ -11,12 +11,25 @@ body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC
 h1{font-size:44px;margin:0 0 12px}
 p{opacity:.85;font-size:16px;margin:6px 0}
 code{background:rgba(255,255,255,.16);padding:2px 8px;border-radius:4px}
+html[lang="zh-CN"] [data-en],html[lang="en-US"] [data-zh]{display:none}
 </style>
+<script>
+(function(){
+  var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
+  var lang = 'en-US'
+  for (var i = 0; i < tags.length; i++) {
+    var tag = String(tags[i] || '')
+    if (/^zh($|-)/i.test(tag)) { lang = 'zh-CN'; break }
+    if (/^en($|-)/i.test(tag)) { lang = 'en-US'; break }
+  }
+  document.documentElement.lang = lang
+})()
+</script>
 </head>
 <body><div class="wrap">
 <h1>🚀 It works!</h1>
-<p>Nginx 由 <b>ZJPanel</b> 管理</p>
-<p>上传你的静态文件到站点目录，或在面板中修改本页面（默认页可自定义）</p>
-<p><code>面板 → Nginx → 默认页</code></p>
+<p><span data-zh>Nginx 由 <b>ZJPanel</b> 管理</span><span data-en>Nginx is managed by <b>ZJPanel</b></span></p>
+<p><span data-zh>上传你的静态文件到站点目录，或在面板中修改本页面（默认页可自定义）</span><span data-en>Upload your static files to the site directory, or edit this page in the panel (the default page is customizable).</span></p>
+<p><code><span data-zh>面板 → Nginx → 默认页</span><span data-en>Panel → Nginx → Default pages</span></code></p>
 </div></body>
 </html>

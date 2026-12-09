@@ -1,0 +1,8 @@
+{
+  "terminal.local_label": "本地终端",
+  "terminal.local_unsupported": "本地终端仅支持 Linux/容器环境",
+  "terminal.agent_disconnected": "Agent 终端断开，后台自动重连中…",
+  "terminal.ssh_disconnected": "SSH 连接断开，后台自动重连中…",
+  "terminal.ssh_host_deleted": "SSH 主机已被删除，停止重连；可手动关闭此会话",
+  "terminal.reconnected": "已重新连接 {time}"
+}

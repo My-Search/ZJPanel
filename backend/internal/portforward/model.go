@@ -92,6 +92,7 @@ type ListenerStatus struct {
 	Error       string `json:"error"`
 	ProcessName string `json:"processName,omitempty"`
 	PID         int    `json:"pid,omitempty"`
+	Conflict    bool   `json:"conflict,omitempty"` // bind 失败是否因端口被占用（与平台/语言无关）
 	ActiveConns int    `json:"activeConns"`
 	BytesIn     uint64 `json:"bytesIn"`
 	BytesOut    uint64 `json:"bytesOut"`

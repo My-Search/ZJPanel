@@ -1,0 +1,77 @@
+{
+  "components": {
+    "copyFailed": "复制失败，请手动选择文本",
+    "notify": {
+      "title": "通知中心",
+      "markAllRead": "全部已读",
+      "settings": "通知设置",
+      "tabUnread": "未读",
+      "tabRead": "已读",
+      "emptyUnread": "暂无未读通知",
+      "emptyRead": "暂无已读通知",
+      "openDetail": "查看完整通知",
+      "detailTitle": "通知详情",
+      "noBody": "（无正文）",
+      "copyBody": "复制内容",
+      "today": "今天 {time}",
+      "level": {
+        "info": "信息",
+        "warn": "警告",
+        "error": "错误"
+      },
+      "smtpHint": "站内信始终开启；勾选某消息类型后，该类通知会同时发送到收件邮箱。",
+      "smtpHost": "SMTP 服务器",
+      "port": "端口",
+      "smtpUser": "SMTP 用户",
+      "smtpUserPlaceholder": "留空则不认证",
+      "smtpPass": "SMTP 密码",
+      "smtpPassKeep": "SMTP 密码（留空沿用）",
+      "fromAlias": "发件人别名（收件箱显示名）",
+      "fromEmail": "发件邮箱（留空用 SMTP 用户）",
+      "fromEmailPlaceholder": "默认用 SMTP 用户",
+      "rcpt": "收件邮箱（订阅通知发送到）",
+      "sendTest": "发送测试邮件",
+      "saveSettings": "保存设置",
+      "subsDivider": "邮件订阅（按消息类型）",
+      "saved": "已保存",
+      "mailSent": "测试邮件已发送，请查收",
+      "mailFailed": "发送失败"
+    },
+    "fileBrowser": {
+      "titleFile": "选择文件",
+      "titleAny": "选择文件或目录",
+      "empty": "空目录",
+      "parent": "..（上级目录）",
+      "enter": "进入",
+      "truncated": "条目过多，仅显示前 {n} 项，请直接输入路径定位",
+      "go": "前往",
+      "useManual": "用此路径",
+      "useManualTip": "不进入目录，直接把输入框里的路径作为选择结果",
+      "current": "当前：{path}",
+      "pickFile": "用选中文件",
+      "pickDir": "选择此目录",
+      "needFile": "请先点击选择一个文件（点文件夹是进入目录）",
+      "placeholderHost": "或直接输入主机上的绝对路径",
+      "placeholderLocal": "或直接输入路径（面板所在主机/容器内路径）",
+      "readFailed": "目录读取失败"
+    },
+    "status": {
+      "mem": "内存 {percent}% {detail}",
+      "disk": "磁盘 {percent}% {detail}",
+      "pids": "进程数 {n}",
+      "load1": "1 分钟负载 {value}",
+      "unavailable": "资源不可用",
+      "collecting": "资源采集中…"
+    },
+    "install": {
+      "copyCurrent": "复制当前命令",
+      "viewScript": "查看脚本全文（可审阅）",
+      "windowsHint": "请以管理员身份打开 PowerShell 后执行；脚本会安装为 Windows 服务。",
+      "noCommand": "当前平台没有命令"
+    },
+    "siteSSL": {
+      "certRequired": "请选择要使用的证书",
+      "pairRequired": "手动指定证书时，证书与私钥路径必须成对填写"
+    }
+  }
+}

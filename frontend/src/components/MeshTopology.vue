@@ -59,13 +59,13 @@
       >
         <!-- 启停开关：与规则表的启用/停用一致，但拓扑上只给一个小电源图标 -->
         <a-popconfirm
-          :title="e.disabled ? '启用后立即开始监听，确认？' : '停用后入口监听立即断开，确认？'"
-          ok-text="确认" cancel-text="取消"
+          :title="e.disabled ? t('mesh.confirm.start') : t('mesh.confirm.stop')"
+          :ok-text="t('common.confirm')" :cancel-text="t('common.cancel')"
           @confirm="$emit('toggle-rule', e.id)"
         >
           <span
             class="sw" :class="{ off: e.disabled }"
-            :title="e.disabled ? '启用该转发' : '停用该转发'"
+            :title="e.disabled ? t('mesh.topo.enableRule') : t('mesh.topo.stopRule')"
             @click.stop @dblclick.stop
           >
             <PoweroffOutlined />
@@ -77,7 +77,7 @@
         <span class="arrow">→</span>
         <span class="dst">{{ e.dstName }}</span>
         <span class="mono dport">{{ e.dstAddr }}:{{ e.dstPort }}</span>
-        <span v-if="e.latencyUs" class="lat" :title="'入口与目标到面板的 RTT 之和（估算）'">
+        <span v-if="e.latencyUs" class="lat" :title="t('mesh.topo.rttSum')">
           ≈ {{ fmtRtt(e.latencyUs) }}
         </span>
       </div>
@@ -93,13 +93,13 @@
         <div class="node-head">
           <span class="dot" :class="n.online ? 'on' : 'off'" />
           <span class="name" :title="n.name">{{ n.name }}</span>
-          <span v-if="n.local" class="tag">内置</span>
+          <span v-if="n.local" class="tag">{{ t('mesh.topo.builtin') }}</span>
         </div>
-        <div class="node-ip mono">{{ n.meshIp || '未分配' }}</div>
+        <div class="node-ip mono">{{ n.meshIp || t('mesh.topo.unassigned') }}</div>
         <div class="node-sub">
           <span class="mono">{{ n.publicIp || '—' }}</span>
           <span class="caps" :class="{ warn: !n.relayCap && !n.local }">
-            {{ n.local ? '面板本机' : n.relayCap ? '中继就绪' : '需升级' }}
+            {{ n.local ? t('mesh.topo.localPanel') : n.relayCap ? t('mesh.topo.relayReady') : t('mesh.topo.upgradeNeeded') }}
           </span>
         </div>
         <!-- 隧道：状态 + 开关（开关直接放在节点上，不再另设列表） -->
@@ -108,7 +108,7 @@
           <span class="tlabel">{{ tunnelLabel(n) }}</span>
           <span
             class="rtt" :class="{ muted: !n.rttUs }"
-            :title="n.rttUs ? '该主机到面板的控制面往返时间' : '尚未测到该主机的 RTT（旧 Agent 或链路异常）'"
+            :title="n.rttUs ? t('mesh.topo.rttTitle') : t('mesh.topo.rttUnknown')"
           >{{ narrow ? fmtRtt(n.rttUs) : 'RTT ' + fmtRtt(n.rttUs) }}</span>
           <a-switch
             size="small"
@@ -116,49 +116,50 @@
             :checked="!!n.tunnelEnabled"
             :loading="busyId === n.id"
             :disabled="!n.online || (!n.tunnelCap && !n.tunnelEnabled)"
-            :title="n.tunnelCap ? (n.tunnelEnabled ? '关闭该主机的组网隧道' : '开启该主机的组网隧道') : 'Agent 版本过旧，不支持隧道'"
+            :title="n.tunnelCap ? (n.tunnelEnabled ? t('mesh.topo.tunnelSwitchOff') : t('mesh.topo.tunnelSwitchOn')) : t('mesh.topo.tunnelTooOld')"
             @change="(v: any) => $emit('toggle-tunnel', n.id, !!v)"
           />
         </div>
         <div v-if="!n.local && n.tunnelStatus === 'up'" class="node-tbytes mono">
           ↓{{ shortBytes(n.tunnelRx) }} ↑{{ shortBytes(n.tunnelTx) }}
-          <span v-if="n.tunnelDrops" class="drops">· 丢 {{ n.tunnelDrops }}</span>
+          <span v-if="n.tunnelDrops" class="drops">{{ t('mesh.topo.tunnelDrops', { n: n.tunnelDrops }) }}</span>
         </div>
         <div v-if="!n.local && n.tunnelEnabled && n.tunnelStatus === 'error' && n.tunnelError" class="node-err" :title="n.tunnelError">
           {{ n.tunnelError }}
         </div>
         <div v-if="ruleCountOf(n.id)" class="node-foot">
-          {{ ruleCountOf(n.id) }} 条跨主机转发
+          {{ t('mesh.topo.ruleCount', { n: ruleCountOf(n.id) }) }}
         </div>
         <!-- 连线把手：从这里拖到另一台主机 = 新建一条「本机 → 对方」的转发 -->
         <span
           v-if="!n.local"
           class="link-handle"
-          title="拖到另一台主机，新建一条转发（本机为入口）"
+          :title="t('mesh.topo.linkHandle')"
         />
       </div>
     </div>
 
-    <div v-if="!layout.length" class="empty">暂无组网节点</div>
+    <div v-if="!layout.length" class="empty">{{ t('mesh.topo.empty') }}</div>
 
     <!-- 画布工具：缩放 / 适应 / 重置，移动端也能用 -->
     <div class="hud" @pointerdown.stop @wheel.stop>
-      <button class="hud-btn" title="放大" @click="zoomBy(1.25)"><PlusOutlined /></button>
+      <button class="hud-btn" :title="t('mesh.topo.zoomIn')" @click="zoomBy(1.25)"><PlusOutlined /></button>
       <span class="hud-zoom">{{ zoomLabel }}</span>
-      <button class="hud-btn" title="缩小" @click="zoomBy(1 / 1.25)"><MinusOutlined /></button>
+      <button class="hud-btn" :title="t('mesh.topo.zoomOut')" @click="zoomBy(1 / 1.25)"><MinusOutlined /></button>
       <span class="hud-sep" />
-      <button class="hud-btn" title="适应画布（显示全部节点）" @click="fit"><CompressOutlined /></button>
-      <a-popconfirm title="重置为自动布局？" ok-text="重置" cancel-text="取消" @confirm="resetLayout">
-        <button class="hud-btn" title="重置节点位置"><ReloadOutlined /></button>
+      <button class="hud-btn" :title="t('mesh.topo.fit')" @click="fit"><CompressOutlined /></button>
+      <a-popconfirm :title="t('mesh.topo.resetConfirm')" :ok-text="t('common.reset')" :cancel-text="t('common.cancel')" @confirm="resetLayout">
+        <button class="hud-btn" :title="t('mesh.topo.resetPos')"><ReloadOutlined /></button>
       </a-popconfirm>
     </div>
 
-    <div class="canvas-hint">拖动空白平移 · 双指 / Ctrl+滚轮缩放 · 拖节点右缘圆点连线</div>
+    <div class="canvas-hint">{{ t('mesh.topo.hint') }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   CompressOutlined, MinusOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined,
 } from '@ant-design/icons-vue'
@@ -177,6 +178,7 @@ const emit = defineEmits<{
   (e: 'toggle-rule', id: number): void
   (e: 'connect', srcId: number, dstId: number): void
 }>()
+const { t } = useI18n()
 
 const rootRef = ref<HTMLElement | null>(null)
 const vw = ref(0)
@@ -328,13 +330,21 @@ const tunnelTone = (n: any) => {
   if (!n.tunnelEnabled) return 'off'
   return n.tunnelStatus === 'error' ? 'error' : 'pending'
 }
+const TUNNEL_LABELS = computed<Record<string, string>>(() => ({
+  up: t('mesh.tunnel.up'),
+  off: t('mesh.tunnel.off'),
+  unsupported: t('mesh.tunnel.unsupported'),
+  error: t('mesh.tunnel.error'),
+  down: t('mesh.tunnel.down'),
+  pending: t('mesh.tunnel.pending'),
+}))
 const tunnelLabel = (n: any) => {
-  if (n.tunnelStatus === 'up') return '隧道已连通'
-  if (!n.tunnelEnabled) return n.tunnelCap ? '隧道未开启' : '不支持隧道'
+  if (n.tunnelStatus === 'up') return TUNNEL_LABELS.value.up
+  if (!n.tunnelEnabled) return n.tunnelCap ? TUNNEL_LABELS.value.off : TUNNEL_LABELS.value.unsupported
   switch (n.tunnelStatus) {
-    case 'error': return '隧道异常'
-    case 'down': return '隧道已断开'
-    default: return '隧道建立中'
+    case 'error': return TUNNEL_LABELS.value.error
+    case 'down': return TUNNEL_LABELS.value.down
+    default: return TUNNEL_LABELS.value.pending
   }
 }
 // 拓扑里空间有限：只显示一位小数的 K/M。
@@ -380,9 +390,12 @@ const forwardEdges = computed(() => {
       srcPort: r.listenPort, dstAddr, dstPort: r.dstPort,
       latencyUs,
       srcName: s.name, dstName: d.name,
-      hint: `${s.name} 监听 :${r.listenPort} → ${d.name} ${dstAddr}:${r.dstPort}`
-        + (disabled ? ' · 已停用' : '')
-        + (latencyUs ? ` · 中继 RTT ≈ ${fmtRtt(latencyUs)}` : '') + '（双击编辑）',
+      hint: t('mesh.topo.hintListen', {
+        src: s.name, port: r.listenPort, dst: d.name, addr: dstAddr, dport: r.dstPort,
+      })
+        + (disabled ? t('mesh.topo.hintDisabled') : '')
+        + (latencyUs ? t('mesh.topo.hintRelayRtt', { rtt: fmtRtt(latencyUs) }) : '')
+        + t('mesh.topo.hintEdit'),
       d: `M ${s.x} ${s.y} Q ${mx} ${my} ${d.x} ${d.y}`,
       lx: mx0 + nx * badge,
       ly: my0 + ny * badge,

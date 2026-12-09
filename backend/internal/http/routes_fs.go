@@ -19,7 +19,7 @@ func (s *Server) registerFsRoutes() {
 	g.GET("/browse", func(c *gin.Context) {
 		res, err := fsbrowse.Browse(strings.TrimSpace(c.Query("path")), nil)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "core.fs_browse_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)

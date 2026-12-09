@@ -1,0 +1,243 @@
+{
+  "opsagent": {
+    "title": "Ops Agent",
+    "subtitle": "Sessions keep running on the server · closing or refreshing the page won't interrupt them",
+    "llmNotReady": "Model not configured yet: go to \"Settings → Ops Agent\" and fill in the LLM endpoint, API key, and model name before chatting.",
+    "session": {
+      "new": "New session",
+      "search": "Search sessions",
+      "searchPlaceholder": "Search title or message content",
+      "closeSearch": "Close search",
+      "markAllRead": "Mark all as read",
+      "markAllReadDone": "All sessions marked as read",
+      "untitled": "(Untitled)",
+      "download": "Download session",
+      "downloadMarkdown": "Download session (Markdown)",
+      "downloadStarted": "Session download started",
+      "downloadFailed": "Download failed",
+      "defaultTitle": "Ops session",
+      "deleteConfirm": "Delete this session and its messages?",
+      "notFound": "No matching sessions",
+      "empty": "No sessions yet",
+      "loadMore": "Load more ({n} remaining)",
+      "noMore": "No more sessions",
+      "collapse": "Collapse session list",
+      "expand": "Expand session list",
+      "more": "More actions"
+    },
+    "status": {
+      "running": "Running",
+      "waitingConfirm": "Awaiting confirmation",
+      "idle": "Completed",
+      "interrupted": "Interrupted",
+      "error": "Error"
+    },
+    "source": {
+      "inspect": "Inspection",
+      "fork": "Fork",
+      "event": "Event"
+    },
+    "guide": {
+      "title": "AI Ops Agent",
+      "subtitle": "Describe a task; the agent calls panel tools to inspect and act, and performs defense actions when authorized",
+      "statusTitle": "Check overall panel status",
+      "statusHint": "Expiring certs · Site issues",
+      "statusPrompt": "Check the overall panel status, including expiring certificates and site anomalies",
+      "securityTitle": "Analyze security events",
+      "securityHint": "Attack sources · Remediation advice",
+      "securityPrompt": "Analyze recent security events and, if there are attack sources, suggest remediation",
+      "hostsTitle": "Inspect all hosts",
+      "hostsHint": "Disk · Memory · Load",
+      "hostsPrompt": "Check disk and memory usage on all hosts and summarize them in a table"
+    },
+    "thinking": "Thinking",
+    "backToBottom": "Back to bottom",
+    "loadOlder": "Load earlier messages",
+    "noOlder": "You've reached the earliest message",
+    "loadOlderFailed": "Failed to load earlier messages",
+    "summary": "Earlier context compacted ({n} messages) · Summary injected into model context",
+    "confirm": {
+      "pending": "Pending action · In \"Confirm before execution\" mode, mutating actions require manual approval",
+      "decline": "Decline",
+      "approve": "Approve and run"
+    },
+    "ask": {
+      "submitFailed": "Failed to submit answers",
+      "declineFailed": "Failed to skip"
+    },
+    "todo": {
+      "count": "To-do {done}/{total}"
+    },
+    "queue": {
+      "count": "{n} queued",
+      "tipPaused": "Paused · Click \"Send now\" to resume",
+      "tipRunning": "Sent one by one after the current task finishes",
+      "tipSending": "Sending",
+      "attachmentTitle": "(Attachment)",
+      "imageCount": "Images: {n}",
+      "fileCount": "Files: {n}",
+      "refCount": "Refs: {n}",
+      "sendNow": "Send now",
+      "sendNowConfirm": "Send this queued message now? This interrupts the running task (effective after the current tool call finishes)",
+      "sendNowTitle": "Send this queued message now",
+      "cancel": "Cancel this queued item",
+      "cancelFailed": "Failed to cancel",
+      "promoted": "Interrupted the current task; sending this queued message now",
+      "enqueued": "The session just started running; your message was queued",
+      "enqueueFailed": "Failed to queue the message"
+    },
+    "attach": {
+      "add": "Add attachments (files or images; you can also paste them)",
+      "remove": "Remove attachment",
+      "max": "You can add at most {n} attachments",
+      "tooLarge": "\"{name}\" exceeds 20MB; compress or split it first",
+      "uploadFailed": "Failed to upload \"{name}\"",
+      "badResponse": "Unexpected upload response"
+    },
+    "ref": {
+      "picker": "Reference resources (apps, sites, hosts, files, directories); you can also type @ in the input box",
+      "remove": "Remove reference",
+      "limit": "You can reference at most {n} resources; extras were ignored",
+      "dirTitle": "Directory reference: {name} (the model can read this directory after sending)",
+      "fileTitle": "File reference: {name} (the model can read it with read_file after sending)",
+      "appTitle": "App reference: {name} (the model receives app directory, service, and site info after sending)",
+      "siteTitle": "Site reference: {name}",
+      "hostTitle": "Host reference: {name}"
+    },
+    "composer": {
+      "placeholder": "Describe the task… (@ to reference apps, sites, host files or directories; you can paste files or images directly)",
+      "hintContinue": "Task stopped · Click continue to resume",
+      "hintQueue": "Enter to queue · Shift+Enter for a new line",
+      "hintSend": "Enter to send · Shift+Enter for a new line",
+      "queue": "Queue",
+      "send": "Send",
+      "failed": "Failed to send",
+      "sendNow": "Send now",
+      "sendNowConfirm": "Interrupt the current task and send this message now? (Effective after the current tool call finishes)",
+      "sendNowTitle": "Send now (interrupts the current task)",
+      "interrupted": "Interrupted the current task; sending now",
+      "stop": "Stop session",
+      "continue": "Continue",
+      "continueTitle": "Resume the unfinished task (no input needed)",
+      "continueFailed": "Failed to continue"
+    },
+    "mode": {
+      "observe": "Observe only",
+      "observeHint": "Analysis + notifications + suggestions",
+      "confirm": "Confirm before execution",
+      "confirmHint": "Mutating actions need manual approval",
+      "auto": "Auto-remediate",
+      "autoHint": "Execute directly (fully audited)",
+      "locked": "Defense mode can't be changed while the session is running; stop it first",
+      "newTip": "Defense mode for this session: Observe only analyzes and advises, Confirm before execution needs manual approval, Auto-remediate executes directly (fully audited)",
+      "switchTip": "Switch this session's defense mode (takes effect next turn)",
+      "switched": "Defense mode switched to \"{name}\"",
+      "switchFailed": "Failed to switch"
+    },
+    "effort": {
+      "pill": "Thinking: {name}",
+      "notSent": "Not sent",
+      "locked": "Reasoning effort can't be changed while the session is running; stop it first",
+      "switchTip": "Switch this session's reasoning effort (takes effect next turn)",
+      "newTip": "Reasoning effort for this new session. Defaults to \"Events & Defense → Custom session reasoning effort\" (can be \"Model default\", in which case reasoning_effort is not sent)",
+      "switched": "Reasoning effort switched to \"{name}\"",
+      "switchFailed": "Failed to switch",
+      "levels": {
+        "default": "Model default",
+        "none": "Off",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Very high",
+        "max": "Max"
+      },
+      "docs": {
+        "default": {
+          "name": "Model default",
+          "desc": "reasoning_effort is not sent; the model or gateway's own default applies, and the panel does not intervene"
+        },
+        "none": {
+          "name": "No extra reasoning",
+          "desc": "Voice interaction, quick lookups, simple classification, low-latency tasks; lowest latency and no reasoning tokens"
+        },
+        "minimal": {
+          "name": "Minimal reasoning",
+          "desc": "Lightweight routine requests (some newer models don't support it or restrict it); very fast and very cheap"
+        },
+        "low": {
+          "name": "Shallow reasoning",
+          "desc": "Simple Q&A, routine tool calls, subtasks, frequent low-latency scenarios; fast and inexpensive"
+        },
+        "medium": {
+          "name": "Balanced reasoning",
+          "desc": "General planning and moderately complex logic or coding tasks; balances quality against speed and cost"
+        },
+        "high": {
+          "name": "Deep reasoning",
+          "desc": "Complex debugging, multi-step reasoning, architecture and design work, high-value tasks; slower with more reasoning tokens"
+        },
+        "xhigh": {
+          "name": "Very high effort",
+          "desc": "Deep research, long-horizon autonomous Agent work, highly complex analysis; latency and cost rise noticeably and simple tasks may be overthought"
+        },
+        "max": {
+          "name": "Max cap",
+          "desc": "Extremely complex problems; compare with xhigh before enabling"
+        }
+      }
+    },
+    "host": {
+      "bind": "Bind host",
+      "unbound": "No host bound",
+      "none": "No host",
+      "lockedTip": "Host binding can't be changed after the session is created",
+      "pickTip": "Choose the host this session operates on (optional)"
+    },
+    "tools": {
+      "title": "Available tools",
+      "pill": "Tools",
+      "openTip": "View currently available tools",
+      "searchPlaceholder": "Search tool name or purpose",
+      "filtered": "Filtered by \"{mode}\"; mutating tools are marked separately.",
+      "extUnsynced": "External MCP servers ({names}) haven't synced their tool lists yet. Go to Settings → Ops Agent → External MCP and click \"Sync tools\".",
+      "groupBuiltin": "Built-in tools",
+      "groupPanel": "Panel tools",
+      "groupExt": "External MCP",
+      "tagMutating": "Mutating",
+      "empty": "No matching tools",
+      "loadFailed": "Failed to load the tool list"
+    },
+    "context": {
+      "title": "Context usage (estimated)",
+      "waiting": "Waiting for the model's response",
+      "value": "{used} / {limit} tokens ({percent}%)",
+      "subEstimated": "Estimated · Earlier context is compacted automatically past 75% of the window",
+      "subWaiting": "Starts counting after the first message and updates after each model call",
+      "aria": "Context usage {percent}% ({used} / {limit} tokens)",
+      "ariaWaiting": "Context usage is being measured"
+    },
+    "rewind": {
+      "titleMessage": "Rewind to this message?",
+      "titleEdit": "Edit this message?",
+      "ok": "Confirm rewind",
+      "okEdit": "Rewind and edit",
+      "cutAfter": "All conversation after this message, along with queued messages and the task list, will be deleted; the session continues from here.",
+      "cutAll": "All messages, queued messages, and the task list in this session will be deleted and the session returns to its initial state.",
+      "point": "Rewind point: {preview}",
+      "imageMessage": "(image message)",
+      "filesNote": "Files written or edited after this point are not restored automatically; a list is generated below the rewind point that you can copy to the AI to restore them.",
+      "doneFiles": "Rewound; {n} file restore records generated",
+      "noFiles": "Rewound; no file changes after this point",
+      "failed": "Rewind failed"
+    },
+    "fork": {
+      "done": "Forked into a new session: {title}",
+      "failed": "Fork failed"
+    },
+    "jobs": {
+      "cancelDone": "Background command #{id} terminated",
+      "cancelFailed": "Failed to terminate the background command"
+    }
+  }
+}

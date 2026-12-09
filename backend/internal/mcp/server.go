@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -340,6 +341,10 @@ func (s *Server) Handler() http.HandlerFunc {
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	// MCP 客户端通常不带语言；带 X-ZJPanel-Locale/Accept-Language 时按它输出本地化描述，
+	// 否则按全局兜底英文（工具名/参数名/协议结构不变）。
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+	i18n.SetLastSeen(loc)
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -372,7 +377,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		// 插件工具按组收纳：把折叠清单随 initialize 下发。instructions 是 MCP 原生字段，
 		// 支持读取的客户端可直接看到组 key 与 expand_tools / call_tool 的用法；
 		// 不读取该字段的客户端仍可经 expand_tools 无参调用实时拿到组清单。
-		if ins := BuildGroupPrompt(s.reg); ins != "" {
+		if ins := BuildGroupPromptLocalized(s.reg, loc); ins != "" {
 			res["instructions"] = ins
 		}
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
@@ -382,7 +387,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
 	case "tools/list":
 		tools := []map[string]any{}
-		for _, t := range s.reg.VisibleTools() {
+		for _, t := range s.reg.VisibleToolsLocalized(loc) {
 			schema := t.InputSchema
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}

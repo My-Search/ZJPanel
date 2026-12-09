@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 const stateVersion = 2
@@ -35,6 +37,7 @@ type listenerFailure struct {
 	Error       string
 	ProcessName string
 	PID         int
+	Conflict    bool
 }
 
 type mappingCounters struct {
@@ -305,7 +308,7 @@ func (m *Manager) Apply(ctx context.Context, revision int64, specs []Spec, force
 	// （Windows 上 netsh 语法/权限问题会让数据面完全不可用）。失败只记事件，由面板提示用户。
 	if err := m.syncAllowsLocked(ctx); err != nil {
 		slog.Warn("端口转发防火墙放行同步失败（数据面仍可用）", "err", err)
-		m.emitEvent("portfwd.firewall_sync_failed", 0, "防火墙放行规则同步失败，监听已生效但可能需要手动放行："+err.Error())
+		m.emitEvent("portfwd.firewall_sync_failed", 0, i18n.L("portforward.event.firewall_sync_failed", map[string]any{"error": err.Error()}))
 	}
 	if len(failures) > 0 {
 		return m.statusLocked(), summarizeFailures(failures)
@@ -318,8 +321,9 @@ func newListenerFailure(key string, spec Spec, err error) listenerFailure {
 		Key:       key,
 		MappingID: spec.ID,
 		Error:     err.Error(),
+		Conflict:  IsAddrInUse(err),
 	}
-	if !IsAddrInUse(err) {
+	if !f.Conflict {
 		return f
 	}
 	network := "tcp"
@@ -445,7 +449,7 @@ func (m *Manager) statusLocked() Status {
 		if f, bad := m.failed[key]; bad {
 			ls := ListenerStatus{
 				Key: key, MappingID: spec.ID, State: StateFailed,
-				Error: f.Error, ProcessName: f.ProcessName, PID: f.PID,
+				Error: f.Error, ProcessName: f.ProcessName, PID: f.PID, Conflict: f.Conflict,
 			}
 			if w := m.workers[key]; w != nil {
 				ws := w.status()

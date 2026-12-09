@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type postgresDialect struct{}
@@ -25,7 +27,7 @@ func (postgresDialect) Validate(c *Connection) error {
 		return err
 	}
 	if strings.TrimSpace(c.User) == "" {
-		return fmt.Errorf("用户名必填")
+		return i18n.E("plugin.dbadmin.error.username_required", nil)
 	}
 	return nil
 }
@@ -228,28 +230,28 @@ func (postgresDialect) SupportsCreateDB() bool { return true }
 
 func (postgresDialect) CreateDatabaseSQL(name, _ string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	return `CREATE DATABASE "` + name + `"`, nil
 }
 
 func (postgresDialect) DropDatabaseSQL(name string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	return `DROP DATABASE "` + name + `"`, nil
 }
 
 func (d postgresDialect) TruncateSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "TRUNCATE TABLE " + d.Qualify(dbName, table), nil
 }
 
 func (d postgresDialect) DropTableSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DROP TABLE " + d.Qualify(dbName, table), nil
 }

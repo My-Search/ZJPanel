@@ -3,12 +3,12 @@
     <!-- 一、资源搜索：应用 / 网站 / 主机（@ 后面的文字实时过滤） -->
     <template v-if="stage === 'search'">
       <div class="orp-head">
-        <span class="orp-title"><span class="orp-at">@</span> 引用资源</span>
-        <span class="orp-sub">应用 / 网站 / 主机 / 文件</span>
+        <span class="orp-title"><span class="orp-at">@</span> {{ t('opsagentui.refPicker.title') }}</span>
+        <span class="orp-sub">{{ t('opsagentui.refPicker.subtitle') }}</span>
       </div>
       <div ref="scrollBox" class="orp-scroll">
         <template v-if="data.apps.length">
-          <div class="orp-group">应用</div>
+          <div class="orp-group">{{ t('opsagentui.refPicker.groupApps') }}</div>
           <button
             v-for="(r, i) in data.apps" :key="'a' + r.id"
             type="button" class="orp-item" :class="{ active: active === i }"
@@ -20,7 +20,7 @@
           </button>
         </template>
         <template v-if="data.sites.length">
-          <div class="orp-group">网站</div>
+          <div class="orp-group">{{ t('opsagentui.refPicker.groupSites') }}</div>
           <button
             v-for="(r, i) in data.sites" :key="'s' + r.id"
             type="button" class="orp-item" :class="{ active: active === siteOffset + i }"
@@ -32,7 +32,7 @@
           </button>
         </template>
         <template v-if="data.hosts.length">
-          <div class="orp-group">主机</div>
+          <div class="orp-group">{{ t('opsagentui.refPicker.groupHosts') }}</div>
           <button
             v-for="(r, i) in data.hosts" :key="'h' + r.id"
             type="button" class="orp-item" :class="{ active: active === hostOffset + i }"
@@ -41,25 +41,25 @@
             <CloudServerOutlined class="orp-ico host" />
             <span class="orp-name">{{ r.label }}</span>
             <span class="orp-hint">{{ r.hint }}</span>
-            <span class="orp-dir-btn" title="浏览该主机下的文件/目录" @click.stop="enterDirPath(r.id)"><FolderOpenOutlined /></span>
+            <span class="orp-dir-btn" :title="t('opsagentui.refPicker.browseHostFiles')" @click.stop="enterDirPath(r.id)"><FolderOpenOutlined /></span>
           </button>
         </template>
-        <div v-if="loading" class="orp-empty"><LoadingOutlined spin /> 搜索中…</div>
-        <div v-else-if="!hasAny" class="orp-empty">没有匹配的资源，可直接输入 @ 继续搜索</div>
+        <div v-if="loading" class="orp-empty"><LoadingOutlined spin /> {{ t('opsagentui.refPicker.searching') }}</div>
+        <div v-else-if="!hasAny" class="orp-empty">{{ t('opsagentui.refPicker.noMatches') }}</div>
       </div>
     </template>
 
     <!-- 二、浏览主机：先选主机 -->
     <template v-else-if="stage === 'dirhosts'">
       <div class="orp-head">
-        <button type="button" class="orp-back" title="返回资源搜索" @click="backToSearch"><LeftOutlined /></button>
-        <span class="orp-title">主机文件/目录 · 选择主机</span>
+        <button type="button" class="orp-back" :title="t('opsagentui.refPicker.backToSearch')" @click="backToSearch"><LeftOutlined /></button>
+        <span class="orp-title">{{ t('opsagentui.refPicker.selectHostTitle') }}</span>
       </div>
       <input
         ref="hostInput"
         v-model="hostQuery"
         class="orp-input"
-        placeholder="筛选主机名 / 地址…"
+        :placeholder="t('opsagentui.refPicker.hostFilterPlaceholder')"
         @keydown.esc.stop="emit('close')"
         @keydown.enter.prevent="selectActive"
         @keydown.up.prevent="moveActive(-1)"
@@ -74,15 +74,15 @@
           <span class="orp-name">{{ h.name }}</span>
           <span class="orp-hint">#{{ h.id }}</span>
         </button>
-        <div v-if="!filteredHosts.length" class="orp-empty">没有匹配的主机</div>
+        <div v-if="!filteredHosts.length" class="orp-empty">{{ t('opsagentui.refPicker.noHosts') }}</div>
       </div>
     </template>
 
     <!-- 三、主机文件浏览器：逐层进入，勾选文件/文件夹，确认后引用 -->
     <template v-else>
       <div class="orp-head">
-        <button type="button" class="orp-back" title="重新选择主机" @click="enterDirHosts"><LeftOutlined /></button>
-        <span class="orp-title">主机文件/目录</span>
+        <button type="button" class="orp-back" :title="t('opsagentui.refPicker.reselectHost')" @click="enterDirHosts"><LeftOutlined /></button>
+        <span class="orp-title">{{ t('opsagentui.refPicker.browseTitle') }}</span>
         <select v-model.number="dirHostID" class="orp-host" @change="onHostChange">
           <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.name }}</option>
         </select>
@@ -125,7 +125,7 @@
           >
             <span class="orp-check blank"></span>
             <RollbackOutlined class="orp-ico dir" />
-            <span class="orp-name">上级目录</span>
+            <span class="orp-name">{{ t('opsagentui.refPicker.parentDir') }}</span>
             <span class="orp-hint">{{ parentPath }}</span>
           </div>
           <div
@@ -135,7 +135,7 @@
           >
             <span class="orp-check" :class="{ on: isSelected(exactDirRef) }"><CheckOutlined v-if="isSelected(exactDirRef)" /></span>
             <FolderOpenOutlined class="orp-ico dir" />
-            <span class="orp-name">引用当前目录</span>
+            <span class="orp-name">{{ t('opsagentui.refPicker.refCurrentDir') }}</span>
             <span class="orp-hint">{{ exactDirRef.path }}</span>
           </div>
           <div
@@ -145,7 +145,7 @@
           >
             <span class="orp-check" :class="{ on: isSelected(exactFileRef) }"><CheckOutlined v-if="isSelected(exactFileRef)" /></span>
             <FileOutlined class="orp-ico file" />
-            <span class="orp-name">引用此文件</span>
+            <span class="orp-name">{{ t('opsagentui.refPicker.refThisFile') }}</span>
             <span class="orp-hint">{{ exactFileRef.path }} · {{ fmtBytes(dirData?.fileSize || 0) }}</span>
           </div>
           <div
@@ -156,7 +156,7 @@
           >
             <span
               class="orp-check" :class="{ on: isSelected(entryRef(row.entry)) }"
-              :title="isSelected(entryRef(row.entry)) ? '取消勾选' : '勾选引用'"
+              :title="isSelected(entryRef(row.entry)) ? t('opsagentui.refPicker.uncheck') : t('opsagentui.refPicker.check')"
               @click.stop="toggleEntry(row.entry)"
             >
               <CheckOutlined v-if="isSelected(entryRef(row.entry))" />
@@ -164,28 +164,27 @@
             <FolderOutlined v-if="row.entry.isDir" class="orp-ico dir" />
             <FileOutlined v-else class="orp-ico file" />
             <span class="orp-name">{{ row.entry.name }}<template v-if="row.entry.isDir">/</template></span>
-            <span class="orp-hint">{{ row.entry.isDir ? '文件夹' : fmtBytes(row.entry.size || 0) }}</span>
+            <span class="orp-hint">{{ row.entry.isDir ? t('opsagentui.refPicker.folder') : fmtBytes(row.entry.size || 0) }}</span>
             <button
-              v-if="row.entry.isDir" type="button" class="orp-enter" title="进入文件夹"
+              v-if="row.entry.isDir" type="button" class="orp-enter" :title="t('opsagentui.refPicker.enterFolder')"
               @click.stop="navigateTo(row.entry.path)" @dblclick.stop
             ><RightOutlined /></button>
           </div>
         </template>
-        <div v-if="dirLoading && !rows.length" class="orp-empty"><LoadingOutlined spin /> 读取目录…</div>
+        <div v-if="dirLoading && !rows.length" class="orp-empty"><LoadingOutlined spin /> {{ t('opsagentui.refPicker.loadingDir') }}</div>
         <div v-else-if="dirError" class="orp-empty err">{{ dirError }}</div>
-        <div v-else-if="!rows.length" class="orp-empty">目录为空；可在上方继续输入路径</div>
+        <div v-else-if="!rows.length" class="orp-empty">{{ t('opsagentui.refPicker.emptyDir') }}</div>
         <div class="orp-note">
-          点左侧复选框勾选文件/文件夹（可跨目录多选），点「确认引用」随消息发送；单击文件夹或点 › 进入目录。
-          目录引用会让模型看到目录内容，文件引用可直接用 read_file 读取。
+          {{ t('opsagentui.refPicker.note') }}
         </div>
       </div>
       <div class="orp-foot">
-        <span class="orp-sel-count" :title="selected.map(x => x.label).join('\n')">已选 {{ selected.length }} 项</span>
-        <button v-if="selected.length" type="button" class="orp-foot-link" @click="clearSelection">清空</button>
+        <span class="orp-sel-count" :title="selected.map(x => x.label).join('\n')">{{ t('opsagentui.refPicker.selectedCount', { count: selected.length }) }}</span>
+        <button v-if="selected.length" type="button" class="orp-foot-link" @click="clearSelection">{{ t('opsagentui.refPicker.clear') }}</button>
         <span v-if="limitHint" class="orp-foot-hint">{{ limitHint }}</span>
         <span class="orp-spacer"></span>
-        <button type="button" class="orp-foot-btn" @click="emit('close')">取消</button>
-        <button type="button" class="orp-foot-btn primary" :disabled="!selected.length" @click="confirmSelection">确认引用</button>
+        <button type="button" class="orp-foot-btn" @click="emit('close')">{{ t('common.cancel') }}</button>
+        <button type="button" class="orp-foot-btn primary" :disabled="!selected.length" @click="confirmSelection">{{ t('opsagentui.refPicker.confirm') }}</button>
       </div>
     </template>
   </div>
@@ -193,6 +192,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getQuiet, fmtBytes } from '../../api'
 import type { OpsRef } from '../../store/opsagent'
 import {
@@ -210,6 +210,7 @@ interface DirListing {
 }
 type BrowseRow = { type: 'parent' } | { type: 'exact' } | { type: 'exact-file' } | { type: 'entry'; entry: DirEntry }
 
+const { t } = useI18n()
 const props = defineProps<{
   query: string
   hosts: { id: number; name: string }[]
@@ -375,9 +376,9 @@ const currentRoot = computed(() => {
   return hit.sort((a, b) => b.length - a.length)[0] || firstRoot.value
 })
 const rootLabel = computed(() => currentRoot.value || firstRoot.value)
-const pathPlaceholder = computed(() => sep.value === '\\'
-  ? 'C:\\Users → 打开或补全路径；完整文件路径可直接引用'
-  : '/opt/a → 打开或补全路径；完整文件路径可直接引用')
+const pathPlaceholder = computed(() => t('opsagentui.refPicker.pathPlaceholder', {
+  example: sep.value === '\\' ? 'C:\\Users' : '/opt/a',
+}))
 // 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示。
 const upTarget = computed(() => {
   const p = String(cwd.value || '')
@@ -458,7 +459,7 @@ function toggleRef(r: OpsRef) {
   }
   const max = maxSelect.value
   if (max <= 0 || selected.value.length >= max) {
-    limitHint.value = '引用数量已达上限'
+    limitHint.value = t('opsagentui.refPicker.limitReached')
     return
   }
   limitHint.value = ''
@@ -589,7 +590,7 @@ async function loadDirs() {
   } catch (e: any) {
     if (my !== dirSeq) return
     dirData.value = null
-    dirError.value = e?.response?.data?.error || '读取目录失败'
+    dirError.value = e?.response?.data?.error || t('opsagentui.refPicker.readDirFailed')
   } finally {
     if (my === dirSeq) dirLoading.value = false
   }

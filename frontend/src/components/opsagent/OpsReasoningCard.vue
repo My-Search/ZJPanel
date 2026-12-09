@@ -8,8 +8,8 @@
   <div class="om-reason" :class="{ open }">
     <button type="button" class="om-reason-head" @click="toggle">
       <BulbOutlined class="om-reason-icon" />
-      <span v-if="streaming" class="om-shimmer om-reason-title">思考中…</span>
-      <span v-else class="om-reason-title">已思考{{ durationText }}</span>
+      <span v-if="streaming" class="om-shimmer om-reason-title">{{ titleText }}</span>
+      <span v-else class="om-reason-title">{{ titleText }}</span>
       <span v-if="streaming && preview" class="om-reason-preview">{{ preview }}</span>
       <CaretRightFilled class="om-reason-caret" :class="{ open }" />
     </button>
@@ -25,8 +25,11 @@ export default { name: 'OpsReasoningCard' }
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { BulbOutlined, CaretRightFilled } from '@ant-design/icons-vue'
+import { fmtDuration } from '../../utils/format'
 
+const { t } = useI18n()
 const props = withDefaults(defineProps<{
   id: string
   text: string
@@ -43,7 +46,13 @@ const toggle = () => {
 
 const durationText = computed(() => {
   if (!props.durationMs || props.durationMs <= 0) return ''
-  return ' ' + (Math.round(props.durationMs / 100) / 10) + ' 秒'
+  return fmtDuration(Math.round(props.durationMs / 1000))
+})
+const titleText = computed(() => {
+  if (props.streaming) return t('opsagentui.reasoning.thinking')
+  return durationText.value
+    ? t('opsagentui.reasoning.thoughtFor', { duration: durationText.value })
+    : t('opsagentui.reasoning.thought')
 })
 
 // 流式预览：推理文本最后一个非空行（单行省略）

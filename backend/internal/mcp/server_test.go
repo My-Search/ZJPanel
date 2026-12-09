@@ -94,7 +94,8 @@ func TestGroupsAndExpandTools(t *testing.T) {
 	}
 
 	raw, _ = expand.Handler(map[string]any{"group": "plugin:missing"})
-	if !strings.Contains(raw, "未知工具组") {
+	// 这些提示词直接发给模型：协议面统一英文，不随用户界面语言抖动。
+	if !strings.Contains(raw, "Unknown tool group") {
 		t.Fatalf("未知组应返回可读错误: %s", raw)
 	}
 }

@@ -1,0 +1,4 @@
+{
+  "mcp.tool.cronjobs_list.description": "List all scheduled jobs in the cronjobs plugin (name, cron expression, enabled, next run)",
+  "mcp.tool.cronjobs_run.description": "Trigger a scheduled job once"
+}

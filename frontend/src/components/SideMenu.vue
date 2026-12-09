@@ -4,7 +4,7 @@
       v-for="m in MAIN_MENUS" :key="m.key"
       @mouseenter="intent(m.key)" @focus="intent(m.key)" @pointerdown="intent(m.key)"
     >
-      <template #icon><component :is="m.icon" /></template>{{ m.title }}
+      <template #icon><component :is="m.icon" /></template>{{ t(m.titleKey) }}
     </a-menu-item>
     <a-menu-divider v-if="pluginMenus.length" />
     <a-menu-item
@@ -18,6 +18,7 @@
 
 <script setup lang="ts">
 import { useTheme } from '../store/theme'
+import { useI18n } from 'vue-i18n'
 import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
   SafetyCertificateOutlined, DashboardOutlined, SafetyOutlined,
@@ -38,19 +39,20 @@ const emit = defineEmits<{
   (e: 'prefetch', key: string): void
 }>()
 const ui = useTheme()
+const { t } = useI18n()
 
 // 主菜单数据化：模板只负责渲染，hover/键盘聚焦时发出 prefetch 意图，提前加载目标页 chunk
-const MAIN_MENUS: { key: string; title: string; icon: FunctionalComponent }[] = [
-  { key: '/dashboard', title: '仪表盘', icon: AppstoreOutlined },
-  { key: '/apps', title: '应用', icon: ClusterOutlined },
-  { key: '/nginx', title: 'Nginx', icon: CodeOutlined },
-  { key: '/hosts', title: '主机', icon: CloudServerOutlined },
-  { key: '/certs', title: '证书', icon: SafetyCertificateOutlined },
-  { key: '/monitor', title: '监控', icon: DashboardOutlined },
-  { key: '/waf', title: 'WAF', icon: SafetyOutlined },
-  { key: '/mcp', title: 'MCP', icon: ApiOutlined },
-  { key: '/plugins', title: '插件', icon: AppstoreAddOutlined },
-  { key: '/settings', title: '设置', icon: SettingOutlined },
+const MAIN_MENUS: { key: string; titleKey: string; icon: FunctionalComponent }[] = [
+  { key: '/dashboard', titleKey: 'layout.menu.dashboard', icon: AppstoreOutlined },
+  { key: '/apps', titleKey: 'layout.menu.apps', icon: ClusterOutlined },
+  { key: '/nginx', titleKey: 'layout.menu.nginx', icon: CodeOutlined },
+  { key: '/hosts', titleKey: 'layout.menu.hosts', icon: CloudServerOutlined },
+  { key: '/certs', titleKey: 'layout.menu.certs', icon: SafetyCertificateOutlined },
+  { key: '/monitor', titleKey: 'layout.menu.monitor', icon: DashboardOutlined },
+  { key: '/waf', titleKey: 'layout.menu.waf', icon: SafetyOutlined },
+  { key: '/mcp', titleKey: 'layout.menu.mcp', icon: ApiOutlined },
+  { key: '/plugins', titleKey: 'layout.menu.plugins', icon: AppstoreAddOutlined },
+  { key: '/settings', titleKey: 'layout.menu.settings', icon: SettingOutlined },
 ]
 const intent = (key: string) => emit('prefetch', key)
 

@@ -5,26 +5,26 @@
         <ThunderboltOutlined class="ico" /><span class="val">{{ stats.cpu.toFixed(0) }}%</span>
         <span class="bar"><span class="fill cpu" :style="{ width: stats.cpu + '%' }"></span></span>
       </span>
-      <span class="item" :title="`内存 ${stats.mem.toFixed(1)}% ${stats.memTxt}`">
+      <span class="item" :title="t('components.status.mem', { percent: stats.mem.toFixed(1), detail: stats.memTxt })">
         <DatabaseOutlined class="ico" /><span class="val">{{ stats.mem.toFixed(0) }}%</span>
         <span class="bar"><span class="fill mem" :style="{ width: stats.mem + '%' }"></span></span>
       </span>
-      <span v-if="!container" class="item" :title="`磁盘 ${(stats.disk ?? 0).toFixed(1)}% ${stats.diskTxt || ''}`">
+      <span v-if="!container" class="item" :title="t('components.status.disk', { percent: (stats.disk ?? 0).toFixed(1), detail: stats.diskTxt || '' })">
         <HddOutlined class="ico" /><span class="val">{{ (stats.disk ?? 0).toFixed(0) }}%</span>
         <span class="bar"><span class="fill disk" :style="{ width: (stats.disk ?? 0) + '%' }"></span></span>
       </span>
       <span class="item net" :title="`↓ ${fmtNet(stats.netIn)} / ↑ ${fmtNet(stats.netOut)}`">
         <GlobalOutlined class="ico" /><span class="val">↑ {{ fmtNet(stats.netOut) }} ↓ {{ fmtNet(stats.netIn) }}</span>
       </span>
-      <span v-if="container && stats.pids" class="item" :title="`进程数 ${stats.pids}`">
+      <span v-if="container && stats.pids" class="item" :title="t('components.status.pids', { n: stats.pids })">
         <ClusterOutlined class="ico" /><span class="val">{{ stats.pids }}</span>
       </span>
-      <span v-if="!container && stats.load1" class="item" :title="`1 分钟负载 ${stats.load1.toFixed(2)}`">
+      <span v-if="!container && stats.load1" class="item" :title="t('components.status.load1', { value: stats.load1.toFixed(2) })">
         <DashboardOutlined class="ico" /><span class="val">{{ stats.load1.toFixed(2) }}</span>
       </span>
     </template>
-    <span v-else-if="unavailable" class="waiting">资源不可用</span>
-    <span v-else class="waiting">资源采集中…</span>
+    <span v-else-if="unavailable" class="waiting">{{ t('components.status.unavailable') }}</span>
+    <span v-else class="waiting">{{ t('components.status.collecting') }}</span>
   </div>
 </template>
 
@@ -35,6 +35,9 @@
  * container=true 用于容器 exec 终端：容器没有磁盘/负载概念，改为显示进程数（PIDs）。
  */
 import { ThunderboltOutlined, DatabaseOutlined, HddOutlined, GlobalOutlined, DashboardOutlined, ClusterOutlined } from '@ant-design/icons-vue'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 withDefaults(defineProps<{
   /** 最近一次机器资源采样；null=尚未采到 */

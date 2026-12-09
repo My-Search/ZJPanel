@@ -97,11 +97,11 @@ func (s *Server) registerLogmapRoutes() {
 	g.POST("/mask", func(c *gin.Context) {
 		var req logmap.MaskConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		if err := s.Logmap.SetMask(req); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "logmap.mask_set_failed", err)
 			return
 		}
 		s.audit(c, "logmap.mask.set", "")
@@ -109,7 +109,7 @@ func (s *Server) registerLogmapRoutes() {
 	})
 	g.DELETE("/mask", func(c *gin.Context) {
 		if err := s.Logmap.ClearMask(); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "logmap.mask_clear_failed", err)
 			return
 		}
 		s.audit(c, "logmap.mask.clear", "")
@@ -126,12 +126,12 @@ func (s *Server) registerLogmapRoutes() {
 			Clear bool     `json:"clear"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		if req.Clear {
 			if err := s.Logmap.ClearServerLoc(); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				failErr(c, http.StatusInternalServerError, "logmap.serverloc_clear_failed", err)
 				return
 			}
 			s.audit(c, "logmap.serverloc.clear", "")
@@ -139,11 +139,11 @@ func (s *Server) registerLogmapRoutes() {
 			return
 		}
 		if req.Lat == nil || req.Lon == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 lat/lon"})
+			fail(c, http.StatusBadRequest, "logmap.latlon_required", nil)
 			return
 		}
 		if err := s.Logmap.SetServerLoc(*req.Lon, *req.Lat, ""); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "logmap.serverloc_set_failed", err)
 			return
 		}
 		s.audit(c, "logmap.serverloc.set", "")
@@ -153,7 +153,7 @@ func (s *Server) registerLogmapRoutes() {
 		var req struct{ URL string }
 		_ = c.ShouldBindJSON(&req)
 		if err := s.Logmap.DownloadMMDB(req.URL); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "logmap.geoip_download_failed", err)
 			return
 		}
 		s.audit(c, "logmap.geoip.download", "")
@@ -163,22 +163,22 @@ func (s *Server) registerLogmapRoutes() {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<20)
 		fh, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少文件或文件过大（上限 128MB）"})
+			fail(c, http.StatusBadRequest, "logmap.geoip_upload_missing", nil)
 			return
 		}
 		f, err := fh.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "logmap.geoip_upload_open_failed", err)
 			return
 		}
 		defer f.Close()
 		data, err := io.ReadAll(io.LimitReader(f, (128<<20)+1))
 		if err != nil || len(data) > 128<<20 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "读取文件失败或超出 128MB 限制"})
+			fail(c, http.StatusBadRequest, "logmap.geoip_upload_too_large", nil)
 			return
 		}
 		if err := s.Logmap.SaveMMDB(data); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "logmap.geoip_upload_failed", err)
 			return
 		}
 		s.audit(c, "logmap.geoip.upload", fh.Filename)
@@ -220,12 +220,12 @@ func (s *Server) registerCertRoutes() {
 			KeyPEM string `json:"keyPem"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		acct, err := s.Cert.SaveAccount(req.ID, req.Email, req.Type, req.DirURL, req.KeyPEM)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "cert.account_save_failed", err)
 			return
 		}
 		s.audit(c, "cert.account.save", acct.Email)
@@ -238,7 +238,7 @@ func (s *Server) registerCertRoutes() {
 
 	// DNS 凭证
 	g.GET("/dns-providers", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Cert.DNS.List())
+		c.JSON(http.StatusOK, localizeDNSProviders(s.Cert.DNS.List(), localeOf(c)))
 	})
 	g.GET("/credentials", func(c *gin.Context) {
 		var list []model.DnsCredential
@@ -253,12 +253,12 @@ func (s *Server) registerCertRoutes() {
 			Config   map[string]string `json:"config"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		rec, err := s.Cert.SaveCredential(req.ID, req.Name, req.Provider, req.Config)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "cert.credential_save_failed", err)
 			return
 		}
 		s.audit(c, "cert.credential.save", rec.Name)
@@ -271,7 +271,7 @@ func (s *Server) registerCertRoutes() {
 
 	// 部署目标类型
 	g.GET("/targets", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Cert.Targets.List())
+		c.JSON(http.StatusOK, localizeTargets(s.Cert.Targets.List(), localeOf(c)))
 	})
 
 	// 任务
@@ -318,7 +318,7 @@ func (s *Server) registerCertRoutes() {
 			DeployTargets   []map[string]any `json:"deployTargets"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		domainsJSON, _ := json.Marshal(req.Domains)
@@ -327,7 +327,7 @@ func (s *Server) registerCertRoutes() {
 		var task model.CertTask
 		if req.ID > 0 {
 			if err := s.db.First(&task, req.ID).Error; err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "任务不存在"})
+				fail(c, http.StatusBadRequest, "cert.task_not_found", nil)
 				return
 			}
 		}
@@ -341,7 +341,7 @@ func (s *Server) registerCertRoutes() {
 		task.Enabled = req.Enabled
 		task.DeployTargets = targetsJSON
 		if err := s.db.Save(&task).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "cert.task_save_failed", err)
 			return
 		}
 		s.Cert.RescheduleTask(&task)
@@ -360,7 +360,7 @@ func (s *Server) registerCertRoutes() {
 		// 异步执行：立即返回 runId，前端据此订阅实时日志
 		runID, err := s.Cert.StartTaskRun(idParam(c), req.Force)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "runId": runID})
+			failErrWith(c, http.StatusBadRequest, "cert.task_run_failed", nil, gin.H{"runId": runID}, err)
 			return
 		}
 		s.audit(c, "cert.task.run", c.Param("id"))
@@ -381,7 +381,7 @@ func (s *Server) registerCertRoutes() {
 	g.GET("/runs/:id", func(c *gin.Context) {
 		var run model.CertRun
 		if err := s.db.First(&run, idParam(c)).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "记录不存在"})
+			fail(c, http.StatusNotFound, "cert.record_not_found", nil)
 			return
 		}
 		c.JSON(http.StatusOK, run)
@@ -397,7 +397,7 @@ func (s *Server) registerCertRoutes() {
 		kind := c.DefaultQuery("kind", "cert")
 		data, err := s.Cert.CertContent(idParam(c), kind)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "cert.content_failed", err)
 			return
 		}
 		c.Header("Content-Type", "text/plain; charset=utf-8")

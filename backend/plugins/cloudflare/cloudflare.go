@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -149,6 +150,14 @@ func (p *Plugin) authMode() string {
 	return "未配置"
 }
 
+// authModeLabel 面向界面展示授权方式；未配置时按请求语言输出。
+func (p *Plugin) authModeLabel(loc i18n.Locale) string {
+	if !p.authed() {
+		return i18n.T(loc, "plugin.cloudflare.auth.none", nil)
+	}
+	return p.authMode()
+}
+
 // ---- Cloudflare API 客户端 ----
 
 type apiError struct {
@@ -178,6 +187,8 @@ type cfError struct {
 	status int
 	hint   string
 	msg    string
+	code   string
+	params map[string]any
 }
 
 func (e *cfError) Error() string { return e.msg }
@@ -186,14 +197,14 @@ func (e *cfError) Error() string { return e.msg }
 // 返回 result 原始 JSON 与分页信息；失败返回带状态码的 *cfError。
 func (p *Plugin) do(method, path string, query url.Values, body any) (json.RawMessage, *resultInfo, error) {
 	if !p.authed() {
-		return nil, nil, &cfError{status: http.StatusBadRequest, msg: "未配置 Cloudflare API 凭证（请在插件设置中填写 API Token）"}
+		return nil, nil, &cfError{status: http.StatusBadRequest, code: "plugin.cloudflare.error.not_configured", msg: "未配置 Cloudflare API 凭证（请在插件设置中填写 API Token）"}
 	}
 
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, nil, &cfError{status: http.StatusInternalServerError, msg: "构造请求体失败: " + err.Error()}
+			return nil, nil, &cfError{status: http.StatusInternalServerError, code: "plugin.cloudflare.error.request_body_failed", msg: "构造请求体失败: " + err.Error()}
 		}
 		rdr = bytes.NewReader(b)
 	}
@@ -203,7 +214,7 @@ func (p *Plugin) do(method, path string, query url.Values, body any) (json.RawMe
 	}
 	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
-		return nil, nil, &cfError{status: http.StatusInternalServerError, msg: "构造请求失败: " + err.Error()}
+		return nil, nil, &cfError{status: http.StatusInternalServerError, code: "plugin.cloudflare.error.request_create_failed", msg: "构造请求失败: " + err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -219,18 +230,20 @@ func (p *Plugin) do(method, path string, query url.Values, body any) (json.RawMe
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, nil, &cfError{status: http.StatusBadGateway, msg: "请求 Cloudflare 失败: " + err.Error()}
+		return nil, nil, &cfError{status: http.StatusBadGateway, code: "plugin.cloudflare.error.request_failed", msg: "请求 Cloudflare 失败: " + err.Error()}
 	}
 	defer resp.Body.Close()
 	bodyBuf, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, nil, &cfError{status: http.StatusBadGateway, msg: "读取 Cloudflare 响应失败: " + err.Error()}
+		return nil, nil, &cfError{status: http.StatusBadGateway, code: "plugin.cloudflare.error.read_response_failed", msg: "读取 Cloudflare 响应失败: " + err.Error()}
 	}
 
 	var e apiError
 	if err := json.Unmarshal(bodyBuf, &e); err != nil {
 		return nil, nil, &cfError{
 			status: resp.StatusCode,
+			code:   "plugin.cloudflare.error.non_json_response",
+			params: map[string]any{"status": resp.StatusCode},
 			msg:    fmt.Sprintf("Cloudflare 返回非 JSON 响应（HTTP %d）", resp.StatusCode),
 		}
 	}
@@ -246,7 +259,12 @@ func (p *Plugin) do(method, path string, query url.Values, body any) (json.RawMe
 		if msg == "" {
 			msg = fmt.Sprintf("Cloudflare 请求失败（HTTP %d）", resp.StatusCode)
 		}
-		return nil, nil, &cfError{status: resp.StatusCode, msg: msg}
+		return nil, nil, &cfError{
+			status: resp.StatusCode,
+			code:   "plugin.cloudflare.error.api_error",
+			params: map[string]any{"status": resp.StatusCode},
+			msg:    msg,
+		}
 	}
 	return e.Result, e.ResultInfo, nil
 }
@@ -259,16 +277,24 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeErr(w http.ResponseWriter, err error) {
+func writeErr(w http.ResponseWriter, r *http.Request, err error) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	var ce *cfError
 	if errors.As(err, &ce) {
-		if ce.hint != "" {
-			ce.msg += "（" + ce.hint + "）"
+		msg := ce.msg
+		if ce.code != "" {
+			msg = i18n.AppendDetail(loc, i18n.T(loc, ce.code, ce.params), ce.msg)
+			if loc == i18n.ZH {
+				msg = ce.msg
+			}
 		}
-		writeJSON(w, ce.status, map[string]string{"error": ce.msg})
+		if ce.hint != "" {
+			msg += "（" + ce.hint + "）"
+		}
+		writeJSON(w, ce.status, map[string]string{"error": msg})
 		return
 	}
-	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.LocalizeDetail(loc, err)})
 }
 
 func ginH(kv ...any) map[string]any {
@@ -346,7 +372,7 @@ func (p *Plugin) fetchAccounts() ([]accountInfo, error) {
 		}
 		var list []accountInfo
 		if err := json.Unmarshal(raw, &list); err != nil {
-			return nil, fmt.Errorf("解析账号列表失败: %v", err)
+			return nil, i18n.Wrap(err, "plugin.cloudflare.error.parse_account_list", nil)
 		}
 		if len(list) == 0 {
 			break
@@ -370,7 +396,7 @@ func (p *Plugin) resolveAccount() (string, error) {
 		return "", err
 	}
 	if len(accs) == 0 {
-		return "", errors.New("未找到可访问的账号，请在插件设置中配置 Account ID")
+		return "", i18n.E("plugin.cloudflare.error.account_not_found", nil)
 	}
 	return accs[0].ID, nil
 }

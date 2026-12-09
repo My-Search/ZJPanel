@@ -11,6 +11,8 @@ import (
 	"time"
 
 	mysqldrv "github.com/go-sql-driver/mysql"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type mysqlDialect struct{}
@@ -23,7 +25,7 @@ func (mysqlDialect) Validate(c *Connection) error {
 		return err
 	}
 	if strings.TrimSpace(c.User) == "" {
-		return fmt.Errorf("用户名必填")
+		return i18n.E("plugin.dbadmin.error.username_required", nil)
 	}
 	return nil
 }
@@ -204,7 +206,7 @@ func (mysqlDialect) SupportsCreateDB() bool { return true }
 
 func (mysqlDialect) CreateDatabaseSQL(name, charset string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	if charset == "" {
 		charset = "utf8mb4"
@@ -212,28 +214,28 @@ func (mysqlDialect) CreateDatabaseSQL(name, charset string) (string, error) {
 	switch strings.ToLower(charset) {
 	case "utf8mb4", "utf8", "utf8mb3", "latin1", "gbk", "gb18030", "big5", "ascii":
 	default:
-		return "", fmt.Errorf("不支持的字符集: %s", charset)
+		return "", i18n.E("plugin.dbadmin.error.charset_unsupported", map[string]any{"charset": charset})
 	}
 	return fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` DEFAULT CHARACTER SET %s", name, charset), nil
 }
 
 func (mysqlDialect) DropDatabaseSQL(name string) (string, error) {
 	if !validName(name) {
-		return "", fmt.Errorf("库名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.db_name_invalid", nil)
 	}
 	return "DROP DATABASE `" + name + "`", nil
 }
 
 func (d mysqlDialect) TruncateSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "TRUNCATE TABLE " + d.Qualify(dbName, table), nil
 }
 
 func (d mysqlDialect) DropTableSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DROP TABLE " + d.Qualify(dbName, table), nil
 }

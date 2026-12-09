@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
@@ -137,16 +138,32 @@ func (s *Service) Start() {
 		s.Send("core", Input{Type: topic, Level: level, Title: title, Body: body})
 	}
 	s.bus.Subscribe("cert.failed", func(p map[string]any) {
-		wrap("cert.failed", "error", "证书续期失败", fmt.Sprintf("任务 #%v：%v", p["taskId"], p["error"]))
+		wrap("cert.failed", "error",
+			i18n.L("notify.cert.failed.title", nil),
+			i18n.L("notify.cert.failed.body", map[string]any{
+				"taskId": fmt.Sprint(p["taskId"]),
+				"error":  i18n.Detail(i18n.LastSeen(), fmt.Sprint(p["error"])),
+			}))
 	})
 	s.bus.Subscribe("cert.expiring", func(p map[string]any) {
-		wrap("cert.expiring", "warn", fmt.Sprintf("证书即将到期（剩 %v 天）", p["daysLeft"]), fmt.Sprintf("域名：%v", p["domains"]))
+		wrap("cert.expiring", "warn",
+			i18n.L("notify.cert.expiring.title", map[string]any{"days": fmt.Sprint(p["daysLeft"])}),
+			i18n.L("notify.cert.expiring.body", map[string]any{"domains": fmt.Sprint(p["domains"])}))
 	})
 	s.bus.Subscribe("cert.issued", func(p map[string]any) {
-		wrap("cert.issued", "info", "证书签发成功", fmt.Sprintf("域名：%v，有效期至 %v", p["domains"], p["notAfter"]))
+		wrap("cert.issued", "info",
+			i18n.L("notify.cert.issued.title", nil),
+			i18n.L("notify.cert.issued.body", map[string]any{
+				"domains":  fmt.Sprint(p["domains"]),
+				"notAfter": fmt.Sprint(p["notAfter"]),
+			}))
 	})
 	s.bus.Subscribe("sitecheck.down", func(p map[string]any) {
-		wrap("sitecheck.down", "error", fmt.Sprintf("站点探测异常：%v", p["domain"]), fmt.Sprintf("%v", p["error"]))
+		wrap("sitecheck.down", "error",
+			i18n.L("notify.sitecheck.down.title", map[string]any{"domain": fmt.Sprint(p["domain"])}),
+			i18n.L("notify.sitecheck.down.body", map[string]any{
+				"error": i18n.Detail(i18n.LastSeen(), fmt.Sprint(p["error"])),
+			}))
 	})
 	// 备份任务结果：失败必报；定时备份成功也报（触发时管理员不在看进度页），手动成功不报（噪音）。
 	s.bus.Subscribe("backup.done", func(p map[string]any) {
@@ -156,11 +173,17 @@ func (s *Service) Start() {
 		name, _ := p["name"].(string)
 		errStr, _ := p["error"].(string)
 		if !ok {
-			wrap("backup.done", "error", fmt.Sprintf("备份任务失败（%s）", kind), fmt.Sprintf("%s：%s", name, errStr))
+			wrap("backup.done", "error",
+				i18n.L("notify.backup.failed.title", map[string]any{"kind": kind}),
+				i18n.L("notify.backup.failed.body", map[string]any{
+					"name": name, "error": i18n.Detail(i18n.LastSeen(), errStr),
+				}))
 			return
 		}
 		if trigger == "schedule" {
-			wrap("backup.done", "info", "定时备份完成", fmt.Sprintf("%s（%s）", name, kind))
+			wrap("backup.done", "info",
+				i18n.L("notify.backup.done.title", nil),
+				i18n.L("notify.backup.done.body", map[string]any{"name": name, "kind": kind}))
 		}
 	})
 	// sitecheck.up 不再发站内信：恢复属噪音（用户只关心声明时在运行的站点掉线）。
@@ -357,12 +380,12 @@ func (s *Service) SaveSettings(host string, port int, user, pass, fromAddr, from
 	return set(keySubs, string(b))
 }
 
-// SendTest 按当前配置发一封测试邮件。
-func (s *Service) SendTest() error {
+// SendTest 按当前配置发一封测试邮件；邮件文案与界面语言一致。
+func (s *Service) SendTest(loc i18n.Locale) error {
 	cfg := s.loadMailConfig()
 	if cfg == nil {
-		return fmt.Errorf("请先填写 SMTP 服务器与收件邮箱")
+		return fmt.Errorf("%s", i18n.T(loc, "notify.test_mail.missing_config", nil))
 	}
 	return pkg.SendMail(cfg.host, cfg.port, cfg.user, cfg.pass, cfg.fromAlias, cfg.fromAddr, cfg.rcpt,
-		"[ZJPanel] 测试邮件", "这是一封来自 ZJPanel 统一通知的测试邮件。收到它说明 SMTP 配置正确。")
+		i18n.T(loc, "notify.test_mail.title", nil), i18n.T(loc, "notify.test_mail.body", nil))
 }

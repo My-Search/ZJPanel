@@ -60,14 +60,19 @@ func RenderMaintenance(cfg *pkg.Config, siteOverride, domain, message string) st
 	} else {
 		tpl, _ = GlobalMaintenanceTemplate(cfg)
 	}
-	msg := message
-	if msg == "" {
-		msg = "站点正在维护，请稍后访问"
+	// 默认维护文案双语并排，页面 CSS 按 html lang 只显示当前语言；
+	// 管理员自定义 message 原样转义（不自动翻译）。
+	msgHTML := ""
+	if message == "" {
+		msgHTML = `<span data-zh>站点正在维护，请稍后访问</span>` +
+			`<span data-en>This site is under maintenance. Please try again later.</span>`
+	} else {
+		msgHTML = html.EscapeString(message)
 	}
 	r := strings.NewReplacer(
 		"{{domain}}", html.EscapeString(domain),
 		"{{time}}", time.Now().Format("2006-01-02 15:04:05"),
-		"{{message}}", html.EscapeString(msg),
+		"{{message}}", msgHTML,
 	)
 	return r.Replace(tpl)
 }

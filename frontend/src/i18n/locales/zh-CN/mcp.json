@@ -1,0 +1,77 @@
+{
+  "mcp": {
+    "endpoint": {
+      "message": "MCP 端点（核心工具 + 插件工具按组收纳）：POST {origin}/mcp",
+      "description": "鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0，支持 initialize / tools/list / tools/call）。插件工具默认收纳，先 expand_tools 取定义再用 call_tool 调用。"
+    },
+    "apiKeys": {
+      "title": "API Keys",
+      "scope": {
+        "read": "只读 read",
+        "write": "可写 write",
+        "admin": "管理 admin"
+      },
+      "generate": "生成新 Key",
+      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行删除/恢复/防火墙 apply 等危险动作（危险动作还需传 confirm=true）。旧 Key 未设置作用域时按 admin 兼容。",
+      "newKey": "新 Key（仅展示一次，请立即保存）：{key}"
+    },
+    "keys": {
+      "scope": "作用域",
+      "prefix": "前缀",
+      "createdAt": "创建时间",
+      "lastUsed": "最近使用",
+      "neverUsed": "未使用",
+      "revoke": "吊销",
+      "revokeConfirm": "吊销该 Key？",
+      "generated": "Key 已生成（{scope}）"
+    },
+    "tools": {
+      "title": "工具清单",
+      "legacyNotice": "v1.2 起核心能力收敛为 7 个域级工具（action 参数选择动作），旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。插件工具默认按 plugin:<插件ID> 组收纳：先 expand_tools 取得定义，再用 call_tool 调用。",
+      "owner": {
+        "core": "核心",
+        "plugin": "插件 {owner}"
+      },
+      "group": {
+        "alwaysVisible": "始终可见"
+      },
+      "categoryDefault": "通用",
+      "actionCount": "{count} 个动作",
+      "risk": {
+        "popover": "动作与风险",
+        "danger": "危险",
+        "write": "写",
+        "read": "读"
+      },
+      "col": {
+        "name": "工具名",
+        "group": "所属组",
+        "owner": "来源",
+        "category": "分类",
+        "actions": "动作",
+        "description": "说明"
+      }
+    },
+    "groups": {
+      "title": "插件工具组（默认）",
+      "notice": "插件启用后其 MCP 工具自动归入 plugin:<插件ID> 组并默认收纳，不出现在 /mcp tools/list。调用方先 expand_tools 取得工具定义，再用 call_tool 执行；插件停用后组自动消失。组说明只描述真正注册成 MCP 工具的能力，插件页里更完整的功能（如数据库行编辑、DDL）不在此列。",
+      "collecting": "收纳中",
+      "col": {
+        "key": "组 key",
+        "plugin": "插件",
+        "toolCount": "工具数",
+        "state": "状态",
+        "summary": "说明"
+      }
+    },
+    "quick": {
+      "title": "快速接入（Claude / 任意 MCP 客户端）",
+      "apiKeyPlaceholder": "你的 API Key",
+      "pluginId": "插件ID",
+      "toolName": "工具名",
+      "usagePrefix": "插件工具默认收纳：先",
+      "usageThen": "取得定义，再",
+      "usageSuffix": "调用。"
+    }
+  }
+}

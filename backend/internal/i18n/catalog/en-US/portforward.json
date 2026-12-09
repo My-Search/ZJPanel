@@ -1,0 +1,16 @@
+{
+  "portforward.event.apply_failed": "Port forward apply failed: {error}",
+  "portforward.event.apply_failed_detail": "{key}: {error}",
+  "portforward.event.conflict_known": "{key} is occupied by {process} (pid {pid})",
+  "portforward.event.conflict_unknown": "{key} is occupied by another process",
+  "portforward.event.firewall_sync_failed": "Firewall allow rule sync failed; the listener is active but may need a manual allow: {error}",
+  "portforward.event.session_limit_conn": "{key} connection count reached the limit; new connections rejected",
+  "portforward.event.tcp_dial_failed": "{key} failed to connect to target {target}: {error}",
+  "portforward.event.udp_send_failed": "{key} failed to send to target {target}: {error}",
+  "portforward.event.udp_session_fast": "{key} client {client} opened sessions too fast; rate limited",
+  "portforward.event.session_limit_max": "{key} session count reached the limit; new sessions rejected",
+  "portforward.event.session_limit_pending": "{key} pending session count reached the limit; new sessions rejected",
+  "portforward.event.udp_socket_failed": "{key} failed to create upstream UDP socket: {error}",
+  "portforward.event.udp_read_failed": "{key} failed to read from target {target}: {error}",
+  "portforward.event.sync_required": "Port forward sync failed: {error}"
+}

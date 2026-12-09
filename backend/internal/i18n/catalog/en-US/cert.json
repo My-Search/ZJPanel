@@ -1,0 +1,19 @@
+{
+  "logmap.mask_set_failed": "Failed to save masking rules",
+  "logmap.mask_clear_failed": "Failed to clear masking rules",
+  "logmap.serverloc_clear_failed": "Failed to clear the server location",
+  "logmap.latlon_required": "lat/lon is required",
+  "logmap.serverloc_set_failed": "Failed to set the server location",
+  "logmap.geoip_download_failed": "Failed to download the GeoIP database",
+  "logmap.geoip_upload_missing": "Missing file or the file exceeds the 128 MB limit",
+  "logmap.geoip_upload_open_failed": "Failed to open the uploaded file",
+  "logmap.geoip_upload_too_large": "Failed to read the file or the file exceeds 128 MB",
+  "logmap.geoip_upload_failed": "Failed to save the GeoIP database",
+  "cert.account_save_failed": "Failed to save the ACME account",
+  "cert.credential_save_failed": "Failed to save the DNS credential",
+  "cert.task_not_found": "Task not found",
+  "cert.task_save_failed": "Failed to save the certificate task",
+  "cert.task_run_failed": "Failed to start the certificate task",
+  "cert.record_not_found": "Record not found",
+  "cert.content_failed": "Failed to read the certificate content"
+}

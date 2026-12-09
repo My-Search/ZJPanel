@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -28,9 +29,9 @@ func (s *Service) apiState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.Status())
 }
 
-func (s *Service) apiStart(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) apiStart(w http.ResponseWriter, r *http.Request) {
 	if err := s.EnsureStarted(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.Status()})
@@ -44,12 +45,12 @@ func (s *Service) apiStop(w http.ResponseWriter, _ *http.Request) {
 func (s *Service) apiOpen(w http.ResponseWriter, r *http.Request) {
 	body, err := readJSONBody(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, i18n.Wrap(err, "plugin.browser.error.request_body", nil))
 		return
 	}
 	out, err := s.Do("open", body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -58,12 +59,12 @@ func (s *Service) apiOpen(w http.ResponseWriter, r *http.Request) {
 func (s *Service) apiNavigate(w http.ResponseWriter, r *http.Request) {
 	body, err := readJSONBody(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, i18n.Wrap(err, "plugin.browser.error.request_body", nil))
 		return
 	}
 	out, err := s.Do("navigate", body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -72,12 +73,12 @@ func (s *Service) apiNavigate(w http.ResponseWriter, r *http.Request) {
 func (s *Service) apiClose(w http.ResponseWriter, r *http.Request) {
 	body, err := readJSONBody(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, i18n.Wrap(err, "plugin.browser.error.request_body", nil))
 		return
 	}
 	out, err := s.Do("close", body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -92,7 +93,7 @@ func (s *Service) apiSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.Do("snapshot", args)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -106,7 +107,7 @@ func (s *Service) apiLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.Do("logs", args)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -115,12 +116,12 @@ func (s *Service) apiLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Service) apiClearLogs(w http.ResponseWriter, r *http.Request) {
 	body, err := readJSONBody(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, i18n.Wrap(err, "plugin.browser.error.request_body", nil))
 		return
 	}
 	out, err := s.Do("clear_logs", body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -129,13 +130,19 @@ func (s *Service) apiClearLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Service) apiPreview(w http.ResponseWriter, r *http.Request) {
 	data, err := s.Preview(strings.TrimSpace(r.URL.Query().Get("tabId")))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeErr(w, r, http.StatusBadGateway, err)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = w.Write(data)
+}
+
+// writeErr 把错误按请求语言本地化后写入 error 字段；状态码保持不变。
+func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+	writeJSON(w, status, map[string]any{"error": i18n.LocalizeDetail(loc, err)})
 }
 
 func readJSONBody(r *http.Request) (map[string]any, error) {

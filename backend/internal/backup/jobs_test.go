@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // waitJob 轮询等待任务离开 running 态（超时 10s 直接失败）。
@@ -93,6 +95,9 @@ func TestStartRestoreMissingFile(t *testing.T) {
 
 // TestStartBuildProducesList 任务化创建备份：终态成功、产物可见、历史保留。
 func TestStartBuildProducesList(t *testing.T) {
+	// 任务日志按最近浏览器语言生成；本用例断言中文完成摘要。
+	i18n.SetLastSeen(i18n.ZH)
+	t.Cleanup(func() { i18n.SetLastSeen(i18n.EN) })
 	data := t.TempDir()
 	s := New(testConfig(data), nil, nil, nil, nil)
 	if err := os.MkdirAll(filepath.Join(data, "certs/1"), 0o755); err != nil {

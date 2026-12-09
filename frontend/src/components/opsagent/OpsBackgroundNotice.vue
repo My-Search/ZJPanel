@@ -6,9 +6,9 @@
         <CheckCircleFilled v-if="job.status === 'completed'" />
         <CloseCircleFilled v-else />
       </span>
-      <span class="obn-title">后台命令 #{{ job.id }} {{ statusLabel }}</span>
+      <span class="obn-title">{{ t('opsagentui.backgroundNotice.commandTitle', { id: job.id, status: statusLabel }) }}</span>
       <span class="obn-host">{{ job.hostName }}</span>
-      <span class="obn-meta">{{ fmtDuration(job.durationMs) }}<template v-if="job.exitCode"> · exit {{ job.exitCode }}</template></span>
+      <span class="obn-meta">{{ fmtDuration(Math.round((job.durationMs || 0) / 1000)) }}<template v-if="job.exitCode"> · exit {{ job.exitCode }}</template></span>
       <CaretRightFilled class="obn-caret" :class="{ open }" />
     </button>
     <pre v-if="open" class="obn-pre">{{ msg.content }}</pre>
@@ -17,7 +17,7 @@
     <button type="button" class="obn-head" :aria-expanded="open" @click="toggle">
       <span class="obn-ico sys"><InfoCircleOutlined /></span>
       <span class="obn-title">{{ sysTitle }}</span>
-      <span class="obn-meta">系统自动提醒</span>
+      <span class="obn-meta">{{ t('opsagentui.backgroundNotice.systemReminder') }}</span>
       <CaretRightFilled class="obn-caret" :class="{ open }" />
     </button>
     <pre v-if="open" class="obn-pre">{{ msg.content }}</pre>
@@ -32,33 +32,35 @@ export default { name: 'OpsBackgroundNotice' }
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CaretRightFilled, CheckCircleFilled, CloseCircleFilled, InfoCircleOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
-import { isCommandNotice, jobOf } from './meta'
+import { isCommandNotice, jobOf, metaObj } from './meta'
+import { fmtDuration } from '../../utils/format'
 
+const { t } = useI18n()
 const props = defineProps<{ msg: OpsMessage }>()
 const job = computed(() => (isCommandNotice(props.msg) ? jobOf(props.msg) : null))
 const open = ref(noticeOpenMap.get(props.msg.id) ?? false)
-const statusLabel = computed(() => ({
-  completed: '已完成', failed: '失败', cancelled: '已终止', interrupted: '已中断', running: '运行中',
-} as Record<string, string>)[job.value?.status || ''] || job.value?.status || '')
+const statusMap = computed<Record<string, string>>(() => ({
+  completed: t('opsagentui.status.completed'),
+  failed: t('opsagentui.status.failed'),
+  cancelled: t('opsagentui.status.cancelled'),
+  interrupted: t('opsagentui.status.interrupted'),
+  running: t('opsagentui.status.running'),
+}))
+const statusLabel = computed(() => statusMap.value[job.value?.status || ''] || job.value?.status || '')
 const sysTitle = computed(() => {
-  const text = props.msg.content || ''
-  if (text.includes('自动终止') || text.includes('已终止剩余任务')) return '后台任务已自动终止'
-  if (text.includes('自动等待')) return '后台任务自动等待'
-  return '后台任务尚未结束'
+  const kind = metaObj(props.msg).notice
+  if (kind === 'terminated') return t('opsagentui.backgroundNotice.sysTerminated')
+  if (kind === 'waiting') return t('opsagentui.backgroundNotice.sysWaiting')
+  return t('opsagentui.backgroundNotice.sysUnfinished')
 })
 const toggle = () => {
   open.value = !open.value
   noticeOpenMap.set(props.msg.id, open.value)
 }
 watch(() => props.msg.id, () => { open.value = noticeOpenMap.get(props.msg.id) ?? false })
-function fmtDuration(ms: number) {
-  const s = Math.max(0, Math.round((ms || 0) / 1000))
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
-  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
-}
 </script>
 
 <style scoped>

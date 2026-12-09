@@ -10,8 +10,12 @@ import (
 func TestRenderMaintenanceEscapesXSS(t *testing.T) {
 	cfg := &pkg.Config{DataDir: t.TempDir()}
 	out := RenderMaintenance(cfg, "", `<script>alert(1)</script>`, `<img src=x onerror=alert(2)>`)
-	if strings.Contains(out, "<script>") || strings.Contains(out, "<img ") {
-		t.Fatalf("维护页未转义 HTML 标签: %s", out)
+	// 维护页本身带语言协商用的 <script>，所以只按载荷原文判断是否被转义：
+	// 原始载荷一个都不许出现，转义后的形态必须出现。
+	for _, payload := range []string{`<script>alert(1)</script>`, `<img src=x onerror=alert(2)>`} {
+		if strings.Contains(out, payload) {
+			t.Fatalf("维护页未转义载荷 %q: %s", payload, out)
+		}
 	}
 	if !strings.Contains(out, "&lt;script&gt;") || !strings.Contains(out, "&lt;img ") {
 		t.Fatalf("维护页转义结果不符合预期: %s", out)

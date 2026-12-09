@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
@@ -306,7 +307,7 @@ func (m *Manager) CreateSSH(hostID uint) (*Session, error) {
 
 // CreateLocal 本地（容器内）终端。
 func (m *Manager) CreateLocal() (*Session, error) {
-	sess := newSession("local", "本地终端", nil)
+	sess := newSession("local", i18n.L("terminal.local_label", nil), nil)
 	var ph ptyHandle
 	p, err := newLocalPty(80, 24,
 		func(out []byte) { sess.broadcast(out) },
@@ -368,7 +369,7 @@ func (m *Manager) markAgentDisconnected(sess *Session) {
 	}
 	sess.reconn, sess.down = true, true
 	sess.mu.Unlock()
-	sess.broadcast([]byte("\r\n\x1b[33m[Agent 终端断开，后台自动重连中…]\x1b[0m\r\n"))
+	sess.broadcast([]byte("\r\n\x1b[33m[" + i18n.L("terminal.agent_disconnected", nil) + "]\x1b[0m\r\n"))
 	sess.notifyEvent("disconnected")
 	slog.Info("agent 终端断开，转入后台重连", "session", sess.ID, "label", sess.Label)
 	go m.agentReconnectLoop(sess)
@@ -427,7 +428,7 @@ func (m *Manager) agentReconnectLoop(sess *Session) {
 		if old != nil {
 			old.Close()
 		}
-		sess.broadcast([]byte("\r\n\x1b[32m[已重新连接 " + time.Now().Format("15:04:05") + "]\x1b[0m\r\n"))
+		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": time.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
 		sess.notifyEvent("reconnected")
 		slog.Info("agent 终端重连成功", "session", sess.ID, "label", sess.Label)
 		return
@@ -443,7 +444,7 @@ func (m *Manager) markDisconnected(sess *Session) {
 	}
 	sess.reconn, sess.down = true, true
 	sess.mu.Unlock()
-	sess.broadcast([]byte("\r\n\x1b[33m[SSH 连接断开，后台自动重连中…]\x1b[0m\r\n"))
+	sess.broadcast([]byte("\r\n\x1b[33m[" + i18n.L("terminal.ssh_disconnected", nil) + "]\x1b[0m\r\n"))
 	sess.notifyEvent("disconnected")
 	slog.Info("ssh 会话断开，转入后台重连", "session", sess.ID, "label", sess.Label)
 	go m.reconnectLoop(sess)
@@ -464,7 +465,7 @@ func (m *Manager) reconnectLoop(sess *Session) {
 		}
 		var host model.SshHost
 		if err := m.db.First(&host, sess.HostID).Error; err != nil {
-			sess.broadcast([]byte("\r\n\x1b[33m[SSH 主机已被删除，停止重连；可手动关闭此会话]\x1b[0m\r\n"))
+			sess.broadcast([]byte("\r\n\x1b[33m[" + i18n.L("terminal.ssh_host_deleted", nil) + "]\x1b[0m\r\n"))
 			return
 		}
 		client, err := dialSSH(host, m.box)
@@ -497,9 +498,9 @@ func (m *Manager) reconnectLoop(sess *Session) {
 		if old != nil {
 			old.Close() // 旧通道已死，兜底释放
 		}
-		sess.StopStats()           // 旧采集器绑定的是失效连接
-		m.EnableStats(sess)        // 在新连接上重启状态栏采集
-		sess.broadcast([]byte("\r\n\x1b[32m[已重新连接 " + time.Now().Format("15:04:05") + "]\x1b[0m\r\n"))
+		sess.StopStats()    // 旧采集器绑定的是失效连接
+		m.EnableStats(sess) // 在新连接上重启状态栏采集
+		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": time.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
 		sess.notifyEvent("reconnected")
 		slog.Info("ssh 会话重连成功", "session", sess.ID, "label", sess.Label)
 		return

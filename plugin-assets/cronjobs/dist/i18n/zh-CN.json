@@ -1,0 +1,137 @@
+{
+  "cron": {
+    "title": "定时任务",
+    "refresh": "刷新",
+    "newTask": "+ 新建任务",
+    "help": {
+      "summary": "标准 5 段 cron 表达式（分 时 日 月 周），任务随面板启动自动调度。",
+      "presetsIntro": "常用预设：",
+      "preset5m": "每 5 分钟",
+      "presetDaily3": "每天凌晨 3 点",
+      "presetHourly": "每小时整点",
+      "target": "执行位置可选面板本机或「主机」页里的主机（需已配置 SSH 密码/私钥）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致）。",
+      "live": "执行中可实时查看输出，完成后自动落历史记录。"
+    },
+    "empty": "还没有任务，点右上角「新建任务」创建第一个",
+    "status": {
+      "enabled": "启用",
+      "disabled": "停用",
+      "running": "运行中",
+      "success": "成功",
+      "failed": "失败",
+      "timeout": "超时",
+      "stopped": "已停止"
+    },
+    "runNow": "立即执行",
+    "disable": "停用",
+    "enable": "启用",
+    "logs": "日志",
+    "showLogs": "日志",
+    "edit": "编辑",
+    "delete": "删除",
+    "meta": {
+      "expression": "表达式：",
+      "command": "命令：",
+      "target": "执行位置：",
+      "workDir": "目录：",
+      "timeout": "超时：",
+      "timeoutSeconds": "{seconds} 秒",
+      "noTimeout": "不设超时",
+      "nextRun": "下次执行：{time}"
+    },
+    "task": {
+      "active": "进行中",
+      "activeCount": "进行中 x{n}",
+      "activeHint": "点击「日志」可查看进行中的执行"
+    },
+    "target": {
+      "local": "本机",
+      "host": "主机 · {name}"
+    },
+    "host": {
+      "label": "{name}（{user}@{host}）",
+      "fallback": "主机#{id}",
+      "deleted": "主机#{id}（已删除）",
+      "builtin": "本机（内置主机）",
+      "noCreds": "{name}（未配置 SSH 凭据）",
+      "unavailable": "关联主机不可用（{reason}）",
+      "rebind": "重新关联",
+      "reason": {
+        "deleted": "主机已删除",
+        "local": "内置本机请直接选「本机」",
+        "noCreds": "该主机未配置 SSH 凭据"
+      }
+    },
+    "editor": {
+      "newTitle": "新建任务",
+      "editTitle": "编辑任务 · {id}",
+      "idLabel": "标识（小写字母/数字/短横线）",
+      "nameLabel": "任务名称",
+      "namePlaceholder": "数据库备份",
+      "cronLabel": "cron 表达式（5 段）",
+      "timeoutLabel": "超时（秒；留空/0 = 不设超时，可在执行中手动停止）",
+      "timeoutPlaceholder": "不设超时",
+      "cmdLabel": "命令（bash 执行）",
+      "targetLabel": "执行位置（关联主机）",
+      "targetLocal": "本机（面板执行环境）",
+      "targetReselect": "{name}，请重新选择",
+      "dirLabel": "工作目录（可选，远端主机时先 cd 到该目录）",
+      "enabledSaved": "启用（保存后立即生效）",
+      "cancel": "取消",
+      "save": "保存"
+    },
+    "preset": {
+      "5m": "每 5 分钟",
+      "30m": "每 30 分钟",
+      "hourly": "每小时",
+      "daily3": "每天 3 点",
+      "weeklyMon3": "每周一 3 点"
+    },
+    "log": {
+      "title": "执行日志",
+      "titleName": "执行日志 · {name}",
+      "metaTask": "任务 {id}",
+      "metaTarget": "目标 {target}",
+      "metaStart": "开始 {time}",
+      "duration": "用时 {duration}",
+      "runningFor": "已运行 {duration}",
+      "history": "历史输出",
+      "connecting": "连接实时输出…",
+      "streaming": "实时输出中…",
+      "pollFallback": "实时连接中断，已切换轮询",
+      "noEventSource": "浏览器不支持实时推送，已切换轮询",
+      "streamFailed": "实时连接创建失败，已切换轮询",
+      "waitOutput": "等待输出，已切换轮询",
+      "done": "执行完成",
+      "ended": "执行结束（{status}）",
+      "exitCode": " · exit {code}",
+      "stop": "停止执行",
+      "stopping": "停止中…",
+      "close": "关闭"
+    },
+    "logs": {
+      "time": "时间",
+      "target": "目标",
+      "exitCode": "退出码",
+      "duration": "耗时",
+      "actions": "操作",
+      "empty": "暂无执行记录",
+      "live": "实时查看",
+      "view": "查看输出"
+    },
+    "toast": {
+      "saved": "已保存",
+      "deleted": "已删除",
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "triggered": "已触发执行",
+      "runFailed": "执行失败: {error}",
+      "stopFailed": "停止请求失败",
+      "runEnded": "执行已结束",
+      "hostInvalid": "关联主机已删除或未配置 SSH 凭据，请重新选择执行主机"
+    },
+    "confirm": {
+      "delete": "删除任务 {id}？"
+    }
+  }
+}

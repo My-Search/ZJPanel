@@ -1,0 +1,246 @@
+{
+  "waf": {
+    "banner": {
+      "highRisk": "当前站点处于高风险状态：健康分 {health}/100，近 60 秒有 {active} 个严重事件",
+      "highRiskDesc": "先看「安全态势」定位来源，再决定封 IP 还是封地区；封禁前建议先点一次预演。",
+      "warn": "检测到异常流量：健康分 {health}/100",
+      "blockReason": "防护未完全生效：{reason}",
+      "blockReasonDesc": "命中规则仍会记录攻击日志，但不会向 nginx 下发封禁；检查「策略与规则」中的检测与下发开关。",
+      "adjustPolicy": "调整策略"
+    },
+    "stat": {
+      "health": "健康分",
+      "rps": "实时 RPS",
+      "baseline": "基线 {rps} req/s",
+      "httpErrors": "4xx / 5xx（60s）",
+      "errRate": "错误率 {rate}%",
+      "hits": "WAF 命中（1 小时）",
+      "hitsUnit": "次",
+      "rulesMeta": "规则 {enabled}/{total} · 处置 {mode}"
+    },
+    "level": {
+      "critical": "高风险",
+      "warn": "有异常",
+      "normal": "正常"
+    },
+    "tab": {
+      "overview": "安全态势",
+      "policy": "策略与规则",
+      "hits": "攻击日志（{n}）"
+    },
+    "overview": {
+      "rpsChart": "实时请求速率（近 2 分钟）",
+      "kernel": "内核层观测",
+      "inBandwidth": "入向带宽",
+      "acceptOverflow": "accept 队列溢出",
+      "kernelHint": "日志只能看见 HTTP 层；SYN Flood、连接堆积这类流量异常靠这一层兜底。",
+      "events": "安全事件（实时）",
+      "eventsEmpty": "暂无事件，一切正常",
+      "countries": "来源地区 Top（60s）",
+      "geoMissing": "GeoIP 库未加载：地区统计为空、无法按国家封禁，可在「请求地图」页上传 GeoLite2-Country.mmdb"
+    },
+    "manual": {
+      "title": "手动处置",
+      "ipPlaceholder": "IP 或 CIDR，如 1.2.3.4 / 1.2.3.0/24",
+      "hint": "封禁前会自动跑 5 分钟预演，展示该来源的正常请求占比，避免误伤。"
+    },
+    "duration": {
+      "minutes": "{n} 分钟",
+      "hours": "{n} 小时",
+      "days": "{n} 天",
+      "permanent": "永久"
+    },
+    "blocked": {
+      "title": "当前封禁",
+      "empty": "暂无封禁项",
+      "country": "地区",
+      "unblock": "解封"
+    },
+    "pipeline": {
+      "title": "生效链路",
+      "hint": "任一环节「观察 / 关闭」时，命中只记录不拦截。",
+      "detect": "规则检测",
+      "autoBan": "自动封禁",
+      "enforce": "nginx 下发",
+      "on": "开",
+      "off": "关"
+    },
+    "mode": {
+      "observe": "观察",
+      "block": "拦截",
+      "closed": "已关闭",
+      "detecting": "检测中"
+    },
+    "settings": {
+      "title": "检测策略（WAF 规则引擎）",
+      "enabled": "WAF 总开关",
+      "hitMode": "命中处置",
+      "observeHint": "观察只记录不封禁",
+      "banResetHours": "累犯清零（小时）",
+      "banResetHoursHint": "自动封禁开关在下方「封禁下发」统一配置",
+      "banLadder": "封禁阶梯（分钟）",
+      "banLadderHint": "第 1/2/3… 次命中依次取阶梯，超出取最后一级",
+      "exempt": "规则豁免地址（每行一个 IP / CIDR）",
+      "save": "保存检测策略",
+      "exemptHint": "豁免地址命中规则也不判定、不记录；内置 127.0.0.1 / ::1。"
+    },
+    "enforce": {
+      "title": "封禁下发（安全中心）",
+      "enable": "启用封禁下发",
+      "enableHint": "关闭后只观测，不改 nginx",
+      "observe": "观察模式",
+      "observeHint": "判定照常，下发只记录",
+      "autoBan": "自动封禁（WAF / 扫描）",
+      "autoBanHint": "统一开关；关闭后所有检测只记录",
+      "cc": "CC 限速",
+      "ccHint": "nginx limit_req",
+      "ccRate": "速率 r/s",
+      "ccBurst": "突发 burst",
+      "whitelist": "可信来源白名单（每行一个 IP / CIDR）",
+      "save": "保存并下发",
+      "saveHint": "自动/手动/地区封禁和真实 IP 还原共用这份策略；保存写入 nginx 并 reload，失败自动回滚。"
+    },
+    "realIp": {
+      "title": "真实 IP 还原（CDN / 反代后站点）",
+      "unsupported": "nginx 不可用或缺 realip 模块",
+      "supported": "按真实客户端 IP 记录/封禁",
+      "probing": "检测 nginx 能力…",
+      "unsupportedMsg": "当前 nginx 未安装或未编译 http_realip_module，本配置不会下发",
+      "unsupportedDesc": "日志、geo 封禁和 CC 限速仍按直连地址工作（CF 后站点看到的是节点 IP）。请换成带 realip 模块的 nginx，或改用 Cloudflare 侧 WAF。",
+      "enable": "启用还原",
+      "enableHint": "仅信任下列网段",
+      "header": "真实 IP 请求头",
+      "headerHint": "Cloudflare 用 CF-Connecting-IP；自建反代常用 X-Forwarded-For",
+      "cidrs": "可信 CDN / 反代网段（每行一个 CIDR）",
+      "cidrsHint": "默认内置 Cloudflare 网段；这些网段同时受保护，自动封禁绝不会写入它们"
+    },
+    "rules": {
+      "title": "规则列表（{n}）",
+      "test": "规则测试",
+      "add": "新增自定义规则",
+      "builtin": "内置"
+    },
+    "category": {
+      "sqli": "SQL 注入",
+      "xss": "XSS",
+      "rce": "命令执行",
+      "lfi": "路径穿越",
+      "webshell": "Webshell",
+      "scanner": "扫描器",
+      "sensitive": "敏感路径",
+      "custom": "自定义"
+    },
+    "scope": {
+      "url": "路径",
+      "query": "查询串",
+      "ua": "UA",
+      "referer": "Referer",
+      "any": "全部"
+    },
+    "ruleSeverity": {
+      "high": "高",
+      "medium": "中",
+      "low": "低"
+    },
+    "eventSeverity": {
+      "critical": "严重",
+      "warn": "警告",
+      "info": "提示"
+    },
+    "column": {
+      "time": "时间",
+      "severity": "级别",
+      "kind": "类型",
+      "source": "来源",
+      "detail": "详情",
+      "country": "地区",
+      "count": "请求",
+      "value": "值",
+      "until": "截至",
+      "rule": "规则",
+      "category": "类别",
+      "action": "动作",
+      "enabled": "启用",
+      "hitRule": "命中规则",
+      "request": "请求 / 证据",
+      "disposal": "处置"
+    },
+    "hits": {
+      "categoryAll": "全部类别",
+      "ipFilter": "按 IP 过滤",
+      "query": "查询",
+      "hint": "命中证据含解码后的攻击载荷片段，可直接用于回溯；日志落盘 data/waf/hits.jsonl",
+      "capHint": "共 {total} 条命中记录，表格按时间倒序展示最近 {limit} 条；查看更早的记录请用类别 / IP 筛选",
+      "empty": "暂无命中，一切正常"
+    },
+    "test": {
+      "title": "规则测试",
+      "hint": "构造一条请求看会命中哪些规则，不会封禁；编码与 access log 保持一致。",
+      "method": "方法",
+      "path": "路径 + 查询串",
+      "run": "检测",
+      "sampleSqli": "SQLi 样例",
+      "sampleXss": "XSS 样例",
+      "sampleLfi": "穿越样例",
+      "sampleScanner": "扫描器样例",
+      "hitCount": "命中 {n} 条规则",
+      "noHit": "未命中任何规则"
+    },
+    "add": {
+      "title": "新增自定义规则",
+      "name": "规则名",
+      "namePlaceholder": "例如：拦截内部调试接口外网访问",
+      "pattern": "正则（默认忽略大小写，作用于解码后的内容）",
+      "patternPlaceholder": "例如：/internal/debug\\?token=",
+      "scope": "作用范围",
+      "action": "动作",
+      "severity": "严重级别",
+      "hint": "保存前会用正则引擎编译校验，坏正则直接拒绝，不会写进配置。"
+    },
+    "toast": {
+      "ipRequired": "请先填写 IP 或 CIDR",
+      "dryrunFailed": "预演失败",
+      "blocked": "已封禁并下发",
+      "blockedAppliedNginx": "已封禁并下发 nginx",
+      "blockedCountry": "已封禁 {code}，60 分钟后自动解封",
+      "unblocked": "已解封",
+      "policyApplied": "封禁策略已下发 nginx",
+      "applyFailed": "下发失败",
+      "settingsSaved": "检测策略已保存并热生效",
+      "ruleAdded": "规则已添加并生效",
+      "deleted": "已删除",
+      "nameRequired": "规则名和正则都要填",
+      "scopeRequired": "至少选一个作用范围",
+      "pathRequired": "请填写路径"
+    },
+    "modal": {
+      "blockIpTitle": "封禁 {ip}？",
+      "blockCountryTitle": "封禁地区 {code}？",
+      "confirmBlock": "确认封禁",
+      "dryrunWarning": "{warning}。",
+      "blockIpContent": "时长 {duration}，可在「安全态势」的「当前封禁」一键解封。",
+      "blockCountryContent": "近 5 分钟 {requests} 次请求，正常请求占 {okPct}%，命中 {cidrs} 条 CIDR。{warning}",
+      "deleteRuleTitle": "删除规则「{name}」？",
+      "block24h": "封禁 24 小时，可在「安全态势」的「当前封禁」一键解封（安全中心统一管理）。"
+    },
+    "blockReason": {
+      "enforceOff": "安全中心已关闭封禁下发",
+      "observe": "安全中心处于观察模式",
+      "autoBanOff": "自动封禁总开关已关闭",
+      "wafOff": "WAF 总开关已关闭",
+      "modeObserve": "WAF 命中处置为观察模式"
+    },
+    "chart": {
+      "rps": "RPS",
+      "baseline": "基线"
+    },
+    "reason": {
+      "manual": "手动",
+      "manualCountry": "手动封禁地区",
+      "wafManual": "WAF 手动封禁"
+    },
+    "action": {
+      "block": "封禁"
+    }
+  }
+}

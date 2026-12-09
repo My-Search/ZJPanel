@@ -1,0 +1,57 @@
+{
+  "login": {
+    "brand": {
+      "subtitle": "自托管运维控制台",
+      "titleLine1": "把服务器运维",
+      "titleLine2": "收进一个控制台",
+      "intro": "站点、证书、容器与主机，一个面板完成日常运维。",
+      "foot": "私有部署 · 数据与凭据只留在你的服务器"
+    },
+    "feature": {
+      "site": {
+        "title": "站点与 Nginx",
+        "desc": "站点配置、配置校验与一键重载"
+      },
+      "cert": {
+        "title": "证书自动化",
+        "desc": "ACME 签发、自动续期与多目标部署"
+      },
+      "app": {
+        "title": "应用与容器",
+        "desc": "Compose 应用启停、日志与升级"
+      },
+      "host": {
+        "title": "主机与防御",
+        "desc": "SSH 终端、Agent 监控与 CC 防护"
+      }
+    },
+    "head": {
+      "login": "登录控制台",
+      "init": "初始化控制台"
+    },
+    "subhead": {
+      "login": "使用管理员账号继续访问面板",
+      "init": "首次使用，请创建管理员账号"
+    },
+    "alert": {
+      "minPassword": "密码至少 8 位，创建后即可登录"
+    },
+    "form": {
+      "username": "用户名",
+      "password": "密码"
+    },
+    "placeholder": {
+      "username": "请输入用户名",
+      "password": "请输入密码"
+    },
+    "button": {
+      "login": "登录",
+      "init": "创建并登录"
+    },
+    "note": "凭据仅在本机校验，登录失败会被限流",
+    "toast": {
+      "credentialsRequired": "请填写用户名与密码",
+      "passwordTooShort": "密码至少 8 位"
+    }
+  }
+}

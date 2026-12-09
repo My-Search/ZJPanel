@@ -2,8 +2,9 @@ package browser
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -84,11 +85,11 @@ func registerMCP(ctx sdk.Context, svc *Service) {
 			action := str(args["action"])
 			out, err := svc.Do(action, args)
 			if err != nil {
-				return "", err
+				return "", errors.New(i18n.LocalizeDetail(i18n.LastSeen(), err))
 			}
 			b, err := json.Marshal(out)
 			if err != nil {
-				return "", fmt.Errorf("编码结果失败: %w", err)
+				return "", i18n.Wrap(err, "plugin.browser.error.encode_result", nil)
 			}
 			return string(b), nil
 		})

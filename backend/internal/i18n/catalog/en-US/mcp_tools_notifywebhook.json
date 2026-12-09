@@ -1,0 +1,3 @@
+{
+  "mcp.tool.notify-webhook_send_notification.description": "Send a notification (push to the configured webhook via the notify-webhook plugin)"
+}

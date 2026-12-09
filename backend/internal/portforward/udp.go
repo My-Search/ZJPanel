@@ -2,13 +2,14 @@ package portforward
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 const (
@@ -60,7 +61,9 @@ func (w *worker) udpLoop() {
 		if err := s.send(buf[:n]); err != nil {
 			slog.Warn("端口转发 UDP 上游发送失败", "key", w.key, "err", err)
 			w.m.emitEvent("portfwd.target_unreachable", w.id,
-				fmt.Sprintf("%s 发送到目标 %s 失败: %v", w.key, w.targetAddr().String(), err))
+				i18n.L("portforward.event.udp_send_failed", map[string]any{
+					"key": w.key, "target": w.targetAddr().String(), "error": err,
+				}))
 			s.close()
 		}
 	}
@@ -80,17 +83,19 @@ func (w *worker) getOrCreateSession(client netip.AddrPort) *udpSession {
 	w.sessMu.Unlock()
 
 	if !w.allowNewSession(client.Addr()) {
-		w.m.emitEvent("portfwd.session_limit", w.id, fmt.Sprintf("%s 客户端 %s 新建会话过快，已限速", w.key, client.Addr()))
+		w.m.emitEvent("portfwd.session_limit", w.id, i18n.L("portforward.event.udp_session_fast", map[string]any{
+			"key": w.key, "client": client.Addr(),
+		}))
 		return nil
 	}
 
 	if !w.acquire() {
 		if !w.evictOldestPending() {
-			w.m.emitEvent("portfwd.session_limit", w.id, fmt.Sprintf("%s 会话数达到上限，拒绝新会话", w.key))
+			w.m.emitEvent("portfwd.session_limit", w.id, i18n.L("portforward.event.session_limit_max", map[string]any{"key": w.key}))
 			return nil
 		}
 		if !w.acquire() {
-			w.m.emitEvent("portfwd.session_limit", w.id, fmt.Sprintf("%s 会话数达到上限，拒绝新会话", w.key))
+			w.m.emitEvent("portfwd.session_limit", w.id, i18n.L("portforward.event.session_limit_max", map[string]any{"key": w.key}))
 			return nil
 		}
 	}
@@ -99,7 +104,7 @@ func (w *worker) getOrCreateSession(client netip.AddrPort) *udpSession {
 	if w.pendingCount() >= w.pendingLimit() {
 		if !w.evictOldestPending() {
 			w.release()
-			w.m.emitEvent("portfwd.session_limit", w.id, fmt.Sprintf("%s pending 会话达到上限，拒绝新会话", w.key))
+			w.m.emitEvent("portfwd.session_limit", w.id, i18n.L("portforward.event.session_limit_pending", map[string]any{"key": w.key}))
 			return nil
 		}
 	}
@@ -110,7 +115,7 @@ func (w *worker) getOrCreateSession(client netip.AddrPort) *udpSession {
 		w.release()
 		slog.Warn("端口转发 UDP 上游 socket 创建失败", "key", w.key, "err", err)
 		w.m.emitEvent("portfwd.target_unreachable", w.id,
-			fmt.Sprintf("%s 创建上游 UDP socket 失败: %v", w.key, err))
+			i18n.L("portforward.event.udp_socket_failed", map[string]any{"key": w.key, "error": err}))
 		return nil
 	}
 	s := &udpSession{w: w, key: key, client: client, upstream: up, acquired: true}
@@ -152,7 +157,9 @@ func (w *worker) readUpstream(s *udpSession) {
 				return
 			}
 			w.m.emitEvent("portfwd.target_unreachable", w.id,
-				fmt.Sprintf("%s 读取目标 %s 响应失败: %v", w.key, w.targetAddr().String(), err))
+				i18n.L("portforward.event.udp_read_failed", map[string]any{
+					"key": w.key, "target": w.targetAddr().String(), "error": err,
+				}))
 			continue
 		}
 		if s.pending.Load() {

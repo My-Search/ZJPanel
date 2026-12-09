@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>内置浏览器</title>
+<script src="/plugin-shared/zjp-i18n.js" data-catalog="./i18n"></script>
+<title data-i18n="browser.title">Agent浏览器</title>
 <script>
 // 与面板主题联动（iframe 同源）：head 首帧同步，避免先亮后暗闪眼。
 try {
@@ -119,15 +120,15 @@ try {
 <div class="wrap">
   <div class="topbar">
     <div class="title-line">
-      <h1>内置浏览器</h1>
-      <span id="pillAvail" class="pill off">检测中</span>
-      <span id="pillRun" class="pill off">已停止</span>
+      <h1 data-i18n="browser.title">Agent浏览器</h1>
+      <span id="pillAvail" class="pill off" data-i18n="browser.status.checking">检测中</span>
+      <span id="pillRun" class="pill off" data-i18n="browser.status.stopped">已停止</span>
       <span id="pillIdle" class="pill off" style="display:none"></span>
     </div>
     <div class="toolbar">
-      <button id="btnStart" class="btn primary" onclick="startBrowser()">启动</button>
-      <button id="btnStop" class="btn danger" onclick="stopBrowser()">停止</button>
-      <button class="btn" onclick="loadState()">刷新</button>
+      <button id="btnStart" class="btn primary" onclick="startBrowser()" data-i18n="browser.action.start">启动</button>
+      <button id="btnStop" class="btn danger" onclick="stopBrowser()" data-i18n="browser.action.stop">停止</button>
+      <button class="btn" onclick="loadState()" data-i18n="browser.action.refresh">刷新</button>
     </div>
   </div>
 
@@ -136,18 +137,18 @@ try {
   <div class="grid">
     <div>
       <div class="card">
-        <h2>标签页</h2>
-        <div id="tabList" class="tab-list"><div class="empty">加载中…</div></div>
+        <h2 data-i18n="browser.tabs.title">标签页</h2>
+        <div id="tabList" class="tab-list"><div class="empty" data-i18n="browser.tabs.loading">加载中…</div></div>
         <div class="new-tab">
           <input id="newURL" class="url" placeholder="https://example.com" onkeydown="if(event.key==='Enter')openTab()">
-          <button class="btn small" onclick="openTab()">新建</button>
+          <button class="btn small" onclick="openTab()" data-i18n="browser.action.newTab">新建</button>
         </div>
-        <div class="hint">Agent 也可通过 MCP 工具 <b>browser_admin</b> 操作；首次动作会自动启动浏览器。</div>
+        <div class="hint" data-i18n-html="browser.hint.mcp">Agent 也可通过 MCP 工具 <b>browser_admin</b> 操作；首次动作会自动启动浏览器。</div>
       </div>
       <div class="card">
-        <h2>运行信息</h2>
+        <h2 data-i18n="browser.section.runtime">运行信息</h2>
         <div id="engineMeta" class="hint">—</div>
-        <div class="hint">可在「插件 → 内置浏览器 → 设置」调整可执行文件、空闲回收、动作超时、标签页上限与额外启动参数。</div>
+        <div class="hint" data-i18n="browser.hint.settings">可在「插件 → Agent浏览器 → 设置」调整可执行文件、空闲回收、动作超时、标签页上限与额外启动参数。</div>
       </div>
     </div>
 
@@ -155,25 +156,25 @@ try {
       <div class="card viewer">
         <div class="viewer-head">
           <div style="min-width:0">
-            <div id="viewerTitle" class="viewer-title">未选择标签页</div>
+            <div id="viewerTitle" class="viewer-title" data-i18n="browser.viewer.noTab">未选择标签页</div>
             <div id="viewerURL" class="viewer-url">—</div>
           </div>
           <div class="viewer-actions">
-            <button class="btn small" onclick="loadSnapshot()">页面快照</button>
-            <button class="btn small" onclick="loadLogs()">诊断日志</button>
-            <button class="btn small" onclick="refreshPreview(true)">刷新画面</button>
+            <button class="btn small" onclick="loadSnapshot()" data-i18n="browser.action.snapshot">页面快照</button>
+            <button class="btn small" onclick="loadLogs()" data-i18n="browser.action.logs">诊断日志</button>
+            <button class="btn small" onclick="refreshPreview(true)" data-i18n="browser.action.refreshPreview">刷新画面</button>
           </div>
         </div>
         <div class="screen">
           <img id="screen" alt="" style="display:none">
-          <div id="screenEmpty" class="empty">浏览器未启动或无标签页</div>
+          <div id="screenEmpty" class="empty" data-i18n="browser.viewer.empty">浏览器未启动或无标签页</div>
         </div>
         <div class="meta-line" id="tabMeta">—</div>
       </div>
 
       <div class="card">
-        <h2 style="display:flex;justify-content:space-between"><span>操作时间线</span><span id="actCount" style="font-weight:400"></span></h2>
-        <div id="activity" class="activity"><div class="empty">暂无操作</div></div>
+        <h2 style="display:flex;justify-content:space-between"><span data-i18n="browser.timeline.title">操作时间线</span><span id="actCount" style="font-weight:400"></span></h2>
+        <div id="activity" class="activity"><div class="empty" data-i18n="browser.timeline.empty">暂无操作</div></div>
       </div>
     </div>
   </div>
@@ -182,10 +183,10 @@ try {
 <div id="modalMask" class="modal-mask" onclick="if(event.target===this)closeModal()">
   <div class="modal">
     <div class="modal-head">
-      <h3 id="modalTitle">详情</h3>
+      <h3 id="modalTitle" data-i18n="browser.modal.detail">详情</h3>
       <span class="grow"></span>
       <button id="modalExtra" class="btn small" style="display:none"></button>
-      <button class="btn small" onclick="closeModal()">关闭</button>
+      <button class="btn small" onclick="closeModal()" data-i18n="browser.action.close">关闭</button>
     </div>
     <div id="modalBody" class="modal-body"></div>
   </div>
@@ -254,16 +255,16 @@ function renderAll() {
 function renderStatus() {
   const avail = $('#pillAvail');
   avail.className = 'pill ' + (state.available ? 'ok' : 'warn');
-  avail.textContent = state.available ? '浏览器可用' : '未找到浏览器';
+  avail.textContent = state.available ? ZJPI18n.t('browser.status.available') : ZJPI18n.t('browser.status.unavailable');
   const run = $('#pillRun');
   run.className = 'pill ' + (state.running ? 'ok' : 'off');
-  run.textContent = state.running ? '运行中' : '已停止';
+  run.textContent = state.running ? ZJPI18n.t('browser.status.running') : ZJPI18n.t('browser.status.stopped');
   const idle = $('#pillIdle');
   if (state.running && state.lastUsedAt) {
     const sec = Math.max(0, Math.floor((Date.now() - new Date(state.lastUsedAt).getTime()) / 1000));
     idle.style.display = '';
     idle.className = 'pill off';
-    idle.textContent = '空闲 ' + sec + 's';
+    idle.textContent = ZJPI18n.t('browser.status.idle', { duration: ZJPI18n.fmtDuration(sec) });
   } else {
     idle.style.display = 'none';
   }
@@ -282,19 +283,19 @@ function renderTabs() {
   const box = $('#tabList');
   const tabs = state.tabs || [];
   if (!tabs.length) {
-    box.innerHTML = '<div class="empty">' + (state.running ? '还没有标签页，打开一个网址试试' : '浏览器未启动') + '</div>';
+    box.innerHTML = '<div class="empty">' + esc(ZJPI18n.t(state.running ? 'browser.tabs.emptyRunning' : 'browser.tabs.emptyStopped')) + '</div>';
     return;
   }
   box.innerHTML = tabs.map(t => {
     const title = t.title || t.url || t.id;
     const errs = (t.errors || 0) + (t.failures || 0);
     return '<div class="tab-row ' + (t.id === selected ? 'active' : '') + '" onclick="selectTab(\'' + esc(t.id) + '\')">' +
-      '<button class="tab-close" title="关闭" onclick="event.stopPropagation();closeTab(\'' + esc(t.id) + '\')">×</button>' +
+      '<button class="tab-close" title="' + esc(ZJPI18n.t('browser.action.close')) + '" onclick="event.stopPropagation();closeTab(\'' + esc(t.id) + '\')">×</button>' +
       '<div class="tab-title">' + esc(title) + '</div>' +
       '<div class="tab-url">' + esc(t.url || 'about:blank') + '</div>' +
       '<div class="tab-meta"><span class="tag">' + esc(t.id) + '</span>' +
-      (errs ? '<span class="tag err">' + errs + ' 异常</span>' : '') +
-      '<span style="margin-left:auto">控制台 ' + (t.console || 0) + ' · 网络 ' + (t.network || 0) + '</span></div>' +
+      (errs ? '<span class="tag err">' + esc(ZJPI18n.t('browser.tabs.errors', { count: ZJPI18n.fmtNumber(errs) })) + '</span>' : '') +
+      '<span style="margin-left:auto">' + esc(ZJPI18n.t('browser.tabs.counters', { console: ZJPI18n.fmtNumber(t.console || 0), network: ZJPI18n.fmtNumber(t.network || 0) })) + '</span></div>' +
       '</div>';
   }).join('');
 }
@@ -305,21 +306,21 @@ function currentTab() {
 
 function renderViewer() {
   const t = currentTab();
-  $('#viewerTitle').textContent = t ? (t.title || '（无标题）') : '未选择标签页';
+  $('#viewerTitle').textContent = t ? (t.title || ZJPI18n.t('browser.viewer.untitled')) : ZJPI18n.t('browser.viewer.noTab');
   $('#viewerURL').textContent = t ? (t.url || 'about:blank') : '—';
   if (t) {
-    $('#tabMeta').textContent = 'tabId=' + t.id + ' · 创建于 ' + fmtTime(t.createdAt) + ' · 最近操作 ' + fmtTime(t.lastUsedAt);
+    $('#tabMeta').textContent = ZJPI18n.t('browser.viewer.meta', { tabId: t.id, created: fmtTime(t.createdAt), lastUsed: fmtTime(t.lastUsedAt) });
   } else {
-    $('#tabMeta').textContent = state.running ? '在左侧新建标签页，或让 Agent 通过 MCP 打开页面' : '点击「启动」或直接让 Agent 执行 browser_admin';
+    $('#tabMeta').textContent = state.running ? ZJPI18n.t('browser.viewer.placeholder') : ZJPI18n.t('browser.viewer.placeholderStopped');
   }
 }
 
 function renderActivity() {
   const list = (state.activity || []).slice().reverse();
-  $('#actCount').textContent = list.length ? list.length + ' 条' : '';
+  $('#actCount').textContent = list.length ? ZJPI18n.t('browser.timeline.count', { count: ZJPI18n.fmtNumber(list.length) }) : '';
   const box = $('#activity');
   if (!list.length) {
-    box.innerHTML = '<div class="empty">暂无操作</div>';
+    box.innerHTML = '<div class="empty">' + esc(ZJPI18n.t('browser.timeline.empty')) + '</div>';
     return;
   }
   box.innerHTML = list.map(a => {
@@ -330,7 +331,7 @@ function renderActivity() {
       '<div class="act-main">' +
       '<div class="act-line1"><span class="act-action">' + esc(a.action) + '</span>' + tab +
       '<span class="act-summary">' + esc(a.summary || '') + '</span>' +
-      '<span class="act-dur">' + (a.durationMs || 0) + 'ms</span></div>' +
+      '<span class="act-dur">' + ZJPI18n.fmtNumber(a.durationMs || 0) + 'ms</span></div>' +
       '<div class="act-line2">' + fmtTime(a.at) + (a.url ? ' · ' + esc(a.url) : '') + '</div>' +
       (a.error ? '<div class="act-error">' + esc(a.error) + '</div>' : '') +
       '</div></div>';
@@ -339,10 +340,10 @@ function renderActivity() {
 
 function renderMeta() {
   const parts = [];
-  if (state.executable) parts.push('可执行文件：<span style="font-family:var(--mono)">' + esc(state.executable) + '</span>');
-  parts.push('标签页：' + (state.tabs || []).length + '/' + state.maxTabs);
-  parts.push('空闲回收：' + (state.idleTimeoutSec > 0 ? state.idleTimeoutSec + ' 秒' : '不自动关闭'));
-  if (state.profileDir) parts.push('配置目录：<span style="font-family:var(--mono)">' + esc(state.profileDir) + '</span>');
+  if (state.executable) parts.push(ZJPI18n.t('browser.meta.executable', { path: '<span style="font-family:var(--mono)">' + esc(state.executable) + '</span>' }));
+  parts.push(ZJPI18n.t('browser.meta.tabs', { count: ZJPI18n.fmtNumber((state.tabs || []).length), max: ZJPI18n.fmtNumber(state.maxTabs || 0) }));
+  parts.push(ZJPI18n.t('browser.meta.idle', { value: state.idleTimeoutSec > 0 ? ZJPI18n.fmtDuration(state.idleTimeoutSec) : ZJPI18n.t('browser.meta.idleNever') }));
+  if (state.profileDir) parts.push(ZJPI18n.t('browser.meta.profileDir', { path: '<span style="font-family:var(--mono)">' + esc(state.profileDir) + '</span>' }));
   $('#engineMeta').innerHTML = parts.join('<br>');
 }
 
@@ -381,7 +382,7 @@ async function openTab() {
 }
 
 async function closeTab(id) {
-  if (!window.confirm('关闭标签页 ' + id + '？')) return;
+  if (!window.confirm(ZJPI18n.t('browser.confirm.closeTab', { id }))) return;
   try {
     await post('/close', { tabId: id });
     if (selected === id) selected = '';
@@ -391,11 +392,11 @@ async function closeTab(id) {
 
 async function refreshPreview(force) {
   if (!state || !state.running || !selected || document.hidden) {
-    showScreenEmpty(state && state.running ? '还没有标签页' : '浏览器未启动');
+    showScreenEmpty(state && state.running ? ZJPI18n.t('browser.viewer.noTabs') : ZJPI18n.t('browser.status.notRunning'));
     return;
   }
   if (previewBusy || (!force && Date.now() < previewDisabledUntil)) return;
-  if ($('#screen').style.display === 'none') showScreenEmpty('画面加载中…');
+  if ($('#screen').style.display === 'none') showScreenEmpty(ZJPI18n.t('browser.viewer.loadingFrame'));
   previewBusy = true;
   try {
     const r = await fetch(API + '/preview?tabId=' + encodeURIComponent(selected) + '&t=' + Date.now());
@@ -414,7 +415,7 @@ async function refreshPreview(force) {
     $('#screenEmpty').style.display = 'none';
   } catch (err) {
     previewDisabledUntil = Date.now() + 5000;
-    showScreenEmpty('画面获取失败：' + err.message);
+    showScreenEmpty(ZJPI18n.t('browser.viewer.frameFailed', { error: err.message }));
   } finally {
     previewBusy = false;
   }
@@ -432,12 +433,12 @@ function fmtTime(v) {
   if (!v) return '—';
   const d = new Date(v);
   if (isNaN(d.getTime())) return '—';
-  return d.toLocaleString('zh-CN', { hour12: false });
+  return ZJPI18n.fmtDateTime(v);
 }
 
 function openModal(title) {
   $('#modalTitle').textContent = title;
-  $('#modalBody').innerHTML = '<div class="empty">加载中…</div>';
+  $('#modalBody').innerHTML = '<div class="empty">' + esc(ZJPI18n.t('browser.modal.loading')) + '</div>';
   $('#modalExtra').style.display = 'none';
   $('#modalMask').classList.add('open');
 }
@@ -447,31 +448,35 @@ function closeModal() {
 }
 
 async function loadSnapshot() {
-  if (!selected) { toast('先选择一个标签页'); return; }
-  openModal('页面快照 · ' + selected);
+  if (!selected) { toast(ZJPI18n.t('browser.toast.selectTabFirst')); return; }
+  openModal(ZJPI18n.t('browser.modal.snapshot', { id: selected }));
   try {
     const out = await api('/snapshot?tabId=' + encodeURIComponent(selected));
     const d = out.diagnostics || {};
     const elems = out.elements || [];
     const rows = elems.map(e => '<tr><td class="ref">' + esc(e.ref) + '</td><td>' + esc(e.tag) + '</td>' +
       '<td class="txt">' + esc(e.text || e.placeholder || '') + '</td>' +
-      '<td>' + e.x + ',' + e.y + '</td><td>' + (e.disabled ? '禁用' : (e.checked ? '已选' : '')) + '</td></tr>').join('');
+      '<td>' + e.x + ',' + e.y + '</td><td>' + esc(e.disabled ? ZJPI18n.t('browser.snapshot.disabled') : (e.checked ? ZJPI18n.t('browser.snapshot.checked') : '')) + '</td></tr>').join('');
     $('#modalBody').innerHTML =
-      '<div class="diag"><span>URL：' + esc(out.url) + '</span><span>标题：' + esc(out.title) + '</span>' +
-      '<span>元素：' + (out.elementCount || 0) + ' / 展示 ' + elems.length + '</span>' +
-      '<span>控制台：' + (d.console || 0) + ' · 错误：' + (d.errors || 0) + ' · 网络：' + (d.network || 0) + ' · 失败：' + (d.failures || 0) + '</span></div>' +
+      '<div class="diag"><span>' + esc(ZJPI18n.t('browser.snapshot.url', { url: out.url || '' })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.snapshot.title', { title: out.title || '' })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.snapshot.elements', { count: ZJPI18n.fmtNumber(out.elementCount || 0), shown: ZJPI18n.fmtNumber(elems.length) })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.metrics.console', { count: ZJPI18n.fmtNumber(d.console || 0) })) +
+      ' · ' + esc(ZJPI18n.t('browser.metrics.errors', { count: ZJPI18n.fmtNumber(d.errors || 0) })) +
+      ' · ' + esc(ZJPI18n.t('browser.metrics.network', { count: ZJPI18n.fmtNumber(d.network || 0) })) +
+      ' · ' + esc(ZJPI18n.t('browser.metrics.failures', { count: ZJPI18n.fmtNumber(d.failures || 0) })) + '</span></div>' +
       '<div class="pre">' + esc(out.text || '') + '</div>' +
-      (rows ? '<table class="elems"><thead><tr><th>ref</th><th>标签</th><th>文本</th><th>坐标</th><th>状态</th></tr></thead><tbody>' + rows + '</tbody></table>' : '');
+      (rows ? '<table class="elems"><thead><tr><th>' + esc(ZJPI18n.t('browser.snapshot.colRef')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colTag')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colText')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colCoords')) + '</th><th>' + esc(ZJPI18n.t('browser.snapshot.colStatus')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '');
   } catch (err) {
     $('#modalBody').innerHTML = '<div class="banner" style="display:block">' + esc(err.message) + '</div>';
   }
 }
 
 async function loadLogs() {
-  if (!selected) { toast('先选择一个标签页'); return; }
-  openModal('诊断日志 · ' + selected);
+  if (!selected) { toast(ZJPI18n.t('browser.toast.selectTabFirst')); return; }
+  openModal(ZJPI18n.t('browser.modal.logs', { id: selected }));
   $('#modalExtra').style.display = '';
-  $('#modalExtra').textContent = '清空日志';
+  $('#modalExtra').textContent = ZJPI18n.t('browser.action.clearLogs');
   $('#modalExtra').onclick = clearLogs;
   try {
     const out = await api('/logs?tabId=' + encodeURIComponent(selected) + '&limit=200');
@@ -485,9 +490,12 @@ async function loadLogs() {
     }).join('');
     const s = logs.summary || {};
     $('#modalBody').innerHTML =
-      '<div class="diag"><span>控制台：' + (s.console || 0) + '</span><span>错误：' + (s.errors || 0) + '</span>' +
-      '<span>网络：' + (s.network || 0) + '</span><span>失败：' + (s.failures || 0) + '</span></div>' +
-      (rows ? '<div class="logs">' + rows + '</div>' : '<div class="empty">暂无日志</div>');
+      '<div class="diag">' +
+      '<span>' + esc(ZJPI18n.t('browser.metrics.console', { count: ZJPI18n.fmtNumber(s.console || 0) })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.metrics.errors', { count: ZJPI18n.fmtNumber(s.errors || 0) })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.metrics.network', { count: ZJPI18n.fmtNumber(s.network || 0) })) + '</span>' +
+      '<span>' + esc(ZJPI18n.t('browser.metrics.failures', { count: ZJPI18n.fmtNumber(s.failures || 0) })) + '</span></div>' +
+      (rows ? '<div class="logs">' + rows + '</div>' : '<div class="empty">' + esc(ZJPI18n.t('browser.logs.empty')) + '</div>');
   } catch (err) {
     $('#modalBody').innerHTML = '<div class="banner" style="display:block">' + esc(err.message) + '</div>';
   }
@@ -512,9 +520,11 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { loadState(); refreshPreview(true); }
 });
 
-loadState().then(() => { refreshPreview(true); schedulePreview(); });
-setInterval(loadState, 2500);
-setInterval(() => { if (state && state.running) renderStatus(); }, 1000);
+ZJPI18n.ready.then(() => {
+  loadState().then(() => { refreshPreview(true); schedulePreview(); });
+  setInterval(loadState, 2500);
+  setInterval(() => { if (state && state.running) renderStatus(); }, 1000);
+});
 </script>
 </body>
 </html>

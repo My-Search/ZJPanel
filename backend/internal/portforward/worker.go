@@ -75,6 +75,7 @@ type worker struct {
 	stateMu  sync.Mutex
 	runState string
 	errMsg   string
+	conflict bool
 
 	target TargetStore
 
@@ -164,12 +165,14 @@ func (w *worker) markListening() {
 	w.stateMu.Lock()
 	w.runState = StateListening
 	w.errMsg = ""
+	w.conflict = false
 	w.stateMu.Unlock()
 }
 
 func (w *worker) markFailed(err error) {
 	w.stateMu.Lock()
 	w.runState = StateFailed
+	w.conflict = IsAddrInUse(err)
 	if err != nil {
 		w.errMsg = err.Error()
 	}
@@ -183,6 +186,7 @@ func (w *worker) status() ListenerStatus {
 		MappingID: w.id,
 		State:     w.runState,
 		Error:     w.errMsg,
+		Conflict:  w.conflict,
 	}
 	w.stateMu.Unlock()
 	ls.ActiveConns = int(w.counters.active.Load())

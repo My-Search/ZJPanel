@@ -227,7 +227,10 @@ func (g *gdrive) Upload(localPath, remoteName string, step func(string)) error {
 			if n == 0 {
 				break
 			}
-			emitStep(step, "Drive 上传分片 %d/%d（%s/%s）", offset/chunkSize+1, totalChunks, humanBytes(offset+int64(n)), humanBytes(st.Size()))
+			emitStep(step, "job.backup.gdrive_chunk", map[string]any{
+				"i": offset/chunkSize + 1, "n": totalChunks,
+				"done": humanBytes(offset + int64(n)), "total": humanBytes(st.Size()),
+			})
 			put, err := http.NewRequest(http.MethodPut, location, bytes.NewReader(buf[:n]))
 			if err != nil {
 				return err
@@ -284,15 +287,15 @@ func (g *gdrive) Download(remoteName, localPath string, step func(string)) error
 		return err
 	}
 	defer out.Close()
-	n, err := copyWithProgress(out, resp.Body, step, "Drive 下载")
+	n, err := copyWithProgress(out, resp.Body, step, "job.backup.gdrive_fetch")
 	if err == nil {
-		emitStep(step, "Drive 下载完成 %s", humanBytes(n))
+		emitStep(step, "job.backup.gdrive_download", map[string]any{"size": humanBytes(n)})
 	}
 	return err
 }
 
-// copyWithProgress 每 64MiB 上报一次下载进度（step 可为 nil）。
-func copyWithProgress(w io.Writer, r io.Reader, step func(string), label string) (int64, error) {
+// copyWithProgress 每 64MiB 上报一次下载进度（step 可为 nil），progressKey 为进度文案键。
+func copyWithProgress(w io.Writer, r io.Reader, step func(string), progressKey string) (int64, error) {
 	if step == nil {
 		return io.Copy(w, r)
 	}
@@ -307,7 +310,7 @@ func copyWithProgress(w io.Writer, r io.Reader, step func(string), label string)
 			}
 			done += int64(n)
 			if done/reportEvery > (done-int64(n))/reportEvery {
-				emitStep(step, "%s 已拉取 %s…", label, humanBytes(done))
+				emitStep(step, progressKey, map[string]any{"size": humanBytes(done)})
 			}
 		}
 		if rerr == io.EOF {

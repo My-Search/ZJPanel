@@ -9,28 +9,28 @@
     <template #content>
       <div ref="panelRef" class="nb-panel">
         <div class="nb-head">
-          <b>通知中心</b>
-          <a @click.prevent="doMarkAll" class="nb-link">全部已读</a>
-          <a @click.prevent="openSettings" class="nb-link">通知设置</a>
+          <b>{{ t('components.notify.title') }}</b>
+          <a @click.prevent="doMarkAll" class="nb-link">{{ t('components.notify.markAllRead') }}</a>
+          <a @click.prevent="openSettings" class="nb-link">{{ t('components.notify.settings') }}</a>
         </div>
         <!-- 未读 / 已读分 tab：各 tab 按需加载，互不牵连 -->
         <div class="nb-tabs" role="tablist">
           <button type="button" role="tab" class="nb-tab" :class="{ on: tab === 'unread' }" @click="switchTab('unread')">
-            未读<span v-if="notify.unread" class="nb-tab-n">{{ notify.unread }}</span>
+            {{ t('components.notify.tabUnread') }}<span v-if="notify.unread" class="nb-tab-n">{{ notify.unread }}</span>
           </button>
-          <button type="button" role="tab" class="nb-tab" :class="{ on: tab === 'read' }" @click="switchTab('read')">已读</button>
+          <button type="button" role="tab" class="nb-tab" :class="{ on: tab === 'read' }" @click="switchTab('read')">{{ t('components.notify.tabRead') }}</button>
         </div>
         <a-spin :spinning="loading">
           <div class="nb-list">
             <div v-if="!displayList.length" class="nb-empty">
-              {{ tab === 'unread' ? '暂无未读通知' : '暂无已读通知' }}
+              {{ tab === 'unread' ? t('components.notify.emptyUnread') : t('components.notify.emptyRead') }}
             </div>
             <div
               v-for="it in displayList"
               :key="it.id"
               class="nb-item"
               :class="{ unread: !it.readAt }"
-              title="查看完整通知"
+              :title="t('components.notify.openDetail')"
               @click="openDetail(it)"
             >
               <span class="nb-dot" :class="it.level" :title="levelText(it.level)"></span>
@@ -50,7 +50,7 @@
     </template>
     <span ref="bellWrap">
       <a-badge :count="notify.unread" :offset="[-2, 4]" size="small">
-        <a-button type="text" class="bell-btn" title="通知中心">
+        <a-button type="text" class="bell-btn" :title="t('components.notify.title')">
           <BellOutlined />
         </a-button>
       </a-badge>
@@ -58,7 +58,7 @@
   </a-popover>
 
   <!-- 通知详情：列表只预览两行，点击项查看完整正文（已读状态同步） -->
-  <a-modal v-model:open="detailOpen" title="通知详情" :width="isMobile ? '94%' : 640" :footer="null">
+  <a-modal v-model:open="detailOpen" :title="t('components.notify.detailTitle')" :width="isMobile ? '94%' : 640" :footer="null">
     <div v-if="detailItem" class="nb-detail">
       <div class="nb-d-meta">
         <a-tag :color="levelColor(detailItem.level)">{{ levelText(detailItem.level) }}</a-tag>
@@ -67,76 +67,76 @@
         <span class="nb-d-time">{{ fmtFullTime(detailItem.createdAt) }}</span>
       </div>
       <h4 class="nb-d-title">{{ detailItem.title }}</h4>
-      <pre class="nb-d-body">{{ detailItem.body || '（无正文）' }}</pre>
+      <pre class="nb-d-body">{{ detailItem.body || t('components.notify.noBody') }}</pre>
       <div class="nb-d-actions">
-        <a-button size="small" @click="copyDetail"><CopyOutlined /> 复制内容</a-button>
+        <a-button size="small" @click="copyDetail"><CopyOutlined /> {{ t('components.notify.copyBody') }}</a-button>
       </div>
     </div>
   </a-modal>
 
   <!-- 通知设置：SMTP + 类型订阅 -->
-  <a-drawer v-model:open="setOpen" title="通知设置" :width="isMobile ? '92%' : 460" placement="right">
+  <a-drawer v-model:open="setOpen" :title="t('components.notify.settings')" :width="isMobile ? '92%' : 460" placement="right">
     <template v-if="st">
       <a-alert
         type="info"
         show-icon
-        message="站内信始终开启；勾选某消息类型后，该类通知会同时发送到收件邮箱。"
+        :message="t('components.notify.smtpHint')"
         style="margin-bottom: 14px"
       />
       <a-form layout="vertical" style="margin-bottom: 4px">
         <a-row :gutter="8">
           <a-col :span="16">
-            <a-form-item label="SMTP 服务器">
+            <a-form-item :label="t('components.notify.smtpHost')">
               <a-input v-model:value="st.smtpHost" placeholder="smtp.gmail.com" />
             </a-form-item>
           </a-col>
           <a-col :span="8">
-            <a-form-item label="端口">
+            <a-form-item :label="t('components.notify.port')">
               <a-input-number v-model:value="st.smtpPort" :min="1" :max="65535" style="width: 100%" />
             </a-form-item>
           </a-col>
         </a-row>
         <a-row :gutter="8">
           <a-col :span="12">
-            <a-form-item label="SMTP 用户">
-              <a-input v-model:value="st.smtpUser" placeholder="留空则不认证" />
+            <a-form-item :label="t('components.notify.smtpUser')">
+              <a-input v-model:value="st.smtpUser" :placeholder="t('components.notify.smtpUserPlaceholder')" />
             </a-form-item>
           </a-col>
           <a-col :span="12">
-            <a-form-item :label="st.hasPass ? 'SMTP 密码（留空沿用）' : 'SMTP 密码'">
+            <a-form-item :label="st.hasPass ? t('components.notify.smtpPassKeep') : t('components.notify.smtpPass')">
               <a-input-password v-model:value="passInput" :placeholder="st.hasPass ? '••••••' : ''" />
             </a-form-item>
           </a-col>
         </a-row>
         <a-row :gutter="8">
           <a-col :span="12">
-            <a-form-item label="发件人别名（收件箱显示名）">
+            <a-form-item :label="t('components.notify.fromAlias')">
               <a-input v-model:value="st.smtpFromAlias" placeholder="ZJPanel" />
             </a-form-item>
           </a-col>
           <a-col :span="12">
-            <a-form-item label="发件邮箱（留空用 SMTP 用户）">
-              <a-input v-model:value="st.smtpFrom" placeholder="默认用 SMTP 用户" />
+            <a-form-item :label="t('components.notify.fromEmail')">
+              <a-input v-model:value="st.smtpFrom" :placeholder="t('components.notify.fromEmailPlaceholder')" />
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item label="收件邮箱（订阅通知发送到）">
+        <a-form-item :label="t('components.notify.rcpt')">
           <a-input v-model:value="st.rcpt" placeholder="me@example.com" />
         </a-form-item>
         <a-space>
-          <a-button :loading="testing" @click="doTest">发送测试邮件</a-button>
-          <a-button type="primary" :loading="saving" @click="doSave">保存设置</a-button>
+          <a-button :loading="testing" @click="doTest">{{ t('components.notify.sendTest') }}</a-button>
+          <a-button type="primary" :loading="saving" @click="doSave">{{ t('components.notify.saveSettings') }}</a-button>
         </a-space>
       </a-form>
 
-      <a-divider style="margin: 16px 0 8px">邮件订阅（按消息类型）</a-divider>
+      <a-divider style="margin: 16px 0 8px">{{ t('components.notify.subsDivider') }}</a-divider>
       <div class="sub-list">
-        <div v-for="t in st.types" :key="t" class="sub-row">
-          <span class="sub-type">{{ t }}</span>
+        <div v-for="ty in st.types" :key="ty" class="sub-row">
+          <span class="sub-type">{{ ty }}</span>
           <a-switch
-            :checked="!!st.subs[t]"
+            :checked="!!st.subs[ty]"
             size="small"
-            @change="(v: any) => (st!.subs[t] = !!v)"
+            @change="(v: any) => (st!.subs[ty] = !!v)"
           />
         </div>
       </div>
@@ -146,12 +146,15 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { BellOutlined, RightOutlined, CopyOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { useNotify, type NotifyItem, type NotifySettings } from '../store/notify'
 import { wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
+import { fmtDateTime } from '../utils/format'
 
+const { t } = useI18n()
 const notify = useNotify()
 const popOpen = ref(false)
 const setOpen = ref(false)
@@ -178,17 +181,23 @@ async function switchTab(next: NotifyTab) {
   await loadTab(next)
 }
 
-const levelText = (l: string) => ({ info: '信息', warn: '警告', error: '错误' }[l] || l)
+const LEVEL_KEYS: Record<string, string> = {
+  info: 'components.notify.level.info',
+  warn: 'components.notify.level.warn',
+  error: 'components.notify.level.error',
+}
+const levelText = (l: string) => (LEVEL_KEYS[l] ? t(LEVEL_KEYS[l]) : l)
 const levelColor = (l: string) => ({ info: 'blue', warn: 'orange', error: 'red' }[l] || 'default')
 
-const fmtFullTime = (t: string) => new Date(t).toLocaleString('zh-CN', { hour12: false })
+const fmtFullTime = (v: string) => fmtDateTime(v)
 
-const fmtTime = (t: string) => {
-  const d = new Date(t)
-  const today = new Date()
-  const sameDay = d.toDateString() === today.toDateString()
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}-${d.getDate()} ${hm}`
+// 当天只显示时分并冠以「今天」；跨天带月日，全部交给 fmtDateTime 按当前语言排版
+const fmtTime = (v: string) => {
+  if (!v) return '-'
+  const d = new Date(v)
+  const hm = fmtDateTime(d, { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (d.toDateString() === new Date().toDateString()) return t('components.notify.today', { time: hm })
+  return fmtDateTime(d, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 async function onPopChange(open: boolean) {
@@ -215,7 +224,7 @@ async function copyDetail() {
   const text = [it.title, it.body].filter(Boolean).join('\n\n')
   try {
     await navigator.clipboard.writeText(text)
-    message.success('已复制')
+    message.success(t('common.copied'))
     return
   } catch { /* 走降级 */ }
   const ta = document.createElement('textarea')
@@ -226,7 +235,7 @@ async function copyDetail() {
   ta.select()
   const ok = document.execCommand('copy')
   document.body.removeChild(ta)
-  ok ? message.success('已复制') : message.warning('复制失败，请手动选择文本')
+  ok ? message.success(t('common.copied')) : message.warning(t('components.copyFailed'))
 }
 
 const openSettings = async () => {
@@ -256,9 +265,9 @@ const doSave = async () => {
     passInput.value = ''
     await notify.loadSettings()
     if (!notify.settings?.smtpFromAlias) notify.settings!.smtpFromAlias = 'ZJPanel'
-    message.success('已保存')
+    message.success(t('components.notify.saved'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally {
     saving.value = false
   }
@@ -267,9 +276,9 @@ const doTest = async () => {
   testing.value = true
   try {
     const r = await notify.testMail()
-    r.ok ? message.success('测试邮件已发送，请查收') : message.error(r.error || '发送失败')
+    r.ok ? message.success(t('components.notify.mailSent')) : message.error(r.error || t('components.notify.mailFailed'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '发送失败')
+    message.error(e?.response?.data?.error || t('components.notify.mailFailed'))
   } finally {
     testing.value = false
   }

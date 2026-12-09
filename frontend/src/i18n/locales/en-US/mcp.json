@@ -1,0 +1,77 @@
+{
+  "mcp": {
+    "endpoint": {
+      "message": "MCP endpoint (core tools + plugin tools grouped): POST {origin}/mcp",
+      "description": "Auth: request header X-Api-Key or Authorization: Bearer <API Key>. Protocol: Streamable HTTP (JSON-RPC 2.0, supports initialize / tools/list / tools/call). Plugin tools are collected by default: call expand_tools to get definitions, then call_tool to invoke."
+    },
+    "apiKeys": {
+      "title": "API Keys",
+      "scope": {
+        "read": "Read-only read",
+        "write": "Write write",
+        "admin": "Admin admin"
+      },
+      "generate": "Generate new Key",
+      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions such as delete/recover/firewall apply (dangerous actions also require confirm=true). Legacy keys without a scope are treated as admin.",
+      "newKey": "New Key (shown only once, save it now): {key}"
+    },
+    "keys": {
+      "scope": "Scope",
+      "prefix": "Prefix",
+      "createdAt": "Created at",
+      "lastUsed": "Last used",
+      "neverUsed": "Never used",
+      "revoke": "Revoke",
+      "revokeConfirm": "Revoke this Key?",
+      "generated": "Key generated ({scope})"
+    },
+    "tools": {
+      "title": "Tool list",
+      "legacyNotice": "Since v1.2 the core capabilities are consolidated into 7 domain-level tools (the action parameter selects the operation). Legacy tools are marked legacy and kept only for external client compatibility; built-in AI operations no longer inject them by default. Plugin tools are collected by default under the plugin:<plugin ID> group: call expand_tools to get definitions, then call_tool to invoke.",
+      "owner": {
+        "core": "Core",
+        "plugin": "Plugin {owner}"
+      },
+      "group": {
+        "alwaysVisible": "Always visible"
+      },
+      "categoryDefault": "General",
+      "actionCount": "{count} actions",
+      "risk": {
+        "popover": "Actions and risks",
+        "danger": "Danger",
+        "write": "Write",
+        "read": "Read"
+      },
+      "col": {
+        "name": "Tool name",
+        "group": "Group",
+        "owner": "Source",
+        "category": "Category",
+        "actions": "Actions",
+        "description": "Description"
+      }
+    },
+    "groups": {
+      "title": "Plugin tool groups (default)",
+      "notice": "After a plugin is enabled, its MCP tools are automatically grouped under plugin:<plugin ID> and collected by default, and no longer appear in /mcp tools/list. Callers first call expand_tools to get tool definitions, then call_tool to execute; the group disappears automatically when the plugin is disabled. Group descriptions only cover capabilities actually registered as MCP tools; richer features on the plugin page (such as database row editing and DDL) are not listed here.",
+      "collecting": "Collecting",
+      "col": {
+        "key": "Group key",
+        "plugin": "Plugin",
+        "toolCount": "Tools",
+        "state": "Status",
+        "summary": "Description"
+      }
+    },
+    "quick": {
+      "title": "Quick access (Claude / any MCP client)",
+      "apiKeyPlaceholder": "your API Key",
+      "pluginId": "Plugin ID",
+      "toolName": "Tool name",
+      "usagePrefix": "Plugin tools are collected by default: first",
+      "usageThen": "to get definitions, then",
+      "usageSuffix": "to invoke."
+    }
+  }
+}

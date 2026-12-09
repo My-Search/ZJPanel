@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Webhooks 服务</title>
+<title data-i18n="webhook.title">Webhooks 服务</title>
+<script src="/plugin-shared/zjp-i18n.js" data-catalog="./i18n"></script>
 <style>
   :root {
     --bg: #f5f7fa; --card: #ffffff; --border: #e5e7eb; --text: #1f1f1f;
@@ -74,36 +75,40 @@
 <body>
 <div class="wrap">
   <div class="topbar">
-    <h1>Webhooks 服务</h1>
+    <h1 data-i18n="webhook.title">Webhooks 服务</h1>
     <div style="display:flex;gap:8px">
-      <button class="btn" onclick="loadAll()">刷新</button>
-      <button class="btn primary" onclick="openEditor()">+ 新建 Hook</button>
+      <button class="btn" data-i18n="webhook.refresh" onclick="loadAll()">刷新</button>
+      <button class="btn primary" data-i18n="webhook.newHook" onclick="openEditor()">+ 新建 Hook</button>
     </div>
   </div>
   <div class="card" style="color:var(--dim);font-size:12px">
-    在 GitHub 仓库 → Settings → Webhooks 中添加 <code style="font-size:11px">application/json</code> POST 到下方接收 URL，Secret 填各 Hook 的密钥；
-    推送事件将自动校验 X-Hub-Signature 后执行部署命令。旧 /opt/webhook 服务（9000 端口）可迁移至此。
-    执行位置可选面板本机或「主机」页里的主机（需已配置 SSH 密码/私钥）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致）。
-    执行中可实时查看输出，完成后自动落历史记录。
+    <div>
+      <span data-i18n="webhook.help.githubBefore">在 GitHub 仓库 → Settings → Webhooks 中添加</span>
+      <code style="font-size:11px">application/json</code>
+      <span data-i18n="webhook.help.githubAfter">POST 到下方接收 URL，Secret 填各 Hook 的密钥；</span>
+    </div>
+    <div data-i18n="webhook.help.verify">推送事件将自动校验 X-Hub-Signature 后执行部署命令。旧 /opt/webhook 服务（9000 端口）可迁移至此。</div>
+    <div data-i18n="webhook.help.target">执行位置可选面板本机或「主机」页里的主机（需已配置 SSH 密码/私钥）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致）。</div>
+    <div data-i18n="webhook.help.live">执行中可实时查看输出，完成后自动落历史记录。</div>
   </div>
   <div id="list"></div>
 </div>
 
 <div class="modal-mask" id="editorMask">
   <div class="modal">
-    <h3 id="editorTitle">新建 Hook</h3>
+    <h3 id="editorTitle" data-i18n="webhook.editor.newTitle">新建 Hook</h3>
     <div class="form-grid">
-      <div><label>ID（URL 标识，小写字母/数字/短横线）</label><input id="f_id" placeholder="agentswork"></div>
-      <div><label>通知邮箱（可选）</label><input id="f_mail" placeholder="me@example.com"></div>
-      <div style="grid-column:1/-1"><label>项目路径（工作目录：本机为容器内路径；远端主机时为远端路径）</label><input id="f_path" placeholder="/opt/AgentsWorkStudio"></div>
-      <div style="grid-column:1/-1"><label>部署命令（bash 执行）</label><input id="f_cmd" placeholder="bash update.sh local"></div>
-      <div style="grid-column:1/-1"><label>执行位置（关联主机）</label><select id="f_target"></select></div>
-      <div style="grid-column:1/-1"><label>Secret（留空自动生成；编辑留空沿用旧值）</label><input id="f_secret" placeholder="自动生成"></div>
-      <div><label><input type="checkbox" id="f_enabled" checked style="width:auto"> 启用</label></div>
+      <div><label data-i18n="webhook.editor.idLabel">ID（URL 标识，小写字母/数字/短横线）</label><input id="f_id" placeholder="agentswork"></div>
+      <div><label data-i18n="webhook.editor.mailLabel">通知邮箱（可选）</label><input id="f_mail" placeholder="me@example.com"></div>
+      <div style="grid-column:1/-1"><label data-i18n="webhook.editor.pathLabel">项目路径（工作目录：本机为容器内路径；远端主机时为远端路径）</label><input id="f_path" placeholder="/opt/AgentsWorkStudio"></div>
+      <div style="grid-column:1/-1"><label data-i18n="webhook.editor.cmdLabel">部署命令（bash 执行）</label><input id="f_cmd" placeholder="bash update.sh local"></div>
+      <div style="grid-column:1/-1"><label data-i18n="webhook.editor.targetLabel">执行位置（关联主机）</label><select id="f_target"></select></div>
+      <div style="grid-column:1/-1"><label data-i18n="webhook.editor.secretLabel">Secret（留空自动生成；编辑留空沿用旧值）</label><input id="f_secret" data-i18n-placeholder="webhook.editor.secretPlaceholder" placeholder="自动生成"></div>
+      <div><label><input type="checkbox" id="f_enabled" checked style="width:auto"> <span data-i18n="webhook.editor.enabled">启用</span></label></div>
     </div>
     <div class="modal-foot">
-      <button class="btn" onclick="closeEditor()">取消</button>
-      <button class="btn primary" onclick="saveHook()">保存</button>
+      <button class="btn" data-i18n="webhook.editor.cancel" onclick="closeEditor()">取消</button>
+      <button class="btn primary" data-i18n="webhook.editor.save" onclick="saveHook()">保存</button>
     </div>
   </div>
 </div>
@@ -111,16 +116,16 @@
 <div class="modal-mask" id="logMask">
   <div class="modal log-modal">
     <div class="log-head">
-      <h3 id="logTitle">执行日志</h3>
-      <span class="badge" id="logStatus">运行中</span>
+      <h3 id="logTitle" data-i18n="webhook.log.title">执行日志</h3>
+      <span class="badge" id="logStatus" data-i18n="webhook.status.running">运行中</span>
       <span class="log-dur" id="logDur"></span>
     </div>
     <div class="log-meta" id="logMeta"></div>
     <pre class="log-pre live" id="logPre"></pre>
     <div class="modal-foot">
       <span class="log-hint" id="logHint"></span>
-      <button class="btn danger" id="stopBtn" onclick="stopRun()" style="display:none">停止执行</button>
-      <button class="btn" onclick="closeRunLog()">关闭</button>
+      <button class="btn danger" id="stopBtn" data-i18n="webhook.log.stop" onclick="stopRun()" style="display:none">停止执行</button>
+      <button class="btn" data-i18n="webhook.log.close" onclick="closeRunLog()">关闭</button>
     </div>
   </div>
 </div>
@@ -138,11 +143,16 @@ try {
 } catch (e) { /* 跨域降级 */ }
 
 const $ = (s) => document.querySelector(s);
+const t = (key, params) => ZJPI18n.t(key, params);
 const api = (p, opt) => fetch('/api/plugin/webhooks' + p, opt).then(r => r.json());
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2200); }
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.style.display = 'block'; setTimeout(() => el.style.display = 'none', 2200); }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
-const STATUS_TEXT = { running: '运行中', success: '成功', failed: '失败', timeout: '超时', stopped: '已停止' };
+const STATUS_TOKENS = ['running', 'success', 'failed', 'timeout', 'stopped'];
+// 状态 token 只做显示层映射，数据值保持后端原样
+function statusText(status) {
+  return t('webhook.status.' + (STATUS_TOKENS.includes(status) ? status : 'running'));
+}
 let hooks = [];
 let hosts = [];
 let allHosts = [];
@@ -153,34 +163,37 @@ let live = null; // 当前实时订阅：{runId, hookId, startedMs, es, pollTime
 
 function hostLabel(id) {
   const h = hosts.find(x => x.id === id);
-  if (h) return h.name || h.host || ('主机#' + id);
+  if (h) return h.name || h.host || t('webhook.host.fallback', { id: id });
   const raw = allHosts.find(x => x.id === id);
-  if (!raw) return '主机#' + id + '（已删除）';
-  if (raw.local) return '本机（内置主机）';
-  return raw.name || raw.host || ('主机#' + id);
+  if (!raw) return t('webhook.host.deleted', { id: id });
+  if (raw.local) return t('webhook.host.builtin');
+  return raw.name || raw.host || t('webhook.host.fallback', { id: id });
 }
-function targetLabel(t) {
-  if (!t) return '本机';
-  const s = String(t);
-  if (s.indexOf('ssh:') === 0) return '主机 · ' + esc(hostLabel(+s.slice(4)));
+function targetLabel(target) {
+  if (!target) return t('webhook.target.local');
+  const s = String(target);
+  if (s.indexOf('ssh:') === 0) return t('webhook.target.host', { name: hostLabel(+s.slice(4)) });
   return esc(s);
 }
 // 执行位置文案：主机可用时展示「主机 · 名称」；失效时给出原因并提供重新关联入口
 function targetMeta(id, hookId) {
-  if (!id) return '本机';
-  if (hosts.find(x => x.id === id)) return '主机 · ' + esc(hostLabel(id));
+  if (!id) return t('webhook.target.local');
+  if (hosts.find(x => x.id === id)) return t('webhook.target.host', { name: esc(hostLabel(id)) });
   const raw = allHosts.find(x => x.id === id);
-  const why = !raw ? '主机已删除' : raw.local ? '内置本机请直接选「本机」' : '该主机未配置 SSH 凭据';
-  return '<span class="warn">关联主机不可用（' + why + '）</span> '
-    + '<button class="btn small" onclick="openEditor(\'' + esc(hookId) + '\')">重新关联</button>';
+  const why = !raw ? t('webhook.host.reason.deleted') : raw.local ? t('webhook.host.reason.local') : t('webhook.host.reason.noCreds');
+  return '<span class="warn">' + t('webhook.host.unavailable', { reason: why }) + '</span> '
+    + '<button class="btn small" onclick="openEditor(\'' + esc(hookId) + '\')">' + t('webhook.host.rebind') + '</button>';
 }
 function fmtDur(ms) {
   if (ms == null || isNaN(ms) || ms < 0) return '—';
-  if (ms < 1000) return Math.round(ms) + 'ms';
-  const s = ms / 1000;
-  if (s < 60) return s.toFixed(1) + 's';
-  const m = Math.floor(s / 60);
-  return m + 'm' + Math.round(s % 60) + 's';
+  if (ms < 1000) return ZJPI18n.fmtNumber(Math.round(ms)) + 'ms';
+  return ZJPI18n.fmtDuration(Math.round(ms / 1000));
+}
+// 后端时间戳为 "YYYY-MM-DD HH:MM:SS"，先归一化再按当前语言格式化
+function fmtStamp(v) {
+  if (!v) return '—';
+  const d = new Date(String(v).replace(' ', 'T'));
+  return isNaN(d.getTime()) ? String(v) : ZJPI18n.fmtDateTime(d);
 }
 function sinceOf(startAt) {
   const d = new Date(String(startAt || '').replace(' ', 'T'));
@@ -200,29 +213,29 @@ async function loadAll() {
 }
 function render() {
   const el = $('#list');
-  if (!hooks.length) { el.innerHTML = '<div class="empty">还没有 Hook，点右上角「新建 Hook」创建第一个</div>'; return; }
+  if (!hooks.length) { el.innerHTML = '<div class="empty">' + t('webhook.empty') + '</div>'; return; }
   el.innerHTML = hooks.map(h => `
     <div class="card">
       <div class="hook-head">
         <span class="hook-id">${esc(h.id)}</span>
-        <span class="hook-dot ${h.enabled ? 'on' : ''}" title="${h.enabled ? '已启用' : '已停用'}" aria-label="${h.enabled ? '已启用' : '已停用'}"></span>
+        <span class="hook-dot ${h.enabled ? 'on' : ''}" title="${h.enabled ? t('webhook.enabledOn') : t('webhook.disabledOn')}" aria-label="${h.enabled ? t('webhook.enabledOn') : t('webhook.disabledOn')}"></span>
         <span class="badge running hook-badge" data-hook-badge="${esc(h.id)}" style="display:none"></span>
         <div class="hook-actions">
-          <button class="btn small" onclick="runHook('${esc(h.id)}')">立即执行</button>
-          <button class="btn small" onclick="toggleHook('${esc(h.id)}', ${!h.enabled})">${h.enabled ? '停用' : '启用'}</button>
-          <button class="btn small" onclick="showLogs('${esc(h.id)}')">日志</button>
-          <button class="btn small" onclick="openEditor('${esc(h.id)}')">编辑</button>
-          <button class="btn small danger" onclick="delHook('${esc(h.id)}')">删除</button>
+          <button class="btn small" onclick="runHook('${esc(h.id)}')">${t('webhook.runNow')}</button>
+          <button class="btn small" onclick="toggleHook('${esc(h.id)}', ${!h.enabled})">${h.enabled ? t('webhook.disable') : t('webhook.enable')}</button>
+          <button class="btn small" onclick="showLogs('${esc(h.id)}')">${t('webhook.showLogs')}</button>
+          <button class="btn small" onclick="openEditor('${esc(h.id)}')">${t('webhook.edit')}</button>
+          <button class="btn small danger" onclick="delHook('${esc(h.id)}')">${t('webhook.delete')}</button>
         </div>
       </div>
-      <div class="meta">项目：${esc(h.projectPath)} · 命令：${esc(h.deployCmd)}
-        · 执行位置：${targetMeta(h.sshHostId, h.id)}
-        ${h.notifyMail ? '· 通知：' + esc(h.notifyMail) : ''}</div>
+      <div class="meta">${t('webhook.meta.project')}${esc(h.projectPath)} · ${t('webhook.meta.command')}${esc(h.deployCmd)}
+        · ${t('webhook.meta.target')}${targetMeta(h.sshHostId, h.id)}
+        ${h.notifyMail ? ' · ' + t('webhook.meta.notify') + esc(h.notifyMail) : ''}</div>
       <div class="url-box">
         <code>POST /api/pub/plugin/webhooks/hook/${esc(h.id)}</code>
         <span class="secret">Secret: <code class="secret-mask">••••••••••••</code></span>
-        <button class="btn small" onclick="copySecret('${esc(h.id)}')">复制 Secret</button>
-        <button class="btn small" onclick="copyText(location.origin+'/api/pub/plugin/webhooks/hook/${esc(h.id)}')">复制 URL</button>
+        <button class="btn small" onclick="copySecret('${esc(h.id)}')">${t('webhook.copySecret')}</button>
+        <button class="btn small" onclick="copyText(location.origin+'/api/pub/plugin/webhooks/hook/${esc(h.id)}')">${t('webhook.copyUrl')}</button>
       </div>
       <div id="logs-${esc(h.id)}"></div>
     </div>`).join('');
@@ -235,45 +248,45 @@ function renderHookBadges() {
   document.querySelectorAll('[data-hook-badge]').forEach(el => {
     const n = counts.get(el.dataset.hookBadge) || 0;
     el.style.display = n ? 'inline-block' : 'none';
-    el.textContent = n ? (n > 1 ? `进行中 x${n}` : '进行中') : '';
-    el.title = n ? '点击「日志」可查看进行中的执行' : '';
+    el.textContent = n ? (n > 1 ? t('webhook.activeCount', { n: ZJPI18n.fmtNumber(n) }) : t('webhook.active')) : '';
+    el.title = n ? t('webhook.activeHint') : '';
   });
 }
 function copySecret(id) {
   const h = hooks.find(x => x.id === id);
-  if (!h || !h.secret) { toast('该 Hook 没有 Secret'); return; }
+  if (!h || !h.secret) { toast(t('webhook.noSecret')); return; }
   copyText(h.secret);
 }
 // 面板常用 http 访问（非安全上下文），navigator.clipboard 不可用时走 execCommand 兜底
-function copyText(t) {
+function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(t).then(() => toast('已复制'), () => legacyCopy(t));
+    navigator.clipboard.writeText(text).then(() => toast(t('webhook.copied')), () => legacyCopy(text));
     return;
   }
-  legacyCopy(t);
+  legacyCopy(text);
 }
-function legacyCopy(t) {
+function legacyCopy(text) {
   const ta = document.createElement('textarea');
-  ta.value = t;
+  ta.value = text;
   ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0';
   document.body.appendChild(ta);
   ta.select();
-  try { document.execCommand('copy'); toast('已复制'); } catch (e) { toast('复制失败'); }
+  try { document.execCommand('copy'); toast(t('webhook.copied')); } catch (e) { toast(t('webhook.copyFailed')); }
   ta.remove();
 }
 
 function openEditor(id) {
   const h = hooks.find(x => x.id === id) || {};
-  $('#editorTitle').textContent = id ? '编辑 Hook · ' + id : '新建 Hook';
+  $('#editorTitle').textContent = id ? t('webhook.editor.editTitle', { id: id }) : t('webhook.editor.newTitle');
   $('#f_id').value = h.id || ''; $('#f_id').disabled = !!id;
   $('#f_path').value = h.projectPath || ''; $('#f_cmd').value = h.deployCmd || '';
   $('#f_mail').value = h.notifyMail || ''; $('#f_secret').value = '';
   $('#f_enabled').checked = id ? !!h.enabled : true;
   const sel = $('#f_target');
-  sel.innerHTML = '<option value="0">本机（面板执行环境）</option>' +
-    hosts.map(x => `<option value="${x.id}">主机 · ${esc(hostLabel(x.id))}</option>`).join('');
+  sel.innerHTML = '<option value="0">' + t('webhook.editor.targetLocal') + '</option>' +
+    hosts.map(x => `<option value="${x.id}">${t('webhook.target.host', { name: esc(hostLabel(x.id)) })}</option>`).join('');
   if (h.sshHostId && !hosts.find(x => x.id === h.sshHostId)) {
-    sel.innerHTML += `<option value="${h.sshHostId}">${esc(hostLabel(h.sshHostId))}，请重新选择</option>`;
+    sel.innerHTML += `<option value="${h.sshHostId}">${t('webhook.editor.targetReselect', { name: esc(hostLabel(h.sshHostId)) })}</option>`;
   }
   sel.value = String(h.sshHostId || 0);
   $('#editorMask').classList.add('open');
@@ -283,7 +296,7 @@ function closeEditor() { $('#editorMask').classList.remove('open'); }
 async function saveHook() {
   const target = +$('#f_target').value || 0;
   if (target > 0 && !hosts.find(h => h.id === target)) {
-    toast('关联主机已删除或未配置 SSH 凭据，请重新选择执行主机'); $('#f_target').focus(); return;
+    toast(t('webhook.toast.hostInvalid')); $('#f_target').focus(); return;
   }
   const body = {
     id: $('#f_id').value.trim(), projectPath: $('#f_path').value.trim(),
@@ -293,12 +306,12 @@ async function saveHook() {
   };
   const r = await api('/hooks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (r.error) { toast(r.error); return; }
-  toast('已保存'); closeEditor(); loadAll();
+  toast(t('webhook.toast.saved')); closeEditor(); loadAll();
 }
 async function delHook(id) {
-  if (!confirm('删除 Hook ' + id + '？')) return;
+  if (!confirm(t('webhook.confirm.delete', { id: id }))) return;
   await api('/hooks/' + id, { method: 'DELETE' });
-  toast('已删除'); loadAll(); pollActive();
+  toast(t('webhook.toast.deleted')); loadAll(); pollActive();
 }
 async function toggleHook(id, enabled) {
   const h = hooks.find(x => x.id === id);
@@ -309,10 +322,10 @@ async function toggleHook(id, enabled) {
 // ---- 执行 ----
 
 async function runHook(id) {
-  if (activeRuns.some(x => x.hookId === id)) { toast('该 Hook 已有执行在进行中，请等完成后再试'); return; }
-  toast('已触发执行');
+  if (activeRuns.some(x => x.hookId === id)) { toast(t('webhook.toast.alreadyRunning')); return; }
+  toast(t('webhook.toast.triggered'));
   const r = await api('/hooks/' + id + '/run', { method: 'POST' });
-  if (r.error) { toast('执行失败: ' + r.error); return; }
+  if (r.error) { toast(t('webhook.toast.runFailed', { error: r.error })); return; }
   pollActive();
   showLogs(id);
   openLiveRun(r.runId, id, r.startAt, r.target);
@@ -343,16 +356,16 @@ async function showLogs(id) {
   if (!box) return;
   const logs = await api('/logs/' + id) || [];
   logsCache[id] = logs;
-  if (!logs.length) { box.innerHTML = '<div class="meta">暂无执行记录</div>'; return; }
+  if (!logs.length) { box.innerHTML = '<div class="meta">' + t('webhook.logs.empty') + '</div>'; return; }
   box.innerHTML = `
     <table class="logs">
-      <tr><th>时间</th><th>目标</th><th>退出码</th><th>用时</th><th>操作</th></tr>
+      <tr><th>${t('webhook.logs.time')}</th><th>${t('webhook.logs.target')}</th><th>${t('webhook.logs.exitCode')}</th><th>${t('webhook.logs.duration')}</th><th>${t('webhook.logs.actions')}</th></tr>
       ${logs.map((l, i) => `<tr>
-        <td>${esc(l.startAt)}</td>
+        <td>${esc(fmtStamp(l.startAt))}</td>
         <td>${targetLabel(l.target)}</td>
-        <td class="${l.status === 'running' ? '' : (l.exitCode === 0 ? 'ok' : 'fail')}">${l.status === 'running' ? '<span class="badge running">运行中</span>' : (l.status === 'stopped' ? '<span class="badge stopped">已停止</span>' : esc(l.exitCode))}</td>
+        <td class="${l.status === 'running' ? '' : (l.exitCode === 0 ? 'ok' : 'fail')}">${l.status === 'running' ? '<span class="badge running">' + t('webhook.status.running') + '</span>' : (l.status === 'stopped' ? '<span class="badge stopped">' + t('webhook.status.stopped') + '</span>' : esc(l.exitCode))}</td>
         <td>${l.durationMs ? fmtDur(l.durationMs) : '—'}</td>
-        <td><button class="btn small" onclick="openLogByIndex('${esc(id)}',${i})">${l.status === 'running' ? '实时查看' : '查看输出'}</button></td>
+        <td><button class="btn small" onclick="openLogByIndex('${esc(id)}',${i})">${l.status === 'running' ? t('webhook.logs.live') : t('webhook.logs.view')}</button></td>
       </tr>`).join('')}
     </table>`;
 }
@@ -371,14 +384,14 @@ function openLogByIndex(id, i) {
 // ---- 实时日志弹窗 ----
 
 function setLogHead(hookId, target, startAt) {
-  $('#logTitle').textContent = '执行日志 · ' + hookId;
-  $('#logMeta').innerHTML = '目标 ' + targetLabel(target) + (startAt ? ' · 开始 ' + esc(startAt) : '');
+  $('#logTitle').textContent = t('webhook.log.titleName', { id: hookId });
+  $('#logMeta').innerHTML = t('webhook.log.metaTarget', { target: targetLabel(target) }) + (startAt ? ' · ' + t('webhook.log.metaStart', { time: esc(fmtStamp(startAt)) }) : '');
 }
 function setLogStatus(status, exitCode) {
   const b = $('#logStatus');
   const cls = status === 'success' ? 'success' : status === 'timeout' ? 'timeout' : status === 'stopped' ? 'stopped' : status === 'failed' ? 'failed' : 'running';
   b.className = 'badge ' + cls;
-  b.textContent = (STATUS_TEXT[status] || '运行中') + (status !== 'running' && exitCode != null && exitCode >= 0 ? ' · exit ' + exitCode : '');
+  b.textContent = statusText(status) + (status !== 'running' && exitCode != null && exitCode >= 0 ? t('webhook.log.exitCode', { code: esc(exitCode) }) : '');
   // 「停止执行」只在运行中可用
   const btn = $('#stopBtn');
   if (btn) btn.style.display = status === 'running' ? '' : 'none';
@@ -405,20 +418,20 @@ function openLiveRun(runId, hookId, startAt, target) {
   $('#logPre').textContent = '';
   setLogHead(hookId, target, startAt);
   setLogStatus('running');
-  $('#logHint').textContent = '连接实时输出…';
+  $('#logHint').textContent = t('webhook.log.connecting');
   live = { runId: runId, hookId: hookId, startedMs: sinceOf(startAt), es: null, pollTimer: null, pollMode: false };
-  $('#logDur').textContent = '已运行 ' + fmtDur(Date.now() - live.startedMs);
+  $('#logDur').textContent = t('webhook.log.runningFor', { duration: fmtDur(Date.now() - live.startedMs) });
   connectStream(live);
 }
 function connectStream(w) {
-  if (typeof EventSource === 'undefined') { startPolling(w, '浏览器不支持实时推送，已切换轮询'); return; }
+  if (typeof EventSource === 'undefined') { startPolling(w, t('webhook.log.noEventSource')); return; }
   let es;
   try {
     es = new EventSource('/api/plugin/webhooks/runs/' + encodeURIComponent(w.runId) + '/stream');
-  } catch (e) { startPolling(w, '实时连接创建失败，已切换轮询'); return; }
+  } catch (e) { startPolling(w, t('webhook.log.streamFailed')); return; }
   w.es = es;
   let got = false;
-  const first = setTimeout(() => { if (live === w && !got) startPolling(w, '等待输出，已切换轮询'); }, 4000);
+  const first = setTimeout(() => { if (live === w && !got) startPolling(w, t('webhook.log.waitOutput')); }, 4000);
   es.onmessage = (ev) => {
     if (live !== w) { es.close(); return; }
     let msg;
@@ -426,7 +439,7 @@ function connectStream(w) {
     if (msg.type === 'out') {
       got = true; clearTimeout(first);
       appendLog((msg.data && msg.data.text) || '');
-      $('#logHint').textContent = '实时输出中…';
+      $('#logHint').textContent = t('webhook.log.streaming');
     } else if (msg.type === 'done') {
       clearTimeout(first);
       try { es.close(); } catch (e) {}
@@ -444,7 +457,7 @@ function startPolling(w, hint) {
   if (live !== w || w.pollMode) return;
   w.pollMode = true;
   if (w.es) { try { w.es.close(); } catch (e) {} w.es = null; }
-  $('#logHint').textContent = hint || '实时连接中断，已切换轮询';
+  $('#logHint').textContent = hint || t('webhook.log.pollFallback');
   const tick = async () => {
     if (live !== w) return;
     try {
@@ -466,8 +479,8 @@ function finishLive(w, info) {
   stopLive();
   const st = info.status || 'success';
   setLogStatus(st, info.exitCode);
-  $('#logDur').textContent = info.durationMs ? '用时 ' + fmtDur(info.durationMs) : '';
-  $('#logHint').textContent = st === 'success' ? '执行完成' : '执行结束（' + (STATUS_TEXT[st] || st) + '）';
+  $('#logDur').textContent = info.durationMs ? t('webhook.log.duration', { duration: fmtDur(info.durationMs) }) : '';
+  $('#logHint').textContent = st === 'success' ? t('webhook.log.done') : t('webhook.log.ended', { status: statusText(st) });
   if (w.hookId) showLogs(w.hookId);
   pollActive();
 }
@@ -484,25 +497,28 @@ async function stopRun() {
   if (!live) return;
   const w = live;
   const btn = $('#stopBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '停止中…'; }
+  if (btn) { btn.disabled = true; btn.textContent = t('webhook.log.stopping'); }
   try {
     const r = await api('/runs/' + encodeURIComponent(w.runId) + '/stop', { method: 'POST' });
-    if (!r.ok) toast('执行已结束');
+    if (!r.ok) toast(t('webhook.toast.runEnded'));
   } catch (e) {
-    toast('停止请求失败');
+    toast(t('webhook.toast.stopFailed'));
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '停止执行'; }
+    if (btn) { btn.disabled = false; btn.textContent = t('webhook.log.stop'); }
   }
 }
 
-// 每秒刷新实时日志的运行时长
-setInterval(() => {
-  if (live) $('#logDur').textContent = '已运行 ' + fmtDur(Date.now() - live.startedMs);
-}, 1000);
-setInterval(pollActive, 2500);
+// catalog 就绪后再启动首轮渲染，避免动态文案闪出 key
+ZJPI18n.ready.then(() => {
+  // 每秒刷新实时日志的运行时长
+  setInterval(() => {
+    if (live) $('#logDur').textContent = t('webhook.log.runningFor', { duration: fmtDur(Date.now() - live.startedMs) });
+  }, 1000);
+  setInterval(pollActive, 2500);
 
-loadAll();
-pollActive();
+  loadAll();
+  pollActive();
+});
 </script>
 </body>
 </html>

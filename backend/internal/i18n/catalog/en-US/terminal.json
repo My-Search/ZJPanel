@@ -1,0 +1,8 @@
+{
+  "terminal.local_label": "Local terminal",
+  "terminal.local_unsupported": "The local terminal is only available on Linux or in a container",
+  "terminal.agent_disconnected": "Agent terminal disconnected; reconnecting in the background…",
+  "terminal.ssh_disconnected": "SSH connection lost; reconnecting in the background…",
+  "terminal.ssh_host_deleted": "The SSH host has been deleted; reconnection stopped. You can close this session",
+  "terminal.reconnected": "Reconnected at {time}"
+}

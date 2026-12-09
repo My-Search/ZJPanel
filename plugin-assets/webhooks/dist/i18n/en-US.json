@@ -1,0 +1,121 @@
+{
+  "webhook": {
+    "title": "Webhooks Service",
+    "refresh": "Refresh",
+    "newHook": "+ New Hook",
+    "help": {
+      "githubBefore": "In your GitHub repository → Settings → Webhooks, add an",
+      "githubAfter": "POST to the receiving URL below and set Secret to each Hook's secret;",
+      "verify": "Push events are automatically verified against X-Hub-Signature before the deploy command runs. The legacy /opt/webhook service (port 9000) can be migrated here.",
+      "target": "The execution target can be the panel host or a host on the Hosts page (SSH password/key must be configured); once bound, commands run on that host in a login shell environment (same as opening a terminal manually).",
+      "live": "Watch output live while a hook runs; history is recorded automatically when it finishes."
+    },
+    "empty": "No hooks yet. Click New Hook in the top right to create your first one.",
+    "enabledOn": "Enabled",
+    "disabledOn": "Disabled",
+    "runNow": "Run now",
+    "disable": "Disable",
+    "enable": "Enable",
+    "logs": "Logs",
+    "showLogs": "Logs",
+    "edit": "Edit",
+    "delete": "Delete",
+    "meta": {
+      "project": "Project: ",
+      "command": "Command: ",
+      "target": "Target: ",
+      "notify": "Notification: "
+    },
+    "copySecret": "Copy Secret",
+    "copyUrl": "Copy URL",
+    "noSecret": "This Hook has no Secret",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "active": "Running",
+    "activeCount": "Running x{n}",
+    "activeHint": "Click Logs to view the running execution",
+    "target": {
+      "local": "Panel host",
+      "host": "Host · {name}"
+    },
+    "host": {
+      "fallback": "Host #{id}",
+      "deleted": "Host #{id} (deleted)",
+      "builtin": "Panel host (built-in)",
+      "noCreds": "{name} (no SSH credentials)",
+      "unavailable": "Linked host unavailable ({reason})",
+      "rebind": "Re-link",
+      "reason": {
+        "deleted": "host deleted",
+        "local": "for the built-in host, select Panel host directly",
+        "noCreds": "this host has no SSH credentials"
+      }
+    },
+    "status": {
+      "running": "Running",
+      "success": "Success",
+      "failed": "Failed",
+      "timeout": "Timeout",
+      "stopped": "Stopped"
+    },
+    "editor": {
+      "newTitle": "New Hook",
+      "editTitle": "Edit Hook · {id}",
+      "idLabel": "ID (URL identifier, lowercase letters/digits/hyphens)",
+      "mailLabel": "Notification email (optional)",
+      "pathLabel": "Project path (working directory: a path inside the container on the panel host; a remote path on a remote host)",
+      "cmdLabel": "Deploy command (run with bash)",
+      "targetLabel": "Execution target (linked host)",
+      "targetLocal": "Panel host (panel runtime)",
+      "targetReselect": "{name}, please choose again",
+      "secretLabel": "Secret (leave blank to auto-generate; when editing, blank keeps the current value)",
+      "secretPlaceholder": "Auto-generated",
+      "enabled": "Enabled",
+      "cancel": "Cancel",
+      "save": "Save"
+    },
+    "log": {
+      "title": "Execution log",
+      "titleName": "Execution log · {id}",
+      "metaTarget": "Target {target}",
+      "metaStart": "Started {time}",
+      "duration": "Took {duration}",
+      "runningFor": "Running for {duration}",
+      "connecting": "Connecting to live output…",
+      "streaming": "Streaming live output…",
+      "pollFallback": "Live connection lost; switched to polling",
+      "noEventSource": "This browser does not support live push; switched to polling",
+      "streamFailed": "Failed to create live connection; switched to polling",
+      "waitOutput": "Waiting for output; switched to polling",
+      "done": "Execution finished",
+      "ended": "Execution ended ({status})",
+      "exitCode": " · exit {code}",
+      "stop": "Stop",
+      "stopping": "Stopping…",
+      "close": "Close"
+    },
+    "logs": {
+      "time": "Time",
+      "target": "Target",
+      "exitCode": "Exit code",
+      "duration": "Duration",
+      "actions": "Actions",
+      "empty": "No executions yet",
+      "live": "View live",
+      "view": "View output"
+    },
+    "toast": {
+      "triggered": "Execution triggered",
+      "runFailed": "Run failed: {error}",
+      "saved": "Saved",
+      "deleted": "Deleted",
+      "hostInvalid": "The linked host was deleted or has no SSH credentials; please choose another execution host",
+      "alreadyRunning": "This Hook is already running; please wait for it to finish",
+      "runEnded": "Execution already ended",
+      "stopFailed": "Stop request failed"
+    },
+    "confirm": {
+      "delete": "Delete Hook {id}?"
+    }
+  }
+}

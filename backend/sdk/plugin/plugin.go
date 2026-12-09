@@ -37,6 +37,27 @@ type Meta struct {
 	Permissions     []string     `json:"permissions,omitempty"` // 预留：http/fs/exec/docker/nginx
 	Menu            []Menu       `json:"menu,omitempty"`
 	Settings        []SettingDef `json:"settings,omitempty"`
+
+	// I18n 语言覆盖层：key 为 locale（如 en-US），缺省字段回落上面的默认中文。
+	// 外部 plugin.yaml 同构（yaml 解析同样支持 i18n 块）。
+	I18n map[string]MetaI18n `json:"i18n,omitempty" yaml:"i18n,omitempty"`
+}
+
+// MetaI18n 插件元数据的单语言覆盖。列表型贡献按稳定键覆盖：
+// Menu 用 path，Settings 用 setting key，避免数组顺序在翻译时漂移。
+type MetaI18n struct {
+	Name            string                 `json:"name,omitempty" yaml:"name,omitempty"`
+	Description     string                 `json:"description,omitempty" yaml:"description,omitempty"`
+	MCPToolsSummary string                 `json:"mcpToolsSummary,omitempty" yaml:"mcpToolsSummary,omitempty"`
+	Menu            map[string]string      `json:"menu,omitempty" yaml:"menu,omitempty"`         // path -> title
+	Settings        map[string]SettingI18n `json:"settings,omitempty" yaml:"settings,omitempty"` // key -> title/help
+}
+
+// SettingI18n 设置项的单语言覆盖。OptionLabels 只覆盖显示标签，存储值仍是 Options 原值。
+type SettingI18n struct {
+	Title        string            `json:"title,omitempty" yaml:"title,omitempty"`
+	Help         string            `json:"help,omitempty" yaml:"help,omitempty"`
+	OptionLabels map[string]string `json:"optionLabels,omitempty" yaml:"optionLabels,omitempty"`
 }
 
 // Menu 菜单贡献：前端侧边栏项，页面为 /plugin-assets/<id>/（iframe 承载）。
@@ -53,7 +74,9 @@ type SettingDef struct {
 	Type    string   `json:"type"` // text | textarea | password | select | switch
 	Default string   `json:"default,omitempty"`
 	Help    string   `json:"help,omitempty"`
-	Options []string `json:"options,omitempty"` // select 用
+	Options []string `json:"options,omitempty"` // select 用：存储值
+	// OptionLabels select 的显示标签（value -> label），缺省用 Options 原值显示。
+	OptionLabels map[string]string `json:"optionLabels,omitempty"`
 }
 
 // FieldDef 表单字段（DNS 提供商凭证 / 部署目标参数共用）。
@@ -104,6 +127,11 @@ type MCPToolOptions struct {
 type Context interface {
 	Logf(format string, args ...any)
 	DataDir() string // 插件私有数据目录（面板创建）
+
+	// Locale 返回插件 HTTP 请求的协商语言（"zh-CN" / "en-US"）：
+	// 优先级 X-ZJPanel-Locale > ?locale= > Accept-Language > en-US。
+	// 外部插件可据此返回自己的翻译；内置插件可直接用 internal/i18n 的 T。
+	Locale(r *http.Request) string
 
 	SettingGet(key string) (string, error)
 	SettingSet(key, value string) error

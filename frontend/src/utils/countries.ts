@@ -1,7 +1,8 @@
 // 国家/地区名称、质心与 world.json 地区名映射（请求地图「地区屏蔽」的国家选择、
 // 地图着色、统计表、以及后端区域判定共用的一套数据）。
 //
-// 键为 GeoIP（GeoLite2）返回的 iso_code。中文名取自 ICU 区域名，缺省回退英文名。
+// 键为 GeoIP（GeoLite2）返回的 iso_code。对外展示名由 Intl.DisplayNames 按当前界面语言
+// 本地化；COUNTRY_ZH 仅作为 ICU 无结果时的中文兜底，不再作为唯一展示源。
 //
 // 为什么必须覆盖全部国家：GeoLite2-Country 库不含 location 字段，所有 IP 的坐标都来自
 // 后端 logmap.Centroids 的国家质心回退。此前只列了 78 国，其余国家（格鲁吉亚、亚美尼亚、
@@ -10,6 +11,8 @@
 //
 // COUNTRY_CENTROIDS 与后端 logmap.Centroids 是同一份数据（取 world.json 每个国家最大
 // 陆块的面积加权质心，避免海外领地拉偏），改一边必须同步另一边。
+
+import { currentLocale, intlLocale, t } from '../i18n'
 
 export const COUNTRY_ZH: Record<string, string> = {
   AD: '安道尔',
@@ -995,6 +998,35 @@ export const MAP_NAME_TO_ISO: Record<string, string> = {
   'Zimbabwe': 'ZW',
 }
 
-export const countryZh = (code: string) => (code === 'unknown' ? '未知' : COUNTRY_ZH[code] || code || '未知')
+// ICU 区域名按 locale 缓存；locale 固定但保留重建逻辑，避免将来切换语言后拿到旧实例。
+let regionNames: Intl.DisplayNames | null = null
+let regionNamesLocale = ''
+let regionNamesUnavailable = false
+const localizedRegion = (code: string): string => {
+  if (!/^[A-Z]{2}$/.test(code)) return ''
+  const locale = intlLocale()
+  try {
+    if (!regionNames || regionNamesLocale !== locale) {
+      if (regionNamesUnavailable) return ''
+      regionNames = new Intl.DisplayNames([locale], { type: 'region' })
+      regionNamesLocale = locale
+    }
+    const name = regionNames.of(code)
+    return name && name !== code ? name : ''
+  } catch {
+    regionNamesUnavailable = true
+    regionNames = null
+    return ''
+  }
+}
+
+/** 国家/地区展示名：按当前界面语言本地化；中文界面在 ICU 无结果时回退 COUNTRY_ZH，其余语言回退原始码。 */
+export const countryName = (code: string): string => {
+  if (!code || code === 'unknown') return t('common.unknown')
+  return localizedRegion(code) || (currentLocale() === 'zh-CN' ? COUNTRY_ZH[code] : '') || code
+}
+
+/** 兼容旧调用点：统一走 countryName（本地化展示名）。 */
+export const countryZh = (code: string) => countryName(code)
 export const mapNameOf = (code: string) => ISO_TO_MAP_NAME[code] || code
 export const isoOfMapName = (name: string) => MAP_NAME_TO_ISO[name] || ''

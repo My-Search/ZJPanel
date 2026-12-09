@@ -25,6 +25,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -151,7 +152,11 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 		sdk.MCPToolOptions{Category: "cron", Mutating: true},
 		func(args map[string]any) (string, error) {
 			id, _ := args["id"].(string)
-			return p.runTask(id)
+			out, err := p.runTask(id)
+			if err != nil {
+				return out, errors.New(i18n.LocalizeDetail(i18n.LastSeen(), err))
+			}
+			return out, nil
 		})
 	// 旧工具名兼容：cronjobs_list → cronjobs_list（旧名 cronjobs_cronjobs_list）
 	ctx.RegisterMCPToolAlias("cronjobs_cronjobs_list", "cronjobs_list", nil)
@@ -238,11 +243,11 @@ func ginH(kv ...any) map[string]any {
 	return m
 }
 
-func errStr(err error) string {
+func errStr(loc i18n.Locale, err error) string {
 	if err == nil {
 		return ""
 	}
-	return err.Error()
+	return i18n.LocalizeDetail(loc, err)
 }
 
 // pluginPath 派发层注入的剥离前缀后的子路径。
@@ -283,9 +288,10 @@ func (p *Plugin) apiList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) apiSave(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	var t Task
 	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.request_body", nil))})
 		return
 	}
 	t.ID = strings.TrimSpace(strings.ToLower(t.ID))
@@ -293,15 +299,15 @@ func (p *Plugin) apiSave(w http.ResponseWriter, r *http.Request) {
 	t.Cron = strings.TrimSpace(t.Cron)
 	t.Command = strings.TrimSpace(t.Command)
 	if t.ID == "" || !validID(t.ID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ID 只能含小写字母/数字/短横线"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.invalid_id", nil)})
 		return
 	}
 	if t.Name == "" || t.Cron == "" || t.Command == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "名称/表达式/命令必填"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.name_cron_command_required", nil)})
 		return
 	}
 	if _, err := cron.ParseStandard(t.Cron); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cron 表达式非法（5 段式）: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.invalid_cron", nil) + ": " + err.Error()})
 		return
 	}
 	p.mu.Lock()
@@ -317,7 +323,7 @@ func (p *Plugin) apiSave(w http.ResponseWriter, r *http.Request) {
 	err := p.saveTasks()
 	p.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.save_tasks", nil))})
 		return
 	}
 	p.schedule(t.ID, &clone)
@@ -326,6 +332,7 @@ func (p *Plugin) apiSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) apiDelete(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	id := seg(pluginPath(r), 1)
 	p.mu.Lock()
 	delete(p.tasks, id)
@@ -337,17 +344,18 @@ func (p *Plugin) apiDelete(w http.ResponseWriter, r *http.Request) {
 		delete(p.entryIDs, id)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.save_tasks", nil))})
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true))
 }
 
 func (p *Plugin) apiToggle(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	id := seg(pluginPath(r), 1)
 	var body struct{ Enabled bool }
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.request_body", nil))})
 		return
 	}
 	p.mu.Lock()
@@ -358,7 +366,7 @@ func (p *Plugin) apiToggle(w http.ResponseWriter, r *http.Request) {
 		clone := *t
 		p.mu.Unlock()
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.save_tasks", nil))})
 			return
 		}
 		p.schedule(id, &clone)
@@ -366,21 +374,22 @@ func (p *Plugin) apiToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.mu.Unlock()
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "任务不存在"})
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.task_not_found", nil)})
 }
 
 func (p *Plugin) apiRun(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	id := seg(pluginPath(r), 1)
 	id = strings.TrimSuffix(id, "/run")
 	// wait=1 保留旧的同步语义（MCP/旧调用方可直接拿完整输出）；默认立即返回 runId 并后台执行。
 	if r.URL.Query().Get("wait") == "1" {
 		out, err := p.runTask(id)
-		writeJSON(w, http.StatusOK, ginH("output", out, "error", errStr(err)))
+		writeJSON(w, http.StatusOK, ginH("output", out, "error", errStr(loc, err)))
 		return
 	}
 	run, err := p.startRun(id)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.LocalizeDetail(loc, err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true, "runId", run.RunID, "startAt", run.StartAt, "target", run.Target))
@@ -415,6 +424,7 @@ func (p *Plugin) apiActive(w http.ResponseWriter, r *http.Request) {
 
 // apiRunGet 单次执行快照：前端断线/轮询降级、历史记录查看用。
 func (p *Plugin) apiRunGet(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	runID := strings.Trim(strings.TrimPrefix(pluginPath(r), "/runs/"), "/")
 	p.mu.Lock()
 	var found *RunLog
@@ -434,7 +444,7 @@ func (p *Plugin) apiRunGet(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 	if found == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "执行记录不存在或已过期"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.run_not_found", nil)})
 		return
 	}
 	writeJSON(w, http.StatusOK, *found)
@@ -452,9 +462,10 @@ func (p *Plugin) apiRunStop(w http.ResponseWriter, r *http.Request) {
 
 // apiRunStream SSE 实时输出：连接建立先补发缓冲全量，之后增量推送，结束发 done 事件。
 func (p *Plugin) apiRunStream(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "当前连接不支持流式输出"})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.stream_unsupported", nil)})
 		return
 	}
 	runID := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(pluginPath(r), "/runs/"), "/"), "/stream")
@@ -462,7 +473,7 @@ func (p *Plugin) apiRunStream(w http.ResponseWriter, r *http.Request) {
 	run, ok := p.runs[runID]
 	if !ok {
 		p.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "执行记录不存在或已过期"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(loc, "plugin.cronjobs.error.run_not_found", nil)})
 		return
 	}
 	ch := make(chan struct{}, 1)
@@ -604,7 +615,7 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	t, ok := p.tasks[id]
 	if !ok {
 		p.mu.Unlock()
-		return nil, fmt.Errorf("任务不存在: %s", id)
+		return nil, i18n.E("plugin.cronjobs.error.task_not_found_id", map[string]any{"id": id})
 	}
 	hc := *t
 	now := time.Now()
@@ -674,7 +685,7 @@ func (p *Plugin) runTask(id string) (string, error) {
 	if rl.Status == "success" {
 		return rl.Output, nil
 	}
-	return rl.Output, fmt.Errorf("执行失败（%s，exit %d）", rl.Status, rl.ExitCode)
+	return rl.Output, i18n.E("plugin.cronjobs.error.run_failed", map[string]any{"status": rl.Status, "exitCode": rl.ExitCode})
 }
 
 // execute 真正执行任务命令：输出边到边写入 run.buf（SSE/轮询据此读取）。
@@ -742,11 +753,11 @@ func (p *Plugin) execute(ctx context.Context, cancel context.CancelFunc, t Task,
 	if err != nil && exitCode <= 0 {
 		switch {
 		case stopped:
-			p.appendOut(run, []byte("[面板] 已被手动停止\n"))
+			p.appendOut(run, []byte(i18n.L("plugin.cronjobs.output.stopped", nil)))
 		case timedOut:
-			p.appendOut(run, []byte("[面板] 执行超时，已中断: "+err.Error()+"\n"))
+			p.appendOut(run, []byte(i18n.L("plugin.cronjobs.output.timeout", map[string]any{"detail": err.Error()})))
 		default:
-			p.appendOut(run, []byte("[面板] 执行失败: "+err.Error()+"\n"))
+			p.appendOut(run, []byte(i18n.L("plugin.cronjobs.output.failed", map[string]any{"detail": err.Error()})))
 		}
 	}
 	rl := p.finishRun(run, status, exitCode, timedOut)
@@ -761,18 +772,18 @@ func (p *Plugin) execute(ctx context.Context, cancel context.CancelFunc, t Task,
 			detail = err.Error()
 		}
 		if timedOut {
-			detail = fmt.Sprintf("执行超时（>%ds）", timeout)
+			detail = i18n.L("plugin.cronjobs.notify.timeout", map[string]any{"timeout": timeout})
 		}
 		if rl.Target != "" {
-			detail = fmt.Sprintf("[执行目标 %s] %s", rl.Target, detail)
+			detail = i18n.L("plugin.cronjobs.notify.target", map[string]any{"target": rl.Target, "detail": detail})
 		}
 		out := rl.Output
 		if len(out) > 500 {
-			out = out[len(out)-500:] + "（尾部 500 字符）"
+			out = out[len(out)-500:] + i18n.L("plugin.cronjobs.notify.truncated", nil)
 		}
 		p.ctx.Notify("cron.failed", "error",
-			fmt.Sprintf("定时任务失败: %s（exit %d）", t.Name, exitCode),
-			detail+"\n输出：\n"+out)
+			i18n.L("plugin.cronjobs.notify.failed_title", map[string]any{"name": t.Name, "exitCode": exitCode}),
+			detail+i18n.L("plugin.cronjobs.notify.failed_body", map[string]any{"output": out}))
 	}
 }
 

@@ -1,8 +1,8 @@
 <template>
   <a-card size="small">
-    <a-alert v-if="!available" type="warning" show-icon message="Docker 不可用（检查 docker.sock 挂载 / DOCKER_HOST 环境变量）" style="margin-bottom: 12px" />
+    <a-alert v-if="!available" type="warning" show-icon :message="t('apps.docker.unavailable')" style="margin-bottom: 12px" />
     <a-tabs v-model:activeKey="tab">
-      <a-tab-pane key="containers" tab="容器">
+      <a-tab-pane key="containers" :tab="t('apps.containers.title')">
         <a-table :data-source="containers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 900 } : { x: 900, y: 460 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">{{ (record.name || '').replace('/', '') }}</template>
@@ -14,13 +14,13 @@
             </template>
             <template v-else-if="column.key === 'action'">
               <a-space>
-                <a-button v-if="record.state !== 'running'" size="small" type="primary" ghost @click="act(record, 'start')">启动</a-button>
-                <a-button v-else size="small" @click="act(record, 'stop')">停止</a-button>
-                <a-button size="small" @click="act(record, 'restart')">重启</a-button>
-                <a-button size="small" @click="openLogs(record)">日志</a-button>
-                <a-button size="small" @click="openExec(record)">终端</a-button>
-                <a-popconfirm title="强制删除该容器？" @confirm="act(record, 'remove')">
-                  <a-button size="small" danger>删除</a-button>
+                <a-button v-if="record.state !== 'running'" size="small" type="primary" ghost @click="act(record, 'start')">{{ t('apps.containers.start') }}</a-button>
+                <a-button v-else size="small" @click="act(record, 'stop')">{{ t('apps.containers.stop') }}</a-button>
+                <a-button size="small" @click="act(record, 'restart')">{{ t('apps.containers.restart') }}</a-button>
+                <a-button size="small" @click="openLogs(record)">{{ t('apps.containers.logs') }}</a-button>
+                <a-button size="small" @click="openExec(record)">{{ t('apps.containers.terminal') }}</a-button>
+                <a-popconfirm :title="t('apps.docker.removeContainerConfirm')" @confirm="act(record, 'remove')">
+                  <a-button size="small" danger>{{ t('common.delete') }}</a-button>
                 </a-popconfirm>
               </a-space>
             </template>
@@ -28,10 +28,10 @@
         </a-table>
       </a-tab-pane>
 
-      <a-tab-pane key="images" tab="镜像">
+      <a-tab-pane key="images" :tab="t('apps.docker.tabs.images')">
         <a-space class="pull-bar" style="margin-bottom: 12px">
-          <a-input v-model:value="pullRef" placeholder="镜像名:tag，如 redis:7" style="width: 300px" />
-          <a-button type="primary" @click="doPull">拉取镜像</a-button>
+          <a-input v-model:value="pullRef" :placeholder="t('apps.docker.pullPlaceholder')" style="width: 300px" />
+          <a-button type="primary" @click="doPull">{{ t('apps.docker.pull') }}</a-button>
         </a-space>
         <a-table :data-source="images" :columns="imageCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 720 } : { x: 720, y: 440 }">
           <template #bodyCell="{ column, record }">
@@ -40,51 +40,54 @@
             </template>
             <template v-else-if="column.key === 'size'">{{ fmtBytes(record.size) }}</template>
             <template v-else-if="column.key === 'action'">
-              <a-popconfirm title="强制删除该镜像？" @confirm="removeImage(record)">
-                <a-button size="small" danger>删除</a-button>
+              <a-popconfirm :title="t('apps.docker.removeImageConfirm')" @confirm="removeImage(record)">
+                <a-button size="small" danger>{{ t('common.delete') }}</a-button>
               </a-popconfirm>
             </template>
           </template>
         </a-table>
       </a-tab-pane>
 
-      <a-tab-pane key="networks" tab="网络">
+      <a-tab-pane key="networks" :tab="t('apps.docker.tabs.networks')">
         <a-table :data-source="networks" :columns="netCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 700 }" />
       </a-tab-pane>
 
-      <a-tab-pane key="volumes" tab="卷">
+      <a-tab-pane key="volumes" :tab="t('apps.docker.tabs.volumes')">
         <a-table :data-source="volumes" :columns="volCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 700 }" />
       </a-tab-pane>
     </a-tabs>
 
     <!-- 日志 -->
-    <a-modal v-model:open="logsOpen" :title="'日志 · ' + logsName" :footer="null" :width="860">
+    <a-modal v-model:open="logsOpen" :title="t('apps.logs.title', { name: logsName })" :footer="null" :width="860">
       <pre ref="logsBox" class="docker-log">{{ logsText }}</pre>
     </a-modal>
 
     <!-- exec 终端 -->
-    <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @after-close="closeExec" @cancel="closeExec">
+    <a-modal v-model:open="execOpen" :title="t('apps.exec.title', { name: execName })" :footer="null" :width="860" @after-close="closeExec" @cancel="closeExec">
       <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
       <StatusStrip :stats="execStats" :unavailable="execStatsUnavailable" container />
     </a-modal>
 
     <!-- 拉取进度 -->
-    <a-modal v-model:open="pullOpen" :title="'拉取 ' + pullRef" :footer="null" :width="720">
+    <a-modal v-model:open="pullOpen" :title="t('apps.docker.pullTitle', { ref: pullRef })" :footer="null" :width="720">
       <pre class="docker-log">{{ pullText }}</pre>
     </a-modal>
   </a-card>
 </template>
 
 <script setup lang="ts">
-import { onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
+import { onActivated, onDeactivated, onMounted, onUnmounted, computed, ref, nextTick, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { getQuiet, post, del, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
+import { fmtDateTime } from '../utils/format'
 import { useTermTheme } from '../utils/termTheme'
 import { wsMessageToText } from '../utils/wsMessage'
 import { dockerPortLabels as portLabels } from '../utils/dockerPorts'
 import StatusStrip from '../components/StatusStrip.vue'
 
+const { t } = useI18n()
 const { ui, current: termTheme, boxBg } = useTermTheme()
 const available = ref(true)
 const tab = ref('containers')
@@ -111,30 +114,30 @@ let execTerm: any = null
 let execFit: any = null
 let execStatsTimer: any = null
 
-const containerCols = [
-  { title: '名称', key: 'name', width: 180 },
-  { title: '镜像', dataIndex: 'image', key: 'image' },
-  { title: '状态', key: 'state', width: 150 },
-  { title: '端口', key: 'ports' },
-  { title: '操作', key: 'action', width: 330 },
-]
-const imageCols = [
-  { title: '标签', key: 'tags' },
-  { title: '大小', key: 'size', width: 100 },
-  { title: '创建时间', dataIndex: 'created', key: 'created', width: 180, customRender: (o: any) => new Date(o.value).toLocaleString('zh-CN', { hour12: false }) },
-  { title: '操作', key: 'action', width: 80 },
-]
-const netCols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 180 },
-  { title: '驱动', dataIndex: 'driver', key: 'driver', width: 120 },
-  { title: '范围', dataIndex: 'scope', key: 'scope', width: 100 },
+const containerCols = computed(() => [
+  { title: t('common.name'), key: 'name', width: 180 },
+  { title: t('apps.fields.image'), dataIndex: 'image', key: 'image' },
+  { title: t('common.status'), key: 'state', width: 150 },
+  { title: t('apps.fields.ports'), key: 'ports' },
+  { title: t('common.actions'), key: 'action', width: 330 },
+])
+const imageCols = computed(() => [
+  { title: t('apps.docker.tags'), key: 'tags' },
+  { title: t('apps.docker.size'), key: 'size', width: 100 },
+  { title: t('apps.docker.created'), dataIndex: 'created', key: 'created', width: 180, customRender: (o: any) => fmtDateTime(o.value) },
+  { title: t('common.actions'), key: 'action', width: 80 },
+])
+const netCols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 180 },
+  { title: t('apps.docker.driver'), dataIndex: 'driver', key: 'driver', width: 120 },
+  { title: t('apps.docker.scope'), dataIndex: 'scope', key: 'scope', width: 100 },
   { title: 'ID', dataIndex: 'id', key: 'id' },
-]
-const volCols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 260 },
-  { title: '驱动', dataIndex: 'driver', key: 'driver', width: 120 },
-  { title: '挂载点', dataIndex: 'mountpoint', key: 'mountpoint' },
-]
+])
+const volCols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 260 },
+  { title: t('apps.docker.driver'), dataIndex: 'driver', key: 'driver', width: 120 },
+  { title: t('apps.docker.mountpoint'), dataIndex: 'mountpoint', key: 'mountpoint' },
+])
 
 // 并发去重：首次切到「Docker 全局」时，onMounted 与 keep-alive 的 onActivated（轮询 resume）
 // 会各触发一次 load，不合并就会把 5 个接口各打两遍。
@@ -161,9 +164,18 @@ const load = () => {
   return loadPromise
 }
 
+const actionDone = (action: string) => {
+  const labels: Record<string, string> = {
+    start: t('apps.containers.started'),
+    stop: t('apps.containers.stopped'),
+    restart: t('apps.containers.restarted'),
+    remove: t('apps.deleted'),
+  }
+  return labels[action] || action
+}
 const act = async (r: any, action: string) => {
   await post(`/api/docker/containers/${r.id}/action`, { action })
-  message.success(`已${action}`)
+  message.success(actionDone(action))
   load()
 }
 
@@ -174,8 +186,8 @@ const openLogs = (r: any) => {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   logsWs = new WebSocket(`${proto}://${location.host}/api/ws/docker/logs/${r.id}`)
   logsWs.onmessage = (ev) => {
-    wsMessageToText(ev.data).then(t => {
-      logsText.value += t
+    wsMessageToText(ev.data).then(txt => {
+      logsText.value += txt
       nextTick(() => { if (logsText.value.length > 400000) logsText.value = logsText.value.slice(-300000) })
     })
   }
@@ -217,11 +229,11 @@ const openExec = async (r: any) => {
       execTerm?.write(ev.data)
       return
     }
-    wsMessageToText(ev.data).then(t => execTerm?.write(t))
+    wsMessageToText(ev.data).then(txt => execTerm?.write(txt))
   }
   execWs.onclose = () => {
     if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
-    execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m')
+    execTerm?.write('\r\n\x1b[31m' + t('apps.exec.sessionEnded') + '\x1b[0m')
   }
   setTimeout(() => execFit?.fit(), 200)
 }
@@ -252,7 +264,7 @@ const doPull = async () => {
 
 const removeImage = async (r: any) => {
   await del(`/api/docker/images/${encodeURIComponent(r.tags?.[0] || r.id)}`)
-  message.success('已删除')
+  message.success(t('apps.deleted'))
   load()
 }
 

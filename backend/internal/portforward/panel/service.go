@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/portforward"
 )
@@ -430,7 +431,7 @@ func (s *Service) OnAgentOnline(hostID uint) {
 		slog.Warn("Agent 上线端口转发对账失败", "host", hostID, "err", err)
 		if !errors.Is(err, portforward.ErrAgentOffline) {
 			s.markSyncRequired(hostID, true)
-			s.emit("portfwd.sync_required", hostID, err.Error())
+			s.emit("portfwd.sync_required", hostID, i18n.L("portforward.event.sync_required", map[string]any{"error": err.Error()}))
 		}
 	}
 }
@@ -444,7 +445,7 @@ func (s *Service) Startup(ctx context.Context) {
 	if err := s.SyncHost(ctx, h.ID); err != nil {
 		slog.Warn("本机端口转发启动对账失败", "err", err)
 		s.markSyncRequired(h.ID, true)
-		s.emit("portfwd.sync_required", h.ID, err.Error())
+		s.emit("portfwd.sync_required", h.ID, i18n.L("portforward.event.sync_required", map[string]any{"error": err.Error()}))
 	}
 }
 
@@ -458,7 +459,7 @@ func (s *Service) ResyncAll(ctx context.Context) {
 		_ = s.db.Model(&model.SshHost{}).Where("id = ?", h.ID).Update("port_fwd_sync_required", true).Error
 		if err := s.SyncHost(ctx, h.ID); err != nil {
 			slog.Warn("备份恢复后端口转发对账失败", "host", h.ID, "err", err)
-			s.emit("portfwd.sync_required", h.ID, err.Error())
+			s.emit("portfwd.sync_required", h.ID, i18n.L("portforward.event.sync_required", map[string]any{"error": err.Error()}))
 		}
 	}
 }
@@ -744,7 +745,7 @@ func statusFromError(err error) string {
 }
 
 func (s *Service) reportApplyFailure(ctx context.Context, hostID uint, backend portforward.Backend, err error) {
-	s.emit("portfwd.apply_failed", hostID, err.Error())
+	s.emit("portfwd.apply_failed", hostID, i18n.L("portforward.event.apply_failed", map[string]any{"error": err.Error()}))
 	st, serr := backend.Status(ctx)
 	if serr != nil {
 		return
@@ -754,11 +755,17 @@ func (s *Service) reportApplyFailure(ctx context.Context, hostID uint, backend p
 			continue
 		}
 		kind := "portfwd.apply_failed"
-		detail := ls.Key + ": " + ls.Error
-		if ls.ProcessName != "" || strings.Contains(ls.Error, "占用") {
+		detail := i18n.L("portforward.event.apply_failed_detail", map[string]any{
+			"key": ls.Key, "error": ls.Error,
+		})
+		if ls.ProcessName != "" || ls.Conflict {
 			kind = "portfwd.listener_conflict"
 			if ls.PID > 0 {
-				detail = fmt.Sprintf("%s 被 %s(pid %d) 占用", ls.Key, ls.ProcessName, ls.PID)
+				detail = i18n.L("portforward.event.conflict_known", map[string]any{
+					"key": ls.Key, "process": ls.ProcessName, "pid": ls.PID,
+				})
+			} else {
+				detail = i18n.L("portforward.event.conflict_unknown", map[string]any{"key": ls.Key})
 			}
 		}
 		s.emit(kind, hostID, detail)

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/extmcp"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/opsagent"
 )
@@ -28,34 +30,35 @@ func (s *Server) registerOpsAgentRoutes() {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(opsagent.MaxAttachmentInputBytes+1<<20))
 		fh, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file 必填"})
+			fail(c, http.StatusBadRequest, "opsagent.file_required", nil)
 			return
 		}
 		src, err := fh.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "打开上传文件失败"})
+			fail(c, http.StatusBadRequest, "opsagent.open_upload_failed", nil)
 			return
 		}
 		defer src.Close()
 		data, err := io.ReadAll(io.LimitReader(src, int64(opsagent.MaxAttachmentInputBytes)+1))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "读取上传文件失败"})
+			fail(c, http.StatusBadRequest, "opsagent.read_upload_failed", nil)
 			return
 		}
 		if len(data) > opsagent.MaxAttachmentInputBytes {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("附件超过 %dMB，请先压缩或裁剪", opsagent.MaxAttachmentInputBytes/1024/1024)})
+			fail(c, http.StatusBadRequest, "opsagent.attachment_too_large",
+				gin.H{"limit": opsagent.MaxAttachmentInputBytes / 1024 / 1024})
 			return
 		}
 		sessionID, _ := strconv.ParseUint(c.PostForm("sessionId"), 10, 64)
 		if sessionID > 0 {
 			if _, err := s.OpsAgent.GetSession(uint(sessionID)); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "会话不存在"})
+				fail(c, http.StatusBadRequest, "opsagent.session_not_found", nil)
 				return
 			}
 		}
 		a, err := s.OpsAgent.SaveAttachment(uint(sessionID), "user", fh.Filename, fh.Header.Get("Content-Type"), data)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.attachment_save_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"attachment": opsagent.AttachmentRef(a)})
@@ -63,12 +66,12 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.GET("/attachments/:id", func(c *gin.Context) {
 		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 		if err != nil || id == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "附件 ID 非法"})
+			fail(c, http.StatusBadRequest, "opsagent.invalid_attachment_id", nil)
 			return
 		}
 		a, err := s.OpsAgent.GetAttachment(uint(id))
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在"})
+			fail(c, http.StatusNotFound, "opsagent.attachment_not_found", nil)
 			return
 		}
 		p := a.Path
@@ -95,13 +98,13 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.GET("/refs/dirs", func(c *gin.Context) {
 		hostID, _ := strconv.ParseUint(c.Query("hostId"), 10, 64)
 		if hostID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "hostId 必填"})
+			fail(c, http.StatusBadRequest, "opsagent.host_id_required", nil)
 			return
 		}
 		limit, _ := strconv.Atoi(c.Query("limit"))
 		res, err := s.OpsAgent.ListRefDirs(uint(hostID), c.Query("path"), limit)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.list_ref_dirs_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
@@ -119,7 +122,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			References      []model.OpsAgentRef `json:"references"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
+			fail(c, http.StatusBadRequest, "opsagent.message_required", nil)
 			return
 		}
 		// 未显式选档时取「自定义会话思考强度」配置（空 = 跟随模型配置默认），
@@ -141,12 +144,13 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		sess, err := s.OpsAgent.CreateSessionWithRefs(title, "manual", hostID, "user", req.Message, req.DefenseMode, req.ReasoningEffort, req.AttachmentIDs, req.References)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "opsagent.create_session_failed", err)
 			return
 		}
 		if err := s.OpsAgent.StartRunner(sess); err != nil {
 			s.OpsAgent.MarkError(sess.ID, err.Error())
-			c.JSON(http.StatusOK, gin.H{"ok": false, "session": sess, "error": err.Error()})
+			failErrWith(c, http.StatusOK, "opsagent.start_runner_failed", nil,
+				gin.H{"ok": false, "session": sess}, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "session": sess})
@@ -160,7 +164,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.GET("/sessions/:id", func(c *gin.Context) {
 		sess, err := s.OpsAgent.GetSession(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.get_session_failed", err)
 			return
 		}
 		tokens, limit := s.OpsAgent.SessionContext(idParam(c))
@@ -176,7 +180,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/sessions/:id/view", func(c *gin.Context) {
 		t, err := s.OpsAgent.MarkSessionViewed(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.mark_viewed_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "viewedAt": t})
@@ -190,7 +194,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.GET("/sessions/:id/todos", func(c *gin.Context) {
 		items, err := s.OpsAgent.TodoItems(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.list_todos_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
@@ -202,11 +206,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/sessions/:id/jobs/:jobId/cancel", func(c *gin.Context) {
 		jobID, err := strconv.ParseUint(c.Param("jobId"), 10, 64)
 		if err != nil || jobID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "命令任务 ID 非法"})
+			fail(c, http.StatusBadRequest, "opsagent.invalid_job_id", nil)
 			return
 		}
 		if err := s.OpsAgent.CancelJob(idParam(c), uint(jobID)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.cancel_job_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -216,7 +220,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		sessionID, _ := strconv.ParseUint(c.Query("sessionId"), 10, 64)
 		items, err := s.OpsAgent.ToolList(uint(sessionID), c.Query("mode"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.list_tools_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
@@ -230,27 +234,31 @@ func (s *Server) registerOpsAgentRoutes() {
 			References    []model.OpsAgentRef `json:"references"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || (req.Message == "" && len(req.AttachmentIDs) == 0) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "消息不能为空"})
+			fail(c, http.StatusBadRequest, "opsagent.message_required", nil)
 			return
 		}
 		id := idParam(c)
 		switch req.Mode {
 		case "queue":
 			if err := s.OpsAgent.EnqueueMessageWithRefs(id, req.Message, req.AttachmentIDs, req.References); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "opsagent.enqueue_message_failed", err)
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true, "queued": true})
 		case "interrupt":
 			interrupted, err := s.OpsAgent.InterruptSendWithRefs(id, req.Message, req.AttachmentIDs, req.References)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "opsagent.interrupt_send_failed", err)
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true, "interrupted": interrupted})
 		default:
 			if err := s.OpsAgent.SendMessageWithRefs(id, req.Message, req.AttachmentIDs, req.References); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				if errors.Is(err, opsagent.ErrSessionRunning) {
+					failErr(c, http.StatusConflict, "opsagent.session_running", err)
+					return
+				}
+				failErr(c, http.StatusBadRequest, "opsagent.send_message_failed", err)
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -263,12 +271,12 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/sessions/:id/queue/:itemId/promote", func(c *gin.Context) {
 		itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
 		if err != nil || itemID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "排队消息 ID 非法"})
+			fail(c, http.StatusBadRequest, "opsagent.invalid_queue_item_id", nil)
 			return
 		}
 		interrupted, err := s.OpsAgent.PromoteQueued(idParam(c), uint(itemID))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.promote_queue_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "interrupted": interrupted})
@@ -276,11 +284,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.DELETE("/sessions/:id/queue/:itemId", func(c *gin.Context) {
 		itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
 		if err != nil || itemID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "排队消息 ID 非法"})
+			fail(c, http.StatusBadRequest, "opsagent.invalid_queue_item_id", nil)
 			return
 		}
 		if err := s.OpsAgent.RemoveQueued(idParam(c), uint(itemID)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.remove_queue_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -290,7 +298,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/read-all", func(c *gin.Context) {
 		t, err := s.OpsAgent.MarkAllSessionsViewed()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.mark_all_viewed_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "viewedAt": t})
@@ -303,12 +311,12 @@ func (s *Server) registerOpsAgentRoutes() {
 			MessageID uint `json:"messageId"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		res, err := s.OpsAgent.RewindSession(idParam(c), req.MessageID)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.rewind_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
@@ -320,12 +328,12 @@ func (s *Server) registerOpsAgentRoutes() {
 			Title     string `json:"title"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.MessageID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "messageId 必填"})
+			fail(c, http.StatusBadRequest, "opsagent.message_id_required", nil)
 			return
 		}
 		sess, err := s.OpsAgent.ForkSession(idParam(c), req.MessageID, req.Title)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.fork_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "session": sess})
@@ -336,7 +344,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		_ = c.ShouldBindJSON(&req)
 		if err := s.OpsAgent.Confirm(idParam(c), req.Approve); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.confirm_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -349,18 +357,18 @@ func (s *Server) registerOpsAgentRoutes() {
 			Answers map[string]string `json:"answers"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.CallID) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "callId 必填"})
+			fail(c, http.StatusBadRequest, "opsagent.call_id_required", nil)
 			return
 		}
 		if err := s.OpsAgent.AnswerAsk(idParam(c), req.CallID, req.Action, req.Answers); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.answer_ask_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 	g.POST("/sessions/:id/stop", func(c *gin.Context) {
 		if err := s.OpsAgent.Stop(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.stop_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -370,12 +378,12 @@ func (s *Server) registerOpsAgentRoutes() {
 			ReasoningEffort string `json:"reasoningEffort"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		effective, err := s.OpsAgent.SetReasoningEffort(idParam(c), req.ReasoningEffort)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.set_reasoning_effort_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "reasoningEffort": effective})
@@ -385,11 +393,11 @@ func (s *Server) registerOpsAgentRoutes() {
 			DefenseMode string `json:"defenseMode"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		if err := s.OpsAgent.SetDefenseMode(idParam(c), req.DefenseMode); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.set_defense_mode_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -399,7 +407,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		id := idParam(c)
 		md, err := s.OpsAgent.ExportMarkdown(id)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.export_markdown_failed", err)
 			return
 		}
 		title := fmt.Sprintf("opsagent-%d", id)
@@ -413,7 +421,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.DELETE("/sessions/:id", func(c *gin.Context) {
 		if err := s.OpsAgent.DeleteSession(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.delete_session_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.session.delete", c.Param("id"))
@@ -446,7 +454,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 		if err != nil || json.Unmarshal(body, &req) != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		var probe struct {
@@ -464,7 +472,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
 			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
 				req.LLM.ReasoningEfforts, req.LLM.DefaultReasoningEffort); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "opsagent.save_llm_failed", err)
 				return
 			}
 		}
@@ -472,7 +480,7 @@ func (s *Server) registerOpsAgentRoutes() {
 		if req.Agent.DefenseMode != "" || req.Agent.AttackMode != "" || req.Agent.EventEnabled || len(req.Agent.Events) > 0 ||
 			req.Agent.AllowSSHExec || req.Agent.AllowDestructive || retentionSet || effortSet || customSet {
 			if err := s.OpsAgent.SaveAgentConfig(req.Agent); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "opsagent.save_agent_config_failed", err)
 				return
 			}
 		}
@@ -484,11 +492,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/config/test", func(c *gin.Context) {
 		cfg, err := s.OpsAgent.LLMDetail()
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
+			failErrWith(c, http.StatusOK, "opsagent.load_llm_config_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		if err := s.OpsAgent.TestLLM(c.Request.Context(), cfg); err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
+			failErrWith(c, http.StatusOK, "opsagent.test_llm_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -501,24 +509,24 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/inspects", func(c *gin.Context) {
 		var req opsagent.InspectTask
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		isNew := req.ID == ""
 		if err := s.OpsAgent.SaveInspect(req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.save_inspect_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.inspect.save", fmt.Sprintf("%s cron=%s items=%v", req.Name, req.Cron, req.Items))
-		detail := "任务已创建"
+		detail := i18n.T(localeOf(c), "opsagent.inspect_created", nil)
 		if !isNew {
-			detail = "任务已更新"
+			detail = i18n.T(localeOf(c), "opsagent.inspect_updated", nil)
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "detail": detail})
 	})
 	g.DELETE("/inspects/:id", func(c *gin.Context) {
 		if err := s.OpsAgent.DeleteInspect(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.delete_inspect_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.inspect.delete", c.Param("id"))
@@ -526,7 +534,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.POST("/inspects/:id/run", func(c *gin.Context) {
 		if err := s.OpsAgent.RunInspectNow(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.run_inspect_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.inspect.run", c.Param("id"))
@@ -539,7 +547,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.DELETE("/memories/:id", func(c *gin.Context) {
 		if err := s.OpsAgent.DeleteMemory(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.delete_memory_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -552,24 +560,24 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/kb", func(c *gin.Context) {
 		var req model.OpsAgentKnowledge
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		isNew := req.ID == 0
 		if err := s.OpsAgent.SaveKnowledge(req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.save_knowledge_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.kb.save", fmt.Sprintf("id=%d persistent=%v %s", req.ID, req.Persistent, req.Title))
-		detail := "知识条目已创建"
+		detail := i18n.T(localeOf(c), "opsagent.knowledge_created", nil)
 		if !isNew {
-			detail = "知识条目已更新"
+			detail = i18n.T(localeOf(c), "opsagent.knowledge_updated", nil)
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "detail": detail})
 	})
 	g.DELETE("/kb/:id", func(c *gin.Context) {
 		if err := s.OpsAgent.DeleteKnowledge(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.delete_knowledge_failed", err)
 			return
 		}
 		s.audit(c, "opsagent.kb.delete", c.Param("id"))
@@ -584,11 +592,11 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.PUT("/extmcp", func(c *gin.Context) {
 		var cfg extmcp.Config
 		if err := c.ShouldBindJSON(&cfg); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		if err := ext.SaveConfig(cfg); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.save_extmcp_failed", err)
 			return
 		}
 		s.audit(c, "extmcp.config.save", fmt.Sprintf("servers=%d", len(cfg.Servers)))
@@ -601,12 +609,12 @@ func (s *Server) registerOpsAgentRoutes() {
 			AllowPrivate bool   `json:"allowPrivate"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.JSON) > 256*1024 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误（JSON 最大 256KB）"})
+			fail(c, http.StatusBadRequest, "opsagent.import_json_invalid", gin.H{"max": "256KB"})
 			return
 		}
 		res, err := ext.ImportJSON(req.JSON, extmcp.ImportOptions{Overwrite: req.Overwrite, AllowPrivate: req.AllowPrivate})
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.import_extmcp_failed", err)
 			return
 		}
 		s.audit(c, "extmcp.import", fmt.Sprintf("added=%v updated=%v skipped=%v", res.Added, res.Updated, res.Skipped))
@@ -615,7 +623,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.POST("/extmcp/test", func(c *gin.Context) {
 		var draft extmcp.Server
 		if err := c.ShouldBindJSON(&draft); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		// 测试是探测动作：给一个总超时，避免前端一直转圈
@@ -628,7 +636,8 @@ func (s *Server) registerOpsAgentRoutes() {
 		defer cancel()
 		st, err := ext.Sync(ctx, c.Param("id"))
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "status": st})
+			failErrWith(c, http.StatusOK, "opsagent.sync_extmcp_failed", nil,
+				gin.H{"ok": false, "status": st}, err)
 			return
 		}
 		s.audit(c, "extmcp.sync", fmt.Sprintf("server=%s tools=%d", c.Param("id"), st.ToolCount))
@@ -636,7 +645,7 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.DELETE("/extmcp/:id", func(c *gin.Context) {
 		if err := ext.Delete(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "opsagent.delete_extmcp_failed", err)
 			return
 		}
 		s.audit(c, "extmcp.config.delete", c.Param("id"))

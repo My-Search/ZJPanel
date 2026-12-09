@@ -1,0 +1,11 @@
+{
+  "update.check_failed": "Failed to check for updates",
+  "update.apply_failed": "Failed to apply the update",
+  "update.apply_in_progress": "An update is already in progress. Do not click again",
+  "update.apply_no_download_url": "The release manifest has no download URL; run ./update.sh on the host instead",
+  "update.apply_repo_unrecognized": "Failed to identify a GitHub repository from the update manifest URL ({url})",
+  "update.apply_download_failed": "Download failed: {error}",
+  "update.apply_hash_failed": "Binary SHA-256 mismatch (expected {expected}, got {actual}); update rejected to prevent tampering",
+  "update.apply_binary_ready": "Version {tag} ({size} MB) has been downloaded and replaced. The panel is restarting and should be back in a few seconds.",
+  "update.apply_compose_ready": "compose is pinned to {image} and stale local images are cleared. The container is being recreated with the new image and should be back in tens of seconds."
+}

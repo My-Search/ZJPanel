@@ -9,14 +9,14 @@
             <div class="sk sk-sub"></div>
           </div>
           <template v-else>
-            <div class="stat-top" :title="`CPU ${(snap.cpu ?? 0).toFixed(1)}%`">
-              <div class="vbar" role="meter" :aria-valuenow="Math.round(snap.cpu ?? 0)" aria-valuemin="0" aria-valuemax="100" :aria-label="`CPU 占用 ${Math.round(snap.cpu ?? 0)}%`"><div class="vfill" :class="level(snap.cpu)" :style="{ height: (snap.cpu ?? 0) + '%' }"></div></div>
+            <div class="stat-top" :title="t('dashboard.cpu.title', { pct: (snap.cpu ?? 0).toFixed(1) })">
+              <div class="vbar" role="meter" :aria-valuenow="Math.round(snap.cpu ?? 0)" aria-valuemin="0" aria-valuemax="100" :aria-label="t('dashboard.cpu.aria', { pct: Math.round(snap.cpu ?? 0) })"><div class="vfill" :class="level(snap.cpu)" :style="{ height: (snap.cpu ?? 0) + '%' }"></div></div>
               <div>
-                <div class="stat-label">CPU占用</div>
+                <div class="stat-label">{{ t('dashboard.cpu.label') }}</div>
                 <div class="stat-value" :class="level(snap.cpu)">{{ Math.round(snap.cpu ?? 0) }}<span class="unit">%</span></div>
               </div>
             </div>
-            <div class="stat-sub">负载 {{ snap.load1?.toFixed(2) || '0.00' }}</div>
+            <div class="stat-sub">{{ t('dashboard.load') }} {{ snap.load1?.toFixed(2) || '0.00' }}</div>
           </template>
         </a-card>
       </a-col>
@@ -27,10 +27,10 @@
             <div class="sk sk-sub"></div>
           </div>
           <template v-else>
-            <div class="stat-top" :title="`内存 ${(snap.memPct ?? 0).toFixed(1)}% ${snap.memTxt || ''}`">
-              <div class="vbar" role="meter" :aria-valuenow="Math.round(snap.memPct ?? 0)" aria-valuemin="0" aria-valuemax="100" :aria-label="`内存占用 ${Math.round(snap.memPct ?? 0)}%`"><div class="vfill" :class="level(snap.memPct)" :style="{ height: (snap.memPct ?? 0) + '%' }"></div></div>
+            <div class="stat-top" :title="t('dashboard.memory.title', { pct: (snap.memPct ?? 0).toFixed(1), text: snap.memTxt || '' })">
+              <div class="vbar" role="meter" :aria-valuenow="Math.round(snap.memPct ?? 0)" aria-valuemin="0" aria-valuemax="100" :aria-label="t('dashboard.memory.aria', { pct: Math.round(snap.memPct ?? 0) })"><div class="vfill" :class="level(snap.memPct)" :style="{ height: (snap.memPct ?? 0) + '%' }"></div></div>
               <div>
-                <div class="stat-label">系统内存占用</div>
+                <div class="stat-label">{{ t('dashboard.memory.label') }}</div>
                 <div class="stat-value" :class="level(snap.memPct)">{{ Math.round(snap.memPct ?? 0) }}<span class="unit">%</span></div>
               </div>
             </div>
@@ -48,7 +48,7 @@
             <div class="stat-top">
               <div class="vbar"><div class="vfill net"></div></div>
               <div>
-                <div class="stat-label">网络速率</div>
+                <div class="stat-label">{{ t('dashboard.network.label') }}</div>
                 <div class="stat-value">{{ netRate.v }}<span class="unit">{{ netRate.u }}</span></div>
               </div>
             </div>
@@ -64,9 +64,9 @@
           </div>
           <template v-else>
             <div class="stat-top" :title="disksSummary">
-              <div class="vbar" role="meter" :aria-valuenow="Math.round(mainDiskPct)" aria-valuemin="0" aria-valuemax="100" :aria-label="`磁盘占用 ${Math.round(mainDiskPct)}%`"><div class="vfill" :class="level(mainDiskPct)" :style="{ height: mainDiskPct + '%' }"></div></div>
+              <div class="vbar" role="meter" :aria-valuenow="Math.round(mainDiskPct)" aria-valuemin="0" aria-valuemax="100" :aria-label="t('dashboard.disk.aria', { pct: Math.round(mainDiskPct) })"><div class="vfill" :class="level(mainDiskPct)" :style="{ height: mainDiskPct + '%' }"></div></div>
               <div>
-                <div class="stat-label">磁盘占用</div>
+                <div class="stat-label">{{ t('dashboard.disk.label') }}</div>
                 <div class="stat-value" :class="level(mainDiskPct)">{{ Math.round(mainDiskPct) }}<span class="unit">%</span></div>
               </div>
             </div>
@@ -78,8 +78,8 @@
 
     <a-row :gutter="24" class="map-row">
       <a-col :span="24">
-        <a-card title="请求地图" size="small" class="map-card">
-          <template #extra><router-link to="/map" class="map-link">更多信息 →</router-link></template>
+        <a-card :title="t('dashboard.requestMap.title')" size="small" class="map-card">
+          <template #extra><router-link to="/map" class="map-link">{{ t('dashboard.requestMap.more') }}</router-link></template>
           <RequestMap compact fill :height="360" />
         </a-card>
       </a-col>
@@ -87,11 +87,11 @@
 
     <a-row :gutter="24" class="bottom-row">
       <a-col :span="14" :xs="24" :lg="14">
-        <a-card title="站点状态" size="small">
+        <a-card :title="t('dashboard.sites.title')" size="small">
           <template #extra>
             <!-- 骨架期 extra 同步占位：本体是骨架时 header 不闪「检测中」橙标；几何对齐真实 tag（88×22 圆角4） -->
             <div v-if="sitesLoading" class="sk" style="width: 88px; height: 22px;"></div>
-            <a-tag v-else :color="nginxRunning ? 'green' : nginxKnown ? 'red' : 'orange'">Nginx {{ nginxRunning ? '运行中' : nginxKnown ? '未运行' : '检测中' }}</a-tag>
+            <a-tag v-else :color="nginxRunning ? 'green' : nginxKnown ? 'red' : 'orange'">Nginx {{ nginxRunning ? t('dashboard.sites.running') : nginxKnown ? t('dashboard.sites.notRunning') : t('dashboard.sites.checking') }}</a-tag>
           </template>
           <!-- 骨架按真实表格排版占位：表头行 + 数据行，列宽对齐实际列 -->
           <div v-if="sitesLoading" class="tbl-sk">
@@ -115,20 +115,20 @@
             <a-table :data-source="sortedSites" :columns="siteCols" size="small" :pagination="false" row-key="domain" :scroll="{ x: 560 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'status'">
-                  <a-tag v-if="record.disabled" color="default" title="所属应用已标记停用：掉线不告警">停用</a-tag>
+                  <a-tag v-if="record.disabled" color="default" :title="t('dashboard.sites.disabledTitle')">{{ t('dashboard.sites.disabled') }}</a-tag>
                   <a-tag v-else :color="record.check?.status === 'online' ? 'green' : record.check?.status === 'offline' ? 'red' : 'orange'">
-                    {{ record.check?.status || '检测中' }}
+                    {{ record.check?.status || t('dashboard.sites.checking') }}
                   </a-tag>
                 </template>
                 <template v-else-if="column.key === 'latency'">
                   {{ !record.disabled && record.check?.latencyMs != null ? record.check.latencyMs + ' ms' : '-' }}
                 </template>
                 <template v-else-if="column.key === 'cert'">
-                  {{ record.check?.certDaysLeft ? '剩 ' + record.check.certDaysLeft + ' 天' : '-' }}
+                  {{ record.check?.certDaysLeft ? t('dashboard.sites.certDaysLeft', { days: record.check.certDaysLeft }) : '-' }}
                 </template>
                 <template v-else-if="column.key === 'maint'">
-                  <a-tag v-if="record.maintenance" color="orange">维护中</a-tag>
-                  <a-tag v-else :color="record.enabled === false ? 'default' : 'blue'">{{ record.enabled === false ? '已停用' : '运行' }}</a-tag>
+                  <a-tag v-if="record.maintenance" color="orange">{{ t('dashboard.sites.maintenance') }}</a-tag>
+                  <a-tag v-else :color="record.enabled === false ? 'default' : 'blue'">{{ record.enabled === false ? t('dashboard.sites.stopped') : t('dashboard.sites.running') }}</a-tag>
                 </template>
               </template>
             </a-table>
@@ -136,7 +136,7 @@
         </a-card>
       </a-col>
       <a-col :span="10" :xs="24" :lg="10">
-        <a-card title="系统信息" size="small" class="sys-card">
+        <a-card :title="t('dashboard.system.title')" size="small" class="sys-card">
           <!-- 骨架按真实描述列表占位：标签条 + 值条 -->
           <div v-if="!metricsLoaded" class="desc-sk">
             <div v-for="(w, i) in ['52%', '38%', '64%', '58%', '46%', '34%']" :key="i" class="desc-sk-row">
@@ -145,19 +145,19 @@
             </div>
           </div>
           <a-descriptions v-else :column="1" size="small">
-            <a-descriptions-item label="主机名">{{ snap.hostname || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="系统">{{ snap.os || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="负载">{{ snap.load1?.toFixed(2) }} / {{ snap.load5?.toFixed(2) }} / {{ snap.load15?.toFixed(2) }}</a-descriptions-item>
-            <a-descriptions-item label="磁盘">{{ disksSummary || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="运行时间">{{ uptimeText }}</a-descriptions-item>
-            <a-descriptions-item label="面板版本">{{ fmtVer(version) || '-' }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.hostname')">{{ snap.hostname || '-' }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.os')">{{ snap.os || '-' }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.load')">{{ snap.load1?.toFixed(2) }} / {{ snap.load5?.toFixed(2) }} / {{ snap.load15?.toFixed(2) }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.disk')">{{ disksSummary || '-' }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.uptime')">{{ uptimeText }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.panelVersion')">{{ fmtVer(version) || '-' }}</a-descriptions-item>
           </a-descriptions>
         </a-card>
-        <a-card title="快捷入口" size="small" class="quick-card">
+        <a-card :title="t('dashboard.quick.title')" size="small" class="quick-card">
           <a-space direction="vertical">
-            <router-link to="/compose"><ClusterOutlined /> 从 docker-compose 目录导入网站 →</router-link>
-            <router-link to="/certs"><SafetyCertificateOutlined /> 申请/管理证书（自动续期）→</router-link>
-            <router-link to="/map"><GlobalOutlined /> 查看请求地图流向 →</router-link>
+            <router-link to="/compose"><ClusterOutlined /> {{ t('dashboard.quick.importSite') }}</router-link>
+            <router-link to="/certs"><SafetyCertificateOutlined /> {{ t('dashboard.quick.certs') }}</router-link>
+            <router-link to="/map"><GlobalOutlined /> {{ t('dashboard.quick.map') }}</router-link>
           </a-space>
         </a-card>
       </a-col>
@@ -167,11 +167,14 @@
 
 <script setup lang="ts">
 import { computed, inject, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getQuiet, wsTopic, fmtBytes, fmtVer } from '../api'
 import { sortSites } from '../utils/siteOrder'
 import { usePolling } from '../composables/usePolling'
 import RequestMap from '../components/RequestMap.vue'
 import { ClusterOutlined, SafetyCertificateOutlined, GlobalOutlined } from '@ant-design/icons-vue'
+
+const { t } = useI18n()
 
 const snap = ref<any>({})
 const metricsLoaded = ref(false) // 首次指标未到前统计卡/系统信息显示骨架，避免闪误导性的 0
@@ -186,7 +189,7 @@ const version = inject('panelVersion', ref(''))
 const uptimeText = computed(() => {
   const s = snap.value?.uptime || 0
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
-  return `${d}天 ${h}时 ${m}分`
+  return t('dashboard.uptime', { d, h, m })
 })
 
 // 竖条与数值同色分级：≥85% 红、≥70% 黄，其余绿
@@ -207,21 +210,21 @@ const disks = computed<any[]>(() => snap.value?.disks || [])
 const mainDiskPct = computed(() => disks.value[0]?.usedPct ?? 0)
 const mainDiskLabel = computed(() => {
   const d = disks.value[0]
-  if (!d) return '采集中'
-  const mount = d.mount === '/' ? '系统盘' : d.mount
+  if (!d) return t('dashboard.disk.collecting')
+  const mount = d.mount === '/' ? t('dashboard.disk.system') : d.mount
   return `${mount} ${fmtBytes(d.used)} / ${fmtBytes(d.total)}`
 })
 const disksSummary = computed(() =>
-  disks.value.map(d => `${d.mount} ${(d.usedPct ?? 0).toFixed(1)}%`).join('，') || ''
+  disks.value.map(d => `${d.mount} ${(d.usedPct ?? 0).toFixed(1)}%`).join(t('dashboard.disk.separator')) || ''
 )
 
-const siteCols = [
-  { title: '域名', dataIndex: 'domain', key: 'domain' },
-  { title: '状态', key: 'status', width: 90 },
-  { title: '延迟', key: 'latency', width: 90 },
-  { title: '证书', key: 'cert', width: 100 },
-  { title: '面板状态', key: 'maint', width: 100 },
-]
+const siteCols = computed(() => [
+  { title: t('dashboard.sites.col.domain'), dataIndex: 'domain', key: 'domain' },
+  { title: t('common.status'), key: 'status', width: 90 },
+  { title: t('dashboard.sites.col.latency'), key: 'latency', width: 90 },
+  { title: t('dashboard.sites.col.cert'), key: 'cert', width: 90 },
+  { title: t('dashboard.sites.col.maint'), key: 'maint', width: 100 },
+])
 
 // 站点状态排序：与「全部网站」共用 utils/siteOrder（维护中 > 异常 > online > 已停用）
 const sortedSites = computed(() => sortSites(sites.value))
@@ -238,7 +241,7 @@ const loadAll = async () => {
     sitesErr.value = ''
   } else {
     const e: any = sitesRes.reason
-    sitesErr.value = '站点列表加载失败：' + (e?.response?.data?.error || e?.message || '未知错误')
+    sitesErr.value = t('dashboard.sites.loadFailed', { error: e?.response?.data?.error || e?.message || t('common.unknown') })
   }
   if (nginxRes.status === 'fulfilled') {
     nginxRunning.value = nginxRes.value.running

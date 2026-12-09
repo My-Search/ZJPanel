@@ -1,0 +1,77 @@
+{
+  "components": {
+    "copyFailed": "Copy failed. Please select the text manually.",
+    "notify": {
+      "title": "Notifications",
+      "markAllRead": "Mark all read",
+      "settings": "Notification settings",
+      "tabUnread": "Unread",
+      "tabRead": "Read",
+      "emptyUnread": "No unread notifications",
+      "emptyRead": "No read notifications",
+      "openDetail": "View full notification",
+      "detailTitle": "Notification details",
+      "noBody": "(no content)",
+      "copyBody": "Copy content",
+      "today": "Today {time}",
+      "level": {
+        "info": "Info",
+        "warn": "Warning",
+        "error": "Error"
+      },
+      "smtpHint": "In-app messages are always on. Once a message type is checked, that kind of notification is also sent to the recipient mailbox.",
+      "smtpHost": "SMTP server",
+      "port": "Port",
+      "smtpUser": "SMTP user",
+      "smtpUserPlaceholder": "Leave empty for no auth",
+      "smtpPass": "SMTP password",
+      "smtpPassKeep": "SMTP password (leave empty to keep)",
+      "fromAlias": "Sender alias (display name)",
+      "fromEmail": "From address (empty uses SMTP user)",
+      "fromEmailPlaceholder": "Defaults to the SMTP user",
+      "rcpt": "Recipient address (subscription target)",
+      "sendTest": "Send test email",
+      "saveSettings": "Save settings",
+      "subsDivider": "Email subscription (by message type)",
+      "saved": "Saved",
+      "mailSent": "Test email sent. Check your inbox.",
+      "mailFailed": "Failed to send"
+    },
+    "fileBrowser": {
+      "titleFile": "Select a file",
+      "titleAny": "Select a file or directory",
+      "empty": "Empty directory",
+      "parent": ".. (parent directory)",
+      "enter": "Enter",
+      "truncated": "Too many entries; showing the first {n}. Enter a path directly to jump.",
+      "go": "Go",
+      "useManual": "Use this path",
+      "useManualTip": "Do not enter the directory; use the path in the input as the selection",
+      "current": "Current: {path}",
+      "pickFile": "Use selected file",
+      "pickDir": "Select this directory",
+      "needFile": "Click to select a file first (clicking a folder enters it)",
+      "placeholderHost": "Or enter an absolute path on the host",
+      "placeholderLocal": "Or enter a path (on the panel host / container)",
+      "readFailed": "Failed to read directory"
+    },
+    "status": {
+      "mem": "Memory {percent}% {detail}",
+      "disk": "Disk {percent}% {detail}",
+      "pids": "Processes {n}",
+      "load1": "1 min load {value}",
+      "unavailable": "Resources unavailable",
+      "collecting": "Collecting resources…"
+    },
+    "install": {
+      "copyCurrent": "Copy current command",
+      "viewScript": "View full script (reviewable)",
+      "windowsHint": "Run in an elevated PowerShell; the script installs a Windows service.",
+      "noCommand": "No command for this platform"
+    },
+    "siteSSL": {
+      "certRequired": "Select a certificate to use",
+      "pairRequired": "When specifying a certificate manually, both the certificate and private key paths are required"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "agent.event.upgrade_kind": "Agent 升级",
+  "agent.event.upgrade_ok": "Agent 升级完成：{version}",
+  "agent.event.upgrade_failed": "Agent 升级未生效：{error}",
+  "agent.event.upgrade_ineffective": "升级未生效：Agent 仍是 {version}。请在目标机重新执行安装命令（「添加主机 → 命令安装」生成的那一行），或在目标机查看 agent.log"
+}

@@ -1,4 +1,4 @@
-// Package browser 内置插件：面板自带的无头浏览器。
+// Package browser 内置插件：Agent浏览器（面板自带的无头浏览器）。
 //
 // 与「外接 Chrome/Edge 扩展」的方案不同，这里由面板进程直接拉起镜像内置的
 // Chromium（Windows/macOS 开发环境自动找本机 Chrome/Edge），页面跑在面板容器里，
@@ -18,7 +18,7 @@ import (
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
-// Plugin 内置无头浏览器插件。
+// Plugin Agent浏览器插件：面板自带的编译内置插件。
 type Plugin struct {
 	ctx sdk.Context
 	svc *Service
@@ -32,16 +32,16 @@ func New() sdk.Plugin {
 func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:      "browser",
-		Name:    "内置浏览器",
-		Version: "0.1.0",
-		Description: "面板自带的无头 Chromium 浏览器：AI 运维智能体通过 browser_admin MCP 工具打开网页、" +
+		Name:    "Agent浏览器",
+		Version: "0.1.1",
+		Description: "Agent浏览器：面板自带的无头 Chromium，AI 运维智能体通过 browser_admin MCP 工具打开网页、" +
 			"读取页面快照、点击/输入/滚动、执行 JS 与截图；插件页可实时查看标签页、画面与操作时间线。" +
 			"不依赖外部浏览器或浏览器扩展，容器镜像内已内置 Chromium。",
 		MCPToolsSummary: "1 个域工具 browser_admin，action 选择：status/tabs/open/close/navigate/back/forward/" +
 			"reload/snapshot/click/type/press/hover/scroll/select/wait/eval/logs/clear_logs/screenshot/stop。" +
 			"snapshot 返回页面可交互元素引用，screenshot 把 JPEG 落到面板数据目录并返回路径（可再用 read_file 查看）。",
 		Permissions: []string{"http"},
-		Menu:        []sdk.Menu{{Title: "浏览器", Icon: "global", Path: "/"}},
+		Menu:        []sdk.Menu{{Title: "Agent浏览器", Icon: "global", Path: "/"}},
 		Settings: []sdk.SettingDef{
 			{Key: "executable", Title: "浏览器可执行文件（可选）", Type: "text",
 				Help: "留空自动查找：容器镜像内置 /usr/bin/chromium；Windows/macOS 开发环境自动找本机 Chrome 或 Edge。也可用环境变量 ZJPANEL_BROWSER_EXECUTABLE 指定。"},
@@ -67,7 +67,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 
 	// 每分钟检查一次空闲与进程存活；开着页面时不会触发，开销仅一次原子读。
 	ctx.RegisterCron("*/1 * * * *", p.svc.Reap)
-	ctx.Logf("内置浏览器就绪（可执行文件探测将在首次使用时进行）")
+	ctx.Logf("Agent浏览器就绪（可执行文件探测将在首次使用时进行）")
 	return nil
 }
 

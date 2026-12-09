@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type tcpConn struct {
@@ -48,7 +50,7 @@ func (w *worker) tcpAcceptLoop() {
 			continue
 		}
 		if !w.acquire() {
-			w.m.emitEvent("portfwd.session_limit", w.id, fmt.Sprintf("%s 连接数达到上限，拒绝新连接", w.key))
+			w.m.emitEvent("portfwd.session_limit", w.id, i18n.L("portforward.event.session_limit_conn", map[string]any{"key": w.key}))
 			_ = conn.Close()
 			continue
 		}
@@ -70,7 +72,9 @@ func (w *worker) serveTCP(client net.Conn) {
 	if err != nil {
 		slog.Warn("端口转发上游拨号失败", "key", w.key, "target", w.targetAddr().String(), "err", err)
 		w.m.emitEvent("portfwd.target_unreachable", w.id,
-			fmt.Sprintf("%s 连接目标 %s 失败: %v", w.key, w.targetAddr().String(), err))
+			i18n.L("portforward.event.tcp_dial_failed", map[string]any{
+				"key": w.key, "target": w.targetAddr().String(), "error": err,
+			}))
 		return
 	}
 	defer upstream.Close()

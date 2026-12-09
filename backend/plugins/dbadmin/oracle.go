@@ -14,6 +14,8 @@ import (
 	"time"
 
 	_ "github.com/sijms/go-ora/v2"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 type oracleDialect struct{}
@@ -26,10 +28,10 @@ func (oracleDialect) Validate(c *Connection) error {
 		return err
 	}
 	if strings.TrimSpace(c.User) == "" {
-		return fmt.Errorf("用户名必填")
+		return i18n.E("plugin.dbadmin.error.username_required", nil)
 	}
 	if strings.TrimSpace(c.Database) == "" {
-		return fmt.Errorf("Oracle 需填写服务名（Service Name 或 SID）")
+		return i18n.E("plugin.dbadmin.error.oracle_service_required", nil)
 	}
 	return nil
 }
@@ -227,23 +229,23 @@ func (o oracleDialect) Schema(ctx context.Context, db *sql.DB, dbName, table str
 func (oracleDialect) SupportsCreateDB() bool { return false }
 
 func (oracleDialect) CreateDatabaseSQL(string, string) (string, error) {
-	return "", fmt.Errorf("Oracle 数据库由实例创建，面板不支持在线建库")
+	return "", i18n.E("plugin.dbadmin.error.oracle_no_create_db", nil)
 }
 
 func (oracleDialect) DropDatabaseSQL(string) (string, error) {
-	return "", fmt.Errorf("Oracle 数据库由实例管理，面板不支持在线删库")
+	return "", i18n.E("plugin.dbadmin.error.oracle_no_drop_db", nil)
 }
 
 func (o oracleDialect) TruncateSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "TRUNCATE TABLE " + o.Qualify(dbName, table), nil
 }
 
 func (o oracleDialect) DropTableSQL(dbName, table string) (string, error) {
 	if !validName(table) {
-		return "", fmt.Errorf("表名含非法字符")
+		return "", i18n.E("plugin.dbadmin.error.table_name_invalid", nil)
 	}
 	return "DROP TABLE " + o.Qualify(dbName, table), nil
 }

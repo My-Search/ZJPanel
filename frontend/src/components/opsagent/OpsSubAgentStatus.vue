@@ -3,12 +3,12 @@
     <!-- 运行中：每个子代理一条胶囊，点击查看实时轨迹 -->
     <button
       v-for="a in running" :key="'run-' + a.info.sessionId" type="button"
-      class="oss-pill" :title="`查看子代理详情：${a.info.description}`" @click="openDetail(a)"
+      class="oss-pill" :title="t('opsagentui.subAgent.status.viewDetail', { description: a.info.description })" @click="openDetail(a)"
     >
       <span class="oss-face">
         <OpsSubAgentGlyph :size="20" running />
       </span>
-      <span class="oss-label">子代理运行中</span>
+      <span class="oss-label">{{ t('opsagentui.subAgent.status.running') }}</span>
       <span class="oss-desc">{{ a.info.description }}</span>
       <span class="oss-time">{{ elapsed(a) }}</span>
     </button>
@@ -16,10 +16,10 @@
     <!-- 已完成：单个直接可点；多个用浮层列出（参考 ZCode 已完成 N 胶囊） -->
     <button
       v-if="completed.length === 1" type="button" class="oss-pill done"
-      :title="`查看子代理详情：${completed[0].info.description}`" @click="openDetail(completed[0])"
+      :title="t('opsagentui.subAgent.status.viewDetail', { description: completed[0].info.description })" @click="openDetail(completed[0])"
     >
       <span class="oss-face"><OpsSubAgentGlyph :size="20" /></span>
-      <span class="oss-label done">已完成</span>
+      <span class="oss-label done">{{ t('opsagentui.status.completed') }}</span>
       <span class="oss-desc">{{ completed[0].info.description }}</span>
     </button>
     <a-popover
@@ -28,7 +28,7 @@
     >
       <template #content>
         <div class="oss-done-list">
-          <div class="oss-done-title">本回合完成的子代理 · {{ completed.length }}</div>
+          <div class="oss-done-title">{{ t('opsagentui.subAgent.status.doneListTitle', { count: completed.length }) }}</div>
           <button
             v-for="a in completed" :key="'done-' + a.info.sessionId" type="button" class="oss-done-row"
             @click="openDetail(a); doneOpen = false"
@@ -42,7 +42,7 @@
           </button>
         </div>
       </template>
-      <button type="button" class="oss-pill done" title="查看本回合完成的子代理">
+      <button type="button" class="oss-pill done" :title="t('opsagentui.subAgent.status.viewDone')">
         <span class="oss-faces">
           <span
             v-for="(a, i) in completed.slice(0, 3)" :key="a.info.sessionId" class="oss-face"
@@ -51,7 +51,7 @@
             <OpsSubAgentGlyph :size="20" />
           </span>
         </span>
-        <span class="oss-label done">已完成 {{ completed.length }}</span>
+        <span class="oss-label done">{{ t('opsagentui.subAgent.status.doneCount', { count: completed.length }) }}</span>
       </button>
     </a-popover>
 
@@ -64,13 +64,16 @@
 </template>
 
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CheckOutlined, CloseOutlined, RightOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage, OpsSubAgentInfo } from '../../store/opsagent'
+import { fmtDuration } from '../../utils/format'
 import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsSubAgentModal from './OpsSubAgentModal.vue'
 
 interface RecentAgent { msg: OpsMessage; info: OpsSubAgentInfo }
+const { t } = useI18n()
 const props = defineProps<{ running: RecentAgent[]; completed: RecentAgent[] }>()
 
 const now = ref(Date.now())
@@ -94,15 +97,21 @@ onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
 
 function elapsed(a: RecentAgent) {
   const start = new Date(a.msg.createdAt).getTime()
-  if (isNaN(start)) return '运行中'
+  if (isNaN(start)) return t('opsagentui.status.running')
   const s = Math.max(0, Math.round((now.value - start) / 1000))
-  return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`
+  return fmtDuration(s)
 }
 function typeLabel(a: RecentAgent) {
-  return a.info.type === 'Explore' ? '探索子代理' : '运维分析子代理'
+  return a.info.type === 'Explore' ? t('opsagentui.subAgent.typeExplore') : t('opsagentui.subAgent.typeOps')
 }
+const statusLabelMap = computed<Record<string, string>>(() => ({
+  running: t('opsagentui.status.running'),
+  completed: t('opsagentui.status.completed'),
+  failed: t('opsagentui.status.failed'),
+  interrupted: t('opsagentui.status.interrupted'),
+}))
 function statusLabel(a: RecentAgent) {
-  return ({ running: '运行中', completed: '已完成', failed: '失败', interrupted: '已中断' } as Record<string, string>)[a.info.status] || a.info.status
+  return statusLabelMap.value[a.info.status] || a.info.status
 }
 function fmtTokens(n: number) {
   return n >= 10000 ? `${(n / 1000).toFixed(1)}k tokens` : `${n} tokens`

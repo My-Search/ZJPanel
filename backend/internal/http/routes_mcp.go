@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/backup"
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
@@ -78,13 +80,13 @@ func (s *Server) registerMCPRoutes() {
 	mcpAuth := func(c *gin.Context) {
 		rateKey := "mcp:" + c.ClientIP()
 		if !loginAllow(rateKey) {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "尝试过于频繁，请稍后再试"})
+			fail(c, http.StatusTooManyRequests, "mcp.error.too_many_attempts", nil)
 			c.Abort()
 			return
 		}
 		key := mcp.ValidateKey(c.Request)
 		if key == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "缺少 API Key（X-Api-Key 或 Authorization: Bearer）"})
+			fail(c, http.StatusUnauthorized, "mcp.error.api_key_required", nil)
 			c.Abort()
 			return
 		}
@@ -108,7 +110,7 @@ func (s *Server) registerMCPRoutes() {
 			}
 			if !hit {
 				loginRecordFail(rateKey)
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "API Key 无效"})
+				fail(c, http.StatusUnauthorized, "mcp.error.api_key_invalid", nil)
 				c.Abort()
 				return
 			}
@@ -141,7 +143,7 @@ func (s *Server) registerMCPRoutes() {
 	})
 	s.r.POST("/mcp", mcpAuth, gin.WrapH(s.MCPSrv.Handler()))
 	s.r.GET("/mcp", mcpAuth, func(c *gin.Context) {
-		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "仅支持 POST（streamable http）"})
+		fail(c, http.StatusMethodNotAllowed, "mcp.error.post_only", nil)
 	})
 
 	g := s.r.Group("/api/mcp", s.auth.Require())
@@ -156,7 +158,7 @@ func (s *Server) registerMCPRoutes() {
 			Scope string `json:"scope"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "名称必填"})
+			fail(c, http.StatusBadRequest, "mcp.error.name_required", nil)
 			return
 		}
 		scope := strings.ToLower(strings.TrimSpace(req.Scope))
@@ -164,17 +166,18 @@ func (s *Server) registerMCPRoutes() {
 			scope = "read"
 		}
 		if scope != "read" && scope != "write" && scope != "admin" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "scope 只能是 read | write | admin"})
+			fail(c, http.StatusBadRequest, "mcp.error.scope_invalid", nil)
 			return
 		}
 		plain := "zjp_" + pkg.RandomHex(24)
 		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, CreatedAt: pkg.Now()}
 		if err := s.db.Create(&rec).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "mcp.error.key_create_failed", err)
 			return
 		}
 		s.audit(c, "mcp.key.create", req.Name+" scope="+scope)
-		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "key": plain, "note": "请立即保存，明文不再展示"})
+		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "key": plain,
+			"note": i18n.T(localeOf(c), "mcp.key.save_now_note", nil)})
 	})
 	g.DELETE("/keys/:id", func(c *gin.Context) {
 		s.db.Delete(&model.ApiKey{}, idParam(c))
@@ -184,7 +187,7 @@ func (s *Server) registerMCPRoutes() {
 	})
 	g.GET("/tools", func(c *gin.Context) {
 		tools := []map[string]any{}
-		for _, t := range s.MCPReg.List() {
+		for _, t := range s.MCPReg.ListLocalized(localeOf(c)) {
 			tools = append(tools, map[string]any{
 				"name": t.Name, "description": t.Description, "owner": t.Owner,
 				"category": t.Category, "legacy": t.Legacy,
@@ -208,19 +211,20 @@ func (s *Server) registerUpdateRoutes() {
 	g.POST("/check", func(c *gin.Context) {
 		res, err := s.Updater.Check()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "update.check_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
 	})
 	g.POST("/apply", func(c *gin.Context) {
 		msg, err := s.Updater.Apply()
-		resp := gin.H{"ok": err == nil, "message": msg}
 		if err != nil {
-			resp["error"] = err.Error()
+			s.audit(c, "update.apply", msg)
+			failErrWith(c, http.StatusOK, "update.apply_failed", nil, gin.H{"ok": false}, err)
+			return
 		}
 		s.audit(c, "update.apply", msg)
-		c.JSON(http.StatusOK, resp)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
 	})
 }
 
@@ -249,35 +253,36 @@ func compactUpdateCheck(res map[string]any) map[string]any {
 func (s *Server) registerPluginRoutes() {
 	g := s.r.Group("/api/plugins", s.auth.Require())
 	g.GET("", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Plugins.List())
+		c.JSON(http.StatusOK, s.Plugins.ListLocalized(localeOf(c)))
 	})
 	g.POST("/install", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<20)
 		fh, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 zip 文件或文件过大（上限 32MB）"})
+			fail(c, http.StatusBadRequest, "plugin.admin.error.install_zip_required", nil)
 			return
 		}
 		f, err := fh.Open()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
 		defer f.Close()
 		data, err := io.ReadAll(io.LimitReader(f, (32<<20)+1))
 		if err != nil || len(data) > 32<<20 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "读取 zip 文件失败或超出 32MB 限制"})
+			fail(c, http.StatusBadRequest, "plugin.admin.error.install_zip_read", nil)
 			return
 		}
 		id, err := s.Plugins.InstallZip(data)
-		resp := gin.H{"ok": err == nil, "id": id}
 		if err != nil {
-			resp["error"] = err.Error()
-			s.audit(c, "plugin.install", fh.Filename+" 失败: "+err.Error()) // 失败也留痕，记录来源文件名与原因
-		} else {
-			s.audit(c, "plugin.install", id)
+			s.audit(c, "plugin.install", i18n.L("audit.plugin_install_failed", map[string]any{
+				"file": fh.Filename, "error": i18n.Detail(i18n.LastSeen(), err.Error()),
+			})) // 失败也留痕，记录来源文件名与原因
+			failErrWith(c, http.StatusBadRequest, "plugin.admin.error.install_failed", nil, gin.H{"ok": false}, err)
+			return
 		}
-		c.JSON(http.StatusOK, resp)
+		s.audit(c, "plugin.install", id)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
 	})
 	// 从 GitHub 安装：仓库地址（owner/repo）、归档 zip 或 Release zip 直链。
 	g.POST("/install-github", func(c *gin.Context) {
@@ -285,7 +290,7 @@ func (s *Server) registerPluginRoutes() {
 			URL string `json:"url"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.URL) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请填写 GitHub 仓库地址"})
+			fail(c, http.StatusBadRequest, "plugin.admin.error.github_url_required", nil)
 			return
 		}
 		// 失败同样留痕：detail 记来源 URL 与原因，便于排查仓库是否公开、地址是否有效。
@@ -293,13 +298,13 @@ func (s *Server) registerPluginRoutes() {
 		data, source, err := plugin.DownloadGitHubZip(req.URL)
 		if err != nil {
 			s.audit(c, "plugin.install.github", failDetail+err.Error())
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
 		id, err := s.Plugins.InstallZip(data)
 		if err != nil {
 			s.audit(c, "plugin.install.github", failDetail+err.Error())
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
 		s.audit(c, "plugin.install.github", id)
@@ -307,7 +312,7 @@ func (s *Server) registerPluginRoutes() {
 	})
 	g.POST("/:id/enable", func(c *gin.Context) {
 		if err := s.Plugins.Enable(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.enable_failed", err)
 			return
 		}
 		s.audit(c, "plugin.enable", c.Param("id"))
@@ -315,7 +320,7 @@ func (s *Server) registerPluginRoutes() {
 	})
 	g.POST("/:id/disable", func(c *gin.Context) {
 		if err := s.Plugins.Disable(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.disable_failed", err)
 			return
 		}
 		s.audit(c, "plugin.disable", c.Param("id"))
@@ -323,19 +328,19 @@ func (s *Server) registerPluginRoutes() {
 	})
 	g.DELETE("/:id", func(c *gin.Context) {
 		if err := s.Plugins.Uninstall(c.Param("id")); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.uninstall_failed", err)
 			return
 		}
 		s.audit(c, "plugin.uninstall", c.Param("id"))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 	g.GET("/menu", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Plugins.MenuItems())
+		c.JSON(http.StatusOK, s.Plugins.MenuItems(localeOf(c)))
 	})
 	g.GET("/:id/settings", func(c *gin.Context) {
-		defs, values, err := s.pluginSettingsView(c.Param("id"))
+		defs, values, err := s.pluginSettingsView(c.Param("id"), localeOf(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.settings_read_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"settings": defs, "values": values})
@@ -344,11 +349,11 @@ func (s *Server) registerPluginRoutes() {
 		id := c.Param("id")
 		var req map[string]string
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.settings_save_failed", err)
 			return
 		}
 		if err := s.savePluginSettingsValues(id, req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "plugin.admin.error.settings_save_failed", err)
 			return
 		}
 		s.audit(c, "plugin.settings", id)
@@ -372,18 +377,30 @@ func (s *Server) registerPluginRoutes() {
 	s.r.GET("/plugin-assets/:id", s.auth.Require(), func(c *gin.Context) {
 		s.Plugins.ServeAsset(c.Writer, c.Request, c.Param("id"), "/index.html")
 	})
+	// 插件页共享 i18n 运行时：独立前缀，避免与 /plugin-assets/:id 的通配段冲突。
+	s.r.GET("/plugin-shared/*path", s.auth.Require(), func(c *gin.Context) {
+		rel := strings.TrimPrefix(c.Param("path"), "/")
+		rel = filepath.Clean(rel)
+		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Vary", "Accept-Language")
+		c.File(filepath.Join(s.cfg.AppDir, "plugin-assets", "_shared", rel))
+	})
 }
 
 // pluginSettingsView 读取插件设置定义与当前值（password 类型只返回掩码，不明文回显）。
 // HTTP 设置页与 MCP 插件管理工具共用，保证两边行为一致。
-func (s *Server) pluginSettingsView(id string) ([]sdk.SettingDef, map[string]string, error) {
+func (s *Server) pluginSettingsView(id string, loc i18n.Locale) ([]sdk.SettingDef, map[string]string, error) {
 	if !plugin.ValidID(id) {
 		return nil, nil, fmt.Errorf("非法插件 ID")
 	}
 	defs := []sdk.SettingDef{}
 	values := map[string]string{}
 	found := false
-	for _, p := range s.Plugins.List() {
+	for _, p := range s.Plugins.ListLocalized(loc) {
 		if p.ID != id {
 			continue
 		}
@@ -1091,7 +1108,7 @@ func (s *Server) registerMCPTools() {
 	reg("backup_items", "列出可备份项清单（backup_create 的 items 合法取值及说明）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(args map[string]any) (string, error) {
-			return jstr(map[string]any{"items": backup.ItemMetas()}), nil
+			return jstr(map[string]any{"items": backup.ItemMetas(i18n.LastSeen())}), nil
 		})
 	reg("backup_list", "列出本地备份包（名称/大小/包含项/是否加密/是否已同步远程）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
@@ -1212,12 +1229,12 @@ func (s *Server) registerMCPTools() {
 				}
 				switch action {
 				case "list":
-					return jstr(map[string]any{"plugins": s.Plugins.List()}), nil
+					return jstr(map[string]any{"plugins": s.Plugins.ListLocalized(i18n.LastSeen())}), nil
 				case "get_config":
 					if err := needID(); err != nil {
 						return "", err
 					}
-					defs, values, err := s.pluginSettingsView(id)
+					defs, values, err := s.pluginSettingsView(id, i18n.LastSeen())
 					if err != nil {
 						return "", err
 					}
@@ -1252,7 +1269,7 @@ func (s *Server) registerMCPTools() {
 						return "", err
 					}
 					s.auditMCP("plugin.settings", id+" (via MCP)")
-					defs, current, err := s.pluginSettingsView(id)
+					defs, current, err := s.pluginSettingsView(id, i18n.LastSeen())
 					if err != nil {
 						return "", err
 					}

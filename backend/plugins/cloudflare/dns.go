@@ -3,21 +3,23 @@ package cloudflare
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // ---- 状态 / 账号 ----
 
 func (p *Plugin) apiStatus(w http.ResponseWriter, r *http.Request) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
 	out := map[string]any{
 		"authed":    p.authed(),
-		"authMode":  p.authMode(),
+		"authMode":  p.authModeLabel(loc),
 		"accountId": p.accountID,
 	}
 	if p.authed() {
@@ -33,7 +35,7 @@ func (p *Plugin) apiStatus(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
-			out["error"] = err.Error()
+			out["error"] = i18n.LocalizeDetail(loc, err)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -42,7 +44,7 @@ func (p *Plugin) apiStatus(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) apiAccounts(w http.ResponseWriter, r *http.Request) {
 	accs, err := p.fetchAccounts()
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	if accs == nil {
@@ -113,7 +115,7 @@ func (p *Plugin) fetchZones(account string) ([]zoneView, error) {
 		}
 		var list []map[string]any
 		if err := json.Unmarshal(res, &list); err != nil {
-			return nil, fmt.Errorf("解析域名列表失败: %v", err)
+			return nil, i18n.Wrap(err, "plugin.cloudflare.error.parse_zone_list", nil)
 		}
 		raw = append(raw, list...)
 		if info != nil && info.TotalPages > 0 && page >= info.TotalPages {
@@ -155,7 +157,7 @@ func (p *Plugin) apiZones(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 	zones, err := p.fetchZones(account)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	if search != "" {
@@ -266,7 +268,7 @@ func (p *Plugin) zoneName(zoneID string) string {
 func (p *Plugin) apiDnsList(w http.ResponseWriter, r *http.Request) {
 	zoneID, _ := zoneFromPath(r)
 	if zoneID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少域名 ID"})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.zone_id_required", nil)
 		return
 	}
 	q := r.URL.Query()
@@ -289,12 +291,12 @@ func (p *Plugin) apiDnsList(w http.ResponseWriter, r *http.Request) {
 
 	res, info, err := p.do("GET", "/zones/"+url.PathEscape(zoneID)+"/dns_records", params, nil)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	var raws []json.RawMessage
 	if err := json.Unmarshal(res, &raws); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "解析 DNS 记录失败: " + err.Error()})
+		writeErrMsg(w, r, http.StatusBadGateway, "plugin.cloudflare.error.parse_dns_records", nil)
 		return
 	}
 	zname := p.zoneName(zoneID)
@@ -372,13 +374,13 @@ func normalizeBody(body map[string]any, d dnsPayload, zoneName string) {
 func validateDNS(d dnsPayload, create bool) error {
 	if create {
 		if d.Type == nil || strings.TrimSpace(*d.Type) == "" {
-			return errors.New("记录类型（type）必填")
+			return i18n.E("plugin.cloudflare.error.record_type_required", nil)
 		}
 		if d.Name == nil || strings.TrimSpace(*d.Name) == "" {
-			return errors.New("记录名（name）必填")
+			return i18n.E("plugin.cloudflare.error.record_name_required", nil)
 		}
 		if d.Content == nil || strings.TrimSpace(*d.Content) == "" {
-			return errors.New("记录内容（content）必填")
+			return i18n.E("plugin.cloudflare.error.record_content_required", nil)
 		}
 	}
 	if d.Type != nil {
@@ -390,16 +392,16 @@ func validateDNS(d dnsPayload, create bool) error {
 			"SSHFP": true, "TLSA": true, "TXT": true, "URI": true,
 		}
 		if !valid[t] {
-			return fmt.Errorf("不支持的记录类型: %s", t)
+			return i18n.E("plugin.cloudflare.error.invalid_record_type", map[string]any{"type": t})
 		}
 	}
 	if d.TTL != nil && *d.TTL != 1 && (*d.TTL < 60 || *d.TTL > 86400) {
-		return errors.New("TTL 需为 1（自动）或 60~86400 秒")
+		return i18n.E("plugin.cloudflare.error.invalid_ttl", nil)
 	}
 	if d.Proxied != nil && *d.Proxied && d.Type != nil {
 		t := strings.ToUpper(strings.TrimSpace(*d.Type))
 		if t != "A" && t != "AAAA" && t != "CNAME" {
-			return fmt.Errorf("%s 类型不支持代理（仅 A/AAAA/CNAME 可开启橙云）", t)
+			return i18n.E("plugin.cloudflare.error.proxied_type_unsupported", map[string]any{"type": t})
 		}
 	}
 	return nil
@@ -409,23 +411,23 @@ func validateDNS(d dnsPayload, create bool) error {
 func (p *Plugin) apiDnsSave(w http.ResponseWriter, r *http.Request) {
 	zoneID, _ := zoneFromPath(r)
 	if zoneID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少域名 ID"})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.zone_id_required", nil)
 		return
 	}
 	var d dnsPayload
 	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体解析失败: " + err.Error()})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.request_body_parse", nil)
 		return
 	}
 	if err := validateDNS(d, true); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrStatus(w, r, http.StatusBadRequest, err)
 		return
 	}
 	body := d.body()
 	normalizeBody(body, d, p.zoneName(zoneID))
 	res, _, err := p.do("POST", "/zones/"+url.PathEscape(zoneID)+"/dns_records", nil, body)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	rv, _ := toRecordView(zoneID, p.zoneName(zoneID), res)
@@ -437,21 +439,21 @@ func (p *Plugin) apiDnsSave(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) apiDnsUpdate(w http.ResponseWriter, r *http.Request) {
 	zoneID, recordID := zoneFromPath(r)
 	if zoneID == "" || recordID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少域名或记录 ID"})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.missing_record_id", nil)
 		return
 	}
 	var d dnsPayload
 	if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体解析失败: " + err.Error()})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.request_body_parse", nil)
 		return
 	}
 	if err := validateDNS(d, false); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeErrStatus(w, r, http.StatusBadRequest, err)
 		return
 	}
 	body := d.body()
 	if len(body) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "没有需要更新的字段"})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.empty_update", nil)
 		return
 	}
 	normalizeBody(body, d, p.zoneName(zoneID))
@@ -461,7 +463,7 @@ func (p *Plugin) apiDnsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	res, _, err := p.do(method, "/zones/"+url.PathEscape(zoneID)+"/dns_records/"+url.PathEscape(recordID), nil, body)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	rv, _ := toRecordView(zoneID, p.zoneName(zoneID), res)
@@ -476,11 +478,11 @@ func (p *Plugin) apiDnsPatch(w http.ResponseWriter, r *http.Request) { p.apiDnsU
 func (p *Plugin) apiDnsDelete(w http.ResponseWriter, r *http.Request) {
 	zoneID, recordID := zoneFromPath(r)
 	if zoneID == "" || recordID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少域名或记录 ID"})
+		writeErrMsg(w, r, http.StatusBadRequest, "plugin.cloudflare.error.missing_record_id", nil)
 		return
 	}
 	if _, _, err := p.do("DELETE", "/zones/"+url.PathEscape(zoneID)+"/dns_records/"+url.PathEscape(recordID), nil, nil); err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	p.ctx.Logf("已删除 DNS 记录 zone=%s record=%s", zoneID, recordID)
@@ -515,14 +517,14 @@ func (p *Plugin) apiWorkers(w http.ResponseWriter, r *http.Request) {
 	if account == "" {
 		var err error
 		if account, err = p.resolveAccount(); err != nil {
-			writeErr(w, err)
+			writeErr(w, r, err)
 			return
 		}
 	}
 
 	res, _, err := p.do("GET", "/accounts/"+url.PathEscape(account)+"/workers/scripts", nil, nil)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	var raws []struct {
@@ -534,7 +536,7 @@ func (p *Plugin) apiWorkers(w http.ResponseWriter, r *http.Request) {
 		HasModules        bool   `json:"has_modules"`
 	}
 	if err := json.Unmarshal(res, &raws); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "解析 Worker 列表失败: " + err.Error()})
+		writeErrMsg(w, r, http.StatusBadGateway, "plugin.cloudflare.error.parse_worker_list", nil)
 		return
 	}
 	scripts := make([]workerScript, 0, len(raws))
@@ -568,7 +570,7 @@ func (p *Plugin) apiWorkers(w http.ResponseWriter, r *http.Request) {
 	routes := []workerRoute{}
 	routeErrors := []string{}
 	if zerr != nil {
-		routeErrors = append(routeErrors, "获取域名列表失败: "+zerr.Error())
+		routeErrors = append(routeErrors, i18n.T(i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language")), "plugin.cloudflare.error.fetch_zones", nil)+": "+zerr.Error())
 	} else {
 		const workers = 8
 		sem := make(chan struct{}, workers)
@@ -632,4 +634,21 @@ func atoiDefault(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+// writeErrMsg 返回只有语义码的本地化错误（不附带技术细节）。
+func writeErrMsg(w http.ResponseWriter, r *http.Request, status int, code string, params map[string]any) {
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+	writeJSON(w, status, map[string]string{"error": i18n.T(loc, code, params)})
+}
+
+// writeErrStatus 返回指定状态码的可本地化错误；cfError 的类型与状态码仍优先。
+func writeErrStatus(w http.ResponseWriter, r *http.Request, status int, err error) {
+	var ce *cfError
+	if errors.As(err, &ce) {
+		writeErr(w, r, err)
+		return
+	}
+	loc := i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+	writeJSON(w, status, map[string]string{"error": i18n.LocalizeDetail(loc, err)})
 }

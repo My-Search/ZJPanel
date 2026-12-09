@@ -27,7 +27,7 @@
     <a-layout class="main-col">
       <a-layout-header class="header">
         <div class="header-left">
-          <a-button v-if="isMobile" type="text" class="menu-btn" @click="drawerOpen = true">
+          <a-button v-if="isMobile" type="text" class="menu-btn" :title="t('layout.openMenu')" @click="drawerOpen = true">
             <MenuOutlined />
           </a-button>
           <span class="ver"><span class="ver-brand">ZJPanel </span>{{ fmtVer(version) }}</span>
@@ -36,14 +36,14 @@
           <OpsAgentWorkbench />
           <NotifyBell />
           <a-dropdown>
-            <a-button type="text" class="theme-btn" :title="'主题：' + themeLabel">
+            <a-button type="text" class="theme-btn" :title="t('layout.theme.title', { name: themeLabel })">
               <SkinOutlined />
             </a-button>
             <template #overlay>
               <a-menu :selected-keys="[ui.mode]" @click="onThemeChange">
-                <a-menu-item key="light">浅色</a-menu-item>
-                <a-menu-item key="dark">深色</a-menu-item>
-                <a-menu-item key="system">跟随系统</a-menu-item>
+                <a-menu-item key="light">{{ t('layout.theme.light') }}</a-menu-item>
+                <a-menu-item key="dark">{{ t('layout.theme.dark') }}</a-menu-item>
+                <a-menu-item key="system">{{ t('layout.theme.system') }}</a-menu-item>
               </a-menu>
             </template>
           </a-dropdown>
@@ -51,7 +51,7 @@
             <span class="user" :title="auth.username || 'admin'"><UserOutlined /> <span v-if="!isMobile">{{ auth.username || 'admin' }}</span></span>
             <template #overlay>
               <a-menu>
-                <a-menu-item key="logout" @click="doLogout">退出登录</a-menu-item>
+                <a-menu-item key="logout" @click="doLogout">{{ t('layout.logout') }}</a-menu-item>
               </a-menu>
             </template>
           </a-dropdown>
@@ -84,6 +84,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { get, fmtVer } from '../api'
 import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
@@ -100,6 +101,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
 const ui = useTheme()
+const { t } = useI18n()
 const menus = usePluginMenu()
 const collapsed = ref(false)
 const drawerOpen = ref(false)
@@ -145,7 +147,7 @@ const cachedViews = [
 const mq = window.matchMedia('(max-width: 767px)')
 const syncViewport = () => { isMobile.value = mq.matches; if (!mq.matches) drawerOpen.value = false }
 
-const themeLabel = computed(() => ({ light: '浅色', dark: '深色', system: '跟随系统' })[ui.mode])
+const themeLabel = computed(() => t(`layout.theme.${ui.mode}`))
 
 const selected = computed(() => {
   const p = pendingPath.value || route.path

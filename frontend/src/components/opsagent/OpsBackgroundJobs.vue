@@ -6,8 +6,8 @@
         <div class="obj-panel">
           <div class="obj-head">
             <CodeOutlined class="obj-head-ico" />
-            <span class="obj-head-title">后台命令 · {{ running.length }} 个运行中</span>
-            <span class="obj-head-tip">超时已转后台，命令不会终止</span>
+            <span class="obj-head-title">{{ t('opsagentui.backgroundJobs.title', { count: running.length }) }}</span>
+            <span class="obj-head-tip">{{ t('opsagentui.backgroundJobs.tip') }}</span>
           </div>
           <div class="obj-list">
             <button
@@ -20,21 +20,21 @@
                 <span class="obj-host">{{ j.hostName }}</span>
                 <span class="obj-cmd" :title="j.command">{{ oneLine(j.command) }}</span>
                 <span class="obj-time">{{ elapsed(j) }}</span>
-                <span class="obj-cancel" title="终止该后台命令" @click.stop="doCancel(j)">
+                <span class="obj-cancel" :title="t('opsagentui.backgroundJobs.terminate')" @click.stop="doCancel(j)">
                   <PoweroffOutlined />
                 </span>
               </span>
-              <pre v-if="expandedId === j.id" class="obj-out">{{ j.outputTail || '（暂无输出）' }}</pre>
+              <pre v-if="expandedId === j.id" class="obj-out">{{ j.outputTail || t('opsagentui.backgroundJobs.noOutput') }}</pre>
             </button>
           </div>
           <div class="obj-foot">
-            需要在命令行等待结果时，Agent 会调用 await；不需要则调用 cancel 终止。前端也可点右侧电源按钮直接终止。
+            {{ t('opsagentui.backgroundJobs.foot') }}
           </div>
         </div>
       </template>
-      <button type="button" class="obj-pill" title="查看当前在后台运行的命令">
+      <button type="button" class="obj-pill" :title="t('opsagentui.backgroundJobs.viewRunning')">
         <CodeOutlined class="obj-pill-ico" />
-        <span class="obj-pill-label">后台命令 {{ running.length }}</span>
+        <span class="obj-pill-label">{{ t('opsagentui.backgroundJobs.label', { count: running.length }) }}</span>
         <span class="obj-pill-time">{{ totalElapsed }}</span>
       </button>
     </a-popover>
@@ -43,9 +43,12 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CodeOutlined, LoadingOutlined, PoweroffOutlined } from '@ant-design/icons-vue'
 import type { OpsJob } from '../../store/opsagent'
+import { fmtDuration } from '../../utils/format'
 
+const { t } = useI18n()
 const props = defineProps<{ jobs: OpsJob[] }>()
 const emit = defineEmits<{ (e: 'cancel', job: OpsJob): void }>()
 
@@ -75,24 +78,18 @@ onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
 const totalElapsed = computed(() => {
   if (!running.value.length) return ''
   const oldest = running.value.reduce((a, j) => {
-    const t = new Date(j.startedAt).getTime()
-    return !a || t < a ? t : a
+    const started = new Date(j.startedAt).getTime()
+    return !a || started < a ? started : a
   }, 0)
-  return oldest ? fmtDuration(now.value - oldest) : ''
+  return oldest ? fmtDuration(Math.round((now.value - oldest) / 1000)) : ''
 })
 
 function oneLine(s: string) {
   return (s || '').replace(/\s+/g, ' ').trim()
 }
-function fmtDuration(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
-  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
-}
 function elapsed(j: OpsJob) {
   const start = new Date(j.startedAt).getTime()
-  return isNaN(start) ? '运行中' : fmtDuration(now.value - start)
+  return isNaN(start) ? t('opsagentui.status.running') : fmtDuration(Math.round((now.value - start) / 1000))
 }
 function doCancel(j: OpsJob) {
   panelOpen.value = false

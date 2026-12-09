@@ -1,16 +1,29 @@
 import axios from 'axios'
 import { message } from 'ant-design-vue'
+import { currentLocale, t } from '../i18n'
+
+export { fmtBytes, fmtTime, fmtVer } from '../utils/format'
 
 // 安全入口前缀（后端注入）；未启用为空串。401 跳登录页时需带上该前缀，否则会落到根路径被 404。
 const ENTRY_BASE: string = (window as any).__ZJPANEL_BASE__ || ''
 
 export const http = axios.create({ baseURL: '', timeout: 30000, withCredentials: true })
 
+// 前端协商结果显式带给后端：前端按 navigator.languages 归一（zh-TW→zh-CN 等），
+// 与后端解析保持完全一致，不依赖各浏览器 header 细节。
+http.interceptors.request.use((config) => {
+  config.headers.set('X-ZJPanel-Locale', currentLocale())
+  return config
+})
+
 http.interceptors.response.use(
   (resp) => resp,
   (err) => {
     const status = err.response?.status
-    const msg = err.response?.data?.error || err.message
+    const serverMsg = err.response?.data?.error
+    const msg = serverMsg || (err.code === 'ECONNABORTED'
+      ? t('errors.timeout')
+      : err.response ? t('errors.server') : t('errors.network'))
     const silent = (err.config as any)?.silent === true
     if (status === 401 && !location.pathname.startsWith(ENTRY_BASE + '/login')) {
       location.href = ENTRY_BASE + '/login'
@@ -54,7 +67,7 @@ export function wsTopic(
   const connect = () => {
     if (closed) return
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    const sock = new WebSocket(`${proto}://${location.host}/api/ws?topic=${encodeURIComponent(topic)}`)
+    const sock = new WebSocket(`${proto}://${location.host}/api/ws?topic=${encodeURIComponent(topic)}&locale=${encodeURIComponent(currentLocale())}`)
     ws = sock
     sock.onopen = () => {
       if (sock !== ws) return
@@ -138,22 +151,3 @@ export function sseTopic(url: string, onData: (msg: any) => void): () => void {
   return () => { closed = true; clearTimeout(watchdog); es?.close() }
 }
 
-export function fmtBytes(n: number): string {
-  if (n == null) return '-'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let i = 0
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
-  return n.toFixed(i === 0 ? 0 : 1) + units[i]
-}
-
-export function fmtTime(t: string | number | Date): string {
-  if (!t) return '-'
-  const d = new Date(t)
-  return d.toLocaleString('zh-CN', { hour12: false })
-}
-
-// 版本号统一带 v 前缀展示（一眼可辨是版本号）；已有前缀不重复，空值原样返回交由调用方兜底
-export function fmtVer(v?: string | null): string {
-  if (!v) return ''
-  return /^v/i.test(v) ? v : `v${v}`
-}

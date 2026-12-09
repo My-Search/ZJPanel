@@ -2,20 +2,20 @@
   <div class="qc-bar">
     <div class="qc-chips">
       <button v-for="q in cmds" :key="q.id" class="qc-chip" :style="chipStyle(q.color)"
-        :title="`${q.command}\n点击发送 · 右键编辑`" :disabled="disabled" @click="run(q)" @contextmenu.prevent="openForm(q)">
+        :title="q.command + '\n' + t('terminal.qc.chipTip')" :disabled="disabled" @click="run(q)" @contextmenu.prevent="openForm(q)">
         {{ q.name || q.command }}
       </button>
-      <button class="qc-chip qc-add" title="新增常用命令" @click="openForm()">＋ 添加</button>
-      <span v-if="!cmds.length" class="qc-empty">暂无常用命令，点"＋ 添加"新建</span>
+      <button class="qc-chip qc-add" :title="t('terminal.qc.addTitle')" @click="openForm()">＋ {{ t('common.add') }}</button>
+      <span v-if="!cmds.length" class="qc-empty">{{ t('terminal.qc.empty') }}</span>
     </div>
     <a-button size="small" class="qc-manage" @click="openManage">
-      <SettingOutlined /> 管理
+      <SettingOutlined /> {{ t('terminal.qc.manage') }}
     </a-button>
 
     <!-- 管理 -->
-    <a-modal v-model:open="manageOpen" title="常用命令管理" :footer="null" :width="640">
-      <a-button type="primary" size="small" style="margin-bottom: 10px" @click="openForm()">新增命令</a-button>
-      <span class="qc-hint">命令条上点击 = 发送执行，右键 = 直接编辑</span>
+    <a-modal v-model:open="manageOpen" :title="t('terminal.qc.manageTitle')" :footer="null" :width="640">
+      <a-button type="primary" size="small" style="margin-bottom: 10px" @click="openForm()">{{ t('terminal.qc.newCmd') }}</a-button>
+      <span class="qc-hint">{{ t('terminal.qc.hint') }}</span>
       <a-table :data-source="cmds" :columns="cols" size="small" row-key="id" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'command'">
@@ -26,9 +26,9 @@
           </template>
           <template v-else-if="column.key === 'act'">
             <a-space>
-              <a-button size="small" @click="openForm(record)">编辑</a-button>
-              <a-popconfirm title="删除该命令？" @confirm="delCmd(record)">
-                <a-button size="small" danger>删除</a-button>
+              <a-button size="small" @click="openForm(record)">{{ t('common.edit') }}</a-button>
+              <a-popconfirm :title="t('terminal.qc.deleteConfirm')" @confirm="delCmd(record)">
+                <a-button size="small" danger>{{ t('common.delete') }}</a-button>
               </a-popconfirm>
             </a-space>
           </template>
@@ -37,19 +37,19 @@
     </a-modal>
 
     <!-- 新增/编辑 -->
-    <a-modal v-model:open="form.open" :title="form.id ? '编辑命令' : '新增命令'" @ok="saveForm" :width="480">
+    <a-modal v-model:open="form.open" :title="form.id ? t('terminal.qc.editCmd') : t('terminal.qc.newCmd')" @ok="saveForm" :width="480">
       <a-form layout="vertical">
-        <a-form-item label="名称（可空，默认显示命令本身）">
-          <a-input v-model:value="form.name" placeholder="磁盘占用" />
+        <a-form-item :label="t('terminal.qc.nameLabel')">
+          <a-input v-model:value="form.name" :placeholder="t('terminal.qc.namePh')" />
         </a-form-item>
-        <a-form-item label="命令（发送到当前 SSH 会话并回车）">
+        <a-form-item :label="t('terminal.qc.cmdLabel')">
           <a-textarea v-model:value="form.command" :rows="3" placeholder="df -h" />
         </a-form-item>
-        <a-form-item label="标签颜色">
+        <a-form-item :label="t('terminal.qc.colorLabel')">
           <div class="qc-swatches">
             <span v-for="c in palette" :key="c" class="qc-dot qc-pick" :style="{ background: c }"
               :class="{ active: form.color === c }" @click="form.color = c"></span>
-            <span class="qc-dot qc-pick qc-none" :class="{ active: !form.color }" @click="form.color = ''">无</span>
+            <span class="qc-dot qc-pick qc-none" :class="{ active: !form.color }" @click="form.color = ''">{{ t('common.none') }}</span>
           </div>
         </a-form-item>
       </a-form>
@@ -58,7 +58,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, post, put, del } from '../api'
 import { SettingOutlined } from '@ant-design/icons-vue'
@@ -69,6 +70,7 @@ interface QuickCmd { id: number; name: string; command: string; color: string; u
 const props = defineProps<{ disabled?: boolean }>()
 const emit = defineEmits<{ (e: 'exec', cmd: string): void }>()
 
+const { t } = useI18n()
 const ui = useTheme()
 
 const cmds = ref<QuickCmd[]>([])
@@ -104,13 +106,13 @@ const chipStyle = (color?: string) => {
   }
 }
 
-const cols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 140 },
-  { title: '命令', key: 'command' },
-  { title: '次数', dataIndex: 'usage', key: 'usage', width: 64 },
-  { title: '色', key: 'color', width: 48 },
-  { title: '操作', key: 'act', width: 130 },
-]
+const cols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 140 },
+  { title: t('terminal.qc.command'), key: 'command' },
+  { title: t('terminal.qc.usage'), dataIndex: 'usage', key: 'usage', width: 64 },
+  { title: t('terminal.qc.color'), key: 'color', width: 48 },
+  { title: t('common.actions'), key: 'act', width: 130 },
+])
 
 const load = async () => {
   try { cmds.value = await get<QuickCmd[]>('/api/quickcmds') } catch { /* 拦截器统一提示 */ }
@@ -134,11 +136,11 @@ const openForm = (q?: QuickCmd) => {
 
 const saveForm = async () => {
   const f = form.value
-  if (!f.command.trim()) { message.warning('命令不能为空'); return }
+  if (!f.command.trim()) { message.warning(t('terminal.qc.cmdRequired')); return }
   const body = { name: f.name, command: f.command, color: f.color }
   if (f.id) await put(`/api/quickcmds/cmds/${f.id}`, body)
   else await post('/api/quickcmds', body)
-  message.success('已保存')
+  message.success(t('terminal.saved'))
   f.open = false
   load()
 }

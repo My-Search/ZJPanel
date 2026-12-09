@@ -25,7 +25,7 @@ func (s *Server) registerQuickCmdRoutes() {
 			Color   string `json:"color"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Command == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "command 必填"})
+			fail(c, http.StatusBadRequest, "core.quickcmd_command_required", nil)
 			return
 		}
 		if len(req.Name) > 128 {
@@ -33,7 +33,7 @@ func (s *Server) registerQuickCmdRoutes() {
 		}
 		qc := model.QuickCmd{Name: req.Name, Command: req.Command, Color: req.Color}
 		if err := s.db.Create(&qc).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "core.quickcmd_create_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "id": qc.ID})
@@ -45,17 +45,17 @@ func (s *Server) registerQuickCmdRoutes() {
 			Color   string `json:"color"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Command == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "command 必填"})
+			fail(c, http.StatusBadRequest, "core.quickcmd_command_required", nil)
 			return
 		}
 		qc := model.QuickCmd{ID: idParam(c)}
 		if err := s.db.First(&qc, qc.ID).Error; err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "命令不存在"})
+			fail(c, http.StatusBadRequest, "core.quickcmd_not_found", nil)
 			return
 		}
 		qc.Name, qc.Command, qc.Color = req.Name, req.Command, req.Color
 		if err := s.db.Save(&qc).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "core.quickcmd_update_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -68,7 +68,7 @@ func (s *Server) registerQuickCmdRoutes() {
 		res := s.db.Model(&model.QuickCmd{}).Where("id = ?", idParam(c)).
 			Update("usage", gorm.Expr("usage + 1"))
 		if res.Error != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": res.Error.Error()})
+			failErr(c, http.StatusInternalServerError, "core.quickcmd_record_usage_failed", res.Error)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})

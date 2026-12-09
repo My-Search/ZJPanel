@@ -4,18 +4,33 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#141414">
-<title>服务暂不可用</title>
+<title data-zh="服务暂不可用" data-en="Service temporarily unavailable">5xx</title>
 <style>
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#141414;color:#e6e6e6;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center}
 .wrap{max-width:520px;padding:32px}
 h1{font-size:56px;margin:0;color:#e6a23c}
 h2{font-size:22px;margin:12px 0 8px}
 p{color:#8b95a5;margin:0}
+html[lang="zh-CN"] [data-en],html[lang="en-US"] [data-zh]{display:none}
 @media (prefers-color-scheme: light){body{background:#f5f7fa;color:#333}p{color:#888}}
 </style>
+<script>
+(function(){
+  var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']
+  var lang = 'en-US'
+  for (var i = 0; i < tags.length; i++) {
+    var tag = String(tags[i] || '')
+    if (/^zh($|-)/i.test(tag)) { lang = 'zh-CN'; break }
+    if (/^en($|-)/i.test(tag)) { lang = 'en-US'; break }
+  }
+  document.documentElement.lang = lang
+  var title = document.querySelector('title')
+  if (title) title.textContent = title.getAttribute(lang === 'zh-CN' ? 'data-zh' : 'data-en')
+})()
+</script>
 </head>
 <body><div class="wrap">
-<h1>5xx</h1><h2>服务暂时不可用</h2>
-<p>服务器开小差了，请稍后再试</p>
+<h1>5xx</h1><h2><span data-zh>服务暂时不可用</span><span data-en>Service temporarily unavailable</span></h2>
+<p><span data-zh>服务器开小差了，请稍后再试</span><span data-en>The server is having a moment. Please try again later.</span></p>
 </div></body>
 </html>

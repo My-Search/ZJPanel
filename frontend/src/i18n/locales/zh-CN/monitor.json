@@ -1,0 +1,14 @@
+{
+  "monitor": {
+    "disk": {
+      "title": "磁盘",
+      "empty": "暂无磁盘数据"
+    },
+    "chart": {
+      "cpu": "CPU %",
+      "memory": "内存 %",
+      "network": "网络 KB/s（上行）",
+      "load": "负载 Load1"
+    }
+  }
+}

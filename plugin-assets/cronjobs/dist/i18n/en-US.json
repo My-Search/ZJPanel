@@ -1,0 +1,137 @@
+{
+  "cron": {
+    "title": "Scheduled Jobs",
+    "refresh": "Refresh",
+    "newTask": "+ New Job",
+    "help": {
+      "summary": "Standard 5-field cron expressions (minute hour day month weekday); jobs are scheduled automatically when the panel starts.",
+      "presetsIntro": "Common presets:",
+      "preset5m": "every 5 minutes",
+      "presetDaily3": "daily at 3:00 AM",
+      "presetHourly": "hourly on the hour",
+      "target": "The execution target can be the panel host or a host on the Hosts page (SSH password/key must be configured); once bound, commands run on that host in a login shell environment (same as opening a terminal manually).",
+      "live": "Watch output live while a job runs; history is recorded automatically when it finishes."
+    },
+    "empty": "No jobs yet. Click New Job in the top right to create your first one.",
+    "status": {
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "running": "Running",
+      "success": "Success",
+      "failed": "Failed",
+      "timeout": "Timeout",
+      "stopped": "Stopped"
+    },
+    "runNow": "Run now",
+    "disable": "Disable",
+    "enable": "Enable",
+    "logs": "Logs",
+    "showLogs": "Logs",
+    "edit": "Edit",
+    "delete": "Delete",
+    "meta": {
+      "expression": "Expression: ",
+      "command": "Command: ",
+      "target": "Target: ",
+      "workDir": "Directory: ",
+      "timeout": "Timeout: ",
+      "timeoutSeconds": "{seconds}s",
+      "noTimeout": "No timeout",
+      "nextRun": "Next run: {time}"
+    },
+    "task": {
+      "active": "Running",
+      "activeCount": "Running x{n}",
+      "activeHint": "Click Logs to view the running execution"
+    },
+    "target": {
+      "local": "Panel host",
+      "host": "Host · {name}"
+    },
+    "host": {
+      "label": "{name} ({user}@{host})",
+      "fallback": "Host #{id}",
+      "deleted": "Host #{id} (deleted)",
+      "builtin": "Panel host (built-in)",
+      "noCreds": "{name} (no SSH credentials)",
+      "unavailable": "Linked host unavailable ({reason})",
+      "rebind": "Re-link",
+      "reason": {
+        "deleted": "host deleted",
+        "local": "for the built-in host, select Panel host directly",
+        "noCreds": "this host has no SSH credentials"
+      }
+    },
+    "editor": {
+      "newTitle": "New Job",
+      "editTitle": "Edit Job · {id}",
+      "idLabel": "ID (lowercase letters/digits/hyphens)",
+      "nameLabel": "Job name",
+      "namePlaceholder": "Database backup",
+      "cronLabel": "cron expression (5 fields)",
+      "timeoutLabel": "Timeout (seconds; blank/0 = no timeout; can be stopped manually while running)",
+      "timeoutPlaceholder": "No timeout",
+      "cmdLabel": "Command (run with bash)",
+      "targetLabel": "Execution target (linked host)",
+      "targetLocal": "Panel host (panel runtime)",
+      "targetReselect": "{name}, please choose again",
+      "dirLabel": "Working directory (optional; cd into it first on a remote host)",
+      "enabledSaved": "Enabled (takes effect on save)",
+      "cancel": "Cancel",
+      "save": "Save"
+    },
+    "preset": {
+      "5m": "Every 5 min",
+      "30m": "Every 30 min",
+      "hourly": "Hourly",
+      "daily3": "Daily at 3",
+      "weeklyMon3": "Mondays at 3"
+    },
+    "log": {
+      "title": "Execution log",
+      "titleName": "Execution log · {name}",
+      "metaTask": "Job {id}",
+      "metaTarget": "Target {target}",
+      "metaStart": "Started {time}",
+      "duration": "Took {duration}",
+      "runningFor": "Running for {duration}",
+      "history": "Historical output",
+      "connecting": "Connecting to live output…",
+      "streaming": "Streaming live output…",
+      "pollFallback": "Live connection lost; switched to polling",
+      "noEventSource": "This browser does not support live push; switched to polling",
+      "streamFailed": "Failed to create live connection; switched to polling",
+      "waitOutput": "Waiting for output; switched to polling",
+      "done": "Execution finished",
+      "ended": "Execution ended ({status})",
+      "exitCode": " · exit {code}",
+      "stop": "Stop",
+      "stopping": "Stopping…",
+      "close": "Close"
+    },
+    "logs": {
+      "time": "Time",
+      "target": "Target",
+      "exitCode": "Exit code",
+      "duration": "Duration",
+      "actions": "Actions",
+      "empty": "No executions yet",
+      "live": "View live",
+      "view": "View output"
+    },
+    "toast": {
+      "saved": "Saved",
+      "deleted": "Deleted",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "triggered": "Execution triggered",
+      "runFailed": "Run failed: {error}",
+      "stopFailed": "Stop request failed",
+      "runEnded": "Execution already ended",
+      "hostInvalid": "The linked host was deleted or has no SSH credentials; please choose another execution host"
+    },
+    "confirm": {
+      "delete": "Delete job {id}?"
+    }
+  }
+}

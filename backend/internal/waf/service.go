@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/cleanup"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -407,7 +408,12 @@ func (s *Service) maybeNotify(h *Hit) {
 	s.lastNote[key] = nowFunc()
 	s.notifyMu.Unlock()
 	detail := fmt.Sprintf("%s 命中 %s（%s）%s", h.IP, h.RuleName, h.Site, clip(h.Snippet, 80))
-	go fn("WAF 告警："+h.RuleName, detail)
+	title := i18n.L("notify.waf.title", map[string]any{"rule": h.RuleName})
+	body := detail
+	if i18n.LastSeen() != i18n.ZH && i18n.HasCJK(detail) {
+		body = i18n.T(i18n.EN, "notify.waf.body_generic", map[string]any{"ip": h.IP, "site": h.Site})
+	}
+	go fn(title, body)
 }
 
 // persist 命中证据落盘（data/waf/hits.jsonl，8MB 滚动一份），用于事后回溯攻击载荷。

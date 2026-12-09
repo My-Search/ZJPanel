@@ -1,6 +1,7 @@
 import { computed } from 'vue'
 import type { OpsMessage } from '../store/opsagent'
 import { isErrText, isStreaming, toolCallsOf } from '../components/opsagent/meta'
+import { fmtDuration } from '../utils/format'
 
 // 会话时间线的回合渲染单元推导（对齐 ZCode conversationTurnRenderUnits 的思路，按消息序列纯推导）。
 //
@@ -115,11 +116,10 @@ export function turnWorkDefaultOpen(turn: OpsTurn): boolean {
   return turn.running || turn.failed || !turn.final
 }
 
-/** 「已工作 N 秒」文案。 */
+/** 「已工作 N 秒」文案（本地化短时长，不写死中文单位）。 */
 export function fmtWorkDuration(ms: number): string {
   if (ms <= 0) return ''
-  const s = Math.round(ms / 100) / 10
-  return s >= 60 ? `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒` : `${s} 秒`
+  return fmtDuration(Math.max(1, Math.round(ms / 1000)))
 }
 
 /** 消息列表 → 回合投影（组件直接用 computed 包一层即可）。 */

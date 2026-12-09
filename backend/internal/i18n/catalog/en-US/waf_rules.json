@@ -1,0 +1,23 @@
+{
+  "waf.rule.sqli.name": "SQL injection",
+  "waf.rule.sqli.desc": "libinjection token analysis plus high-risk SQL keywords, covering query-string parameter values",
+  "waf.rule.xss.name": "Cross-site scripting (XSS)",
+  "waf.rule.xss.desc": "libinjection on query-string values, requiring executable-context signals (tags/events/pseudo-protocols)",
+  "waf.rule.rce.name": "Command/code execution",
+  "waf.rule.rce.desc": "Command concatenation, JNDI injection, Runtime.exec, exec/system call patterns",
+  "waf.rule.lfi.name": "Path traversal/file read",
+  "waf.rule.lfi.desc": "../ traversal sequences, /etc/passwd, WEB-INF and other arbitrary file-read patterns",
+  "waf.rule.webshell.name": "Webshell access",
+  "waf.rule.webshell.desc": "Script extension combined with cmd/exec/eval control parameters",
+  "waf.rule.scanner.name": "Scanner UA",
+  "waf.rule.scanner.desc": "Known attack tool User-Agents such as sqlmap/nikto/nuclei/fscan (generic clients like curl/wget excluded)",
+  "waf.rule.sensitive.name": "Sensitive path probing",
+  "waf.rule.sensitive.desc": ".env/.git/config, phpMyAdmin, actuator and other exposure probes; observe-only by default because of false positives",
+  "security.kind.scan": "Scan or probe",
+  "security.kind.bruteforce": "Brute force",
+  "security.kind.cc": "CC attack",
+  "security.kind.siteloss": "Site draining",
+  "security.kind.region": "Region anomaly",
+  "security.kind.l4": "L4 attack",
+  "security.kind.panel_login_bruteforce": "Panel login brute force"
+}

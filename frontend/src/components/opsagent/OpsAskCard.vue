@@ -3,7 +3,7 @@
     <div class="oa-card">
       <div class="oa-head">
         <span class="oa-ico"><QuestionCircleOutlined /></span>
-        <span class="oa-title">Agent 需要你的回答</span>
+        <span class="oa-title">{{ t('opsagentui.askCard.title') }}</span>
         <span class="oa-count">{{ qIndex + 1 }} / {{ questions.length }}</span>
       </div>
 
@@ -15,7 +15,7 @@
           @click="qIndex = i"
         >
           <CheckOutlined v-if="hasAnswer(i)" class="oa-tab-check" />
-          {{ q.header || '问题 ' + (i + 1) }}
+          {{ q.header || t('opsagentui.askCard.questionFallback', { index: i + 1 }) }}
         </button>
       </div>
 
@@ -24,7 +24,7 @@
           <span v-if="current?.header" class="oa-badge">{{ current.header }}</span>
           <span class="oa-question">{{ current?.question }}</span>
         </div>
-        <div class="oa-sub" v-if="current?.multiSelect">可多选，也可在「其他」里补充</div>
+        <div class="oa-sub" v-if="current?.multiSelect">{{ t('opsagentui.askCard.multiSelectHint') }}</div>
 
         <div class="oa-options" role="listbox" :aria-multiselectable="!!current?.multiSelect">
           <button
@@ -55,7 +55,7 @@
               v-model="draft.custom"
               class="oa-input"
               rows="1"
-              placeholder="其他回答（自定义输入）"
+              :placeholder="t('opsagentui.askCard.otherPlaceholder')"
               @input="onCustomInput"
               @keydown="onInputKeydown"
             ></textarea>
@@ -64,14 +64,14 @@
       </div>
 
       <div class="oa-foot">
-        <span class="oa-tip">Enter 下一题 · Ctrl/Cmd+Enter 提交 · Esc 返回/跳过</span>
+        <span class="oa-tip">{{ t('opsagentui.askCard.keyboardTip') }}</span>
         <span class="oa-spacer" />
-        <button type="button" class="oa-btn ghost" :disabled="busy" @click="decline">跳过</button>
-        <button v-if="qIndex > 0" type="button" class="oa-btn ghost" :disabled="busy" @click="qIndex--">上一题</button>
-        <button v-if="qIndex < questions.length - 1" type="button" class="oa-btn" :disabled="busy" @click="next">下一题</button>
+        <button type="button" class="oa-btn ghost" :disabled="busy" @click="decline">{{ t('opsagentui.askCard.skip') }}</button>
+        <button v-if="qIndex > 0" type="button" class="oa-btn ghost" :disabled="busy" @click="qIndex--">{{ t('opsagentui.askCard.prev') }}</button>
+        <button v-if="qIndex < questions.length - 1" type="button" class="oa-btn" :disabled="busy" @click="next">{{ t('opsagentui.askCard.next') }}</button>
         <button v-else type="button" class="oa-btn primary" :disabled="busy || !answeredCount" @click="submit">
           <LoadingOutlined v-if="busy" spin />
-          <span>提交回答</span>
+          <span>{{ t('opsagentui.askCard.submit') }}</span>
         </button>
       </div>
     </div>
@@ -80,9 +80,11 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined, CheckOutlined, LoadingOutlined } from '@ant-design/icons-vue'
 import type { OpsAskQuestion } from '../../store/opsagent'
 
+const { t } = useI18n()
 const props = defineProps<{ questions: OpsAskQuestion[]; busy?: boolean }>()
 const emit = defineEmits<{ submit: [answers: Record<string, string>]; decline: [] }>()
 

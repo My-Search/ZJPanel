@@ -2,11 +2,11 @@ package cloudflare
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -73,7 +73,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 			}
 			var raws []json.RawMessage
 			if err := json.Unmarshal(res, &raws); err != nil {
-				return "", fmt.Errorf("解析 DNS 记录失败: %v", err)
+				return "", i18n.Wrap(err, "plugin.cloudflare.error.parse_dns_records", nil)
 			}
 			zname := p.zoneName(zoneID)
 			out := make([]map[string]any, 0, len(raws))
@@ -167,7 +167,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 			}
 			recordID := strings.TrimSpace(str(args["recordId"]))
 			if recordID == "" {
-				return "", fmt.Errorf("recordId 必填")
+				return "", i18n.E("plugin.cloudflare.error.record_id_required", nil)
 			}
 			d := payloadFromArgs(args)
 			if err := validateDNS(d, false); err != nil {
@@ -175,7 +175,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 			}
 			body := d.body()
 			if len(body) == 0 {
-				return "", fmt.Errorf("没有需要更新的字段")
+				return "", i18n.E("plugin.cloudflare.error.empty_update", nil)
 			}
 			if d.Type != nil {
 				body["type"] = strings.ToUpper(strings.TrimSpace(*d.Type))
@@ -210,7 +210,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 			}
 			recordID := strings.TrimSpace(str(args["recordId"]))
 			if recordID == "" {
-				return "", fmt.Errorf("recordId 必填")
+				return "", i18n.E("plugin.cloudflare.error.record_id_required", nil)
 			}
 			if _, _, err := p.do("DELETE", "/zones/"+url.PathEscape(zoneID)+"/dns_records/"+url.PathEscape(recordID), nil, nil); err != nil {
 				return "", err
@@ -238,7 +238,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 				UsageModel string `json:"usage_model"`
 			}
 			if err := json.Unmarshal(res, &raws); err != nil {
-				return "", fmt.Errorf("解析 Worker 列表失败: %v", err)
+				return "", i18n.Wrap(err, "plugin.cloudflare.error.parse_worker_list", nil)
 			}
 			subdomain := ""
 			if res, _, err := p.do("GET", "/accounts/"+url.PathEscape(account)+"/workers/subdomain", nil, nil); err == nil {
@@ -299,7 +299,7 @@ func registerMCP(ctx sdk.Context, p *Plugin) {
 func (p *Plugin) resolveZoneID(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "", fmt.Errorf("zone 必填（域名或 zoneId）")
+		return "", i18n.E("plugin.cloudflare.error.zone_id_required", nil)
 	}
 	zones, err := p.fetchZones("")
 	if err != nil {
@@ -315,7 +315,7 @@ func (p *Plugin) resolveZoneID(s string) (string, error) {
 			return z.ID, nil
 		}
 	}
-	return "", fmt.Errorf("未找到域名 %s（请先用 list_zones 查看可管理的域名）", s)
+	return "", i18n.E("plugin.cloudflare.error.zone_not_found", map[string]any{"zone": s})
 }
 
 // payloadFromArgs 把 MCP 参数转成 dnsPayload（未提供的字段保持 nil，不参与更新）。

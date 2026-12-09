@@ -1,0 +1,96 @@
+{
+  "browser": {
+    "title": "Agent浏览器",
+    "status": {
+      "checking": "检测中",
+      "available": "浏览器可用",
+      "unavailable": "未找到浏览器",
+      "running": "运行中",
+      "stopped": "已停止",
+      "notRunning": "浏览器未启动",
+      "idle": "空闲 {duration}"
+    },
+    "action": {
+      "start": "启动",
+      "stop": "停止",
+      "refresh": "刷新",
+      "newTab": "新建",
+      "snapshot": "页面快照",
+      "logs": "诊断日志",
+      "refreshPreview": "刷新画面",
+      "close": "关闭",
+      "clearLogs": "清空日志"
+    },
+    "tabs": {
+      "title": "标签页",
+      "loading": "加载中…",
+      "emptyRunning": "还没有标签页，打开一个网址试试",
+      "emptyStopped": "浏览器未启动",
+      "errors": "{count} 异常",
+      "counters": "控制台 {console} · 网络 {network}"
+    },
+    "hint": {
+      "mcp": "Agent 也可通过 MCP 工具 <b>browser_admin</b> 操作；首次动作会自动启动浏览器。",
+      "settings": "可在「插件 → Agent浏览器 → 设置」调整可执行文件、空闲回收、动作超时、标签页上限与额外启动参数。"
+    },
+    "section": {
+      "runtime": "运行信息"
+    },
+    "viewer": {
+      "noTab": "未选择标签页",
+      "untitled": "（无标题）",
+      "empty": "浏览器未启动或无标签页",
+      "noTabs": "还没有标签页",
+      "loadingFrame": "画面加载中…",
+      "frameFailed": "画面获取失败：{error}",
+      "meta": "tabId={tabId} · 创建于 {created} · 最近操作 {lastUsed}",
+      "placeholder": "在左侧新建标签页，或让 Agent 通过 MCP 打开页面",
+      "placeholderStopped": "点击「启动」或直接让 Agent 执行 browser_admin"
+    },
+    "timeline": {
+      "title": "操作时间线",
+      "empty": "暂无操作",
+      "count": "{count} 条"
+    },
+    "modal": {
+      "detail": "详情",
+      "loading": "加载中…",
+      "snapshot": "页面快照 · {id}",
+      "logs": "诊断日志 · {id}"
+    },
+    "metrics": {
+      "console": "控制台：{count}",
+      "errors": "错误：{count}",
+      "network": "网络：{count}",
+      "failures": "失败：{count}"
+    },
+    "snapshot": {
+      "url": "URL：{url}",
+      "title": "标题：{title}",
+      "elements": "元素：{count} / 展示 {shown}",
+      "disabled": "禁用",
+      "checked": "已选",
+      "colRef": "ref",
+      "colTag": "标签",
+      "colText": "文本",
+      "colCoords": "坐标",
+      "colStatus": "状态"
+    },
+    "logs": {
+      "empty": "暂无日志"
+    },
+    "meta": {
+      "executable": "可执行文件：{path}",
+      "tabs": "标签页：{count}/{max}",
+      "idle": "空闲回收：{value}",
+      "idleNever": "不自动关闭",
+      "profileDir": "配置目录：{path}"
+    },
+    "toast": {
+      "selectTabFirst": "先选择一个标签页"
+    },
+    "confirm": {
+      "closeTab": "关闭标签页 {id}？"
+    }
+  }
+}

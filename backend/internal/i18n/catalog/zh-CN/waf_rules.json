@@ -1,0 +1,23 @@
+{
+  "waf.rule.sqli.name": "SQL 注入",
+  "waf.rule.sqli.desc": "libinjection 词法判定 + 高危 SQL 关键字兜底，覆盖查询串参数值",
+  "waf.rule.xss.name": "XSS 跨站脚本",
+  "waf.rule.xss.desc": "对查询串参数值做 libinjection 判定，并要求含可执行上下文信号（标签/事件/伪协议）",
+  "waf.rule.rce.name": "命令/代码执行",
+  "waf.rule.rce.desc": "命令拼接、jndi 注入、Runtime.exec、exec/system 等函数调用特征",
+  "waf.rule.lfi.name": "路径穿越/文件读取",
+  "waf.rule.lfi.desc": "../ 穿越序列、/etc/passwd、WEB-INF 等任意文件读取特征",
+  "waf.rule.webshell.name": "Webshell 访问",
+  "waf.rule.webshell.desc": "脚本扩展名 + cmd/exec/eval 等控制参数的组合特征",
+  "waf.rule.scanner.name": "扫描器 UA",
+  "waf.rule.scanner.desc": "sqlmap/nikto/nuclei/fscan 等已知攻击工具 User-Agent（不含 curl/wget 等通用客户端）",
+  "waf.rule.sensitive.name": "敏感路径探测",
+  "waf.rule.sensitive.desc": ".env/.git/config、phpMyAdmin、actuator 等泄漏面探测；默认只观察，误伤面大",
+  "security.kind.scan": "扫描探测",
+  "security.kind.bruteforce": "暴力破解",
+  "security.kind.cc": "CC 攻击",
+  "security.kind.siteloss": "站点失血",
+  "security.kind.region": "地区突变",
+  "security.kind.l4": "L4 攻击",
+  "security.kind.panel_login_bruteforce": "面板登录爆破"
+}

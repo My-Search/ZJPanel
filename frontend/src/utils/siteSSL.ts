@@ -2,6 +2,8 @@
 // sslSource 是纯前端状态（auto | repo | custom），后端 SaveReq 没有该字段；
 // 提交前转换成后端字段：auto → 清空证书字段走约定目录；repo → 只带 sslCertInfoId
 // （后端保存时一次性复制到站点约定 SSL 目录）；custom → 成对携带手动路径。
+import { t } from '../i18n'
+
 export const buildSiteSavePayload = (form: any): { payload?: any; error?: string } => {
   const { sslSource: rawSource, ...rest } = form
   const payload: any = { ...rest }
@@ -14,7 +16,7 @@ export const buildSiteSavePayload = (form: any): { payload?: any; error?: string
     return { payload }
   }
   if (sslSource === 'repo') {
-    if (!form.sslCertInfoId) return { error: '请选择要使用的证书' }
+    if (!form.sslCertInfoId) return { error: t('components.siteSSL.certRequired') }
     payload.sslCertInfoId = form.sslCertInfoId
     payload.sslCertPath = ''
     payload.sslKeyPath = ''
@@ -23,7 +25,7 @@ export const buildSiteSavePayload = (form: any): { payload?: any; error?: string
   if (sslSource === 'custom') {
     const cert = String(form.sslCertPath || '').trim()
     const key = String(form.sslKeyPath || '').trim()
-    if (!cert || !key) return { error: '手动指定证书时，证书与私钥路径必须成对填写' }
+    if (!cert || !key) return { error: t('components.siteSSL.pairRequired') }
     payload.sslCertPath = cert
     payload.sslKeyPath = key
     payload.sslCertInfoId = null

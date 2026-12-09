@@ -5,22 +5,22 @@
       <a-alert
         v-if="snap.level === 'critical'"
         type="error" show-icon banner class="banner"
-        :message="`当前站点处于高风险状态：健康分 ${snap.health}/100，近 60 秒有 ${snap.active} 个严重事件`"
-        description="先看「安全态势」定位来源，再决定封 IP 还是封地区；封禁前建议先点一次预演。"
+        :message="t('waf.banner.highRisk', { health: snap.health, active: snap.active })"
+        :description="t('waf.banner.highRiskDesc')"
       />
       <a-alert
         v-else-if="snap.level === 'warn'"
         type="warning" show-icon banner class="banner"
-        :message="`检测到异常流量：健康分 ${snap.health}/100`"
+        :message="t('waf.banner.warn', { health: snap.health })"
       />
       <a-alert
         v-else-if="blockReason"
         type="warning" show-icon banner class="banner"
-        :message="`防护未完全生效：${blockReason}`"
-        description="命中规则仍会记录攻击日志，但不会向 nginx 下发封禁；检查「策略与规则」中的检测与下发开关。"
+        :message="t('waf.banner.blockReason', { reason: blockReason })"
+        :description="t('waf.banner.blockReasonDesc')"
       >
         <template #action>
-          <a-button size="small" @click="tab = 'policy'">调整策略</a-button>
+          <a-button size="small" @click="tab = 'policy'">{{ t('waf.banner.adjustPolicy') }}</a-button>
         </template>
       </a-alert>
 
@@ -28,73 +28,73 @@
       <a-row :gutter="12">
         <a-col :xs="12" :md="6">
           <a-card size="small" class="stat">
-            <div class="stat-label">健康分</div>
+            <div class="stat-label">{{ t('waf.stat.health') }}</div>
             <div class="stat-value" :style="{ color: healthColor }">{{ snap.health ?? 100 }}<span class="unit">/100</span></div>
             <div class="stat-sub">{{ levelText }}</div>
           </a-card>
         </a-col>
         <a-col :xs="12" :md="6">
           <a-card size="small" class="stat">
-            <div class="stat-label">实时 RPS</div>
+            <div class="stat-label">{{ t('waf.stat.rps') }}</div>
             <div class="stat-value">{{ fmtNum(snap.rps) }}<span class="unit">req/s</span></div>
-            <div class="stat-sub">基线 {{ fmtNum(snap.baselineRps) }} req/s</div>
+            <div class="stat-sub">{{ t('waf.stat.baseline', { rps: fmtNum(snap.baselineRps) }) }}</div>
           </a-card>
         </a-col>
         <a-col :xs="12" :md="6">
           <a-card size="small" class="stat">
-            <div class="stat-label">4xx / 5xx（60s）</div>
+            <div class="stat-label">{{ t('waf.stat.httpErrors') }}</div>
             <div class="stat-value">
               {{ fmtNum(snap.status?.['4xx']) }}<span class="unit">/</span><span :style="{ color: (snap.status?.['5xx'] || 0) > 0 ? '#ef4444' : undefined }">{{ fmtNum(snap.status?.['5xx']) }}</span>
             </div>
-            <div class="stat-sub">错误率 {{ snap.errRate ?? 0 }}%</div>
+            <div class="stat-sub">{{ t('waf.stat.errRate', { rate: snap.errRate ?? 0 }) }}</div>
           </a-card>
         </a-col>
         <a-col :xs="12" :md="6">
           <a-card size="small" class="stat">
-            <div class="stat-label">WAF 命中（1 小时）</div>
-            <div class="stat-value">{{ fmtNum(stats.lastHour) }}<span class="unit">次</span></div>
-            <div class="stat-sub">规则 {{ enabledRules }}/{{ cfg.rules.length }} · 处置 {{ hitModeText }}</div>
+            <div class="stat-label">{{ t('waf.stat.hits') }}</div>
+            <div class="stat-value">{{ fmtNum(stats.lastHour) }}<span class="unit">{{ t('waf.stat.hitsUnit') }}</span></div>
+            <div class="stat-sub">{{ t('waf.stat.rulesMeta', { enabled: enabledRules, total: cfg.rules.length, mode: hitModeText }) }}</div>
           </a-card>
         </a-col>
       </a-row>
 
       <a-tabs v-model:activeKey="tab" class="waf-tabs" @change="onTabChange">
         <!-- ============ 安全态势：实时监控与封禁处置 ============ -->
-        <a-tab-pane key="overview" tab="安全态势">
+        <a-tab-pane key="overview" :tab="t('waf.tab.overview')">
           <div class="tab-body">
             <a-row :gutter="12">
               <a-col :xs="24" :lg="16">
-                <a-card size="small" title="实时请求速率（近 2 分钟）">
+                <a-card size="small" :title="t('waf.overview.rpsChart')">
                   <div ref="rpsBox" class="chart"></div>
                 </a-card>
               </a-col>
               <a-col :xs="24" :lg="8">
-                <a-card size="small" title="内核层观测" style="height: 100%">
+                <a-card size="small" :title="t('waf.overview.kernel')" style="height: 100%">
                   <a-descriptions :column="1" size="small">
                     <a-descriptions-item label="ESTABLISHED">{{ fmtNum(l4.conn) }}</a-descriptions-item>
                     <a-descriptions-item label="SYN_RECV">{{ fmtNum(l4.synRecv) }}</a-descriptions-item>
                     <a-descriptions-item label="TIME_WAIT">{{ fmtNum(l4.timeWait) }}</a-descriptions-item>
-                    <a-descriptions-item label="入向带宽">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
-                    <a-descriptions-item label="accept 队列溢出">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
+                    <a-descriptions-item :label="t('waf.overview.inBandwidth')">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
+                    <a-descriptions-item :label="t('waf.overview.acceptOverflow')">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
                   </a-descriptions>
-                  <div class="hint">日志只能看见 HTTP 层；SYN Flood、连接堆积这类流量异常靠这一层兜底。</div>
+                  <div class="hint">{{ t('waf.overview.kernelHint') }}</div>
                 </a-card>
               </a-col>
             </a-row>
 
             <a-row :gutter="12">
               <a-col :xs="24" :lg="14">
-                <a-card size="small" title="安全事件（实时）" :body-style="{ padding: '0 8px 8px' }">
+                <a-card size="small" :title="t('waf.overview.events')" :body-style="{ padding: '0 8px 8px' }">
                   <a-table
                     :data-source="snap.events || []" :columns="eventCols" row-key="id"
                     size="small" :pagination="false" :scroll="{ x: 560, y: 260 }"
-                    :locale="{ emptyText: '暂无事件，一切正常' }"
+                    :locale="{ emptyText: t('waf.overview.eventsEmpty') }"
                   >
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'time'">{{ fmtClock(record.time) }}</template>
                       <template v-else-if="column.key === 'severity'">
                         <a-tag :color="record.severity === 'critical' ? 'red' : record.severity === 'warn' ? 'orange' : 'blue'">
-                          {{ record.severity === 'critical' ? '严重' : record.severity === 'warn' ? '警告' : '提示' }}
+                          {{ record.severity === 'critical' ? t('waf.eventSeverity.critical') : record.severity === 'warn' ? t('waf.eventSeverity.warn') : t('waf.eventSeverity.info') }}
                         </a-tag>
                       </template>
                       <template v-else-if="column.key === 'kind'">{{ record.kind }}</template>
@@ -108,21 +108,21 @@
                       </template>
                       <template v-else-if="column.key === 'detail'">
                         <span class="detail">{{ record.detail }}</span>
-                        <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, record.kind)">封禁</a>
+                        <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, record.kind)">{{ t('waf.action.block') }}</a>
                       </template>
                     </template>
                   </a-table>
                 </a-card>
               </a-col>
               <a-col :xs="24" :lg="10">
-                <a-card size="small" title="来源地区 Top（60s）" :body-style="{ padding: '0 8px 8px' }">
+                <a-card size="small" :title="t('waf.overview.countries')" :body-style="{ padding: '0 8px 8px' }">
                   <div v-if="!snap.geoLoaded" class="hint" style="padding: 2px 4px 6px">
-                    GeoIP 库未加载：地区统计为空、无法按国家封禁，可在「请求地图」页上传 GeoLite2-Country.mmdb
+                    {{ t('waf.overview.geoMissing') }}
                   </div>
                   <a-table
                     :data-source="snap.topCountries || []" :columns="countryCols" row-key="name"
                     size="small" :pagination="false" :scroll="{ x: 320, y: 260 }"
-                    :locale="{ emptyText: '暂无数据' }"
+                    :locale="{ emptyText: t('common.empty') }"
                   >
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'name'">
@@ -130,7 +130,7 @@
                       </template>
                       <template v-else-if="column.key === 'count'">{{ fmtNum(record.count) }} <span class="pct">{{ record.pct }}%</span></template>
                       <template v-else-if="column.key === 'act'">
-                        <a-button size="small" danger type="text" :disabled="!snap.geoLoaded" @click="askBlockCountry(record.name)">封禁</a-button>
+                        <a-button size="small" danger type="text" :disabled="!snap.geoLoaded" @click="askBlockCountry(record.name)">{{ t('waf.action.block') }}</a-button>
                       </template>
                     </template>
                   </a-table>
@@ -140,36 +140,33 @@
 
             <a-row :gutter="12">
               <a-col :xs="24" :lg="12">
-                <a-card size="small" title="手动处置">
+                <a-card size="small" :title="t('waf.manual.title')">
                   <a-space direction="vertical" style="width: 100%">
                     <a-input-group compact>
-                      <a-input v-model:value="ipInput" placeholder="IP 或 CIDR，如 1.2.3.4 / 1.2.3.0/24" style="width: calc(100% - 180px)" />
+                      <a-input v-model:value="ipInput" :placeholder="t('waf.manual.ipPlaceholder')" style="width: calc(100% - 180px)" />
                       <a-select v-model:value="ipMinutes" style="width: 90px">
-                        <a-select-option :value="60">60 分钟</a-select-option>
-                        <a-select-option :value="360">6 小时</a-select-option>
-                        <a-select-option :value="1440">1 天</a-select-option>
-                        <a-select-option :value="0">永久</a-select-option>
+                        <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
                       </a-select>
-                      <a-button type="primary" danger @click="askBlockIp(ipInput, '手动')" style="width: 90px">封禁</a-button>
+                      <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
                     </a-input-group>
-                    <div class="hint">封禁前会自动跑 5 分钟预演，展示该来源的正常请求占比，避免误伤。</div>
+                    <div class="hint">{{ t('waf.manual.hint') }}</div>
                   </a-space>
                 </a-card>
               </a-col>
               <a-col :xs="24" :lg="12">
-                <a-card size="small" title="当前封禁">
-                  <div v-if="!blockedRows.length" class="hint">暂无封禁项</div>
+                <a-card size="small" :title="t('waf.blocked.title')">
+                  <div v-if="!blockedRows.length" class="hint">{{ t('waf.blocked.empty') }}</div>
                   <a-table
                     v-else :data-source="blockedRows" :columns="blockCols" row-key="key"
                     size="small" :pagination="false" :scroll="{ x: 400, y: 160 }"
                   >
                     <template #bodyCell="{ column, record }">
                       <template v-if="column.key === 'kind'">
-                        <a-tag :color="record.kind === 'country' ? 'blue' : 'default'">{{ record.kind === 'country' ? '地区' : 'IP' }}</a-tag>
+                        <a-tag :color="record.kind === 'country' ? 'blue' : 'default'">{{ record.kind === 'country' ? t('waf.blocked.country') : 'IP' }}</a-tag>
                       </template>
-                      <template v-else-if="column.key === 'until'">{{ record.until ? fmtTime(record.until) : '永久' }}</template>
+                      <template v-else-if="column.key === 'until'">{{ record.until ? fmtTime(record.until) : t('waf.duration.permanent') }}</template>
                       <template v-else-if="column.key === 'act'">
-                        <a-button size="small" type="link" @click="unblock(record)">解封</a-button>
+                        <a-button size="small" type="link" @click="unblock(record)">{{ t('waf.blocked.unblock') }}</a-button>
                       </template>
                     </template>
                   </a-table>
@@ -180,61 +177,61 @@
         </a-tab-pane>
 
         <!-- ============ 策略与规则：检测（WAF）→ 自动封禁 → 下发（安全中心） ============ -->
-        <a-tab-pane key="policy" tab="策略与规则">
+        <a-tab-pane key="policy" :tab="t('waf.tab.policy')">
           <div class="tab-body">
             <div class="pipeline">
-              <span class="pipe-title">生效链路</span>
+              <span class="pipe-title">{{ t('waf.pipeline.title') }}</span>
               <template v-for="(node, i) in pipeline" :key="node.label">
                 <span v-if="i > 0" class="pipe-arrow">→</span>
                 <span class="pipe-node" :class="node.state"><i class="pipe-dot"></i>{{ node.label }} · {{ node.text }}</span>
               </template>
-              <span class="pipe-hint">任一环节「观察 / 关闭」时，命中只记录不拦截。</span>
+              <span class="pipe-hint">{{ t('waf.pipeline.hint') }}</span>
             </div>
 
-            <a-card size="small" title="检测策略（WAF 规则引擎）" :body-style="{ paddingTop: '12px' }">
+            <a-card size="small" :title="t('waf.settings.title')" :body-style="{ paddingTop: '12px' }">
               <template #extra>
-                <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? '检测中' : '已关闭' }}</a-tag>
+                <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? t('waf.mode.detecting') : t('waf.mode.closed') }}</a-tag>
               </template>
               <a-form layout="vertical" :model="form">
                 <a-row :gutter="16">
                   <a-col :xs="12" :md="4">
-                    <a-form-item label="WAF 总开关">
-                      <a-switch v-model:checked="form.enabled" checked-children="开" un-checked-children="关" />
+                    <a-form-item :label="t('waf.settings.enabled')">
+                      <a-switch v-model:checked="form.enabled" :checked-children="t('waf.pipeline.on')" :un-checked-children="t('waf.pipeline.off')" />
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="5">
-                    <a-form-item label="命中处置">
+                    <a-form-item :label="t('waf.settings.hitMode')">
                       <a-radio-group v-model:value="form.blockMode">
-                        <a-radio-button value="observe">观察</a-radio-button>
-                        <a-radio-button value="block">拦截</a-radio-button>
+                        <a-radio-button value="observe">{{ t('waf.mode.observe') }}</a-radio-button>
+                        <a-radio-button value="block">{{ t('waf.mode.block') }}</a-radio-button>
                       </a-radio-group>
-                      <div class="hint">观察只记录不封禁</div>
+                      <div class="hint">{{ t('waf.settings.observeHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="5">
-                    <a-form-item label="累犯清零（小时）">
+                    <a-form-item :label="t('waf.settings.banResetHours')">
                       <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
-                      <div class="hint">自动封禁开关在下方「封禁下发」统一配置</div>
+                      <div class="hint">{{ t('waf.settings.banResetHoursHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="24" :md="10">
-                    <a-form-item label="封禁阶梯（分钟）">
+                    <a-form-item :label="t('waf.settings.banLadder')">
                       <a-input v-model:value="ladderText" placeholder="10,60,1440" />
-                      <div class="hint">第 1/2/3… 次命中依次取阶梯，超出取最后一级</div>
+                      <div class="hint">{{ t('waf.settings.banLadderHint') }}</div>
                     </a-form-item>
                   </a-col>
                 </a-row>
                 <a-row :gutter="16">
                   <a-col :xs="24" :md="18">
-                    <a-form-item label="规则豁免地址（每行一个 IP / CIDR）">
+                    <a-form-item :label="t('waf.settings.exempt')">
                       <a-textarea v-model:value="exemptText" :rows="3" placeholder="127.0.0.1&#10;::1&#10;10.0.0.0/8" />
                     </a-form-item>
                   </a-col>
                   <a-col :xs="24" :md="6">
                     <a-form-item label=" ">
                       <a-space direction="vertical">
-                        <a-button type="primary" :loading="savingWaf" @click="saveSettings">保存检测策略</a-button>
-                        <div class="hint">豁免地址命中规则也不判定、不记录；内置 127.0.0.1 / ::1。</div>
+                        <a-button type="primary" :loading="savingWaf" @click="saveSettings">{{ t('waf.settings.save') }}</a-button>
+                        <div class="hint">{{ t('waf.settings.exemptHint') }}</div>
                       </a-space>
                     </a-form-item>
                   </a-col>
@@ -242,58 +239,58 @@
               </a-form>
             </a-card>
 
-            <a-card size="small" title="封禁下发（安全中心）" :body-style="{ paddingTop: '12px' }">
+            <a-card size="small" :title="t('waf.enforce.title')" :body-style="{ paddingTop: '12px' }">
               <template #extra>
                 <a-tag :color="!pol.enabled ? 'default' : pol.observe ? 'orange' : 'red'">{{ enforceText }}</a-tag>
               </template>
               <a-form layout="vertical">
                 <a-row :gutter="16">
                   <a-col :xs="12" :md="4">
-                    <a-form-item label="启用封禁下发">
+                    <a-form-item :label="t('waf.enforce.enable')">
                       <a-switch v-model:checked="pol.enabled" />
-                      <div class="hint">关闭后只观测，不改 nginx</div>
+                      <div class="hint">{{ t('waf.enforce.enableHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="4">
-                    <a-form-item label="观察模式">
+                    <a-form-item :label="t('waf.enforce.observe')">
                       <a-switch v-model:checked="pol.observe" />
-                      <div class="hint">判定照常，下发只记录</div>
+                      <div class="hint">{{ t('waf.enforce.observeHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="6">
-                    <a-form-item label="自动封禁（WAF / 扫描）">
+                    <a-form-item :label="t('waf.enforce.autoBan')">
                       <a-switch v-model:checked="pol.autoBan" />
-                      <div class="hint">统一开关；关闭后所有检测只记录</div>
+                      <div class="hint">{{ t('waf.enforce.autoBanHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="4">
-                    <a-form-item label="CC 限速">
+                    <a-form-item :label="t('waf.enforce.cc')">
                       <a-switch v-model:checked="pol.ccEnabled" />
-                      <div class="hint">nginx limit_req</div>
+                      <div class="hint">{{ t('waf.enforce.ccHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="3">
-                    <a-form-item label="速率 r/s">
+                    <a-form-item :label="t('waf.enforce.ccRate')">
                       <a-input-number v-model:value="pol.ccRate" :min="1" :max="2000" style="width: 100%" />
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="3">
-                    <a-form-item label="突发 burst">
+                    <a-form-item :label="t('waf.enforce.ccBurst')">
                       <a-input-number v-model:value="pol.ccBurst" :min="0" :max="2000" style="width: 100%" />
                     </a-form-item>
                   </a-col>
                 </a-row>
                 <a-row :gutter="16">
                   <a-col :xs="24" :md="18">
-                    <a-form-item label="可信来源白名单（每行一个 IP / CIDR）">
+                    <a-form-item :label="t('waf.enforce.whitelist')">
                       <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
                     </a-form-item>
                   </a-col>
                   <a-col :xs="24" :md="6">
                     <a-form-item label=" ">
                       <a-space direction="vertical">
-                        <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存并下发</a-button>
-                        <div class="hint">自动/手动/地区封禁和真实 IP 还原共用这份策略；保存写入 nginx 并 reload，失败自动回滚。</div>
+                        <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
+                        <div class="hint">{{ t('waf.enforce.saveHint') }}</div>
                       </a-space>
                     </a-form-item>
                   </a-col>
@@ -301,49 +298,49 @@
               </a-form>
             </a-card>
 
-            <a-card size="small" title="真实 IP 还原（CDN / 反代后站点）" :body-style="{ paddingTop: '12px' }">
+            <a-card size="small" :title="t('waf.realIp.title')" :body-style="{ paddingTop: '12px' }">
               <template #extra>
-                <a-tag v-if="!pol.realIpEnabled" color="default">已关闭</a-tag>
-                <a-tag v-else-if="realIpSupported === false" color="red">nginx 不可用或缺 realip 模块</a-tag>
-                <a-tag v-else-if="realIpSupported === true" color="green">按真实客户端 IP 记录/封禁</a-tag>
-                <a-tag v-else color="default">检测 nginx 能力…</a-tag>
+                <a-tag v-if="!pol.realIpEnabled" color="default">{{ t('waf.mode.closed') }}</a-tag>
+                <a-tag v-else-if="realIpSupported === false" color="red">{{ t('waf.realIp.unsupported') }}</a-tag>
+                <a-tag v-else-if="realIpSupported === true" color="green">{{ t('waf.realIp.supported') }}</a-tag>
+                <a-tag v-else color="default">{{ t('waf.realIp.probing') }}</a-tag>
               </template>
               <a-alert
                 v-if="pol.realIpEnabled && realIpSupported === false"
                 type="warning" show-icon style="margin-bottom: 12px"
-                message="当前 nginx 未安装或未编译 http_realip_module，本配置不会下发"
-                description="日志、geo 封禁和 CC 限速仍按直连地址工作（CF 后站点看到的是节点 IP）。请换成带 realip 模块的 nginx，或改用 Cloudflare 侧 WAF。"
+                :message="t('waf.realIp.unsupportedMsg')"
+                :description="t('waf.realIp.unsupportedDesc')"
               />
               <a-form layout="vertical">
                 <a-row :gutter="16">
                   <a-col :xs="12" :md="4">
-                    <a-form-item label="启用还原">
+                    <a-form-item :label="t('waf.realIp.enable')">
                       <a-switch v-model:checked="pol.realIpEnabled" />
-                      <div class="hint">仅信任下列网段</div>
+                      <div class="hint">{{ t('waf.realIp.enableHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="12" :md="8">
-                    <a-form-item label="真实 IP 请求头">
+                    <a-form-item :label="t('waf.realIp.header')">
                       <a-input v-model:value="pol.realIpHeader" placeholder="CF-Connecting-IP" />
-                      <div class="hint">Cloudflare 用 CF-Connecting-IP；自建反代常用 X-Forwarded-For</div>
+                      <div class="hint">{{ t('waf.realIp.headerHint') }}</div>
                     </a-form-item>
                   </a-col>
                   <a-col :xs="24" :md="12">
-                    <a-form-item label="可信 CDN / 反代网段（每行一个 CIDR）">
+                    <a-form-item :label="t('waf.realIp.cidrs')">
                       <a-textarea v-model:value="realIpFromText" :rows="3" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
-                      <div class="hint">默认内置 Cloudflare 网段；这些网段同时受保护，自动封禁绝不会写入它们</div>
+                      <div class="hint">{{ t('waf.realIp.cidrsHint') }}</div>
                     </a-form-item>
                   </a-col>
                 </a-row>
-                <a-button type="primary" :loading="savingPolicy" @click="savePolicy">保存并下发</a-button>
+                <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
               </a-form>
             </a-card>
 
-            <a-card size="small" :title="`规则列表（${cfg.rules.length}）`" :body-style="{ padding: '0 8px 8px' }">
+            <a-card size="small" :title="t('waf.rules.title', { n: cfg.rules.length })" :body-style="{ padding: '0 8px 8px' }">
               <template #extra>
                 <a-space>
-                  <a-button size="small" @click="openTest">规则测试</a-button>
-                  <a-button size="small" type="primary" @click="openAdd">新增自定义规则</a-button>
+                  <a-button size="small" @click="openTest">{{ t('waf.rules.test') }}</a-button>
+                  <a-button size="small" type="primary" @click="openAdd">{{ t('waf.rules.add') }}</a-button>
                 </a-space>
               </template>
               <a-table
@@ -360,13 +357,13 @@
                   </template>
                   <template v-else-if="column.key === 'severity'">
                     <a-tag :color="record.severity === 'high' ? 'red' : record.severity === 'medium' ? 'orange' : 'default'">
-                      {{ record.severity === 'high' ? '高' : record.severity === 'medium' ? '中' : '低' }}
+                      {{ record.severity === 'high' ? t('waf.ruleSeverity.high') : record.severity === 'medium' ? t('waf.ruleSeverity.medium') : t('waf.ruleSeverity.low') }}
                     </a-tag>
                   </template>
                   <template v-else-if="column.key === 'action'">
                     <a-select
                       :value="record.action" size="small" style="width: 92px"
-                      :options="[{ value: 'observe', label: '观察' }, { value: 'block', label: '拦截' }]"
+                      :options="actionOptions"
                       @change="(v: any) => updateRule(record, record.enabled, v)"
                     />
                   </template>
@@ -374,8 +371,8 @@
                     <a-switch size="small" :checked="record.enabled" @change="(v: any) => updateRule(record, !!v, record.action)" />
                   </template>
                   <template v-else-if="column.key === 'act'">
-                    <a-button v-if="!record.builtin" size="small" danger type="text" @click="removeRule(record)">删除</a-button>
-                    <span v-else class="dim">内置</span>
+                    <a-button v-if="!record.builtin" size="small" danger type="text" @click="removeRule(record)">{{ t('common.delete') }}</a-button>
+                    <span v-else class="dim">{{ t('waf.rules.builtin') }}</span>
                   </template>
                 </template>
               </a-table>
@@ -384,23 +381,23 @@
         </a-tab-pane>
 
         <!-- ============ 攻击日志：规则命中证据与快速封禁 ============ -->
-        <a-tab-pane key="hits" :tab="`攻击日志（${fmtCount(stats.hits)}）`">
+        <a-tab-pane key="hits" :tab="t('waf.tab.hits', { n: fmtCount(stats.hits) })">
           <div class="tab-body">
             <a-card size="small" :body-style="{ padding: '8px 8px 8px' }">
               <div class="hits-bar">
-                <a-select v-model:value="filter.category" :options="catOptions" style="width: 150px" allow-clear placeholder="全部类别" @change="loadHits(true)" />
-                <a-input v-model:value="filter.ip" placeholder="按 IP 过滤" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
-                <a-button @click="loadHits(true)">查询</a-button>
-                <span class="dim">命中证据含解码后的攻击载荷片段，可直接用于回溯；日志落盘 data/waf/hits.jsonl</span>
+                <a-select v-model:value="filter.category" :options="catOptions" style="width: 150px" allow-clear :placeholder="t('waf.hits.categoryAll')" @change="loadHits(true)" />
+                <a-input v-model:value="filter.ip" :placeholder="t('waf.hits.ipFilter')" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
+                <a-button @click="loadHits(true)">{{ t('waf.hits.query') }}</a-button>
+                <span class="dim">{{ t('waf.hits.hint') }}</span>
                 <span v-if="stats.hits > HITS_LIMIT" class="dim cap-hint">
-                  共 {{ fmtCount(stats.hits) }} 条命中记录，表格按时间倒序展示最近 {{ HITS_LIMIT }} 条；查看更早的记录请用类别 / IP 筛选
+                  {{ t('waf.hits.capHint', { total: fmtCount(stats.hits), limit: HITS_LIMIT }) }}
                 </span>
               </div>
               <a-table
                 :data-source="hits" :columns="hitCols" row-key="_k"
                 size="small" :loading="hitsLoading"
                 :pagination="{ pageSize: 20, size: 'small' }" :scroll="{ x: 820, y: 460 }"
-                :locale="{ emptyText: '暂无命中，一切正常' }"
+                :locale="{ emptyText: t('waf.hits.empty') }"
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
@@ -418,8 +415,8 @@
                     <div v-if="record.snippet" class="snippet" :title="record.snippet">{{ record.snippet }}</div>
                   </template>
                   <template v-else-if="column.key === 'action'">
-                    <a-tag :color="record.action === 'block' ? 'red' : 'orange'">{{ record.action === 'block' ? '拦截' : '观察' }}</a-tag>
-                    <a v-if="record.ip" class="mini-act" @click="askBlock(record.ip)">封禁</a>
+                    <a-tag :color="record.action === 'block' ? 'red' : 'orange'">{{ record.action === 'block' ? t('waf.mode.block') : t('waf.mode.observe') }}</a-tag>
+                    <a v-if="record.ip" class="mini-act" @click="askBlock(record.ip)">{{ t('waf.action.block') }}</a>
                   </template>
                 </template>
               </a-table>
@@ -428,17 +425,17 @@
         </a-tab-pane>
       </a-tabs>
 
-      <a-modal v-model:open="testOpen" title="规则测试" :footer="null" width="760px">
-        <div class="hint" style="margin-bottom: 12px">构造一条请求看会命中哪些规则，不会封禁；编码与 access log 保持一致。</div>
+      <a-modal v-model:open="testOpen" :title="t('waf.test.title')" :footer="null" width="760px">
+        <div class="hint" style="margin-bottom: 12px">{{ t('waf.test.hint') }}</div>
         <a-form layout="vertical">
           <a-row :gutter="12">
             <a-col :xs="24" :md="3">
-              <a-form-item label="方法">
+              <a-form-item :label="t('waf.test.method')">
                 <a-input v-model:value="test.method" />
               </a-form-item>
             </a-col>
             <a-col :xs="24" :md="12">
-              <a-form-item label="路径 + 查询串">
+              <a-form-item :label="t('waf.test.path')">
                 <a-input v-model:value="test.path" placeholder="/search?q=1%27%20OR%201%3D1--" />
               </a-form-item>
             </a-col>
@@ -449,11 +446,11 @@
             </a-col>
           </a-row>
           <a-space wrap>
-            <a-button type="primary" :loading="testing" @click="runTest">检测</a-button>
-            <a-button @click="fillSample('sqli')">SQLi 样例</a-button>
-            <a-button @click="fillSample('xss')">XSS 样例</a-button>
-            <a-button @click="fillSample('lfi')">穿越样例</a-button>
-            <a-button @click="fillSample('scanner')">扫描器样例</a-button>
+            <a-button type="primary" :loading="testing" @click="runTest">{{ t('waf.test.run') }}</a-button>
+            <a-button @click="fillSample('sqli')">{{ t('waf.test.sampleSqli') }}</a-button>
+            <a-button @click="fillSample('xss')">{{ t('waf.test.sampleXss') }}</a-button>
+            <a-button @click="fillSample('lfi')">{{ t('waf.test.sampleLfi') }}</a-button>
+            <a-button @click="fillSample('scanner')">{{ t('waf.test.sampleScanner') }}</a-button>
           </a-space>
         </a-form>
         <a-alert
@@ -461,40 +458,40 @@
           class="test-result"
           :type="testHits.length ? 'error' : 'success'"
           show-icon
-          :message="testHits.length ? `命中 ${testHits.length} 条规则` : '未命中任何规则'"
+          :message="testHits.length ? t('waf.test.hitCount', { n: testHits.length }) : t('waf.test.noHit')"
         >
           <div v-for="h in testHits" :key="h.ruleId" class="test-hit">
             <b>{{ h.ruleName }}</b>
-            <a-tag :color="h.action === 'block' ? 'red' : 'orange'">{{ h.action === 'block' ? '拦截' : '观察' }}</a-tag>
+            <a-tag :color="h.action === 'block' ? 'red' : 'orange'">{{ h.action === 'block' ? t('waf.mode.block') : t('waf.mode.observe') }}</a-tag>
             <span class="mono">{{ h.snippet }}</span>
           </div>
         </a-alert>
       </a-modal>
 
-      <a-modal v-model:open="addOpen" title="新增自定义规则" :confirm-loading="adding" @ok="submitRule">
+      <a-modal v-model:open="addOpen" :title="t('waf.add.title')" :confirm-loading="adding" @ok="submitRule">
         <a-form layout="vertical">
-          <a-form-item label="规则名">
-            <a-input v-model:value="draft.name" placeholder="例如：拦截内部调试接口外网访问" :maxlength="40" />
+          <a-form-item :label="t('waf.add.name')">
+            <a-input v-model:value="draft.name" :placeholder="t('waf.add.namePlaceholder')" :maxlength="40" />
           </a-form-item>
-          <a-form-item label="正则（默认忽略大小写，作用于解码后的内容）">
-            <a-input v-model:value="draft.pattern" placeholder="例如：/internal/debug\?token=" />
+          <a-form-item :label="t('waf.add.pattern')">
+            <a-input v-model:value="draft.pattern" :placeholder="t('waf.add.patternPlaceholder')" />
           </a-form-item>
-          <a-form-item label="作用范围">
+          <a-form-item :label="t('waf.add.scope')">
             <a-checkbox-group v-model:value="draft.scope" :options="scopeOptions" />
           </a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
-              <a-form-item label="动作">
-                <a-select v-model:value="draft.action" :options="[{ value: 'observe', label: '观察' }, { value: 'block', label: '拦截' }]" />
+              <a-form-item :label="t('waf.add.action')">
+                <a-select v-model:value="draft.action" :options="actionOptions" />
               </a-form-item>
             </a-col>
             <a-col :span="12">
-              <a-form-item label="严重级别">
-                <a-select v-model:value="draft.severity" :options="[{ value: 'high', label: '高' }, { value: 'medium', label: '中' }, { value: 'low', label: '低' }]" />
+              <a-form-item :label="t('waf.add.severity')">
+                <a-select v-model:value="draft.severity" :options="severityOptions" />
               </a-form-item>
             </a-col>
           </a-row>
-          <div class="hint">保存前会用正则引擎编译校验，坏正则直接拒绝，不会写进配置。</div>
+          <div class="hint">{{ t('waf.add.hint') }}</div>
         </a-form>
       </a-modal>
     </div>
@@ -504,8 +501,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
 import { del, fmtBytes, get, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
+import { fmtDateTime, fmtNumber } from '../utils/format'
+import { intlLocale } from '../i18n'
+
+const { t } = useI18n()
 
 interface Rule { id: string; name: string; category: string; severity: string; action: string; scope?: string[]; pattern?: string; enabled: boolean; builtin: boolean; desc?: string }
 interface Settings { enabled: boolean; blockMode: string; banLadder: number[]; banResetHours: number; exempt: string[] }
@@ -560,57 +562,74 @@ const draft = reactive<{ name: string; pattern: string; scope: string[]; action:
   name: '', pattern: '', scope: ['query'], action: 'observe', severity: 'medium',
 })
 
-const catOptions = [
-  { value: 'sqli', label: 'SQL 注入' },
-  { value: 'xss', label: 'XSS' },
-  { value: 'rce', label: '命令执行' },
-  { value: 'lfi', label: '路径穿越' },
-  { value: 'webshell', label: 'Webshell' },
-  { value: 'scanner', label: '扫描器' },
-  { value: 'sensitive', label: '敏感路径' },
-  { value: 'custom', label: '自定义' },
-]
-const scopeOptions = [
-  { value: 'url', label: '路径' },
-  { value: 'query', label: '查询串' },
-  { value: 'ua', label: 'UA' },
-  { value: 'referer', label: 'Referer' },
-  { value: 'any', label: '全部' },
-]
+// 选项文案随语言切换，派生为 computed 而不是模块级常量
+const catOptions = computed(() => [
+  { value: 'sqli', label: t('waf.category.sqli') },
+  { value: 'xss', label: t('waf.category.xss') },
+  { value: 'rce', label: t('waf.category.rce') },
+  { value: 'lfi', label: t('waf.category.lfi') },
+  { value: 'webshell', label: t('waf.category.webshell') },
+  { value: 'scanner', label: t('waf.category.scanner') },
+  { value: 'sensitive', label: t('waf.category.sensitive') },
+  { value: 'custom', label: t('waf.category.custom') },
+])
+const scopeOptions = computed(() => [
+  { value: 'url', label: t('waf.scope.url') },
+  { value: 'query', label: t('waf.scope.query') },
+  { value: 'ua', label: t('waf.scope.ua') },
+  { value: 'referer', label: t('waf.scope.referer') },
+  { value: 'any', label: t('waf.scope.any') },
+])
+const actionOptions = computed(() => [
+  { value: 'observe', label: t('waf.mode.observe') },
+  { value: 'block', label: t('waf.mode.block') },
+])
+const severityOptions = computed(() => [
+  { value: 'high', label: t('waf.ruleSeverity.high') },
+  { value: 'medium', label: t('waf.ruleSeverity.medium') },
+  { value: 'low', label: t('waf.ruleSeverity.low') },
+])
+// 处置时长：分钟数 > 0 取分钟，0 表示永久
+const durationOptions = computed(() => [
+  { value: 60, label: t('waf.duration.minutes', { n: 60 }) },
+  { value: 360, label: t('waf.duration.hours', { n: 6 }) },
+  { value: 1440, label: t('waf.duration.days', { n: 1 }) },
+  { value: 0, label: t('waf.duration.permanent') },
+])
 
-const eventCols = [
-  { title: '时间', key: 'time', width: 86 },
-  { title: '级别', key: 'severity', width: 76 },
-  { title: '类型', key: 'kind', width: 96 },
-  { title: '来源', key: 'source', width: 150 },
-  { title: '详情', key: 'detail', ellipsis: true },
-]
-const countryCols = [
-  { title: '地区', key: 'name', width: 90 },
-  { title: '请求', key: 'count', ellipsis: true },
+const eventCols = computed(() => [
+  { title: t('waf.column.time'), key: 'time', width: 86 },
+  { title: t('waf.column.severity'), key: 'severity', width: 76 },
+  { title: t('waf.column.kind'), key: 'kind', width: 96 },
+  { title: t('waf.column.source'), key: 'source', width: 150 },
+  { title: t('waf.column.detail'), key: 'detail', ellipsis: true },
+])
+const countryCols = computed(() => [
+  { title: t('waf.column.country'), key: 'name', width: 90 },
+  { title: t('waf.column.count'), key: 'count', ellipsis: true },
   { title: '', key: 'act', width: 64 },
-]
-const blockCols = [
-  { title: '类型', key: 'kind', width: 72 },
-  { title: '值', dataIndex: 'value', ellipsis: true },
-  { title: '截至', key: 'until', width: 150 },
+])
+const blockCols = computed(() => [
+  { title: t('waf.column.kind'), key: 'kind', width: 72 },
+  { title: t('waf.column.value'), dataIndex: 'value', ellipsis: true },
+  { title: t('waf.column.until'), key: 'until', width: 150 },
   { title: '', key: 'act', width: 60 },
-]
-const ruleCols = [
-  { title: '规则', key: 'name', ellipsis: true },
-  { title: '类别', key: 'category', width: 108 },
-  { title: '级别', key: 'severity', width: 68 },
-  { title: '动作', key: 'action', width: 104 },
-  { title: '启用', key: 'enabled', width: 68 },
+])
+const ruleCols = computed(() => [
+  { title: t('waf.column.rule'), key: 'name', ellipsis: true },
+  { title: t('waf.column.category'), key: 'category', width: 108 },
+  { title: t('waf.column.severity'), key: 'severity', width: 68 },
+  { title: t('waf.column.action'), key: 'action', width: 104 },
+  { title: t('waf.column.enabled'), key: 'enabled', width: 68 },
   { title: '', key: 'act', width: 68 },
-]
-const hitCols = [
-  { title: '时间', key: 'time', width: 150 },
-  { title: '命中规则', key: 'rule', width: 200 },
-  { title: '来源', key: 'source', width: 150 },
-  { title: '请求 / 证据', key: 'path', ellipsis: true },
-  { title: '处置', key: 'action', width: 100 },
-]
+])
+const hitCols = computed(() => [
+  { title: t('waf.column.time'), key: 'time', width: 150 },
+  { title: t('waf.column.hitRule'), key: 'rule', width: 200 },
+  { title: t('waf.column.source'), key: 'source', width: 150 },
+  { title: t('waf.column.request'), key: 'path', ellipsis: true },
+  { title: t('waf.column.disposal'), key: 'action', width: 100 },
+])
 
 const l4 = computed(() => snap.value.l4 || {})
 const healthColor = computed(() => {
@@ -619,20 +638,20 @@ const healthColor = computed(() => {
 })
 const levelText = computed(() => {
   const l = snap.value.level
-  return l === 'critical' ? '高风险' : l === 'warn' ? '有异常' : '正常'
+  return l === 'critical' ? t('waf.level.critical') : l === 'warn' ? t('waf.level.warn') : t('waf.level.normal')
 })
 const enabledRules = computed(() => cfg.rules.filter(r => r.enabled).length)
-const hitModeText = computed(() => (cfg.settings.blockMode === 'block' ? '拦截' : '观察'))
-const enforceText = computed(() => (!pol.enabled ? '已关闭' : pol.observe ? '观察' : '拦截'))
+const hitModeText = computed(() => (cfg.settings.blockMode === 'block' ? t('waf.mode.block') : t('waf.mode.observe')))
+const enforceText = computed(() => (!pol.enabled ? t('waf.mode.closed') : pol.observe ? t('waf.mode.observe') : t('waf.mode.block')))
 const realIpSupported = computed(() => snap.value.policy?.realIpSupported)
 
 // 未能真正封禁的原因：按「下发 → 检测」的拦截面从外到内归因，只提示最早挡住的一层
 const blockReason = computed(() => {
-  if (!pol.enabled) return '安全中心已关闭封禁下发'
-  if (pol.observe) return '安全中心处于观察模式'
-  if (!pol.autoBan) return '自动封禁总开关已关闭'
-  if (!cfg.settings.enabled) return 'WAF 总开关已关闭'
-  if (cfg.settings.blockMode !== 'block') return 'WAF 命中处置为观察模式'
+  if (!pol.enabled) return t('waf.blockReason.enforceOff')
+  if (pol.observe) return t('waf.blockReason.observe')
+  if (!pol.autoBan) return t('waf.blockReason.autoBanOff')
+  if (!cfg.settings.enabled) return t('waf.blockReason.wafOff')
+  if (cfg.settings.blockMode !== 'block') return t('waf.blockReason.modeObserve')
   return ''
 })
 
@@ -640,14 +659,14 @@ const blockReason = computed(() => {
 const pipeline = computed(() => {
   const s = cfg.settings
   const detect = !s.enabled
-    ? { label: '规则检测', text: '已关闭', state: 'off' }
-    : { label: '规则检测', text: s.blockMode === 'block' ? '拦截' : '观察', state: s.blockMode === 'block' ? 'on' : 'warn' }
+    ? { label: t('waf.pipeline.detect'), text: t('waf.mode.closed'), state: 'off' }
+    : { label: t('waf.pipeline.detect'), text: s.blockMode === 'block' ? t('waf.mode.block') : t('waf.mode.observe'), state: s.blockMode === 'block' ? 'on' : 'warn' }
   const auto = !pol.autoBan
-    ? { label: '自动封禁', text: '关', state: 'off' }
-    : { label: '自动封禁', text: '开', state: s.enabled && s.blockMode === 'block' && pol.enabled && !pol.observe ? 'on' : 'warn' }
+    ? { label: t('waf.pipeline.autoBan'), text: t('waf.pipeline.off'), state: 'off' }
+    : { label: t('waf.pipeline.autoBan'), text: t('waf.pipeline.on'), state: s.enabled && s.blockMode === 'block' && pol.enabled && !pol.observe ? 'on' : 'warn' }
   const enforce = !pol.enabled
-    ? { label: 'nginx 下发', text: '已关闭', state: 'off' }
-    : { label: 'nginx 下发', text: pol.observe ? '观察' : '拦截', state: pol.observe ? 'warn' : 'on' }
+    ? { label: t('waf.pipeline.enforce'), text: t('waf.mode.closed'), state: 'off' }
+    : { label: t('waf.pipeline.enforce'), text: pol.observe ? t('waf.mode.observe') : t('waf.mode.block'), state: pol.observe ? 'warn' : 'on' }
   return [detect, auto, enforce]
 })
 
@@ -659,14 +678,14 @@ const blockedRows = computed(() => {
   return rows
 })
 
-const catText = (c: string) => catOptions.find(o => o.value === c)?.label || c
+const catText = (c: string) => catOptions.value.find(o => o.value === c)?.label || c
 const catColor = (c: string) => ({ sqli: 'red', xss: 'volcano', rce: 'magenta', lfi: 'orange', webshell: 'red', scanner: 'blue', sensitive: 'gold', custom: 'purple' } as any)[c] || 'default'
-const fmtNum = (v: any) => (v === undefined || v === null ? 0 : Number(v) >= 1000 ? (Number(v) / 1000).toFixed(1) + 'k' : Number(v))
+const fmtNum = (v: any) => (v === undefined || v === null ? fmtNumber(0) : Number(v) >= 1000 ? (Number(v) / 1000).toFixed(1) + 'k' : fmtNumber(Number(v)))
 // 计数类数字不做 k 压缩：标签上的日志条数要能精确对账
-const fmtCount = (v: any) => Number(v || 0).toLocaleString('zh-CN')
+const fmtCount = (v: any) => fmtNumber(Number(v || 0))
 const fmtBps = (v: any) => fmtBytes(Math.round(Number(v) || 0)) + '/s'
-const fmtClock = (t: any) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false }) : '-')
-const fmtTime = (t: any) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '-')
+const fmtClock = (v: any) => (v ? new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) : '-')
+const fmtTime = (v: any) => (v ? fmtDateTime(v) : '-')
 
 // ---- 实时速率图（快照每秒推一帧，只保留近 2 分钟） ----
 let chart: any = null
@@ -677,11 +696,11 @@ const updateChart = () => {
   if (!chart) return
   chart.setOption({
     grid: { left: 44, right: 16, top: 16, bottom: 24 },
-    xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString('zh-CN', { hour12: false }) } },
+    xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) } },
     yAxis: { type: 'value', axisLabel: { fontSize: 10 } },
     series: [
-      { name: 'RPS', type: 'line', data: series[0], showSymbol: false, smooth: true, areaStyle: { opacity: 0.12 }, lineStyle: { color: '#3b82f6' }, itemStyle: { color: '#3b82f6' } },
-      { name: '基线', type: 'line', data: series[1], showSymbol: false, smooth: true, lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 }, itemStyle: { color: '#94a3b8' } },
+      { name: t('waf.chart.rps'), type: 'line', data: series[0], showSymbol: false, smooth: true, areaStyle: { opacity: 0.12 }, lineStyle: { color: '#3b82f6' }, itemStyle: { color: '#3b82f6' } },
+      { name: t('waf.chart.baseline'), type: 'line', data: series[1], showSymbol: false, smooth: true, lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 }, itemStyle: { color: '#94a3b8' } },
     ],
     tooltip: { trigger: 'axis' },
     legend: { show: false },
@@ -843,21 +862,22 @@ const onTabChange = (key: string | number) => {
 
 // ---- 处置动作 ----
 const askBlockIp = async (ip: string, reason: string) => {
-  if (!ip) { message.warning('请先填写 IP 或 CIDR'); return }
+  if (!ip) { message.warning(t('waf.toast.ipRequired')); return }
   let warn = ''
   try {
     const r = await post<any>('/api/security/dryrun', { kind: 'ip', value: ip })
     warn = r.warning || ''
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '预演失败'); return
+    message.error(e?.response?.data?.error || t('waf.toast.dryrunFailed')); return
   }
+  const duration = ipMinutes.value ? t('waf.duration.minutes', { n: ipMinutes.value }) : t('waf.duration.permanent')
   Modal.confirm({
-    title: `封禁 ${ip}？`,
-    content: `${warn ? warn + '。' : ''}时长 ${ipMinutes.value ? ipMinutes.value + ' 分钟' : '永久'}，可在「安全态势」的「当前封禁」一键解封。`,
-    okText: '确认封禁', okType: 'danger', cancelText: '取消',
+    title: t('waf.modal.blockIpTitle', { ip }),
+    content: (warn ? t('waf.modal.dryrunWarning', { warning: warn }) : '') + t('waf.modal.blockIpContent', { duration }),
+    okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
     onOk: async () => {
       await post('/api/security/block/ip', { value: ip, minutes: ipMinutes.value, reason })
-      message.success('已封禁并下发')
+      message.success(t('waf.toast.blocked'))
       ipInput.value = ''
       await refreshBlocks()
     },
@@ -869,15 +889,20 @@ const askBlockCountry = async (code: string) => {
   try {
     r = await post<any>('/api/security/dryrun', { kind: 'country', value: code })
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '预演失败'); return
+    message.error(e?.response?.data?.error || t('waf.toast.dryrunFailed')); return
   }
   Modal.confirm({
-    title: `封禁地区 ${code}？`,
-    content: `近 5 分钟 ${r.requests || 0} 次请求，正常请求占 ${(r.okPct || 0).toFixed(1)}%，命中 ${r.matchedCidrs || 0} 条 CIDR。${r.warning || ''}`,
-    okText: '确认封禁', okType: 'danger', cancelText: '取消',
+    title: t('waf.modal.blockCountryTitle', { code }),
+    content: t('waf.modal.blockCountryContent', {
+      requests: r.requests || 0,
+      okPct: (r.okPct || 0).toFixed(1),
+      cidrs: r.matchedCidrs || 0,
+      warning: r.warning || '',
+    }),
+    okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
     onOk: async () => {
-      await post('/api/security/block/country', { value: code, minutes: 60, reason: '手动封禁地区' })
-      message.success(`已封禁 ${code}，60 分钟后自动解封`)
+      await post('/api/security/block/country', { value: code, minutes: 60, reason: t('waf.reason.manualCountry') })
+      message.success(t('waf.toast.blockedCountry', { code }))
       await refreshBlocks()
     },
   })
@@ -886,7 +911,7 @@ const askBlockCountry = async (code: string) => {
 const unblock = async (row: any) => {
   const url = row.kind === 'country' ? '/api/security/unblock/country' : '/api/security/unblock/ip'
   await post(url, { value: row.value })
-  message.success('已解封')
+  message.success(t('waf.toast.unblocked'))
   await refreshBlocks()
 }
 
@@ -902,10 +927,10 @@ const savePolicy = async () => {
       blockIps: blocks.blockIps,
       blockCountries: blocks.blockCountries,
     })
-    message.success('封禁策略已下发 nginx')
+    message.success(t('waf.toast.policyApplied'))
     await loadPolicy(true)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '下发失败')
+    message.error(e?.response?.data?.error || t('waf.toast.applyFailed'))
   } finally {
     savingPolicy.value = false
   }
@@ -922,7 +947,7 @@ const saveSettings = async () => {
   savingWaf.value = true
   try {
     await put('/api/waf/settings', payload)
-    message.success('检测策略已保存并热生效')
+    message.success(t('waf.toast.settingsSaved'))
     await loadWaf(true)
   } catch { /* 拦截器已提示 */ } finally { savingWaf.value = false }
 }
@@ -944,12 +969,12 @@ const openAdd = () => {
 }
 
 const submitRule = async () => {
-  if (!draft.name.trim() || !draft.pattern.trim()) { message.warning('规则名和正则都要填'); return }
-  if (!draft.scope.length) { message.warning('至少选一个作用范围'); return }
+  if (!draft.name.trim() || !draft.pattern.trim()) { message.warning(t('waf.toast.nameRequired')); return }
+  if (!draft.scope.length) { message.warning(t('waf.toast.scopeRequired')); return }
   adding.value = true
   try {
     await post('/api/waf/rule', draft)
-    message.success('规则已添加并生效')
+    message.success(t('waf.toast.ruleAdded'))
     addOpen.value = false
     await loadWaf(false)
   } catch { /* 已提示 */ } finally { adding.value = false }
@@ -957,10 +982,10 @@ const submitRule = async () => {
 
 const removeRule = (r: Rule) => {
   Modal.confirm({
-    title: `删除规则「${r.name}」？`, okType: 'danger', okText: '删除', cancelText: '取消',
+    title: t('waf.modal.deleteRuleTitle', { name: r.name }), okType: 'danger', okText: t('common.delete'), cancelText: t('common.cancel'),
     onOk: async () => {
       await del('/api/waf/rule/' + encodeURIComponent(r.id))
-      message.success('已删除')
+      message.success(t('waf.toast.deleted'))
       await loadWaf(false)
     },
   })
@@ -968,12 +993,12 @@ const removeRule = (r: Rule) => {
 
 const askBlock = (ip: string) => {
   Modal.confirm({
-    title: `封禁 ${ip}？`,
-    content: '封禁 24 小时，可在「安全态势」的「当前封禁」一键解封（安全中心统一管理）。',
-    okText: '确认封禁', okType: 'danger', cancelText: '取消',
+    title: t('waf.modal.blockIpTitle', { ip }),
+    content: t('waf.modal.block24h'),
+    okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
     onOk: async () => {
-      await post('/api/security/block/ip', { value: ip, minutes: 1440, reason: 'WAF 手动封禁' })
-      message.success('已封禁并下发 nginx')
+      await post('/api/security/block/ip', { value: ip, minutes: 1440, reason: t('waf.reason.wafManual') })
+      message.success(t('waf.toast.blockedAppliedNginx'))
       await refreshBlocks()
     },
   })
@@ -997,7 +1022,7 @@ const fillSample = (kind: string) => {
 }
 
 const runTest = async () => {
-  if (!test.path.trim()) { message.warning('请填写路径'); return }
+  if (!test.path.trim()) { message.warning(t('waf.toast.pathRequired')); return }
   testing.value = true
   try {
     const r = await post<any>('/api/waf/test', test)

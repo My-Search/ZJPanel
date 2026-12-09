@@ -33,6 +33,10 @@ const (
 	lastHost    = 254
 )
 
+// ErrHostOffline 目标主机离线或缺少中继能力；HTTP 层用 errors.Is 判断状态码，
+// 避免依赖错误文案里的中文子串。
+var ErrHostOffline = portforwardpanel.ErrTargetAgentOffline
+
 // AgentExec 面板向 Agent 下发指令的能力（由 agent.Service 实现）。
 type AgentExec interface {
 	Exec(hostID uint, kind string, params map[string]any, timeout time.Duration) (relay.ExecResult, error)

@@ -1,0 +1,30 @@
+{
+  "layout": {
+    "menu": {
+      "dashboard": "仪表盘",
+      "apps": "应用",
+      "nginx": "Nginx",
+      "hosts": "主机",
+      "certs": "证书",
+      "monitor": "监控",
+      "waf": "WAF",
+      "mcp": "MCP",
+      "plugins": "插件",
+      "settings": "设置"
+    },
+    "theme": {
+      "title": "主题：{name}",
+      "light": "浅色",
+      "dark": "深色",
+      "system": "跟随系统"
+    },
+    "routeTitle": {
+      "terminal": "终端",
+      "map": "请求地图",
+      "login": "登录"
+    },
+    "logout": "退出登录",
+    "pluginTab": "插件 · {name}",
+    "openMenu": "打开菜单"
+  }
+}

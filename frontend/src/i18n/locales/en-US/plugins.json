@@ -1,0 +1,26 @@
+{
+  "plugins": {
+    "alert": "Plugin mechanism: built-in and external plugins (plugin.yaml + main.go, loaded by the panel's embedded interpreter) share the same SDK. Plugins can add menus, routes, scheduled tasks, MCP tools (aggregated at /mcp), certificate DNS providers, and deployment targets.",
+    "installZip": "Install plugin (zip)",
+    "installGithub": "Install from GitHub",
+    "running": "Running",
+    "pendingRestart": "Pending restart",
+    "stopped": "Stopped",
+    "noDescription": "No description",
+    "builtin": "Built-in",
+    "external": "External",
+    "settings": "Settings",
+    "uninstallConfirm": "Uninstall and delete the plugin directory?",
+    "uninstall": "Uninstall",
+    "githubTitle": "Install plugin from GitHub",
+    "downloadInstall": "Download and install",
+    "githubAlert": "Plugin files must be at the repository root (plugin.yaml + main.go); the default branch is packaged as a zip for download, and the repository must be public.",
+    "githubHint": "Direct links to Release assets or archive zips are also supported. Private repositories are not supported yet; make the repository public or upload a zip instead.",
+    "settingsTitle": "Settings · {name}",
+    "githubRequired": "Enter a GitHub repository URL",
+    "installedToast": "Installed {id}. Click enable to run",
+    "uninstalledToast": "Uninstalled",
+    "settingsSavedToast": "Saved and restarted the plugin",
+    "githubPlaceholder": "owner/repo or https://github.com/owner/repo"
+  }
+}

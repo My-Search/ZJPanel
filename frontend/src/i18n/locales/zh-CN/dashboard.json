@@ -1,0 +1,63 @@
+{
+  "dashboard": {
+    "cpu": {
+      "label": "CPU占用",
+      "title": "CPU {pct}%",
+      "aria": "CPU 占用 {pct}%"
+    },
+    "load": "负载",
+    "memory": {
+      "label": "系统内存占用",
+      "title": "内存 {pct}% {text}",
+      "aria": "内存占用 {pct}%"
+    },
+    "network": {
+      "label": "网络速率"
+    },
+    "disk": {
+      "label": "磁盘占用",
+      "aria": "磁盘占用 {pct}%",
+      "collecting": "采集中",
+      "system": "系统盘",
+      "separator": "，"
+    },
+    "requestMap": {
+      "title": "请求地图",
+      "more": "更多信息 →"
+    },
+    "sites": {
+      "title": "站点状态",
+      "running": "运行中",
+      "notRunning": "未运行",
+      "checking": "检测中",
+      "disabled": "停用",
+      "disabledTitle": "所属应用已标记停用：掉线不告警",
+      "maintenance": "维护中",
+      "stopped": "已停用",
+      "certDaysLeft": "剩余 {days} 天",
+      "col": {
+        "domain": "域名",
+        "latency": "延迟",
+        "cert": "证书",
+        "maint": "面板状态"
+      },
+      "loadFailed": "站点列表加载失败：{error}"
+    },
+    "system": {
+      "title": "系统信息",
+      "hostname": "主机名",
+      "os": "系统",
+      "load": "负载",
+      "disk": "磁盘",
+      "uptime": "运行时间",
+      "panelVersion": "面板版本"
+    },
+    "quick": {
+      "title": "快捷入口",
+      "importSite": "从 docker-compose 目录导入网站 →",
+      "certs": "申请/管理证书（自动续期）→",
+      "map": "查看请求地图流向 →"
+    },
+    "uptime": "{d}天 {h}时 {m}分"
+  }
+}

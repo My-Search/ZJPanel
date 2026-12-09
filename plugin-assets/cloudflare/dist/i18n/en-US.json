@@ -1,0 +1,124 @@
+{
+  "cloudflare": {
+    "title": "Cloudflare Management",
+    "auth": {
+      "checking": "Checking authorization…",
+      "notConfigured": "No credentials configured",
+      "checkFailed": "Check failed"
+    },
+    "action": {
+      "refresh": "Refresh",
+      "search": "Search",
+      "edit": "Edit",
+      "delete": "Delete",
+      "cancel": "Cancel",
+      "save": "Save",
+      "copy": "Copy"
+    },
+    "account": {
+      "switch": "Switch account"
+    },
+    "tab": {
+      "zones": "Zones & DNS"
+    },
+    "notice": {
+      "noCredentials": "No Cloudflare API credentials configured. Go to <a href=\"/plugins\" target=\"_top\">Plugins</a> → Cloudflare Management → Settings and fill in an API Token to manage domains.",
+      "accountReadFailed": "Failed to read account info: {error}"
+    },
+    "zones": {
+      "search": "Search zones…",
+      "selectPrompt": "Select a zone on the left to view DNS records",
+      "loading": "Loading zones…",
+      "noMatch": "No matching zones",
+      "empty": "No manageable zones"
+    },
+    "zone": {
+      "paused": "Paused",
+      "status": {
+        "active": "Active",
+        "pending": "Pending",
+        "moved": "Moved",
+        "deactivated": "Deactivated",
+        "unknown": "Unknown"
+      }
+    },
+    "records": {
+      "add": "+ Add Record",
+      "allTypes": "All types",
+      "searchPlaceholder": "Search record name or content (Enter)",
+      "loading": "Loading records…",
+      "empty": "No DNS records",
+      "colType": "Type",
+      "colName": "Name",
+      "colContent": "Content",
+      "colTtl": "TTL",
+      "colProxied": "Proxy"
+    },
+    "pager": {
+      "summary": "Total {count}",
+      "page": "Page {page}/{total}",
+      "prev": "Previous",
+      "next": "Next"
+    },
+    "ttl": {
+      "auto": "Automatic",
+      "option": "{label} ({value})"
+    },
+    "record": {
+      "newTitle": "New DNS Record",
+      "editTitle": "Edit DNS Record",
+      "type": "Type",
+      "nameLabel": "Name",
+      "nameLabelWithZone": "Name (zone {zone}; use @ for the root domain)",
+      "namePlaceholder": "www or @",
+      "content": "Content",
+      "contentPlaceholder": "IPv4 address / target domain / text content",
+      "priority": "Priority (MX / SRV)",
+      "proxied": "Proxy (orange cloud, A / AAAA / CNAME only)",
+      "comment": "Comment",
+      "commentPlaceholder": "Optional",
+      "ph": {
+        "a": "IPv4 address, e.g. 203.0.113.10",
+        "aaaa": "IPv6 address, e.g. 2001:db8::1",
+        "cname": "Target domain, e.g. target.example.com",
+        "txt": "Text content (may contain multiple segments)",
+        "mx": "Mail server domain, e.g. mx.example.com",
+        "ns": "Name server, e.g. ns1.example.com",
+        "srv": "Target domain, e.g. sip.example.com",
+        "default": "Record content"
+      }
+    },
+    "workers": {
+      "autoLoad": "Loads automatically when you switch to this tab",
+      "loading": "Loading Workers…",
+      "empty": "No Worker scripts deployed under this account",
+      "banner": "workers.dev subdomain: {subdomain} · Account {account} · Zones scanned: {zones}",
+      "bannerNoSubdomain": "Account {account} · Zones scanned: {zones} (no workers.dev subdomain found; it may be disabled or missing permissions)",
+      "warnings": "Failed to read routes for some zones: {list}",
+      "warningsMore": " and {count} more",
+      "listSeparator": "; ",
+      "summary": "Workers: {scripts} · Routes: {routes} (read-only view; deploy with wrangler or the Cloudflare dashboard)",
+      "updatedAt": "Updated {time}",
+      "defaultDomain": "Default domain: ",
+      "compatibilityDate": "compatibility_date: {date}",
+      "noRoutes": "No custom domain routes bound (may only be used via workers.dev or Service Binding)"
+    },
+    "toast": {
+      "copied": "Copied",
+      "copyFailed": "Copy failed",
+      "proxyOn": "Proxy enabled (orange cloud)",
+      "proxyOff": "Proxy disabled (grey cloud)",
+      "nameRequired": "Please enter a record name",
+      "contentRequired": "Please enter record content",
+      "recordUpdated": "Record updated",
+      "recordCreated": "Record created",
+      "deleted": "Deleted"
+    },
+    "confirm": {
+      "deleteRecord": "Delete record {label}? This takes effect immediately."
+    },
+    "error": {
+      "requestFailed": "Request failed HTTP {status}"
+    }
+  }
+}

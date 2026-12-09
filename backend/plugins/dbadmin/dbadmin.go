@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -90,7 +91,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	p.ctx = ctx
 	key, err := pkg.EnsureSecretKey(filepath.Dir(filepath.Dir(ctx.DataDir()))) // DataDir=/data/plugins-data/<id>，主密钥在 /data/secret.key
 	if err != nil {
-		return fmt.Errorf("加载面板主密钥失败: %w", err)
+		return i18n.Wrap(err, "plugin.dbadmin.error.master_key_failed", nil)
 	}
 	p.box = pkg.NewSecretBox(key)
 	p.loadConns()
@@ -195,12 +196,12 @@ func (c *Connection) normalize() {
 func (c *Connection) validate() error {
 	switch c.Type {
 	case "":
-		return fmt.Errorf("数据库类型不支持")
+		return i18n.E("plugin.dbadmin.error.db_type_invalid", nil)
 	case "sqlite":
 		return sqliteDialect{}.Validate(c)
 	case "redis", "mongodb":
 		if strings.TrimSpace(c.Host) == "" {
-			return fmt.Errorf("主机地址必填")
+			return i18n.E("plugin.dbadmin.error.host_required", nil)
 		}
 		return validateHostPort(c.Host, c.Port)
 	default:
@@ -214,11 +215,11 @@ func (c *Connection) validate() error {
 
 func validateHostPort(host, port string) error {
 	if host == "" || strings.ContainsAny(host, " \t\r\n/?#@\\") {
-		return fmt.Errorf("主机地址含非法字符")
+		return i18n.E("plugin.dbadmin.error.host_invalid", nil)
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("端口须为 1-65535 的整数")
+		return i18n.E("plugin.dbadmin.error.port_invalid", nil)
 	}
 	return nil
 }
@@ -356,6 +357,11 @@ func (p *Plugin) openSQL(c *Connection, db, plainPwd string, long bool) (*sql.DB
 
 // ---- 工具函数 ----
 
+// localeOf 从请求头解析当前语言。
+func localeOf(r *http.Request) i18n.Locale {
+	return i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -402,13 +408,13 @@ func sortedCols(m map[string]any) []string {
 	return cols
 }
 
-func checkCols(m map[string]any) string {
+func checkCols(m map[string]any) error {
 	for col := range m {
 		if !validName(col) {
-			return "列名非法: " + col
+			return i18n.E("plugin.dbadmin.error.column_invalid", map[string]any{"column": col})
 		}
 	}
-	return ""
+	return nil
 }
 
 // queryRowsCtx 通用查询：列名 + 字符串化行数据；保留整型精度（浮点不用科学计数法）。
@@ -481,20 +487,20 @@ func (p *Plugin) apiListConns(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) apiSaveConn(w http.ResponseWriter, r *http.Request) {
 	var c Connection
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	c.normalize()
 	if c.ID == "" || c.Type == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "标识/数据库类型必填"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.id_type_required", nil)})
 		return
 	}
 	if !validName(c.ID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "标识只能包含字母/数字/短横线/下划线"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.id_invalid", nil)})
 		return
 	}
 	if err := c.validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.LocalizeDetail(localeOf(r), err)})
 		return
 	}
 	p.mu.Lock()
@@ -503,7 +509,7 @@ func (p *Plugin) apiSaveConn(w http.ResponseWriter, r *http.Request) {
 	if exists {
 		if old.Type != "" && old.Type != c.Type {
 			p.mu.Unlock()
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "连接类型不可修改，请新建连接"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.conn_type_immutable", nil)})
 			return
 		}
 		if c.Password == "" {
@@ -523,7 +529,7 @@ func (p *Plugin) apiSaveConn(w http.ResponseWriter, r *http.Request) {
 		enc, err := p.box.SealECtx(pkg.CtxMySQLConnPwd, c.Password)
 		if err != nil {
 			p.mu.Unlock()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 			return
 		}
 		c.Password = enc
@@ -532,7 +538,7 @@ func (p *Plugin) apiSaveConn(w http.ResponseWriter, r *http.Request) {
 	err := p.saveConns()
 	p.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	p.ctx.Logf("数据库连接已保存: %s (%s %s)", c.ID, c.Type, c.Host)
@@ -545,7 +551,7 @@ func (p *Plugin) apiDeleteConn(w http.ResponseWriter, r *http.Request) {
 	// 此路由为最泛化尾通配，嵌套路由（删库/删行）必须先注册命中。
 	id := seg(strings.Trim(pluginPath(r), "/"), 1)
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少连接 ID"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.conn_id_missing", nil)})
 		return
 	}
 	p.mu.Lock()
@@ -553,7 +559,7 @@ func (p *Plugin) apiDeleteConn(w http.ResponseWriter, r *http.Request) {
 	err := p.saveConns()
 	p.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true))
@@ -596,27 +602,27 @@ func (p *Plugin) testConn(c *Connection, plainPwd string) error {
 func (p *Plugin) apiTestForm(w http.ResponseWriter, r *http.Request) {
 	var c Connection
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	c.normalize()
 	if err := c.validate(); err != nil {
-		writeJSON(w, http.StatusOK, ginH("ok", false, "error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("ok", false, "error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	terr := p.testConn(&c, c.Password) // 表单密码为明文
-	writeJSON(w, http.StatusOK, ginH("ok", terr == nil, "error", errStr(terr)))
+	writeJSON(w, http.StatusOK, ginH("ok", terr == nil, "error", i18n.Localize(localeOf(r), terr)))
 }
 
 func (p *Plugin) apiTestConn(w http.ResponseWriter, r *http.Request) {
 	id := seg(strings.Trim(pluginPath(r), "/"), 1)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "连接不存在"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)})
 		return
 	}
 	err := p.testConn(c, p.openPassword(c))
-	writeJSON(w, http.StatusOK, ginH("ok", err == nil, "error", errStr(err)))
+	writeJSON(w, http.StatusOK, ginH("ok", err == nil, "error", i18n.Localize(localeOf(r), err)))
 }
 
 // ---- 库 / 表 / 结构 ----
@@ -657,7 +663,7 @@ func (p *Plugin) listDatabases(ctx context.Context, c *Connection) ([]string, er
 // listTables 列出库内表/集合清单（Redis 没有表概念，返回明确错误）。
 func (p *Plugin) listTables(ctx context.Context, c *Connection, db string) ([]TableInfo, error) {
 	if c.Type == "redis" {
-		return nil, fmt.Errorf("Redis 为键值存储，没有表结构（请打开键空间）")
+		return nil, i18n.E("plugin.dbadmin.error.redis_no_table_cli", nil)
 	}
 	if c.Type == "mongodb" {
 		cli, err := p.mongoClient(ctx, c)
@@ -678,7 +684,7 @@ func (p *Plugin) listTables(ctx context.Context, c *Connection, db string) ([]Ta
 // tableSchema 读取表/集合结构（字段 + 索引 + 建表语句）。
 func (p *Plugin) tableSchema(ctx context.Context, c *Connection, db, table string) (*SchemaInfo, error) {
 	if c.Type == "redis" {
-		return nil, fmt.Errorf("Redis 没有表结构")
+		return nil, i18n.E("plugin.dbadmin.error.redis_no_table", nil)
 	}
 	if c.Type == "mongodb" {
 		cli, err := p.mongoClient(ctx, c)
@@ -700,14 +706,14 @@ func (p *Plugin) apiDatabases(w http.ResponseWriter, r *http.Request) {
 	id := seg(pluginPath(r), 1)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 	defer cancel()
 	names, err := p.listDatabases(ctx, c)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("databases", names))
@@ -717,59 +723,56 @@ func (p *Plugin) apiCreateDatabase(w http.ResponseWriter, r *http.Request) {
 	id := seg(pluginPath(r), 1)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	var body struct{ Name, Charset string }
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名必填"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_name_required", nil)})
 		return
 	}
 	body.Name = strings.TrimSpace(body.Name)
 	switch c.Type {
 	case "redis":
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 的 db 数量由配置决定，不支持建库"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_no_create_db", nil)))
 		return
 	case "mongodb":
-		writeJSON(w, http.StatusOK, ginH("error", "MongoDB 数据库在首次写入时自动创建，请在集合页新增文档"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.mongo_auto_create", nil)))
 		return
 	}
 	d, err := sqlDialectFor(c.Type)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	if !d.SupportsCreateDB() {
 		sqlText, derr := d.CreateDatabaseSQL(body.Name, body.Charset)
-		writeJSON(w, http.StatusOK, ginH("error", errorText(sqlText, derr)))
+		if derr != nil {
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), derr)))
+		} else {
+			writeJSON(w, http.StatusOK, ginH("error", sqlText))
+		}
 		return
 	}
 	stmt, err := d.CreateDatabaseSQL(body.Name, body.Charset)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
 	defer cancel()
 	dbh, _, err := p.openSQL(c, "", p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
 	if _, err = dbh.ExecContext(ctx, stmt); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	p.ctx.Logf("创建数据库: conn=%s name=%s", id, body.Name)
 	writeJSON(w, http.StatusOK, ginH("ok", true))
-}
-
-func errorText(sqlText string, err error) string {
-	if err != nil {
-		return err.Error()
-	}
-	return sqlText
 }
 
 func (p *Plugin) apiDropDatabase(w http.ResponseWriter, r *http.Request) {
@@ -777,33 +780,33 @@ func (p *Plugin) apiDropDatabase(w http.ResponseWriter, r *http.Request) {
 	id, name := seg(path, 1), seg(path, 3)
 	// 双保险：本路由尾通配会吞掉多余段；正常应由注册顺序（泛化靠后）避免嵌套 DELETE 进入这里
 	if len(strings.Split(path, "/")) != 4 || strings.Contains(path, "/tables/") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "路径不匹配删库语义（疑似嵌套路由未先命中）"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.drop_db_path_mismatch", nil)})
 		return
 	}
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(name) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_name_invalid", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
 	defer cancel()
 	switch c.Type {
 	case "redis":
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 的 db 由配置决定，不支持删除"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_no_drop_db", nil)))
 		return
 	case "mongodb":
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		defer cli.close()
 		if err := mongoDropDatabase(ctx, cli.c, name); err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		p.ctx.Logf("MongoDB 删除数据库: %s", name)
@@ -812,22 +815,22 @@ func (p *Plugin) apiDropDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := sqlDialectFor(c.Type)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	stmt, serr := d.DropDatabaseSQL(name)
 	if serr != nil {
-		writeJSON(w, http.StatusOK, ginH("error", serr.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), serr)))
 		return
 	}
 	dbh, _, err := p.openSQL(c, d.MaintainDB(c), p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
 	if _, err = dbh.ExecContext(ctx, stmt); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	p.ctx.Logf("删除数据库: %s", name)
@@ -838,18 +841,18 @@ func (p *Plugin) apiTables(w http.ResponseWriter, r *http.Request) {
 	id, db := seg(pluginPath(r), 1), seg(pluginPath(r), 3)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(db) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_name_invalid", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 	defer cancel()
 	tables, err := p.listTables(ctx, c, db)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("tables", tables))
@@ -860,18 +863,18 @@ func (p *Plugin) apiSchema(w http.ResponseWriter, r *http.Request) {
 	id, db, table := seg(path, 1), seg(path, 3), seg(path, 5)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(db) || !validName(table) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名/表名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_table_name_invalid", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 	defer cancel()
 	s, err := p.tableSchema(ctx, c, db, table)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, s)
@@ -892,36 +895,36 @@ func (p *Plugin) tableOp(w http.ResponseWriter, r *http.Request, verb string) {
 	id, db, table := seg(path, 1), seg(path, 3), seg(path, 5)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(db) || !validName(table) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名/表名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_table_name_invalid", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
 	defer cancel()
 	switch c.Type {
 	case "redis":
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 没有表结构"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_no_table", nil)))
 		return
 	case "mongodb":
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		defer cli.close()
 		if verb == "truncate" {
 			n, err := mongoClearCollection(ctx, cli.c, db, table)
 			if err != nil {
-				writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+				writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 				return
 			}
 			p.ctx.Logf("MongoDB 清空集合 %s.%s（%d 文档）", db, table, n)
 		} else {
 			if err := mongoDropCollection(ctx, cli.c, db, table); err != nil {
-				writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+				writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 				return
 			}
 			p.ctx.Logf("MongoDB 删除集合 %s.%s", db, table)
@@ -931,7 +934,7 @@ func (p *Plugin) tableOp(w http.ResponseWriter, r *http.Request, verb string) {
 	}
 	d, err := sqlDialectFor(c.Type)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	var stmt string
@@ -941,17 +944,17 @@ func (p *Plugin) tableOp(w http.ResponseWriter, r *http.Request, verb string) {
 		stmt, err = d.DropTableSQL(db, table)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	dbh, _, err := p.openSQL(c, db, p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
 	if _, err = dbh.ExecContext(ctx, stmt); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	p.ctx.Logf("执行 %s: %s.%s", verb, db, table)
@@ -969,11 +972,11 @@ func (p *Plugin) apiRows(w http.ResponseWriter, r *http.Request) {
 	order := strings.TrimSpace(q.Get("order"))
 	dir := strings.ToUpper(strings.TrimSpace(q.Get("dir")))
 	if connID == "" || !validName(db) || !validName(table) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "参数缺失或库名/表名非法"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.param_missing_or_invalid", nil)})
 		return
 	}
 	if order != "" && !validName(order) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "排序列名非法"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.order_invalid", nil)})
 		return
 	}
 	if dir != "ASC" && dir != "DESC" {
@@ -987,25 +990,25 @@ func (p *Plugin) apiRows(w http.ResponseWriter, r *http.Request) {
 	}
 	c := p.findConn(connID)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
 	defer cancel()
 	if c.Type == "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 请使用键空间浏览"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_browse_keyspace", nil)))
 		return
 	}
 	if c.Type == "mongodb" {
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		defer cli.close()
 		cols, rows, raw, total, sqlText, err := mongoRows(ctx, cli.c, db, table, where, order, dir, int(page), int(size))
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		writeJSON(w, http.StatusOK, ginH("columns", cols, "rows", rows, "raw", raw, "total", total,
@@ -1014,19 +1017,19 @@ func (p *Plugin) apiRows(w http.ResponseWriter, r *http.Request) {
 	}
 	dbh, d, err := p.openSQL(c, db, p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
 	var total int64
 	if err := dbh.QueryRowContext(ctx, d.CountSQL(db, table, where)).Scan(&total); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	pageSQL := d.PageSQL(db, table, where, order, dir, int(size), int((page-1)*size))
 	cols, rows, err := queryRowsCtx(ctx, dbh, pageSQL)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("columns", cols, "rows", rows, "total", total,
@@ -1050,16 +1053,16 @@ func (p *Plugin) apiInsertRow(w http.ResponseWriter, r *http.Request) {
 	id, db, table := seg(path, 1), seg(path, 3), seg(path, 5)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(db) || !validName(table) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名/表名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_table_name_invalid", nil)})
 		return
 	}
 	var body rowBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Values) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少行数据"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.row_data_missing", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
@@ -1067,12 +1070,12 @@ func (p *Plugin) apiInsertRow(w http.ResponseWriter, r *http.Request) {
 	if c.Type == "mongodb" {
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		defer cli.close()
 		if err := mongoInsert(ctx, cli.c, db, table, body.Values); err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		p.ctx.Logf("MongoDB 插入文档 %s.%s", db, table)
@@ -1080,21 +1083,21 @@ func (p *Plugin) apiInsertRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Type == "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 没有表结构"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_no_table", nil)))
 		return
 	}
-	if msg := checkCols(body.Values); msg != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+	if err := checkCols(body.Values); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	d, err := sqlDialectFor(c.Type)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	dbh, _, err := p.openSQL(c, db, p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
@@ -1108,7 +1111,7 @@ func (p *Plugin) apiInsertRow(w http.ResponseWriter, r *http.Request) {
 	stmt := fmt.Sprintf("INSERT INTO %s (%s) VALUES %s", d.Qualify(db, table),
 		strings.Join(quoted, ", "), phList(d, len(cols)))
 	if _, err := dbh.ExecContext(ctx, stmt, args...); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	p.ctx.Logf("插入行 %s.%s", db, table)
@@ -1128,16 +1131,16 @@ func (p *Plugin) rowWrite(w http.ResponseWriter, r *http.Request, verb string) {
 	id, db, table := seg(path, 1), seg(path, 3), seg(path, 5)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !validName(db) || !validName(table) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名/表名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_table_name_invalid", nil)})
 		return
 	}
 	var body rowBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Key) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少主键"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.pk_missing", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
@@ -1145,17 +1148,17 @@ func (p *Plugin) rowWrite(w http.ResponseWriter, r *http.Request, verb string) {
 	if c.Type == "mongodb" {
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		defer cli.close()
 		if verb == "update" {
 			if len(body.Values) == 0 {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少文档内容"})
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.doc_missing", nil)})
 				return
 			}
 			if err := mongoReplace(ctx, cli.c, db, table, body.Key, body.Values); err != nil {
-				writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+				writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 				return
 			}
 			writeJSON(w, http.StatusOK, ginH("ok", true, "affected", 1))
@@ -1163,48 +1166,48 @@ func (p *Plugin) rowWrite(w http.ResponseWriter, r *http.Request, verb string) {
 		}
 		n, err := mongoDelete(ctx, cli.c, db, table, body.Key)
 		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+			writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 			return
 		}
 		writeJSON(w, http.StatusOK, ginH("ok", true, "affected", n))
 		return
 	}
 	if c.Type == "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 没有表结构"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_no_table", nil)))
 		return
 	}
-	if msg := checkCols(body.Key); msg != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+	if err := checkCols(body.Key); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	if verb == "update" {
 		if len(body.Values) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少行数据"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.row_data_missing", nil)})
 			return
 		}
-		if msg := checkCols(body.Values); msg != "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		if err := checkCols(body.Values); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 			return
 		}
 	}
 	d, err := sqlDialectFor(c.Type)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	dbh, _, err := p.openSQL(c, db, p.openPassword(c), false)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
 	schema, err := d.Schema(ctx, dbh, db, table)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
-	if msg := requirePK(schema, body.Key); msg != "" {
-		writeJSON(w, http.StatusOK, ginH("error", msg))
+	if err := requirePK(schema, body.Key); err != nil {
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	ph := 1
@@ -1232,7 +1235,7 @@ func (p *Plugin) rowWrite(w http.ResponseWriter, r *http.Request, verb string) {
 	}
 	res, err := dbh.ExecContext(ctx, stmt, args...)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	affected, _ := res.RowsAffected()
@@ -1243,9 +1246,9 @@ func (p *Plugin) rowWrite(w http.ResponseWriter, r *http.Request, verb string) {
 }
 
 // requirePK 校验 key 覆盖完整主键（避免漏列导致误伤多行）。
-func requirePK(s *SchemaInfo, key map[string]any) string {
+func requirePK(s *SchemaInfo, key map[string]any) error {
 	if s == nil {
-		return "无法读取表结构"
+		return i18n.E("plugin.dbadmin.error.schema_unreadable", nil)
 	}
 	pk := make([]string, 0, 4)
 	for _, c := range s.Columns {
@@ -1254,7 +1257,7 @@ func requirePK(s *SchemaInfo, key map[string]any) string {
 		}
 	}
 	if len(pk) == 0 {
-		return "表无主键，不可执行此操作（建议先定义主键）"
+		return i18n.E("plugin.dbadmin.error.pk_undefined", nil)
 	}
 	pkSet := map[string]bool{}
 	for _, c := range pk {
@@ -1262,15 +1265,15 @@ func requirePK(s *SchemaInfo, key map[string]any) string {
 	}
 	for c := range key {
 		if !pkSet[c] {
-			return "键列 " + c + " 不是主键列"
+			return i18n.E("plugin.dbadmin.error.column_not_pk", map[string]any{"column": c})
 		}
 	}
 	for _, c := range pk {
 		if _, ok := key[c]; !ok {
-			return "主键列不完整（缺少 " + c + "）"
+			return i18n.E("plugin.dbadmin.error.pk_incomplete", map[string]any{"column": c})
 		}
 	}
-	return ""
+	return nil
 }
 
 // whereClause 主键条件：NULL 走 IS NULL，其余参数化绑定。
@@ -1326,7 +1329,7 @@ func (p *Plugin) execQuery(ctx context.Context, body queryBody, maxRows int) (*q
 	}
 	c := p.findConn(body.Conn)
 	if c == nil {
-		return finish(nil, fmt.Errorf("连接不存在"))
+		return finish(nil, i18n.E("plugin.dbadmin.error.conn_not_found", nil))
 	}
 
 	switch c.Type {
@@ -1343,7 +1346,7 @@ func (p *Plugin) execQuery(ctx context.Context, body queryBody, maxRows int) (*q
 		return finish(&queryResult{Columns: cols, Rows: rows}, nil)
 	case "mongodb":
 		if body.Database == "" {
-			return finish(nil, fmt.Errorf("请选择数据库"))
+			return finish(nil, i18n.E("plugin.dbadmin.error.db_required", nil))
 		}
 		cli, err := p.mongoClient(ctx, c)
 		if err != nil {
@@ -1386,19 +1389,19 @@ func (p *Plugin) execQuery(ctx context.Context, body queryBody, maxRows int) (*q
 func (p *Plugin) apiQuery(w http.ResponseWriter, r *http.Request) {
 	var body queryBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.Localize(localeOf(r), err)})
 		return
 	}
 	body.SQL = strings.TrimSpace(body.SQL)
 	if body.Conn == "" || body.SQL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "连接与语句必填"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.conn_sql_required", nil)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	res, err := p.execQuery(ctx, body, 0)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true, "columns", res.Columns, "rows", res.Rows,
@@ -1448,35 +1451,35 @@ func (p *Plugin) apiRunSQLFile(w http.ResponseWriter, r *http.Request) {
 	id := seg(path, 1)
 	c := p.findConn(id)
 	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.conn_not_found", nil)))
 		return
 	}
 	if !isSQLKind(c.Type) {
-		writeJSON(w, http.StatusOK, ginH("error", "该数据库类型不支持 SQL 文件导入"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.sqlfile_unsupported", nil)))
 		return
 	}
 	q := r.URL.Query()
 	db := q.Get("db")
 	cont := q.Get("cont") == "1"
 	if db != "" && !validName(db) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "库名含非法字符"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.db_name_invalid", nil)})
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<20))
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", "读取文件失败（过大或传输中断）: "+err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.sqlfile_read_failed", map[string]any{"detail": err.Error()})))
 		return
 	}
 	stmts := splitStatements(c.Type, string(body))
 	if len(stmts) == 0 {
-		writeJSON(w, http.StatusOK, ginH("error", "文件中没有可执行的 SQL 语句"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.sqlfile_empty", nil)))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
 	defer cancel()
 	dbh, _, err := p.openSQL(c, db, p.openPassword(c), true)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	defer dbh.Close()
@@ -1514,12 +1517,12 @@ func (p *Plugin) apiRunSQLFile(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) redisFor(w http.ResponseWriter, r *http.Request, connID, db string) (*redisClientHandle, bool) {
 	c := p.findConn(connID)
 	if c == nil || c.Type != "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 连接不存在"))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.T(localeOf(r), "plugin.dbadmin.error.redis_conn_not_found", nil)))
 		return nil, false
 	}
 	cli, err := openRedis(c, redisDBIndex(db), p.openPassword(c))
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return nil, false
 	}
 	return &redisClientHandle{cli}, true
@@ -1539,7 +1542,7 @@ func (p *Plugin) apiRedisKeys(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	keys, next, err := redisScan(ctx, handle.cli, pattern, cursor, redisScanCount)
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("keys", keys, "cursor", strconv.FormatUint(next, 10)))
@@ -1556,7 +1559,7 @@ func (p *Plugin) apiRedisKeyGet(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	detail, err := redisKeyDetail(ctx, handle.cli, q.Get("key"))
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -1570,7 +1573,7 @@ func (p *Plugin) apiRedisKeySet(w http.ResponseWriter, r *http.Request) {
 		Value string `json:"value"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Key == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少键名"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.key_missing", nil)})
 		return
 	}
 	handle, ok := p.redisFor(w, r, body.Conn, body.DB)
@@ -1581,7 +1584,7 @@ func (p *Plugin) apiRedisKeySet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), dataTimeout)
 	defer cancel()
 	if err := handle.cli.Set(ctx, body.Key, body.Value, 0).Err(); err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true))
@@ -1594,7 +1597,7 @@ func (p *Plugin) apiRedisKeyDel(w http.ResponseWriter, r *http.Request) {
 		Key  string `json:"key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Key == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少键名"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.key_missing", nil)})
 		return
 	}
 	handle, ok := p.redisFor(w, r, body.Conn, body.DB)
@@ -1606,7 +1609,7 @@ func (p *Plugin) apiRedisKeyDel(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	n, err := handle.cli.Del(ctx, body.Key).Result()
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	p.ctx.Logf("Redis 删除键 %s/%s（%d）", body.DB, body.Key, n)
@@ -1621,7 +1624,7 @@ func (p *Plugin) apiRedisKeyTTL(w http.ResponseWriter, r *http.Request) {
 		TTL  int64  `json:"ttl"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Key == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少键名"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.dbadmin.error.key_missing", nil)})
 		return
 	}
 	handle, ok := p.redisFor(w, r, body.Conn, body.DB)
@@ -1638,7 +1641,7 @@ func (p *Plugin) apiRedisKeyTTL(w http.ResponseWriter, r *http.Request) {
 		err = handle.cli.Expire(ctx, body.Key, time.Duration(body.TTL)*time.Second).Err()
 	}
 	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
+		writeJSON(w, http.StatusOK, ginH("error", i18n.Localize(localeOf(r), err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, ginH("ok", true))

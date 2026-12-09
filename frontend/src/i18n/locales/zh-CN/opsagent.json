@@ -1,0 +1,243 @@
+{
+  "opsagent": {
+    "title": "运维Agent",
+    "subtitle": "会话在服务器后台运行 · 关闭/刷新页面不中断",
+    "llmNotReady": "尚未配置模型：请前往「设置 → 运维Agent」填写 LLM 地址、API Key 与模型名后再开始对话。",
+    "session": {
+      "new": "新会话",
+      "search": "搜索会话",
+      "searchPlaceholder": "搜索标题 / 发送内容",
+      "closeSearch": "关闭搜索",
+      "markAllRead": "全部标记已读",
+      "markAllReadDone": "已把全部会话标为已读",
+      "untitled": "（无标题）",
+      "download": "下载会话",
+      "downloadMarkdown": "下载会话（Markdown）",
+      "downloadStarted": "会话已开始下载",
+      "downloadFailed": "下载失败",
+      "defaultTitle": "运维会话",
+      "deleteConfirm": "删除该会话及消息？",
+      "notFound": "未找到匹配的会话",
+      "empty": "暂无会话",
+      "loadMore": "加载更多（还有 {n} 条）",
+      "noMore": "没有更多了",
+      "collapse": "收起会话列表",
+      "expand": "展开会话列表",
+      "more": "更多操作"
+    },
+    "status": {
+      "running": "运行中",
+      "waitingConfirm": "待确认",
+      "idle": "已完成",
+      "interrupted": "已中断",
+      "error": "出错"
+    },
+    "source": {
+      "inspect": "巡检",
+      "fork": "分叉",
+      "event": "事件"
+    },
+    "guide": {
+      "title": "AI 运维智能体",
+      "subtitle": "描述任务，Agent 会调用面板工具查询与操作，并在授权模式下执行防御动作",
+      "statusTitle": "查看面板整体状态",
+      "statusHint": "证书临期 · 站点异常",
+      "statusPrompt": "查看面板整体状态，检查证书临期与站点异常",
+      "securityTitle": "分析安全事件",
+      "securityHint": "攻击来源 · 处置建议",
+      "securityPrompt": "分析最近的安全事件，如有攻击来源请给出处置建议",
+      "hostsTitle": "巡检所有主机",
+      "hostsHint": "磁盘 · 内存 · 负载",
+      "hostsPrompt": "检查所有主机的磁盘与内存占用，汇总成表格"
+    },
+    "thinking": "正在思考",
+    "backToBottom": "回到底部",
+    "loadOlder": "加载更早消息",
+    "noOlder": "已经到最早消息了",
+    "loadOlderFailed": "加载更早消息失败",
+    "summary": "早期上下文已压缩（{n} 条）· 摘要已注入模型上下文",
+    "confirm": {
+      "pending": "待确认操作 · 「执行前确认」模式下处置操作需人工放行",
+      "decline": "拒绝",
+      "approve": "确认执行"
+    },
+    "ask": {
+      "submitFailed": "提交回答失败",
+      "declineFailed": "跳过失败"
+    },
+    "todo": {
+      "count": "待办 {done}/{total}"
+    },
+    "queue": {
+      "count": "排队 {n} 条",
+      "tipPaused": "已暂停 · 点「立即发送」继续",
+      "tipRunning": "当前任务结束后逐条自动发送",
+      "tipSending": "正在发送",
+      "attachmentTitle": "（附件）",
+      "imageCount": "图 {n}",
+      "fileCount": "附件 {n}",
+      "refCount": "引用 {n}",
+      "sendNow": "立即发送",
+      "sendNowConfirm": "立即发送这条排队消息？运行中将打断当前任务（当前工具调用结束后生效）",
+      "sendNowTitle": "立即发送这条排队消息",
+      "cancel": "取消这条排队",
+      "cancelFailed": "取消失败",
+      "promoted": "已打断当前任务，正在发送该条排队消息",
+      "enqueued": "会话刚开始运行，消息已加入排队",
+      "enqueueFailed": "排队失败"
+    },
+    "attach": {
+      "add": "添加附件（文件/图片，也可直接粘贴）",
+      "remove": "移除附件",
+      "max": "最多添加 {n} 个附件",
+      "tooLarge": "「{name}」超过 20MB，请先压缩或拆分",
+      "uploadFailed": "「{name}」上传失败",
+      "badResponse": "上传响应异常"
+    },
+    "ref": {
+      "picker": "引用资源（应用/网站/主机/文件/目录），也可在输入框直接打 @",
+      "remove": "移除引用",
+      "limit": "最多引用 {n} 个资源，已忽略超出部分",
+      "dirTitle": "目录引用：{name}（发送后模型可读取该目录内容）",
+      "fileTitle": "文件引用：{name}（发送后模型可用 read_file 读取）",
+      "appTitle": "应用引用：{name}（发送后模型获得应用目录/服务/站点信息）",
+      "siteTitle": "网站引用：{name}",
+      "hostTitle": "主机引用：{name}"
+    },
+    "composer": {
+      "placeholder": "描述任务…（@ 引用应用/网站/主机文件或目录；可直接粘贴文件或图片）",
+      "hintContinue": "任务已停止 · 点继续接着跑",
+      "hintQueue": "Enter 排队发送 · Shift+Enter 换行",
+      "hintSend": "Enter 发送 · Shift+Enter 换行",
+      "queue": "排队",
+      "send": "发送",
+      "failed": "发送失败",
+      "sendNow": "立即发送",
+      "sendNowConfirm": "打断当前任务，立即发送这条消息？（当前工具调用结束后生效）",
+      "sendNowTitle": "立即发送（打断当前任务）",
+      "interrupted": "已打断当前任务，正在立即发送",
+      "stop": "停止会话",
+      "continue": "继续",
+      "continueTitle": "继续上次未完成的任务（无需输入内容）",
+      "continueFailed": "继续失败"
+    },
+    "mode": {
+      "observe": "仅观察",
+      "observeHint": "分析 + 通知 + 建议",
+      "confirm": "执行前确认",
+      "confirmHint": "处置需人工放行",
+      "auto": "自动处置",
+      "autoHint": "直接执行（全程审计）",
+      "locked": "会话运行中不可切换防御模式，停止后可改",
+      "newTip": "本次会话的防御模式：仅观察只做分析建议，执行前确认需人工放行，自动处置直接执行（全程审计）",
+      "switchTip": "切换该会话的防御模式（下一轮对话生效）",
+      "switched": "防御模式已切换为「{name}」",
+      "switchFailed": "切换失败"
+    },
+    "effort": {
+      "pill": "思考 {name}",
+      "notSent": "不发送",
+      "locked": "会话运行中不可切换思考强度，停止后可改",
+      "switchTip": "切换本会话的思考强度（下一轮对话生效）",
+      "newTip": "本次新会话的思考强度，默认取「事件与防御 → 自定义会话思考强度」（可为「模型默认」，此时不发送 reasoning_effort）",
+      "switched": "思考强度已切换为「{name}」",
+      "switchFailed": "切换失败",
+      "levels": {
+        "default": "模型默认",
+        "none": "关闭",
+        "minimal": "最小",
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "xhigh": "超高",
+        "max": "最高"
+      },
+      "docs": {
+        "default": {
+          "name": "模型默认",
+          "desc": "不发送 reasoning_effort，由模型/网关自身的默认思考强度决定；面板不额外干预"
+        },
+        "none": {
+          "name": "不额外思考",
+          "desc": "语音交互、快速检索、简单分类、低延迟任务；延迟最低，不产生推理 Token"
+        },
+        "minimal": {
+          "name": "极简思考",
+          "desc": "轻量常规请求（部分新代模型不支持或有限制）；极快响应，开销极低"
+        },
+        "low": {
+          "name": "浅层思考",
+          "desc": "简单问答、常规工具调用、子任务、高频低延迟场景；响应快、成本低"
+        },
+        "medium": {
+          "name": "均衡思考",
+          "desc": "一般规划、中等复杂度逻辑与代码任务；质量与速度/成本折中"
+        },
+        "high": {
+          "name": "深度思考",
+          "desc": "复杂调试、多步推理、架构/方案设计、高价值任务；耗时更长、推理 Token 更多"
+        },
+        "xhigh": {
+          "name": "超高强度",
+          "desc": "深度研究、长链路自主 Agent、高难度综合分析；延迟与成本明显上升，简单任务可能过度思考"
+        },
+        "max": {
+          "name": "最高上限",
+          "desc": "极高复杂度难题；建议先与 xhigh 对比评估再启用"
+        }
+      }
+    },
+    "host": {
+      "bind": "绑定主机",
+      "unbound": "未绑定主机",
+      "none": "不绑定主机",
+      "lockedTip": "会话已创建，绑定主机不可更改",
+      "pickTip": "选择本次会话要操作的主机（可选）"
+    },
+    "tools": {
+      "title": "可用工具",
+      "pill": "工具",
+      "openTip": "查看当前可用工具",
+      "searchPlaceholder": "搜索工具名称 / 用途",
+      "filtered": "已按「{mode}」过滤；处置类工具会单独标注。",
+      "extUnsynced": "外部 MCP（{names}）尚未同步工具清单，请到 设置 → 运维Agent → 外部 MCP 点「同步工具」。",
+      "groupBuiltin": "内置工具",
+      "groupPanel": "面板工具",
+      "groupExt": "外部 MCP",
+      "tagMutating": "处置类",
+      "empty": "没有匹配的工具",
+      "loadFailed": "获取工具列表失败"
+    },
+    "context": {
+      "title": "上下文用量（估算）",
+      "waiting": "等待本轮模型返回",
+      "value": "{used} / {limit} tokens（{percent}%）",
+      "subEstimated": "估算值 · 超过窗口 75% 时自动压缩早期上下文",
+      "subWaiting": "发送消息后开始统计，每轮模型调用后实时更新",
+      "aria": "上下文占用 {percent}%（{used} / {limit} tokens）",
+      "ariaWaiting": "上下文用量统计中"
+    },
+    "rewind": {
+      "titleMessage": "回退到此消息？",
+      "titleEdit": "编辑这条消息？",
+      "ok": "确认回退",
+      "okEdit": "回退并编辑",
+      "cutAfter": "该消息之后的所有对话、排队消息与任务清单都会被删除，会话从这里继续。",
+      "cutAll": "该会话的全部消息、排队消息与任务清单都会被删除，会话回到初始状态。",
+      "point": "回退点：{preview}",
+      "imageMessage": "（图片消息）",
+      "filesNote": "之后写过/编辑过的文件不会自动还原，会在回退点下方生成一份清单，可复制给 AI 还原。",
+      "doneFiles": "已回退，生成 {n} 条文件还原记录",
+      "noFiles": "已回退，该点之后没有文件改动",
+      "failed": "回退失败"
+    },
+    "fork": {
+      "done": "已分叉为新会话：{title}",
+      "failed": "分叉失败"
+    },
+    "jobs": {
+      "cancelDone": "已终止后台命令 #{id}",
+      "cancelFailed": "终止后台命令失败"
+    }
+  }
+}

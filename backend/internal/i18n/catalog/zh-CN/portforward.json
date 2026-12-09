@@ -1,0 +1,16 @@
+{
+  "portforward.event.apply_failed": "端口转发应用失败：{error}",
+  "portforward.event.apply_failed_detail": "{key}: {error}",
+  "portforward.event.conflict_known": "{key} 被 {process}（pid {pid}）占用",
+  "portforward.event.conflict_unknown": "{key} 已被其他进程占用",
+  "portforward.event.firewall_sync_failed": "防火墙放行规则同步失败，监听已生效但可能需要手动放行：{error}",
+  "portforward.event.session_limit_conn": "{key} 连接数达到上限，拒绝新连接",
+  "portforward.event.tcp_dial_failed": "{key} 连接目标 {target} 失败: {error}",
+  "portforward.event.udp_send_failed": "{key} 发送到目标 {target} 失败: {error}",
+  "portforward.event.udp_session_fast": "{key} 客户端 {client} 新建会话过快，已限速",
+  "portforward.event.session_limit_max": "{key} 会话数达到上限，拒绝新会话",
+  "portforward.event.session_limit_pending": "{key} pending 会话达到上限，拒绝新会话",
+  "portforward.event.udp_socket_failed": "{key} 创建上游 UDP socket 失败: {error}",
+  "portforward.event.udp_read_failed": "{key} 读取目标 {target} 响应失败: {error}",
+  "portforward.event.sync_required": "端口转发同步失败：{error}"
+}

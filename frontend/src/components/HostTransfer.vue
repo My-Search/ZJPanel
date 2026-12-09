@@ -1,66 +1,65 @@
 <template>
   <a-modal
-    :open="open" title="跨主机文件传输" :width="narrow ? '94vw' : 780" :footer="null"
+    :open="open" :title="t('hosts.transfer.title')" :width="narrow ? '94vw' : 780" :footer="null"
     @cancel="close"
   >
     <a-alert
       type="info" show-icon
-      message="文件经面板中转，目标电脑不需要公网 IP；两端 Agent 必须在线且已升级到支持传输的版本。"
+      :message="t('hosts.transfer.alert')"
     />
     <a-form layout="vertical" class="transfer-form">
       <a-row :gutter="12">
         <a-col :xs="24" :md="12">
-          <a-form-item label="源主机" required>
+          <a-form-item :label="t('hosts.transfer.sourceHost')" required>
             <a-select
-              v-model:value="form.sourceHostId" :options="hostOptions" placeholder="选择在线主机"
+              v-model:value="form.sourceHostId" :options="hostOptions" :placeholder="t('hosts.transfer.selectHost')"
               show-search option-filter-prop="label"
             />
           </a-form-item>
-          <a-form-item label="源路径（文件或目录）" required>
+          <a-form-item :label="t('hosts.transfer.sourcePath')" required>
             <a-input-group compact class="path-input-group">
               <a-input v-model:value="form.sourcePath" :placeholder="pathPlaceholder(sourceHost, false)" />
               <a-button
                 :disabled="!supportsBrowse(sourceHost)"
-                :title="supportsBrowse(sourceHost) ? '在源主机上选择文件或目录' : '源主机 Agent 版本过旧，升级后可选路径'"
+                :title="supportsBrowse(sourceHost) ? t('hosts.transfer.browseSource') : t('hosts.transfer.browseSourceDisabled')"
                 @click="pick('source')"
               >
-                <FolderOpenOutlined /> 浏览
+                <FolderOpenOutlined /> {{ t('hosts.transfer.browse') }}
               </a-button>
             </a-input-group>
           </a-form-item>
         </a-col>
         <a-col :xs="24" :md="12">
-          <a-form-item label="目标主机" required>
+          <a-form-item :label="t('hosts.transfer.targetHost')" required>
             <a-select
-              v-model:value="form.targetHostId" :options="hostOptions" placeholder="选择在线主机"
+              v-model:value="form.targetHostId" :options="hostOptions" :placeholder="t('hosts.transfer.selectHost')"
               show-search option-filter-prop="label"
             />
           </a-form-item>
-          <a-form-item label="目标路径（目录或文件）" required>
+          <a-form-item :label="t('hosts.transfer.targetPath')" required>
             <a-input-group compact class="path-input-group">
               <a-input v-model:value="form.targetPath" :placeholder="pathPlaceholder(targetHost, true)" />
               <a-button
                 :disabled="!supportsBrowse(targetHost)"
-                :title="supportsBrowse(targetHost) ? '在目标主机上选择目录或文件' : '目标主机 Agent 版本过旧，升级后可选目录'"
+                :title="supportsBrowse(targetHost) ? t('hosts.transfer.browseTarget') : t('hosts.transfer.browseTargetDisabled')"
                 @click="pick('target')"
               >
-                <FolderOpenOutlined /> 浏览
+                <FolderOpenOutlined /> {{ t('hosts.transfer.browse') }}
               </a-button>
             </a-input-group>
           </a-form-item>
         </a-col>
       </a-row>
       <div class="form-row">
-        <a-checkbox v-model:checked="form.overwrite">目标已存在时覆盖</a-checkbox>
-        <a-tag v-if="form.sourceIsDir" color="blue">目录传输</a-tag>
+        <a-checkbox v-model:checked="form.overwrite">{{ t('hosts.transfer.overwrite') }}</a-checkbox>
+        <a-tag v-if="form.sourceIsDir" color="blue">{{ t('hosts.transfer.dirTransfer') }}</a-tag>
         <span class="hint">
-          目标填目录时自动使用源名称落盘；源是目录则整棵目录递归传输（符号链接跳过），
-          先写同目录临时文件/暂存目录，校验 SHA256 后原子替换。
+          {{ t('hosts.transfer.hint') }}
         </span>
       </div>
       <a-alert v-if="dirBlockedReason" type="warning" show-icon :message="dirBlockedReason" style="margin-bottom: 10px" />
       <a-button type="primary" :loading="starting" :disabled="!canStart" @click="start">
-        <SwapOutlined /> 开始传输
+        <SwapOutlined /> {{ t('hosts.transfer.start') }}
       </a-button>
     </a-form>
 
@@ -70,7 +69,7 @@
       :host-id="pickerHostId" :title="pickerTitle" @picked="onPicked"
     />
 
-    <a-card v-if="active" size="small" title="当前传输" class="active-card">
+    <a-card v-if="active" size="small" :title="t('hosts.transfer.current')" class="active-card">
       <div class="transfer-route mono">
         {{ active.sourceName }}:{{ active.sourcePath }}
         <ArrowRightOutlined />
@@ -78,7 +77,7 @@
       </div>
       <a-progress :percent="percent" :status="progressStatus" />
       <div class="transfer-meta">
-        {{ fmtBytes(active.transferred || 0) }} / {{ active.size ? fmtBytes(active.size) : '大小计算中' }}
+        {{ fmtBytes(active.transferred || 0) }} / {{ active.size ? fmtBytes(active.size) : t('hosts.transfer.sizeComputing') }}
         <template v-if="speedText"> · {{ speedText }}</template>
         · {{ statusText(active) }}
       </div>
@@ -87,18 +86,18 @@
         v-if="isRunning(active)" danger size="small" :loading="cancelling"
         style="margin-top: 8px" @click="cancel"
       >
-        <StopOutlined /> 取消传输
+        <StopOutlined /> {{ t('hosts.transfer.cancel') }}
       </a-button>
     </a-card>
 
-    <a-card size="small" title="最近传输" class="history-card" :body-style="{ padding: '0 8px 8px' }">
+    <a-card size="small" :title="t('hosts.transfer.history')" class="history-card" :body-style="{ padding: '0 8px 8px' }">
       <a-table
         :data-source="history" :columns="historyCols" row-key="id" size="small"
         :pagination="{ pageSize: 6, size: 'small' }" :scroll="{ x: 620 }"
-        :locale="{ emptyText: '暂无传输记录' }"
+        :locale="{ emptyText: t('hosts.transfer.noHistory') }"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'time'">{{ fmtTime(record.createdAt) || '-' }}</template>
+          <template v-if="column.key === 'time'">{{ fmtDateTime(record.createdAt) || '-' }}</template>
           <template v-else-if="column.key === 'route'">
             <div class="history-route mono">{{ routeText(record) }}</div>
           </template>
@@ -107,7 +106,7 @@
             <a-tag :color="statusColor(record.status)">{{ statusText(record) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-button size="small" type="link" @click="show(record)">查看</a-button>
+            <a-button size="small" type="link" @click="show(record)">{{ t('hosts.transfer.view') }}</a-button>
           </template>
         </template>
       </a-table>
@@ -118,12 +117,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
 import { ArrowRightOutlined, FolderOpenOutlined, StopOutlined, SwapOutlined } from '@ant-design/icons-vue'
-import { fmtBytes, fmtTime, getQuiet, post, wsTopic } from '../api'
+import { getQuiet, post, wsTopic } from '../api'
+import { fmtBytes, fmtDateTime } from '../utils/format'
 import FileBrowserModal from './FileBrowserModal.vue'
 
 const props = defineProps<{ open: boolean; hosts: any[] }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'changed'): void }>()
+
+const { t } = useI18n()
 
 const narrow = ref(false)
 const mq = window.matchMedia('(max-width: 767px)')
@@ -157,14 +160,15 @@ const supportsDir = (h: any) => supportsTransfer(h) && capsOf(h).includes('trans
 const hostOptions = computed(() => (props.hosts || []).map(h => {
   const ok = supportsTransfer(h)
   let why = ''
-  if (h.local) why = '内置本机'
-  else if (!h.online) why = '离线'
-  else if (!ok) why = '需升级 Agent'
-  return {
-    value: h.id,
-    label: `${h.name || h.id}${h.osName ? ' · ' + h.osName : ''}${why ? '（' + why + '）' : ''}`,
-    disabled: !ok,
-  }
+  if (h.local) why = t('hosts.transfer.hostBuiltIn')
+  else if (!h.online) why = t('hosts.transfer.hostOffline')
+  else if (!ok) why = t('hosts.transfer.hostNeedsUpgrade')
+  const name = h.name || h.id
+  let label = h.osName ? `${name} · ${h.osName}` : String(name)
+  if (why) label = h.osName
+    ? t('hosts.transfer.hostLabelWithOs', { name, os: h.osName, reason: why })
+    : t('hosts.transfer.hostLabel', { name, reason: why })
+  return { value: h.id, label, disabled: !ok }
 }))
 
 const sourceHost = computed(() => (props.hosts || []).find(h => h.id === form.sourceHostId))
@@ -173,8 +177,8 @@ const targetHost = computed(() => (props.hosts || []).find(h => h.id === form.ta
 // 目录传输时额外要求两端都有 transferdir，否则按钮直接不可用并给出原因
 const dirBlockedReason = computed(() => {
   if (!form.sourceIsDir) return ''
-  if (!supportsDir(sourceHost.value)) return '源主机 Agent 版本过旧，不支持目录传输，请先升级'
-  if (!supportsDir(targetHost.value)) return '目标主机 Agent 版本过旧，不支持目录传输，请先升级'
+  if (!supportsDir(sourceHost.value)) return t('hosts.transfer.dirBlockedSource')
+  if (!supportsDir(targetHost.value)) return t('hosts.transfer.dirBlockedTarget')
   return ''
 })
 
@@ -187,8 +191,8 @@ const canStart = computed(() =>
 
 const pathPlaceholder = (h: any, target: boolean) => {
   const win = String(h?.os || '').toLowerCase() === 'windows' || String(h?.osArch || '').startsWith('windows')
-  if (win) return target ? 'D:\\incoming\\ 或 D:\\incoming\\file.bin' : 'C:\\path\\to\\file.bin'
-  return target ? '/data/incoming/ 或 /data/incoming/file.bin' : '/path/to/file.bin'
+  if (win) return target ? t('hosts.transfer.pathWinTarget') : t('hosts.transfer.pathWinSource')
+  return target ? t('hosts.transfer.pathUnixTarget') : t('hosts.transfer.pathUnixSource')
 }
 
 // ---- 路径选择器 ----
@@ -196,8 +200,8 @@ const pickerOpen = ref(false)
 const pickerSide = ref<'source' | 'target'>('source')
 const pickerHostId = computed(() => pickerSide.value === 'source' ? form.sourceHostId : form.targetHostId)
 const pickerTitle = computed(() => pickerSide.value === 'source'
-  ? '选择源文件或目录（选目录即递归传输整棵目录）'
-  : '选择目标目录（也可选中文件作为完整目标路径）')
+  ? t('hosts.transfer.pickerSourceTitle')
+  : t('hosts.transfer.pickerTargetTitle'))
 const pick = (side: 'source' | 'target') => {
   pickerSide.value = side
   pickerOpen.value = true
@@ -220,17 +224,17 @@ watch(() => form.sourcePath, (v) => {
 // 换源主机后原来的「是目录」结论也不成立（另一台机器上可能是文件），同样清零。
 watch(() => form.sourceHostId, () => { pickedSourcePath = ''; form.sourceIsDir = false })
 
-const isRunning = (t: any) => !!t && ['queued', 'running', 'verifying'].includes(t.status)
-const statusText = (t: any) => {
-  switch (t?.status) {
-    case 'queued': return '排队中'
-    case 'running': return '传输中'
-    case 'verifying': return '校验中'
-    case 'success': return '已完成'
-    case 'failed': return '失败'
-    case 'canceled': return '已取消'
+const isRunning = (job: any) => !!job && ['queued', 'running', 'verifying'].includes(job.status)
+const statusText = (job: any) => {
+  switch (job?.status) {
+    case 'queued': return t('hosts.transfer.statusQueued')
+    case 'running': return t('hosts.transfer.statusRunning')
+    case 'verifying': return t('hosts.transfer.statusVerifying')
+    case 'success': return t('hosts.transfer.statusDone')
+    case 'failed': return t('hosts.transfer.statusFailed')
+    case 'canceled': return t('hosts.transfer.statusCanceled')
   }
-  return t?.status || '-'
+  return job?.status || '-'
 }
 const statusColor = (s: string) => s === 'success' ? 'green' : s === 'failed' ? 'red' : s === 'canceled' ? 'default' : 'blue'
 const progressStatus = computed(() => {
@@ -240,27 +244,27 @@ const progressStatus = computed(() => {
   return 'active'
 })
 const percent = computed(() => {
-  const t = active.value
-  if (!t || !t.size) return 0
-  return Math.min(100, Math.round((t.transferred || 0) * 1000 / t.size) / 10)
+  const job = active.value
+  if (!job || !job.size) return 0
+  return Math.min(100, Math.round((job.transferred || 0) * 1000 / job.size) / 10)
 })
-const routeText = (t: any) => `${t.sourceName || t.sourceHostId}:${t.sourcePath} → ${t.targetName || t.targetHostId}:${t.targetPath}`
-const historyCols = [
-  { title: '时间', key: 'time', width: 150 },
-  { title: '源 → 目标', key: 'route', ellipsis: true },
-  { title: '大小', key: 'size', width: 90 },
-  { title: '状态', key: 'status', width: 86 },
-  { title: '操作', key: 'action', width: 66 },
-]
+const routeText = (job: any) => `${job.sourceName || job.sourceHostId}:${job.sourcePath} → ${job.targetName || job.targetHostId}:${job.targetPath}`
+const historyCols = computed(() => [
+  { title: t('common.time'), key: 'time', width: 150 },
+  { title: t('hosts.transfer.route'), key: 'route', ellipsis: true },
+  { title: t('hosts.transfer.size'), key: 'size', width: 90 },
+  { title: t('common.status'), key: 'status', width: 86 },
+  { title: t('common.actions'), key: 'action', width: 66 },
+])
 
-const applyActive = (t: any) => {
+const applyActive = (job: any) => {
   const now = Date.now()
-  if (lastSample.at && t && t.transferred > lastSample.bytes) {
-    const bps = (t.transferred - lastSample.bytes) / Math.max(0.2, (now - lastSample.at) / 1000)
+  if (lastSample.at && job && job.transferred > lastSample.bytes) {
+    const bps = (job.transferred - lastSample.bytes) / Math.max(0.2, (now - lastSample.at) / 1000)
     speedText.value = fmtBytes(bps) + '/s'
   }
-  if (t && (t.transferred !== lastSample.bytes || !lastSample.at)) lastSample = { at: now, bytes: t.transferred || 0 }
-  active.value = t
+  if (job && (job.transferred !== lastSample.bytes || !lastSample.at)) lastSample = { at: now, bytes: job.transferred || 0 }
+  active.value = job
 }
 
 const startPolling = () => {
@@ -307,12 +311,12 @@ const start = async () => {
       overwrite: !!form.overwrite,
     })
     applyActive(r.transfer)
-    message.success('传输已开始')
+    message.success(t('hosts.transfer.started'))
     startPolling()
     await loadHistory()
     emit('changed')
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '启动传输失败')
+    message.error(e?.response?.data?.error || e?.message || t('hosts.transfer.startFailed'))
   } finally { starting.value = false }
 }
 
@@ -321,20 +325,20 @@ const cancel = async () => {
   cancelling.value = true
   try {
     await post(`/api/host-transfers/${active.value.id}/cancel`)
-    message.success('已请求取消')
+    message.success(t('hosts.transfer.cancelRequested'))
     const r = await getQuiet<any>(`/api/host-transfers/${active.value.id}`)
     if (r?.transfer) applyActive(r.transfer)
     await loadHistory()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '取消失败')
+    message.error(e?.response?.data?.error || t('hosts.transfer.cancelFailed'))
   } finally { cancelling.value = false }
 }
 
-const show = (t: any) => {
-  applyActive(t)
+const show = (job: any) => {
+  applyActive(job)
   speedText.value = ''
-  lastSample = { at: 0, bytes: t?.transferred || 0 }
-  if (isRunning(t)) startPolling()
+  lastSample = { at: 0, bytes: job?.transferred || 0 }
+  if (isRunning(job)) startPolling()
 }
 const close = () => emit('update:open', false)
 
@@ -352,11 +356,11 @@ onMounted(() => {
   mq.addEventListener('change', syncNarrow)
   unsub = wsTopic('host-transfer', (msg: any) => {
     if (!props.open) return
-    const t = msg?.transfer
-    if (!t) return
-    if (active.value && t.id === active.value.id) applyActive(t)
+    const job = msg?.transfer
+    if (!job) return
+    if (active.value && job.id === active.value.id) applyActive(job)
     loadHistory()
-    if (!isRunning(t)) emit('changed')
+    if (!isRunning(job)) emit('changed')
   })
 })
 onUnmounted(() => {

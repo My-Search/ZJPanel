@@ -8,15 +8,25 @@ package dbadmin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
 // mcpMaxRows MCP 只读查询返回的最大行数：模型上下文有限，整表返回会挤掉其它上下文。
 const mcpMaxRows = 200
+
+// mcpErr 把错误本地化为当前语言文本（MCP 侧没有 HTTP 响应头，用 LastSeen）。
+func mcpErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(i18n.LocalizeDetail(i18n.LastSeen(), err))
+}
 
 // registerMCP 注册数据库管理的只读 MCP 工具。
 // 单工具 + action 形态：库/表/结构/查询同属「看一眼数据库」这一个运维意图，
@@ -63,16 +73,16 @@ func (p *Plugin) mcpQuery(args map[string]any) (string, error) {
 		return p.mcpListConns()
 	case "databases", "tables", "schema", "query":
 	default:
-		return "", fmt.Errorf("未知 action: %s（可用：connections/databases/tables/schema/query）", action)
+		return "", mcpErr(i18n.E("plugin.dbadmin.error.unknown_action", map[string]any{"action": action}))
 	}
 
 	connID := strings.TrimSpace(argStr(args, "conn"))
 	if connID == "" {
-		return "", fmt.Errorf("%s 需要 conn 参数（先用 action=connections 取连接 ID）", action)
+		return "", mcpErr(i18n.E("plugin.dbadmin.error.conn_required", map[string]any{"action": action}))
 	}
 	c := p.findConn(connID)
 	if c == nil {
-		return "", fmt.Errorf("连接不存在: %s", connID)
+		return "", mcpErr(i18n.E("plugin.dbadmin.error.conn_not_found_detail", map[string]any{"id": connID}))
 	}
 	db := strings.TrimSpace(argStr(args, "database"))
 	table := strings.TrimSpace(argStr(args, "table"))
@@ -89,7 +99,7 @@ func (p *Plugin) mcpQuery(args map[string]any) (string, error) {
 
 	case "tables":
 		if !validName(db) {
-			return "", fmt.Errorf("database 参数缺失或含非法字符")
+			return "", mcpErr(i18n.E("plugin.dbadmin.error.database_param_invalid", nil))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 		defer cancel()
@@ -101,7 +111,7 @@ func (p *Plugin) mcpQuery(args map[string]any) (string, error) {
 
 	case "schema":
 		if !validName(db) || !validName(table) {
-			return "", fmt.Errorf("database/table 参数缺失或含非法字符")
+			return "", mcpErr(i18n.E("plugin.dbadmin.error.database_table_param_invalid", nil))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 		defer cancel()
@@ -114,16 +124,16 @@ func (p *Plugin) mcpQuery(args map[string]any) (string, error) {
 	default: // query
 		sqlText := strings.TrimSpace(argStr(args, "sql"))
 		if sqlText == "" {
-			return "", fmt.Errorf("sql 参数必填（SQL 语句 / Redis 命令 / Mongo JSON 命令）")
+			return "", mcpErr(i18n.E("plugin.dbadmin.error.sql_required", nil))
 		}
 		if err := ensureReadOnly(c.Type, db, sqlText); err != nil {
-			return "", err
+			return "", mcpErr(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 		defer cancel()
 		res, err := p.execQuery(ctx, queryBody{Conn: connID, Database: db, SQL: sqlText}, mcpMaxRows)
 		if err != nil {
-			return "", err
+			return "", mcpErr(err)
 		}
 		out := map[string]any{
 			"ok": true, "conn": connID, "database": db,
@@ -132,7 +142,7 @@ func (p *Plugin) mcpQuery(args map[string]any) (string, error) {
 		}
 		if res.Truncated {
 			out["truncated"] = true
-			out["hint"] = fmt.Sprintf("结果已截断为前 %d 行；需要更多请加 LIMIT/OFFSET 分段查询", mcpMaxRows)
+			out["hint"] = i18n.T(i18n.LastSeen(), "plugin.dbadmin.error.result_truncated", map[string]any{"max": mcpMaxRows})
 		}
 		return mcpJSON(out)
 	}
@@ -211,28 +221,28 @@ func ensureReadOnly(kind, database, sqlText string) error {
 	case "redis":
 		args := splitCommand(sqlText)
 		if len(args) == 0 {
-			return fmt.Errorf("命令为空")
+			return i18n.E("plugin.dbadmin.error.command_empty", nil)
 		}
 		cmd := strings.ToLower(args[0])
 		if !redisReadCommands[cmd] {
-			return fmt.Errorf("MCP 只允许只读 Redis 命令（%s 不在白名单内）；写操作请到面板「数据库」页执行", cmd)
+			return i18n.E("plugin.dbadmin.error.redis_cmd_denied", map[string]any{"cmd": cmd})
 		}
 		return nil
 	case "mongodb":
 		raw := strings.TrimSpace(sqlText)
 		lower := strings.ToLower(raw)
 		if strings.Contains(lower, `"$out"`) || strings.Contains(lower, `"$merge"`) {
-			return fmt.Errorf("聚合的 $out/$merge 会写入集合，MCP 不允许；请到面板「数据库」页执行")
+			return i18n.E("plugin.dbadmin.error.mongo_out_merge_denied", nil)
 		}
 		cmd, err := mongoCommandName(raw)
 		if err != nil {
 			return err
 		}
 		if !mongoReadCommands[strings.ToLower(cmd)] {
-			return fmt.Errorf("MCP 只允许只读 Mongo 命令（%s 不在白名单内）；写操作请到面板「数据库」页执行", cmd)
+			return i18n.E("plugin.dbadmin.error.mongo_cmd_denied", map[string]any{"cmd": cmd})
 		}
 		if database == "" {
-			return fmt.Errorf("MongoDB 查询需要 database 参数")
+			return i18n.E("plugin.dbadmin.error.mongo_db_required", nil)
 		}
 		return nil
 	}
@@ -240,21 +250,21 @@ func ensureReadOnly(kind, database, sqlText string) error {
 	// 关系型：先剥掉注释与字符串字面量，避免把 'update' 这类数据当成关键字。
 	clean := strings.TrimRight(stripSQLNoise(sqlText), " \t\r\n;")
 	if strings.Contains(clean, ";") {
-		return fmt.Errorf("MCP 只允许单条语句（检测到分号分隔的多语句）")
+		return i18n.E("plugin.dbadmin.error.multi_statement_denied", nil)
 	}
 	fields := strings.Fields(clean)
 	if len(fields) == 0 {
-		return fmt.Errorf("语句为空")
+		return i18n.E("plugin.dbadmin.error.statement_empty", nil)
 	}
 	first := strings.Trim(fields[0], "(")
 	if !sqlReadStarters[strings.ToLower(first)] {
-		return fmt.Errorf("MCP 只允许只读查询（%s 开头被拒绝）；写操作请到面板「数据库」页执行", first)
+		return i18n.E("plugin.dbadmin.error.readonly_denied", map[string]any{"first": first})
 	}
 	for _, tok := range strings.FieldsFunc(clean, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_')
 	}) {
 		if sqlWriteKeywords[strings.ToLower(tok)] {
-			return fmt.Errorf("MCP 只允许只读查询（检测到写关键字 %s）；写操作请到面板「数据库」页执行", strings.ToLower(tok))
+			return i18n.E("plugin.dbadmin.error.write_keyword_denied", map[string]any{"keyword": strings.ToLower(tok)})
 		}
 	}
 	return nil
@@ -266,18 +276,18 @@ func mongoCommandName(raw string) (string, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
-		return "", fmt.Errorf("命令必须是 JSON 对象: %w", err)
+		return "", i18n.E("plugin.dbadmin.error.json_object_required", map[string]any{"detail": err.Error()})
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return "", fmt.Errorf("命令必须是 JSON 对象")
+		return "", i18n.E("plugin.dbadmin.error.json_object_only", nil)
 	}
 	tok, err = dec.Token()
 	if err != nil {
-		return "", fmt.Errorf("命令必须是 JSON 对象: %w", err)
+		return "", i18n.E("plugin.dbadmin.error.json_object_required", map[string]any{"detail": err.Error()})
 	}
 	key, ok := tok.(string)
 	if !ok || strings.TrimSpace(key) == "" {
-		return "", fmt.Errorf("命令缺少字段名")
+		return "", i18n.E("plugin.dbadmin.error.json_field_missing", nil)
 	}
 	return key, nil
 }

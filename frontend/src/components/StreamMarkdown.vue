@@ -20,9 +20,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 
+const { t } = useI18n()
 const props = withDefaults(defineProps<{ text: string; streaming?: boolean }>(), { streaming: false })
 
 // ---- markdown-it 实例：static（带高亮）与 streaming（纯转义，流式中不高亮） ----
@@ -46,7 +48,7 @@ function fenceRenderer(highlight: boolean) {
     const label = mdStatic.utils.escapeHtml(lang || 'text')
     return (
       `<div class="om-code"><div class="om-code-head"><span class="om-code-lang">${label}</span>` +
-      `<button type="button" class="om-code-copy" data-om-copy>复制</button></div>` +
+      `<button type="button" class="om-code-copy" data-om-copy>${mdStatic.utils.escapeHtml(t('common.copy'))}</button></div>` +
       `<pre><code class="hljs">${inner}</code></pre></div>`
     )
   }
@@ -177,8 +179,8 @@ function onRootClick(e: MouseEvent) {
   if (!btn) return
   const code = btn.closest('.om-code')?.querySelector('pre code')?.textContent ?? ''
   navigator.clipboard?.writeText(code).then(() => {
-    btn.textContent = '已复制'
-    setTimeout(() => { btn.textContent = '复制' }, 1200)
+    btn.textContent = t('common.copied')
+    setTimeout(() => { btn.textContent = t('common.copy') }, 1200)
   }).catch(() => { /* 剪贴板不可用：静默 */ })
 }
 </script>

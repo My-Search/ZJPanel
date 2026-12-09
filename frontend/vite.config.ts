@@ -18,6 +18,8 @@ export default defineConfig({
       // 插件前端资产（PluginFrame iframe 加载）：不代理会命中 vite SPA 回退，
       // iframe 里嵌回整个面板（应用套应用递归渲染）
       '/plugin-assets': { target: 'http://localhost:9000', changeOrigin: true },
+      // 插件页共享 i18n 运行时（/plugin-shared/zjp-i18n.js）
+      '/plugin-shared': { target: 'http://localhost:9000', changeOrigin: true },
     },
   },
 })

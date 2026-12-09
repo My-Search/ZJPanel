@@ -1,12 +1,13 @@
 package browser
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // findExecutable 定位本机可用的 Chromium 系浏览器。
@@ -22,14 +23,14 @@ func findExecutable(custom string) (string, error) {
 		if p, ok := resolveCandidate(custom); ok {
 			return p, nil
 		}
-		return "", fmt.Errorf("指定的浏览器可执行文件不存在: %s", custom)
+		return "", i18n.E("plugin.browser.error.executable_not_found", map[string]any{"path": custom})
 	}
 	for _, c := range executableCandidates() {
 		if p, ok := resolveCandidate(c); ok {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("未找到 Chromium/Chrome/Edge；容器镜像应内置 chromium，开发机可在插件设置 executable 指定浏览器路径")
+	return "", i18n.E("plugin.browser.error.executable_missing", nil)
 }
 
 func resolveCandidate(c string) (string, bool) {

@@ -2,9 +2,9 @@
   <div class="oas">
     <div class="oas-head">
       <QuestionCircleOutlined class="oas-ico" />
-      <span class="oas-title">已询问用户</span>
-      <span class="oas-count">{{ meta.questions.length }} 个问题</span>
-      <span v-if="meta.declined" class="oas-skip">用户跳过</span>
+      <span class="oas-title">{{ t('opsagentui.askSummary.title') }}</span>
+      <span class="oas-count">{{ t('opsagentui.askSummary.questionCount', { count: meta.questions.length }) }}</span>
+      <span v-if="meta.declined" class="oas-skip">{{ t('opsagentui.askSummary.skipped') }}</span>
     </div>
     <div class="oas-list">
       <div v-for="(q, i) in meta.questions" :key="i" class="oas-item">
@@ -12,7 +12,7 @@
           <span v-if="q.header" class="oas-badge">{{ q.header }}</span>
           <span>{{ q.question }}</span>
         </div>
-        <div class="oas-a" :class="{ empty: !answerOf(q.question) }">{{ answerOf(q.question) || '未回答' }}</div>
+        <div class="oas-a" :class="{ empty: !answerOf(q.question) }">{{ answerOf(q.question) || t('opsagentui.askSummary.unanswered') }}</div>
       </div>
     </div>
   </div>
@@ -20,10 +20,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { askOf } from './meta'
 
+const { t } = useI18n()
 const props = defineProps<{ msg: OpsMessage }>()
 const meta = computed(() => askOf(props.msg)!)
 function answerOf(q: string) {

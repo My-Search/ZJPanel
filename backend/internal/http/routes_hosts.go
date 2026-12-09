@@ -13,6 +13,7 @@ import (
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/agentbin"
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
@@ -78,14 +79,13 @@ func (s *Server) verifyAgentUpgrade(hostID uint, from, to string) {
 		ver := strings.TrimSpace(cur.AgentVersion)
 		// VersionNewer(to, ver) 为假即视为已到达（同版本或更新）。
 		if !agent.VersionNewer(to, ver) {
-			s.Agent.EmitEvent(hostID, agent.Event{Kind: "Agent 升级", Severity: "info",
-				Detail: "Agent 升级完成：当前运行 " + ver})
+			s.Agent.EmitEvent(hostID, agent.Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "info",
+				Detail: i18n.L("agent.event.upgrade_ok", map[string]any{"version": ver})})
 			return
 		}
 	}
-	s.Agent.EmitEvent(hostID, agent.Event{Kind: "Agent 升级", Severity: "warn",
-		Detail: "升级未生效：Agent 仍是 " + from + "。请在目标机重新执行安装命令" +
-			"（「添加主机 → 命令安装」生成的那一行），或在目标机查看 agent.log"})
+	s.Agent.EmitEvent(hostID, agent.Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "warn",
+		Detail: i18n.L("agent.event.upgrade_ineffective", map[string]any{"version": from})})
 }
 
 // meshJoinByDefault 新建主机默认加入虚拟组网：先分配组网地址，再把期望态置为开启。
@@ -146,8 +146,16 @@ func (s *Server) registerHostRoutes() {
 		for _, h := range hosts {
 			online := h.Local || s.Agent.Online(h.ID)
 			status := hostListStatus(h.Local, online, h.AgentStatus)
+			name := h.Name
+			if h.Local {
+				if name == agent.LocalHostDefaultName {
+					name = i18n.T(localeOf(c), "hosts.local_host", nil)
+				} else {
+					name += i18n.T(localeOf(c), "hosts.local_suffix", nil)
+				}
+			}
 			items = append(items, map[string]any{
-				"id": h.ID, "name": h.Name, "host": h.Host, "port": h.Port,
+				"id": h.ID, "name": name, "host": h.Host, "port": h.Port,
 				"username": h.Username, "authType": h.AuthType, "local": h.Local,
 				"group": h.Group, "tags": h.Tags, "claimed": h.Claimed,
 				"online":      online,
@@ -184,7 +192,7 @@ func (s *Server) registerHostRoutes() {
 			PanelURL   string `json:"panelUrl"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		// 先取已有记录：是否要求 host 取决于这条记录本身是不是 SSH 主机。
@@ -192,7 +200,7 @@ func (s *Server) registerHostRoutes() {
 		h := model.SshHost{ID: req.ID}
 		if req.ID > 0 {
 			if err := s.db.First(&h, req.ID).Error; err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+				fail(c, http.StatusBadRequest, "hosts.not_found", gin.H{"id": req.ID})
 				return
 			}
 		}
@@ -201,7 +209,7 @@ func (s *Server) registerHostRoutes() {
 		// 但如果本次请求带了 host，说明用户就是要给它补 SSH 凭据，走正常分支。
 		agentOnly := req.ID > 0 && !h.Local && strings.TrimSpace(h.Host) == "" && reqHost == ""
 		if reqHost == "" && !h.Local && !agentOnly {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "host 必填"})
+			fail(c, http.StatusBadRequest, "hosts.host_required", nil)
 			return
 		}
 		if req.Port <= 0 {
@@ -216,10 +224,10 @@ func (s *Server) registerHostRoutes() {
 			// 「password」主机，之后测试连接/装 Agent 全部失败。
 			h.Name, h.Group, h.Tags = req.Name, req.Group, req.Tags
 			if h.Name == "" {
-				h.Name = firstNonEmptyStr("未命名主机", h.Hostname, h.Host)
+				h.Name = firstNonEmptyStr(i18n.L("hosts.unnamed", nil), h.Hostname, h.Host)
 			}
 			if err := s.db.Save(&h).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				failErr(c, http.StatusInternalServerError, "hosts.save_failed", err)
 				return
 			}
 			s.audit(c, "host.save", h.Name)
@@ -249,7 +257,7 @@ func (s *Server) registerHostRoutes() {
 			h.Claimed = true
 		}
 		if err := s.db.Save(&h).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "hosts.save_failed", err)
 			return
 		}
 		// 新建主机默认加入虚拟组网：分配组网地址并把期望态置为开启。
@@ -265,7 +273,7 @@ func (s *Server) registerHostRoutes() {
 			resp["output"] = out
 			if err != nil {
 				resp["ok"] = false
-				resp["error"] = err.Error()
+				resp["error"] = i18n.LocalizeDetail(localeOf(c), i18n.Wrap(err, "hosts.install_failed", nil))
 			}
 		}
 		c.JSON(http.StatusOK, resp)
@@ -275,23 +283,23 @@ func (s *Server) registerHostRoutes() {
 		id := idParam(c)
 		var h model.SshHost
 		if err := s.db.First(&h, id).Error; err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+			fail(c, http.StatusBadRequest, "hosts.not_found", gin.H{"id": id})
 			return
 		}
 		if h.Local {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不可删除"})
+			fail(c, http.StatusBadRequest, "hosts.local_delete_forbidden", nil)
 			return
 		}
 		if s.Agent.Online(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Agent 仍在线：请先卸载 Agent，确认后再删除记录"})
+			fail(c, http.StatusBadRequest, "hosts.agent_still_online", nil)
 			return
 		}
 		if s.Agent.ActiveForHost(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再删除"})
+			fail(c, http.StatusBadRequest, "hosts.transfer_active_delete", nil)
 			return
 		}
 		if err := s.db.Delete(&model.SshHost{}, id).Error; err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.delete_failed", err)
 			return
 		}
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
@@ -308,7 +316,7 @@ func (s *Server) registerHostRoutes() {
 	g.POST("/:id/test", func(c *gin.Context) {
 		client, err := terminal.DialHostByID(s.db, s.box, idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": err.Error()})
+			failErrWith(c, http.StatusBadRequest, "hosts.test_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		_ = client.Close()
@@ -320,7 +328,7 @@ func (s *Server) registerHostRoutes() {
 		var req struct{ Name string }
 		_ = c.ShouldBindJSON(&req)
 		if err := s.Agent.Claim(idParam(c), req.Name); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.claim_failed", err)
 			return
 		}
 		s.audit(c, "host.claim", req.Name)
@@ -333,7 +341,7 @@ func (s *Server) registerHostRoutes() {
 		_ = c.ShouldBindJSON(&req)
 		out, err := s.installAgent(idParam(c), orPanelURL(c, req.PanelUrl))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "output": out, "error": err.Error()})
+			failErrWith(c, http.StatusBadRequest, "hosts.install_failed", nil, gin.H{"ok": false, "output": out}, err)
 			return
 		}
 		s.audit(c, "host.agent.install", c.Param("id"))
@@ -343,16 +351,16 @@ func (s *Server) registerHostRoutes() {
 	g.POST("/:id/agent/uninstall", func(c *gin.Context) {
 		id := idParam(c)
 		if s.Agent.ActiveForHost(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再卸载"})
+			fail(c, http.StatusBadRequest, "hosts.transfer_active_uninstall", nil)
 			return
 		}
 		res, err := s.Agent.Exec(id, "uninstall", nil, 20*time.Second)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.uninstall_failed", err)
 			return
 		}
 		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
+			failWith(c, http.StatusBadRequest, "hosts.uninstall_failed", nil, gin.H{"output": res.Output})
 			return
 		}
 		// Agent 先回 ack 再自删：等连接真正断开才算卸载成功，否则不删记录、不标已卸载。
@@ -363,7 +371,7 @@ func (s *Server) registerHostRoutes() {
 		if s.Agent.Online(id) {
 			c.JSON(http.StatusOK, gin.H{
 				"ok": true, "output": res.Output, "confirmed": false,
-				"warning": "卸载指令已下发，但 Agent 仍在线：请查看目标机 Agent 日志（Linux journalctl -u zjagent / macOS /var/log/zjagent.log / Windows %ProgramData%\\ZJPanel\\Agent\\agent.log），或在该机执行 zjagent uninstall --purge 后再删除记录",
+				"warning": i18n.T(localeOf(c), "hosts.uninstall_pending_warning", nil),
 			})
 			return
 		}
@@ -384,15 +392,15 @@ func (s *Server) registerHostRoutes() {
 		_ = c.ShouldBindJSON(&req)
 		var h model.SshHost
 		if err := s.db.First(&h, id).Error; err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+			fail(c, http.StatusBadRequest, "hosts.not_found", gin.H{"id": id})
 			return
 		}
 		if h.Local {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不运行 Agent，无需换绑"})
+			fail(c, http.StatusBadRequest, "hosts.local_no_rebind", nil)
 			return
 		}
 		if s.Agent.ActiveForHost(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再换绑"})
+			fail(c, http.StatusBadRequest, "hosts.transfer_active_rebind", nil)
 			return
 		}
 
@@ -421,7 +429,7 @@ func (s *Server) registerHostRoutes() {
 			"tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
 		}
 		if err := s.db.Model(&model.SshHost{}).Where("id = ?", id).Updates(upd).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "hosts.rebind_failed", err)
 			return
 		}
 		// 3) 巡检结果与排队中的指令都属于旧机器，留着会误导「当前状态」
@@ -442,39 +450,39 @@ func (s *Server) registerHostRoutes() {
 
 	g.POST("/:id/agent/upgrade", func(c *gin.Context) {
 		if s.Agent.ActiveForHost(idParam(c)) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "该主机有进行中的文件传输，请等待完成或取消后再升级"})
+			fail(c, http.StatusBadRequest, "hosts.transfer_active_upgrade", nil)
 			return
 		}
 		var h model.SshHost
 		if err := s.db.First(&h, idParam(c)).Error; err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+			fail(c, http.StatusBadRequest, "hosts.not_found", gin.H{"id": idParam(c)})
 			return
 		}
 		if h.Local {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不运行 Agent，无需升级"})
+			fail(c, http.StatusBadRequest, "hosts.local_no_upgrade", nil)
 			return
 		}
 		// 升级必须让 Agent 当场下载并重启；离线时 Exec 只会把指令排队然后等到超时，
 		// 用户看到的就是「点了升级没反应」。这里直接给明确原因。
 		if !s.Agent.Online(h.ID) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Agent 当前不在线，无法升级：请先确认主机上的 zjagent 服务在运行"})
+			fail(c, http.StatusBadRequest, "hosts.agent_offline_upgrade", nil)
 			return
 		}
 		goos, arch := hostGoosArch(h)
 		sha, _, ok := agentbin.SHA(s.cfg, goos, arch)
 		if !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("面板未内置 %s/%s 的 Agent 二进制", goos, arch)})
+			fail(c, http.StatusBadRequest, "hosts.agent_binary_missing", gin.H{"goos": goos, "arch": arch})
 			return
 		}
 		res, err := s.Agent.Exec(idParam(c), "upgrade", map[string]any{
 			"path": "/api/agent/bin/os/" + goos + "/" + arch, "sha256": sha, "version": buildinfo.Version,
 		}, 180*time.Second)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.upgrade_failed", err)
 			return
 		}
 		if !res.OK {
-			c.JSON(http.StatusBadRequest, gin.H{"error": res.Output})
+			failWith(c, http.StatusBadRequest, "hosts.upgrade_failed", nil, gin.H{"output": res.Output})
 			return
 		}
 		s.audit(c, "host.agent.upgrade", c.Param("id"))
@@ -504,20 +512,20 @@ func (s *Server) registerHostRoutes() {
 	g.GET("/:id/fs/browse", func(c *gin.Context) {
 		id := idParam(c)
 		if id == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的主机 ID"})
+			fail(c, http.StatusBadRequest, "hosts.invalid_id", nil)
 			return
 		}
 		if !s.Agent.Online(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 Agent 离线，无法浏览目录"})
+			fail(c, http.StatusBadRequest, "hosts.agent_offline_browse", nil)
 			return
 		}
 		if !s.Agent.Supports(id, "browse") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 Agent 版本过旧，不支持目录浏览，请先升级 Agent"})
+			fail(c, http.StatusBadRequest, "hosts.agent_too_old_browse", nil)
 			return
 		}
 		res, err := s.Agent.FsList(id, strings.TrimSpace(c.Query("path")), "browse", 20*time.Second)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.browse_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
@@ -534,7 +542,7 @@ func (s *Server) registerHostRoutes() {
 		kind := c.Param("kind")
 		payload, err := s.Agent.Audit(idParam(c), kind)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.check_failed", err)
 			return
 		}
 		s.audit(c, "host.check."+kind, c.Param("id"))
@@ -546,7 +554,7 @@ func (s *Server) registerHostRoutes() {
 	g.GET("/:id/firewall", func(c *gin.Context) {
 		st, err := s.Agent.FirewallState(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.firewall_state_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, st.Agent)
@@ -559,12 +567,12 @@ func (s *Server) registerHostRoutes() {
 			Seconds int    `json:"seconds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		msg, err := s.Agent.BanIP(idParam(c), req.IP, req.Seconds)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.ban_failed", err)
 			return
 		}
 		s.audit(c, "host.ban", "host="+c.Param("id")+" ip="+req.IP)
@@ -574,7 +582,7 @@ func (s *Server) registerHostRoutes() {
 	g.DELETE("/:id/bans/:ip", func(c *gin.Context) {
 		msg, err := s.Agent.UnbanIP(idParam(c), c.Param("ip"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "hosts.unban_failed", err)
 			return
 		}
 		s.audit(c, "host.unban", "host="+c.Param("id")+" ip="+c.Param("ip"))
@@ -589,15 +597,15 @@ func (s *Server) registerHostRoutes() {
 	g.PUT("/defense-policy", func(c *gin.Context) {
 		var pol agent.HostDefensePolicy
 		if err := c.ShouldBindJSON(&pol); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		n, err := s.Agent.SaveDefensePolicy(pol)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "hosts.defense_policy_save_failed", err)
 			return
 		}
-		s.audit(c, "host.defense-policy", "保存主动防御策略，推送 "+strconv.Itoa(n)+" 台在线主机")
+		s.audit(c, "host.defense-policy", i18n.L("audit.host_defense_policy", map[string]any{"n": n}))
 		c.JSON(http.StatusOK, gin.H{"ok": true, "pushed": n})
 	})
 
@@ -667,8 +675,9 @@ func (s *Server) registerHostRoutes() {
 		if !agentbin.ValidTarget(goos, arch) {
 			// 带上可用平台：客户端拼错 URL（如变量插值把 arch 写成 "=abc123"）时，
 			// 这行正文会原样出现在安装脚本的报错里，比单说 unsupported platform 好定位。
-			c.String(http.StatusBadRequest, "unsupported platform: %s/%s（可用 %s）",
-				goos, arch, strings.Join(agentbin.List(s.cfg), ", "))
+			c.String(http.StatusBadRequest, i18n.T(localeOf(c), "hosts.unsupported_platform", map[string]any{
+				"goos": goos, "arch": arch, "platforms": strings.Join(agentbin.List(s.cfg), ", "),
+			}))
 			return
 		}
 		serve(c, goos, arch)
@@ -711,15 +720,15 @@ func (s *Server) registerHostRoutes() {
 			PanelURL string `json:"panelUrl"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		if req.Name == "" {
-			req.Name = "待认领主机"
+			req.Name = i18n.L("hosts.pending_claim", nil)
 		}
 		h := model.SshHost{Name: req.Name, AuthType: "none", Group: req.Group, AgentStatus: "pending", Claimed: false}
 		if err := s.db.Create(&h).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "hosts.register_failed", err)
 			return
 		}
 		// 命令安装的主机同样默认加入组网：Agent 回连拿到 welcome 就会建隧道。

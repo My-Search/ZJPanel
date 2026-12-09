@@ -1,0 +1,20 @@
+{
+  "plugin.cronjobs.error.request_body": "Failed to parse request body",
+  "plugin.cronjobs.error.invalid_id": "ID may contain lowercase letters, digits, and hyphens only",
+  "plugin.cronjobs.error.name_cron_command_required": "Name, cron expression, and command are required",
+  "plugin.cronjobs.error.invalid_cron": "Invalid cron expression (5-field)",
+  "plugin.cronjobs.error.save_tasks": "Failed to save tasks",
+  "plugin.cronjobs.error.task_not_found": "Task not found",
+  "plugin.cronjobs.error.task_not_found_id": "Task not found: {id}",
+  "plugin.cronjobs.error.run_not_found": "Run record not found or expired",
+  "plugin.cronjobs.error.stream_unsupported": "The current connection does not support streaming",
+  "plugin.cronjobs.error.run_failed": "Execution failed (status: {status}, exit {exitCode})",
+  "plugin.cronjobs.output.stopped": "[panel] Manually stopped\n",
+  "plugin.cronjobs.output.timeout": "[panel] Execution timed out and was interrupted: {detail}\n",
+  "plugin.cronjobs.output.failed": "[panel] Execution failed: {detail}\n",
+  "plugin.cronjobs.notify.timeout": "Execution timed out (>{timeout}s)",
+  "plugin.cronjobs.notify.target": "[target {target}] {detail}",
+  "plugin.cronjobs.notify.truncated": " (truncated to last 500 chars)",
+  "plugin.cronjobs.notify.failed_title": "Scheduled job failed: {name} (exit {exitCode})",
+  "plugin.cronjobs.notify.failed_body": "{detail}\nOutput:\n{output}"
+}

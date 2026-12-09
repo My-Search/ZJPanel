@@ -9,7 +9,7 @@
         <div class="osad-head-main">
           <div class="osad-title">
             <span class="osad-type">{{ typeLabel }}</span>
-            <span class="osad-desc">{{ description || '子代理任务' }}</span>
+            <span class="osad-desc">{{ description || t('opsagentui.subAgent.modal.defaultDescription') }}</span>
           </div>
           <div class="osad-meta">
             <span class="osad-status" :class="'st-' + displayStatus">
@@ -19,17 +19,17 @@
               <MinusCircleFilled v-else />
               {{ statusLabel }}
             </span>
-            <span class="osad-chip">子会话 #{{ sessionId }}</span>
+            <span class="osad-chip">{{ t('opsagentui.subAgent.modal.childSession', { id: sessionId }) }}</span>
             <span v-if="tokens" class="osad-chip">{{ fmtTokens(tokens) }}</span>
-            <span v-if="toolUses" class="osad-chip">工具 {{ toolUses }}</span>
+            <span v-if="toolUses" class="osad-chip">{{ t('opsagentui.subAgent.toolUses', { count: toolUses }) }}</span>
             <span v-if="isRunning" class="osad-chip">{{ elapsedText }}</span>
-            <span v-else-if="durationMs" class="osad-chip">{{ fmtDuration(durationMs) }}</span>
+            <span v-else-if="durationMs" class="osad-chip">{{ fmtDurationText(durationMs) }}</span>
           </div>
         </div>
-        <button type="button" class="osad-icon-btn" title="刷新" :disabled="loading" @click="load">
+        <button type="button" class="osad-icon-btn" :title="t('common.refresh')" :disabled="loading" @click="load">
           <ReloadOutlined :spin="loading" />
         </button>
-        <button type="button" class="osad-icon-btn close" title="关闭" @click="open = false">
+        <button type="button" class="osad-icon-btn close" :title="t('common.close')" @click="open = false">
           <CloseOutlined />
         </button>
       </div>
@@ -37,24 +37,24 @@
       <div class="osad-body">
         <!-- 父 Agent 下发的任务说明：不画成用户气泡（它不是用户说的话） -->
         <div v-if="task" class="osad-task">
-          <div class="osad-task-head"><ThunderboltOutlined /> 父 Agent 下发的任务</div>
+          <div class="osad-task-head"><ThunderboltOutlined /> {{ t('opsagentui.subAgent.modal.taskFromParent') }}</div>
           <div class="osad-task-text">{{ task }}</div>
         </div>
 
         <div v-if="loadError" class="osad-error">{{ loadError }}</div>
         <a-empty
-          v-else-if="!loading && !timeline.units.length" description="子代理还没有产出内容"
+          v-else-if="!loading && !timeline.units.length" :description="t('opsagentui.subAgent.modal.empty')"
           style="margin: 36px 0" />
         <div class="osad-transcript">
           <template v-for="(unit, i) in timeline.units" :key="i">
-            <div v-if="unit.type === 'summary'" class="osad-note">早期上下文摘要：{{ unit.msg.content }}</div>
+            <div v-if="unit.type === 'summary'" class="osad-note">{{ t('opsagentui.subAgent.modal.contextSummary', { content: unit.msg.content }) }}</div>
             <div v-else-if="unit.type === 'note'" class="osad-note">{{ unit.msg.content }}</div>
             <OpsTurnGroup v-else :turn="unit.turn" :busy="true" :default-open="true" />
           </template>
         </div>
-        <div v-if="isRunning" class="osad-working"><LoadingOutlined spin /> 子代理工作中，详情自动刷新…</div>
+        <div v-if="isRunning" class="osad-working"><LoadingOutlined spin /> {{ t('opsagentui.subAgent.modal.working') }}</div>
         <div v-else-if="timeline.units.length" class="osad-foot">
-          这是子代理的独立会话轨迹；父 Agent 会在最终回答中核对并转述关键结论。
+          {{ t('opsagentui.subAgent.modal.foot') }}
         </div>
       </div>
     </div>
@@ -63,6 +63,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   ReloadOutlined, CloseOutlined, ThunderboltOutlined, LoadingOutlined,
   CheckCircleFilled, CloseCircleFilled, MinusCircleFilled,
@@ -70,9 +71,11 @@ import {
 import { getQuiet } from '../../api'
 import type { OpsMessage } from '../../store/opsagent'
 import { buildTimeline } from '../../composables/useConversationTurns'
+import { fmtDuration } from '../../utils/format'
 import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsTurnGroup from './OpsTurnGroup.vue'
 
+const { t } = useI18n()
 const props = defineProps<{
   open: boolean
   sessionId: number
@@ -101,10 +104,18 @@ const displayStatus = computed(() => {
   return childStatus.value || props.status || ''
 })
 const isRunning = computed(() => displayStatus.value === 'running')
-const typeLabel = computed(() => (props.type === 'Explore' ? '探索子代理' : '运维分析子代理'))
-const statusLabel = computed(() => ({
-  running: '运行中', idle: '已完成', completed: '已完成', error: '失败', failed: '失败', interrupted: '已中断',
-}[displayStatus.value] || displayStatus.value))
+const typeLabel = computed(() => (props.type === 'Explore'
+  ? t('opsagentui.subAgent.typeExplore')
+  : t('opsagentui.subAgent.typeOps')))
+const statusMap = computed<Record<string, string>>(() => ({
+  running: t('opsagentui.status.running'),
+  idle: t('opsagentui.status.completed'),
+  completed: t('opsagentui.status.completed'),
+  error: t('opsagentui.status.failed'),
+  failed: t('opsagentui.status.failed'),
+  interrupted: t('opsagentui.status.interrupted'),
+}))
+const statusLabel = computed(() => statusMap.value[displayStatus.value] || displayStatus.value)
 
 // 第一条 user 消息是父 Agent 下发的任务 prompt，用任务卡展示，不参与时间线气泡。
 const task = computed(() => messages.value.find(m => m.role === 'user')?.content || '')
@@ -127,9 +138,9 @@ function syncTicker() {
 }
 const elapsedText = computed(() => {
   const start = new Date(messages.value[0]?.createdAt || '').getTime()
-  if (isNaN(start)) return '运行中'
+  if (isNaN(start)) return t('opsagentui.status.running')
   const s = Math.max(0, Math.round((now.value - start) / 1000))
-  return s >= 60 ? `已运行 ${Math.floor(s / 60)} 分 ${s % 60} 秒` : `已运行 ${s} 秒`
+  return t('opsagentui.subAgent.modal.elapsed', { duration: fmtDuration(s) })
 })
 
 async function load() {
@@ -144,7 +155,7 @@ async function load() {
     messages.value = Array.isArray(rows) ? rows : []
     if (detail?.status) childStatus.value = detail.status
   } catch (e: any) {
-    loadError.value = e?.response?.data?.error || '读取子代理详情失败'
+    loadError.value = e?.response?.data?.error || t('opsagentui.subAgent.modal.loadFailed')
   } finally {
     loading.value = false
     syncTicker()
@@ -175,9 +186,8 @@ onUnmounted(() => { stopPoll(); if (ticker !== undefined) clearInterval(ticker) 
 function fmtTokens(n: number) {
   return n >= 10000 ? `${(n / 1000).toFixed(1)}k tokens` : `${n} tokens`
 }
-function fmtDuration(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000))
-  return s >= 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s} 秒`
+function fmtDurationText(ms: number) {
+  return fmtDuration(Math.round(ms / 1000))
 }
 </script>
 

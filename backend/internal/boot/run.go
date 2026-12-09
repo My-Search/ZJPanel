@@ -25,6 +25,7 @@ import (
 	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/docker"
 	httpapi "zjpanel/backend/internal/http"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/metrics"
@@ -247,8 +248,8 @@ func Run() {
 				latest, _ := info["latest"].(string)
 				notifySvc.Send("core", notify.Input{
 					Type: "panel.update", Level: "info",
-					Title: "发现面板新版本 " + latest,
-					Body:  "可在「设置 → 检查更新」中查看并一键更新。",
+					Title: i18n.L("notify.panel.update.title", map[string]any{"version": latest}),
+					Body:  i18n.L("notify.panel.update.body", nil),
 				})
 			}
 		}

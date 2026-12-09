@@ -1,0 +1,11 @@
+{
+  "plugin.admin.error.install_zip_required": "缺少 zip 文件或文件过大（上限 32MB）",
+  "plugin.admin.error.install_zip_read": "读取 zip 文件失败或超出 32MB 限制",
+  "plugin.admin.error.github_url_required": "请填写 GitHub 仓库地址",
+  "plugin.admin.error.install_failed": "安装插件失败",
+  "plugin.admin.error.enable_failed": "启用插件失败",
+  "plugin.admin.error.disable_failed": "停用插件失败",
+  "plugin.admin.error.uninstall_failed": "卸载插件失败",
+  "plugin.admin.error.settings_read_failed": "读取插件设置失败",
+  "plugin.admin.error.settings_save_failed": "保存插件设置失败"
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
 
@@ -43,15 +44,17 @@ type ItemMeta struct {
 	Default bool   `json:"default"`
 }
 
-// ItemMetas 返回备份项清单（含中文标签与说明）。
-func ItemMetas() []ItemMeta {
+// ItemMetas 返回备份项清单（按界面语言输出标签与说明）。
+func ItemMetas(loc i18n.Locale) []ItemMeta {
+	label := func(key string) string { return i18n.T(loc, "backup.item."+key+".label", nil) }
+	desc := func(key string) string { return i18n.T(loc, "backup.item."+key+".desc", nil) }
 	return []ItemMeta{
-		{ItemDatabase, "面板数据库", "SQLite 内的站点、主机、证书任务、插件设置、审计日志等全部记录", true},
-		{ItemCerts, "证书与私钥", "ACME 签发的 fullchain.pem / privkey.pem", true},
-		{ItemSecurity, "安全 / WAF 策略", "封禁名单、白名单、CC 限速与 WAF 规则配置", true},
-		{ItemPlugins, "插件数据", "各插件在 DataDir/plugins-data 下的运行数据", true},
-		{ItemNginx, "Nginx 站点配置", "sites-available、sites-enabled、conf.d 下的站点配置文件", true},
-		{ItemCompose, "Compose 项目目录（整目录）", "含 docker-compose.yml 的应用目录整体打包：编排文件、配置与挂载的本地数据（不含 Docker 命名卷）", true},
+		{ItemDatabase, label(ItemDatabase), desc(ItemDatabase), true},
+		{ItemCerts, label(ItemCerts), desc(ItemCerts), true},
+		{ItemSecurity, label(ItemSecurity), desc(ItemSecurity), true},
+		{ItemPlugins, label(ItemPlugins), desc(ItemPlugins), true},
+		{ItemNginx, label(ItemNginx), desc(ItemNginx), true},
+		{ItemCompose, label(ItemCompose), desc(ItemCompose), true},
 	}
 }
 

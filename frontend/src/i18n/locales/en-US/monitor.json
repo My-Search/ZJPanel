@@ -1,0 +1,14 @@
+{
+  "monitor": {
+    "disk": {
+      "title": "Disks",
+      "empty": "No disk data"
+    },
+    "chart": {
+      "cpu": "CPU %",
+      "memory": "Memory %",
+      "network": "Network KB/s (upload)",
+      "load": "Load Load1"
+    }
+  }
+}

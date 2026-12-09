@@ -19,6 +19,7 @@ import (
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/extmcp"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
@@ -37,6 +38,10 @@ import (
 //   confirm 执行前确认  ：处置调用挂起等待用户确认后执行
 //   auto    自动处置    ：直接执行（底层工具自带审计）
 // 另有内建工具：长期记忆（跨会话）与 host_exec（SSH 执行，设置显式开启）。
+
+// ErrSessionRunning 会话已有 runner 在跑：HTTP 层据此返回稳定错误码，前端改为排队发送，
+// 不再依赖中文文案子串匹配（可随语言切换而不失效）。
+var ErrSessionRunning = errors.New("会话正在运行中")
 
 const (
 	wsTopic               = "opsagent"
@@ -952,7 +957,7 @@ func (s *Service) SendMessageWithRefs(sessionID uint, content string, attachment
 		return err
 	}
 	if sess.Status == "running" {
-		return fmt.Errorf("会话正在运行中，请选择排队发送或立即发送（打断当前任务）")
+		return fmt.Errorf("%w，请选择排队发送或立即发送（打断当前任务）", ErrSessionRunning)
 	}
 	if sess.Status == "waiting_confirm" {
 		return fmt.Errorf("有操作等待确认，请先确认或拒绝")
@@ -990,7 +995,7 @@ func (s *Service) startRunner(sess *model.OpsAgentSession, background bool) erro
 	s.mu.Lock()
 	if _, ok := s.runs[sess.ID]; ok {
 		s.mu.Unlock()
-		return fmt.Errorf("会话正在运行中")
+		return ErrSessionRunning
 	}
 	if background {
 		n := 0
@@ -1572,19 +1577,19 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			if pending := s.pendingBackgroundTasks(id); len(pending) > 0 {
 				if run.backgroundNudges < maxBackgroundNudges {
 					run.backgroundNudges++
-					s.addMessage(id, "event", formatBackgroundNudge(pending), metaBackgroundNoticeJSON(), "", "")
+					s.addMessage(id, "event", formatBackgroundNudge(pending), metaBackgroundNoticeJSON(backgroundNoticeUnfinished), "", "")
 					continue
 				}
 				s.addMessage(id, "event",
 					fmt.Sprintf("【系统】检测到仍有 %d 个后台任务在运行，模型连续 %d 次未调用 await/cancel；系统将自动等待（最长 %s），仍未完成则终止剩余任务。",
 						len(pending), maxBackgroundNudges, backgroundAutoWait),
-					metaBackgroundNoticeJSON(), "", "")
-				text, ok := s.autoWaitPending(ctx, id, backgroundAutoWait)
+					metaBackgroundNoticeJSON(backgroundNoticeWaiting), "", "")
+				text, noticeKind, ok := s.autoWaitPending(ctx, id, backgroundAutoWait)
 				if !ok {
 					s.finish(id, "interrupted", "已手动停止")
 					return
 				}
-				s.addMessage(id, "event", text, metaBackgroundNoticeJSON(), "", "")
+				s.addMessage(id, "event", text, metaBackgroundNoticeJSON(noticeKind), "", "")
 				continue
 			}
 			run.backgroundNudges = 0
@@ -2063,7 +2068,7 @@ func metaString(meta, key string) string {
 func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string) []llm.Message {
 	rows := s.sessionRows(sess.ID)
 	memories := s.relatedMemories(sess)
-	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPrompt(s.reg))}}
+	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPromptLocalized(s.reg, i18n.LastSeen()))}}
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
 	// 先收集，等这一批 tool 结果全部结束后补一条 user 图片消息，兼容性更好。
 	var pendingToolImages []llm.Part

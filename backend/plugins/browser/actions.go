@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 //go:embed js/snapshot.js
@@ -32,7 +35,7 @@ var refPattern = regexp.MustCompile(`^e\d+$`)
 func (s *Service) Do(action string, args map[string]any) (any, error) {
 	action = strings.TrimSpace(action)
 	if action == "" {
-		return nil, fmt.Errorf("缺少 action")
+		return nil, i18n.E("plugin.browser.error.action_required", nil)
 	}
 	s.touch()
 	record := action != "status" && action != "tabs"
@@ -122,7 +125,7 @@ func (s *Service) dispatch(action string, args map[string]any) (any, error) {
 		clear := boolOf(args["clear"])
 		submit := boolOf(args["submit"])
 		if text == "" && !clear && !submit {
-			return nil, fmt.Errorf("type 需要 text（或 clear/submit）")
+			return nil, i18n.E("plugin.browser.error.type_text_required", nil)
 		}
 		tab.mu.Lock()
 		defer tab.mu.Unlock()
@@ -134,7 +137,7 @@ func (s *Service) dispatch(action string, args map[string]any) (any, error) {
 		}
 		key := strings.TrimSpace(str(args["key"]))
 		if key == "" {
-			return nil, fmt.Errorf("press 需要 key")
+			return nil, i18n.E("plugin.browser.error.press_key_required", nil)
 		}
 		tab.mu.Lock()
 		defer tab.mu.Unlock()
@@ -174,7 +177,7 @@ func (s *Service) dispatch(action string, args map[string]any) (any, error) {
 		}
 		value := str(args["value"])
 		if value == "" {
-			return nil, fmt.Errorf("select 需要 value")
+			return nil, i18n.E("plugin.browser.error.select_value_required", nil)
 		}
 		tab.mu.Lock()
 		defer tab.mu.Unlock()
@@ -194,10 +197,10 @@ func (s *Service) dispatch(action string, args map[string]any) (any, error) {
 		}
 		expr := str(args["expression"])
 		if strings.TrimSpace(expr) == "" {
-			return nil, fmt.Errorf("eval 需要 expression")
+			return nil, i18n.E("plugin.browser.error.eval_expression_required", nil)
 		}
 		if len(expr) > maxEvalChars {
-			return nil, fmt.Errorf("expression 超长（>%d 字节）", maxEvalChars)
+			return nil, i18n.E("plugin.browser.error.expression_too_long", map[string]any{"maxChars": maxEvalChars})
 		}
 		tab.mu.Lock()
 		defer tab.mu.Unlock()
@@ -226,7 +229,7 @@ func (s *Service) dispatch(action string, args map[string]any) (any, error) {
 		defer tab.mu.Unlock()
 		return s.screenshotLocked(tab, full, quality)
 	default:
-		return nil, fmt.Errorf("未知 action: %s", action)
+		return nil, i18n.E("plugin.browser.error.unknown_action", map[string]any{"action": action})
 	}
 }
 
@@ -248,9 +251,14 @@ func summarize(action string, args map[string]any) string {
 		if v := str(args["selector"]); v != "" {
 			return "selector=" + v
 		}
-		return fmt.Sprintf("坐标 %d,%d", numOf(args["x"]), numOf(args["y"]))
+		return i18n.L("plugin.browser.activity.click_coord", map[string]any{"x": numOf(args["x"]), "y": numOf(args["y"])})
 	case "type":
-		return fmt.Sprintf("%d 字符%s", utf8.RuneCountInString(str(args["text"])), map[bool]string{true: "，并回车", false: ""}[boolOf(args["submit"])])
+		n := utf8.RuneCountInString(str(args["text"]))
+		key := "plugin.browser.activity.typed"
+		if boolOf(args["submit"]) {
+			key = "plugin.browser.activity.typed_submit"
+		}
+		return i18n.L(key, map[string]any{"n": n})
 	case "press":
 		return str(args["key"])
 	case "select":
@@ -259,11 +267,11 @@ func summarize(action string, args map[string]any) string {
 		return fmt.Sprintf("deltaY=%d", numOf(args["deltaY"]))
 	case "screenshot":
 		if boolOf(args["fullPage"]) {
-			return "整页截图"
+			return i18n.L("plugin.browser.activity.screenshot_full", nil)
 		}
-		return "视口截图"
+		return i18n.L("plugin.browser.activity.screenshot_viewport", nil)
 	case "eval":
-		return "执行 JavaScript"
+		return i18n.L("plugin.browser.activity.eval", nil)
 	default:
 		return ""
 	}
@@ -282,7 +290,7 @@ func (s *Service) navigateLocked(tab *Tab, rawURL string) (map[string]any, error
 	actx, cancel := s.actionContext(tab)
 	defer cancel()
 	if _, err := chromedp.Run(actx, chromedp.Navigate(rawURL)); err != nil {
-		return nil, fmt.Errorf("导航失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.navigate_failed", nil)
 	}
 	s.waitReadyLocked(actx, 8*time.Second)
 	s.refreshMetaLocked(actx, tab)
@@ -302,7 +310,7 @@ func (s *Service) historyLocked(tab *Tab, action string) (map[string]any, error)
 		_, err = chromedp.Run(actx, chromedp.Reload())
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s 失败: %w", action, err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.history_failed", map[string]any{"action": action})
 	}
 	s.waitReadyLocked(actx, 8*time.Second)
 	s.refreshMetaLocked(actx, tab)
@@ -375,7 +383,7 @@ func (s *Service) snapshotLocked(tab *Tab, maxChars, maxElements int) (map[strin
 	opts, _ := json.Marshal(map[string]int{"maxChars": maxChars, "maxElements": maxElements})
 	res, err := chromedp.Run(actx, chromedp.Evaluate[snapResult](snapshotJS+"("+string(opts)+")"))
 	if err != nil {
-		return nil, fmt.Errorf("读取页面快照失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.snapshot_failed", nil)
 	}
 	tab.url, tab.title = res.URL, res.Title
 	console, errs, networkCnt, failures := tab.diag.summary()
@@ -403,13 +411,13 @@ func (s *Service) resolveLocked(actx context.Context, t targetSpec) (resolveResu
 	payload, _ := json.Marshal(t.payload())
 	res, err := chromedp.Run(actx, chromedp.Evaluate[resolveResult](resolveJS+"("+string(payload)+")"))
 	if err != nil {
-		return res, fmt.Errorf("定位元素失败: %w", err)
+		return res, i18n.Wrap(err, "plugin.browser.error.resolve_failed", nil)
 	}
 	if !res.Found {
 		if res.Error == "" {
-			res.Error = "元素不存在（页面可能已变化，请重新 snapshot）"
+			return res, i18n.E("plugin.browser.error.element_missing", nil)
 		}
-		return res, fmt.Errorf("%s", res.Error)
+		return res, i18n.Wrap(errors.New(res.Error), "plugin.browser.error.element_missing", nil)
 	}
 	return res, nil
 }
@@ -427,7 +435,7 @@ func (s *Service) clickLocked(tab *Tab, t targetSpec) (map[string]any, error) {
 		chromedp.MouseEvent(chromedp.MouseMoved, res.X, res.Y),
 		chromedp.MouseClickXY(res.X, res.Y),
 	); err != nil {
-		return nil, fmt.Errorf("点击失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.click_failed", nil)
 	}
 	s.waitReadyLocked(actx, 4*time.Second)
 	s.refreshMetaLocked(actx, tab)
@@ -447,13 +455,13 @@ func (s *Service) typeLocked(tab *Tab, t targetSpec, text string, clear, submit 
 		return nil, err
 	}
 	if !res.Editable {
-		return nil, fmt.Errorf("目标元素不可输入（tag=%s）", res.Tag)
+		return nil, i18n.E("plugin.browser.error.not_editable", map[string]any{"tag": res.Tag})
 	}
 	if err := chromedp.Do(actx,
 		chromedp.MouseEvent(chromedp.MouseMoved, res.X, res.Y),
 		chromedp.MouseClickXY(res.X, res.Y),
 	); err != nil {
-		return nil, fmt.Errorf("聚焦输入框失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.focus_failed", nil)
 	}
 	payload, _ := json.Marshal(t.payload())
 	clearJS := `(function(target, clear) {
@@ -476,10 +484,10 @@ func (s *Service) typeLocked(tab *Tab, t targetSpec, text string, clear, submit 
 	var cr clearResult
 	cr, err = chromedp.Run(actx, chromedp.Evaluate[clearResult](clearJS))
 	if err != nil {
-		return nil, fmt.Errorf("准备输入框失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.clear_input_failed", nil)
 	}
 	if !cr.OK {
-		return nil, fmt.Errorf("%s", cr.Error)
+		return nil, i18n.E("plugin.browser.error.clear_input_failed", map[string]any{"detail": cr.Error})
 	}
 	if text != "" {
 		// Input.insertText 走 IME 通道，中文与 emoji 不会像逐键事件那样丢失。
@@ -488,12 +496,12 @@ func (s *Service) typeLocked(tab *Tab, t targetSpec, text string, clear, submit 
 			return err
 		})
 		if _, err := chromedp.Run(actx, insert); err != nil {
-			return nil, fmt.Errorf("输入文本失败: %w", err)
+			return nil, i18n.Wrap(err, "plugin.browser.error.input_text_failed", nil)
 		}
 	}
 	if submit {
 		if _, err := chromedp.Run(actx, chromedp.KeyEvent(kb.Enter)); err != nil {
-			return nil, fmt.Errorf("提交失败: %w", err)
+			return nil, i18n.Wrap(err, "plugin.browser.error.submit_failed", nil)
 		}
 		s.waitReadyLocked(actx, 6*time.Second)
 	}
@@ -539,7 +547,7 @@ func keySpec(raw string) (string, error) {
 	if utf8.RuneCountInString(raw) == 1 {
 		return raw, nil
 	}
-	return "", fmt.Errorf("不支持的按键: %s", raw)
+	return "", i18n.E("plugin.browser.error.unsupported_key", map[string]any{"key": raw})
 }
 
 func modifiersOf(list []string) []chromedp.Modifier {
@@ -571,7 +579,7 @@ func (s *Service) pressLocked(tab *Tab, key string, modifiers []string) (map[str
 		opts = append(opts, chromedp.KeyModifiers(mods...))
 	}
 	if _, err := chromedp.Run(actx, chromedp.KeyEvent(spec, opts...)); err != nil {
-		return nil, fmt.Errorf("发送按键失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.press_failed", nil)
 	}
 	if spec == kb.Enter {
 		s.waitReadyLocked(actx, 6*time.Second)
@@ -589,7 +597,7 @@ func (s *Service) hoverLocked(tab *Tab, t targetSpec) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := chromedp.Run(actx, chromedp.MouseEvent(chromedp.MouseMoved, res.X, res.Y)); err != nil {
-		return nil, fmt.Errorf("悬停失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.hover_failed", nil)
 	}
 	return map[string]any{"ok": true, "tabId": tab.ID, "hovered": res.Text, "tag": res.Tag}, nil
 }
@@ -617,7 +625,7 @@ func (s *Service) scrollLocked(tab *Tab, t targetSpec, deltaY int) (map[string]a
 })(` + string(payload) + `, ` + fmt.Sprintf("%d", deltaY) + `)`
 	out, err := chromedp.Run(actx, chromedp.Evaluate[map[string]any](js))
 	if err != nil {
-		return nil, fmt.Errorf("滚动失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.scroll_failed", nil)
 	}
 	sleepCtx(actx, 150*time.Millisecond)
 	out["tabId"] = tab.ID
@@ -643,10 +651,10 @@ func (s *Service) selectLocked(tab *Tab, t targetSpec, value string) (map[string
 })(` + string(payload) + `, ` + strconvQuote(value) + `)`
 	out, err := chromedp.Run(actx, chromedp.Evaluate[selectResult](js))
 	if err != nil {
-		return nil, fmt.Errorf("选择失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.select_failed", nil)
 	}
 	if !out.OK {
-		return nil, fmt.Errorf("%s", out.Error)
+		return nil, i18n.E("plugin.browser.error.select_failed", map[string]any{"detail": out.Error})
 	}
 	return map[string]any{"ok": true, "tabId": tab.ID, "value": out.Value, "text": out.Text}, nil
 }
@@ -677,7 +685,7 @@ func (s *Service) waitLocked(tab *Tab, selector string, ms int) (map[string]any,
 		}
 		sleepCtx(actx, 150*time.Millisecond)
 		if actx.Err() != nil {
-			return nil, fmt.Errorf("等待被取消")
+			return nil, i18n.E("plugin.browser.error.wait_cancelled", nil)
 		}
 	}
 }
@@ -687,7 +695,7 @@ func (s *Service) evalLocked(tab *Tab, expr string) (map[string]any, error) {
 	defer cancel()
 	out, err := chromedp.Run(actx, chromedp.Evaluate[any](expr, chromedp.EvalAwaitPromise))
 	if err != nil {
-		return nil, fmt.Errorf("执行 JS 失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.eval_failed", nil)
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {
@@ -732,7 +740,7 @@ func (s *Service) screenshotLocked(tab *Tab, full bool, quality int) (map[string
 	return map[string]any{
 		"ok": true, "tabId": tab.ID, "path": file, "bytes": len(data),
 		"fullPage": full, "url": tab.url, "title": tab.title,
-		"hint": "截图已落盘；用 read_file 读取该路径即可查看图片（不要带 hostId）",
+		"hint": i18n.L("plugin.browser.hint.screenshot", nil),
 	}, nil
 }
 
@@ -775,10 +783,10 @@ func (s *Service) captureLocked(actx context.Context, full bool, quality int) ([
 		return res.Data, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("截图失败: %w", err)
+		return nil, i18n.Wrap(err, "plugin.browser.error.screenshot_failed", nil)
 	}
 	if len(data) == 0 {
-		return nil, fmt.Errorf("截图结果为空")
+		return nil, i18n.E("plugin.browser.error.screenshot_empty", nil)
 	}
 	return data, nil
 }
@@ -786,11 +794,11 @@ func (s *Service) captureLocked(actx context.Context, full bool, quality int) ([
 func (s *Service) saveShot(tab *Tab, data []byte) (string, error) {
 	dir := filepath.Join(s.ctx.DataDir(), "shots")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("创建截图目录失败: %w", err)
+		return "", i18n.Wrap(err, "plugin.browser.error.screenshot_dir_failed", nil)
 	}
 	file := filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", tab.ID, time.Now().UnixNano()))
 	if err := os.WriteFile(file, data, 0o600); err != nil {
-		return "", fmt.Errorf("写入截图失败: %w", err)
+		return "", i18n.Wrap(err, "plugin.browser.error.screenshot_write_failed", nil)
 	}
 	if abs, err := filepath.Abs(file); err == nil {
 		file = abs

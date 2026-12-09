@@ -1,0 +1,20 @@
+{
+  "plugin.cronjobs.error.request_body": "请求体解析失败",
+  "plugin.cronjobs.error.invalid_id": "ID 只能含小写字母、数字、短横线",
+  "plugin.cronjobs.error.name_cron_command_required": "名称/表达式/命令必填",
+  "plugin.cronjobs.error.invalid_cron": "cron 表达式非法（5 段式）",
+  "plugin.cronjobs.error.save_tasks": "保存任务失败",
+  "plugin.cronjobs.error.task_not_found": "任务不存在",
+  "plugin.cronjobs.error.task_not_found_id": "任务不存在: {id}",
+  "plugin.cronjobs.error.run_not_found": "执行记录不存在或已过期",
+  "plugin.cronjobs.error.stream_unsupported": "当前连接不支持流式输出",
+  "plugin.cronjobs.error.run_failed": "执行失败（{status}，exit {exitCode}）",
+  "plugin.cronjobs.output.stopped": "[面板] 已被手动停止\n",
+  "plugin.cronjobs.output.timeout": "[面板] 执行超时，已中断: {detail}\n",
+  "plugin.cronjobs.output.failed": "[面板] 执行失败: {detail}\n",
+  "plugin.cronjobs.notify.timeout": "执行超时（>{timeout}s）",
+  "plugin.cronjobs.notify.target": "[执行目标 {target}] {detail}",
+  "plugin.cronjobs.notify.truncated": "（尾部 500 字符）",
+  "plugin.cronjobs.notify.failed_title": "定时任务失败: {name}（exit {exitCode}）",
+  "plugin.cronjobs.notify.failed_body": "{detail}\n输出：\n{output}"
+}

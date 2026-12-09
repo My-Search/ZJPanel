@@ -1,0 +1,96 @@
+{
+  "browser": {
+    "title": "Agent Browser",
+    "status": {
+      "checking": "Checking",
+      "available": "Browser available",
+      "unavailable": "No browser found",
+      "running": "Running",
+      "stopped": "Stopped",
+      "notRunning": "Browser is not running",
+      "idle": "Idle {duration}"
+    },
+    "action": {
+      "start": "Start",
+      "stop": "Stop",
+      "refresh": "Refresh",
+      "newTab": "New tab",
+      "snapshot": "Page Snapshot",
+      "logs": "Diagnostics Log",
+      "refreshPreview": "Refresh Frame",
+      "close": "Close",
+      "clearLogs": "Clear Logs"
+    },
+    "tabs": {
+      "title": "Tabs",
+      "loading": "Loading…",
+      "emptyRunning": "No tabs yet — try opening a URL",
+      "emptyStopped": "Browser is not running",
+      "errors": "Errors: {count}",
+      "counters": "Console {console} · Network {network}"
+    },
+    "hint": {
+      "mcp": "The agent can also operate it through the MCP tool <b>browser_admin</b>; the first action starts the browser automatically.",
+      "settings": "Adjust the executable, idle recycle, action timeout, tab limit and extra launch arguments under Plugins → Agent Browser → Settings."
+    },
+    "section": {
+      "runtime": "Runtime Info"
+    },
+    "viewer": {
+      "noTab": "No tab selected",
+      "untitled": "(Untitled)",
+      "empty": "Browser not started or no tabs",
+      "noTabs": "No tabs yet",
+      "loadingFrame": "Loading frame…",
+      "frameFailed": "Failed to load frame: {error}",
+      "meta": "tabId={tabId} · Created {created} · Last used {lastUsed}",
+      "placeholder": "Create a tab on the left, or let the agent open a page through MCP",
+      "placeholderStopped": "Click Start, or let the agent run browser_admin directly"
+    },
+    "timeline": {
+      "title": "Activity Timeline",
+      "empty": "No activity yet",
+      "count": "{count} total"
+    },
+    "modal": {
+      "detail": "Details",
+      "loading": "Loading…",
+      "snapshot": "Page Snapshot · {id}",
+      "logs": "Diagnostics Log · {id}"
+    },
+    "metrics": {
+      "console": "Console: {count}",
+      "errors": "Errors: {count}",
+      "network": "Network: {count}",
+      "failures": "Failures: {count}"
+    },
+    "snapshot": {
+      "url": "URL: {url}",
+      "title": "Title: {title}",
+      "elements": "Elements: {count} / shown {shown}",
+      "disabled": "Disabled",
+      "checked": "Checked",
+      "colRef": "ref",
+      "colTag": "Tag",
+      "colText": "Text",
+      "colCoords": "Position",
+      "colStatus": "Status"
+    },
+    "logs": {
+      "empty": "No logs yet"
+    },
+    "meta": {
+      "executable": "Executable: {path}",
+      "tabs": "Tabs: {count}/{max}",
+      "idle": "Idle recycle: {value}",
+      "idleNever": "Never auto-closes",
+      "profileDir": "Config dir: {path}"
+    },
+    "toast": {
+      "selectTabFirst": "Select a tab first"
+    },
+    "confirm": {
+      "closeTab": "Close tab {id}?"
+    }
+  }
+}

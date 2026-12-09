@@ -1,47 +1,46 @@
 <template>
   <template v-if="form.ssl">
-    <a-form-item label="证书来源">
+    <a-form-item :label="t('certs.site.ssl.title')">
       <a-radio-group v-model:value="source">
-        <a-radio value="auto">自动（跟随证书任务部署）</a-radio>
-        <a-radio value="repo">从证书仓库选择</a-radio>
-        <a-radio value="custom">手动指定路径</a-radio>
+        <a-radio value="auto">{{ t('certs.site.ssl.sourceAuto') }}</a-radio>
+        <a-radio value="repo">{{ t('certs.site.ssl.sourceRepo') }}</a-radio>
+        <a-radio value="custom">{{ t('certs.site.ssl.sourceCustom') }}</a-radio>
       </a-radio-group>
     </a-form-item>
-    <a-form-item v-if="source === 'repo'" label="选择已申请的证书" required>
+    <a-form-item v-if="source === 'repo'" :label="t('certs.site.ssl.selectCert')" required>
       <a-select
         v-model:value="form.sslCertInfoId"
         :options="certOpts"
         :loading="certsLoading"
-        placeholder="选择证书（按域名与到期时间）"
+        :placeholder="t('certs.site.ssl.selectCertPlaceholder')"
         show-search
         option-filter-prop="label"
       />
       <div class="ssl-hint">
-        保存时把该证书复制到站点证书目录（{{ nginxPrefix }}/ssl/{{ form.domain || '站点域名' }}/）：
-        同域名证书续期后自动更新；跨域名为一次性复制，续期后需回到此处重新选择一次。
+        {{ t('certs.site.ssl.repoHint', { prefix: nginxPrefix, domain: form.domain || t('certs.site.ssl.siteDomain') }) }}
       </div>
     </a-form-item>
     <template v-if="source === 'custom'">
-      <a-form-item label="证书文件（fullchain.pem）" required>
+      <a-form-item :label="t('certs.site.ssl.certFile')" required>
         <a-input-group compact class="path-input-group">
-          <a-input v-model:value="form.sslCertPath" placeholder="如 /etc/nginx/ssl/example.com/fullchain.pem" />
-          <a-button @click="pick('sslCertPath')">浏览</a-button>
+          <a-input v-model:value="form.sslCertPath" :placeholder="t('certs.site.ssl.certFilePathPlaceholder')" />
+          <a-button @click="pick('sslCertPath')">{{ t('certs.site.ssl.browse') }}</a-button>
         </a-input-group>
       </a-form-item>
-      <a-form-item label="私钥文件（privkey.pem）" required>
+      <a-form-item :label="t('certs.site.ssl.keyFile')" required>
         <a-input-group compact class="path-input-group">
-          <a-input v-model:value="form.sslKeyPath" placeholder="如 /etc/nginx/ssl/example.com/privkey.pem" />
-          <a-button @click="pick('sslKeyPath')">浏览</a-button>
+          <a-input v-model:value="form.sslKeyPath" :placeholder="t('certs.site.ssl.keyFilePathPlaceholder')" />
+          <a-button @click="pick('sslKeyPath')">{{ t('certs.site.ssl.browse') }}</a-button>
         </a-input-group>
       </a-form-item>
       <div class="ssl-hint">
-        路径为面板所在主机（容器内）路径，nginx 直接读取；证书与私钥必须成对填写，保存时会校验文件存在。
+        {{ t('certs.site.ssl.customHint') }}
       </div>
     </template>
     <div v-else-if="source === 'auto'" class="ssl-hint">
-      证书可在「证书」页申请后自动部署；本站点将引用 {{ nginxPrefix }}/ssl/{{ form.domain || '站点域名' }}/fullchain.pem。
+      {{ t('certs.site.ssl.autoHint', { prefix: nginxPrefix, domain: form.domain || t('certs.site.ssl.siteDomain') }) }}
     </div>
-    <FileBrowserModal v-model:open="pickerOpen" mode="file" title="选择证书 / 私钥文件" @picked="onPicked" />
+    <FileBrowserModal v-model:open="pickerOpen" mode="file" :title="t('certs.site.ssl.pickerTitle')" @picked="onPicked" />
   </template>
 </template>
 
@@ -50,10 +49,12 @@
 // 直接操作父组件传入的响应式 form 对象（ssl/sslCertPath/sslKeyPath/sslCertInfoId）；
 // sslSource 为纯前端状态，提交前经 utils/siteSSL.buildSiteSavePayload 转换为后端字段。
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getQuiet } from '../api'
 import FileBrowserModal from './FileBrowserModal.vue'
 
 const props = defineProps<{ form: any }>()
+const { t } = useI18n()
 
 // 证书来源持久记在 form.sslSource 上（提交时由 utils/siteSSL 转换为后端字段）；
 // 未初始化时回填：手动路径已存在 → custom，否则 auto。
@@ -83,7 +84,7 @@ const loadCerts = async () => {
 }
 const parseDomains = (s: string) => { try { return JSON.parse(s) } catch { return [s] } }
 const certOpts = computed(() => certInfos.value.map((c) => ({
-  label: `${parseDomains(c.domains).join(', ')}（到期 ${String(c.notAfter).slice(0, 10)}）`,
+  label: t('certs.option.certificate', { domains: parseDomains(c.domains).join(', '), date: String(c.notAfter).slice(0, 10) }),
   value: c.id,
 })))
 

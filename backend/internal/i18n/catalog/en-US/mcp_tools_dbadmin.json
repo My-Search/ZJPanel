@@ -1,0 +1,8 @@
+{
+  "mcp.tool.dbadmin_query.description": "Read-only database query (connections/databases/tables/schema/SQL)",
+  "mcp.tool.dbadmin_query.action.connections": "List connections (without passwords)",
+  "mcp.tool.dbadmin_query.action.databases": "List databases under a connection",
+  "mcp.tool.dbadmin_query.action.tables": "List tables/collections in a database",
+  "mcp.tool.dbadmin_query.action.schema": "Read table/collection structure and DDL",
+  "mcp.tool.dbadmin_query.action.query": "Execute read-only statements, at most 200 rows"
+}

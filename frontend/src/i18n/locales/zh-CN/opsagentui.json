@@ -1,0 +1,144 @@
+{
+  "opsagentui": {
+    "status": {
+      "running": "运行中",
+      "runningBackground": "后台运行中",
+      "completed": "已完成",
+      "failed": "失败",
+      "cancelled": "已终止",
+      "interrupted": "已中断"
+    },
+    "askCard": {
+      "title": "Agent 需要你的回答",
+      "questionFallback": "问题 {index}",
+      "multiSelectHint": "可多选，也可在「其他」里补充",
+      "otherPlaceholder": "其他回答（自定义输入）",
+      "keyboardTip": "Enter 下一题 · Ctrl/Cmd+Enter 提交 · Esc 返回/跳过",
+      "skip": "跳过",
+      "prev": "上一题",
+      "next": "下一题",
+      "submit": "提交回答"
+    },
+    "askSummary": {
+      "title": "已询问用户",
+      "questionCount": "{count} 个问题",
+      "skipped": "用户跳过",
+      "unanswered": "未回答"
+    },
+    "backgroundJobs": {
+      "title": "后台命令 · {count} 个运行中",
+      "tip": "超时已转后台，命令不会终止",
+      "terminate": "终止该后台命令",
+      "noOutput": "（暂无输出）",
+      "foot": "需要在命令行等待结果时，Agent 会调用 await；不需要则调用 cancel 终止。前端也可点右侧电源按钮直接终止。",
+      "viewRunning": "查看当前在后台运行的命令",
+      "label": "后台命令 {count}"
+    },
+    "backgroundNotice": {
+      "commandTitle": "后台命令 #{id} {status}",
+      "systemReminder": "系统自动提醒",
+      "sysTerminated": "后台任务已自动终止",
+      "sysWaiting": "后台任务自动等待",
+      "sysUnfinished": "后台任务尚未结束"
+    },
+    "reasoning": {
+      "thinking": "思考中…",
+      "thought": "已思考",
+      "thoughtFor": "已思考 {duration}"
+    },
+    "refPicker": {
+      "title": "引用资源",
+      "subtitle": "应用 / 网站 / 主机 / 文件",
+      "groupApps": "应用",
+      "groupSites": "网站",
+      "groupHosts": "主机",
+      "browseHostFiles": "浏览该主机下的文件/目录",
+      "searching": "搜索中…",
+      "noMatches": "没有匹配的资源，可直接输入 {'@'} 继续搜索",
+      "backToSearch": "返回资源搜索",
+      "selectHostTitle": "主机文件/目录 · 选择主机",
+      "hostFilterPlaceholder": "筛选主机名 / 地址…",
+      "noHosts": "没有匹配的主机",
+      "reselectHost": "重新选择主机",
+      "browseTitle": "主机文件/目录",
+      "parentDir": "上级目录",
+      "refCurrentDir": "引用当前目录",
+      "refThisFile": "引用此文件",
+      "uncheck": "取消勾选",
+      "check": "勾选引用",
+      "folder": "文件夹",
+      "enterFolder": "进入文件夹",
+      "loadingDir": "读取目录…",
+      "emptyDir": "目录为空；可在上方继续输入路径",
+      "note": "点左侧复选框勾选文件/文件夹（可跨目录多选），点「确认引用」随消息发送；单击文件夹或点 › 进入目录。目录引用会让模型看到目录内容，文件引用可直接用 read_file 读取。",
+      "selectedCount": "已选 {count} 项",
+      "clear": "清空",
+      "limitReached": "引用数量已达上限",
+      "confirm": "确认引用",
+      "pathPlaceholder": "{example} → 打开或补全路径；完整文件路径可直接引用",
+      "readDirFailed": "读取目录失败"
+    },
+    "rewind": {
+      "title": "已回退到此处",
+      "filesChanged": "之后有 {count} 次文件改动",
+      "noChanges": "之后没有文件改动",
+      "copyForRestore": "复制给 AI 还原",
+      "expandList": "展开清单",
+      "collapseList": "收起清单",
+      "copiedToast": "回退清单已复制，粘贴给 AI 即可还原文件",
+      "copyDeniedToast": "浏览器不允许自动复制，已展开清单，请手动全选复制"
+    },
+    "subAgent": {
+      "typeExplore": "探索子代理",
+      "typeOps": "运维分析子代理",
+      "toolUses": "工具 {count}",
+      "viewDetail": "查看详情",
+      "status": {
+        "viewDetail": "查看子代理详情：{description}",
+        "running": "子代理运行中",
+        "doneListTitle": "本回合完成的子代理 · {count}",
+        "viewDone": "查看本回合完成的子代理",
+        "doneCount": "已完成 {count}"
+      },
+      "modal": {
+        "defaultDescription": "子代理任务",
+        "childSession": "子会话 #{id}",
+        "taskFromParent": "父 Agent 下发的任务",
+        "empty": "子代理还没有产出内容",
+        "contextSummary": "早期上下文摘要：{content}",
+        "working": "子代理工作中，详情自动刷新…",
+        "foot": "这是子代理的独立会话轨迹；父 Agent 会在最终回答中核对并转述关键结论。",
+        "loadFailed": "读取子代理详情失败",
+        "elapsed": "已运行 {duration}"
+      }
+    },
+    "toolCall": {
+      "toolFallback": "工具",
+      "args": "参数",
+      "output": "输出",
+      "images": "图片",
+      "noArgs": "（无参数）",
+      "jobTitleRunning": "主机 #{id}「{name}」仍在后台运行",
+      "jobTitleEnded": "主机 #{id}「{name}」已结束"
+    },
+    "turnGroup": {
+      "copyMessage": "复制这条消息",
+      "forkBusy": "会话运行中，停止后才能分叉",
+      "forkHint": "以此处为切点复制历史到新会话",
+      "editBusy": "会话运行中，停止后才能编辑",
+      "editHint": "回退到这条消息之前，并把内容放回输入框",
+      "processing": "正在处理",
+      "processingFor": "正在处理 {duration}",
+      "worked": "已工作",
+      "workedFor": "已工作 {duration}",
+      "errorOccurred": "出现错误",
+      "copyAnswer": "复制这条回答",
+      "rewindBusy": "会话运行中，停止后才能回退",
+      "rewindHint": "回退到此处（保留这条回答），并生成文件还原清单",
+      "copyFailedToast": "复制失败，请手动选择文本",
+      "refTitleDir": "主机目录：{label}",
+      "refTitleFile": "主机文件：{label}",
+      "refTitleRef": "引用：{label}"
+    }
+  }
+}

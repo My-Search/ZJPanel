@@ -19,12 +19,12 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 	hostID := func(c *gin.Context) (uint, bool) {
 		id := idParam(c)
 		if id == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "主机 ID 不合法"})
+			fail(c, http.StatusBadRequest, "hosts.invalid_id", nil)
 			return 0, false
 		}
 		var h model.SshHost
 		if err := s.db.First(&h, id).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "主机不存在"})
+			fail(c, http.StatusNotFound, "hosts.not_found", gin.H{"id": id})
 			return 0, false
 		}
 		return id, true
@@ -37,7 +37,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		cfg, err := s.Agent.GetFirewallConfig(id)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.firewall_config_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, cfg)
@@ -50,7 +50,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		st, err := s.Agent.FirewallState(id)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.firewall_state_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, st)
@@ -64,12 +64,12 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		var req agent.FirewallApplyRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		out, err := s.Agent.ApplyFirewall(id, req)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.firewall_apply_failed", err)
 			return
 		}
 		s.audit(c, "host.firewall.apply", "host="+strconv.Itoa(int(id))+" enabled="+strconv.FormatBool(req.Enabled))
@@ -88,7 +88,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		_ = c.ShouldBindJSON(&req)
 		out, err := s.Agent.ConfirmFirewall(id, req.Revision)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.firewall_confirm_failed", err)
 			return
 		}
 		s.audit(c, "host.firewall.confirm", "host="+strconv.Itoa(int(id))+" rev="+strconv.FormatInt(req.Revision, 10))
@@ -102,7 +102,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		out, err := s.Agent.RollbackFirewall(id)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.firewall_rollback_failed", err)
 			return
 		}
 		s.audit(c, "host.firewall.rollback", "host="+strconv.Itoa(int(id)))
@@ -120,7 +120,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		_ = c.ShouldBindJSON(&req)
 		output, st, err := s.Agent.TakeoverFirewall(id, req.Force)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "output": output})
+			failErrWith(c, http.StatusBadRequest, "network.firewall_takeover_failed", nil, gin.H{"output": output}, err)
 			return
 		}
 		s.audit(c, "host.firewall.takeover", "host="+strconv.Itoa(int(id))+" force="+strconv.FormatBool(req.Force))
@@ -134,7 +134,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		output, err := s.Agent.PanicFirewall(id)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "output": output})
+			failErrWith(c, http.StatusBadRequest, "network.firewall_panic_failed", nil, gin.H{"output": output}, err)
 			return
 		}
 		s.audit(c, "host.firewall.panic", "host="+strconv.Itoa(int(id)))
@@ -149,7 +149,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "30"))
 		list, err := s.Agent.FirewallRevisions(id, limit)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.firewall_revisions_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, list)
@@ -163,7 +163,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		ports, err := s.Agent.ProxyPorts(id)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.proxy_ports_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"proxiedPorts": ports})

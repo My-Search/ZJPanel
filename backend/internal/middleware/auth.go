@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -148,7 +149,11 @@ func (a *Auth) Require() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		s := a.current(c)
 		if s == nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
+			loc := i18n.Negotiate(c.GetHeader("X-ZJPanel-Locale"), c.GetHeader("Accept-Language"))
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error": i18n.T(loc, "auth.not_logged_in", nil),
+				"code":  "auth.not_logged_in",
+			})
 			return
 		}
 		c.Set("session", s)

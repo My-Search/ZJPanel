@@ -1,0 +1,6 @@
+{
+  "plugin.notifywebhook.error.hook_url_missing": "未配置 hook_url（请在插件设置中填写）",
+  "plugin.notifywebhook.notify.push_success": "已推送到 Webhook（HTTP {code}）",
+  "plugin.notifywebhook.notify.push_failed": "推送失败",
+  "plugin.notifywebhook.notify.init": "初始化完成（hook: {url}）"
+}

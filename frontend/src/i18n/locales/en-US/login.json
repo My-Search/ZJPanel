@@ -1,0 +1,57 @@
+{
+  "login": {
+    "brand": {
+      "subtitle": "Self-hosted ops console",
+      "titleLine1": "Put server operations",
+      "titleLine2": "into one console",
+      "intro": "Sites, certificates, containers and hosts — daily operations in one panel.",
+      "foot": "Private deployment · data and credentials stay on your server"
+    },
+    "feature": {
+      "site": {
+        "title": "Sites & Nginx",
+        "desc": "Site config, validation and one-click reload"
+      },
+      "cert": {
+        "title": "Certificate automation",
+        "desc": "ACME issuance, auto-renewal and multi-target deployment"
+      },
+      "app": {
+        "title": "Apps & containers",
+        "desc": "Compose app start/stop, logs and upgrades"
+      },
+      "host": {
+        "title": "Hosts & defense",
+        "desc": "SSH terminal, Agent monitoring and CC protection"
+      }
+    },
+    "head": {
+      "login": "Sign in to console",
+      "init": "Initialize console"
+    },
+    "subhead": {
+      "login": "Continue to the panel with your admin account",
+      "init": "First use — create an admin account"
+    },
+    "alert": {
+      "minPassword": "Password must be at least 8 characters. You can sign in right after creation."
+    },
+    "form": {
+      "username": "Username",
+      "password": "Password"
+    },
+    "placeholder": {
+      "username": "Enter username",
+      "password": "Enter password"
+    },
+    "button": {
+      "login": "Sign in",
+      "init": "Create & sign in"
+    },
+    "note": "Credentials are verified locally only. Failed attempts are rate-limited.",
+    "toast": {
+      "credentialsRequired": "Please enter username and password",
+      "passwordTooShort": "Password must be at least 8 characters"
+    }
+  }
+}

@@ -1,0 +1,239 @@
+{
+  "certs": {
+    "tab": {
+      "tasks": "Certificate tasks",
+      "infos": "Certificate store",
+      "runs": "Run history",
+      "accounts": "Accounts & credentials"
+    },
+    "task": {
+      "apply": "Request certificate",
+      "toolbarHint": "Three steps: request info → challenge type (HTTP-01 / DNS-01 wildcard) → deployment (auto deploy after issuance, auto renew by cron)",
+      "empty": "No certificate tasks yet",
+      "applyFirst": "Request your first certificate",
+      "cert": {
+        "none": "Not issued",
+        "expiring": "Expiring soon · {days} days left",
+        "daysLeft": "{days} days left",
+        "valid": "Valid · {days} days left"
+      },
+      "repoOnly": "Store only",
+      "autoRenew": "Auto renew",
+      "disabled": "Disabled",
+      "run": "Run now",
+      "logs": "Logs",
+      "deleteConfirm": "Delete this task? (Issued certificates stay in the store)"
+    },
+    "info": {
+      "daysLeft": "{days} days left",
+      "certPath": "Certificate: {path}",
+      "keyPath": "Private key: {path}",
+      "viewCert": "Certificate",
+      "viewKey": "Private key",
+      "status": {
+        "active": "Active",
+        "expired": "Expired",
+        "revoked": "Revoked"
+      }
+    },
+    "runStatus": {
+      "running": "Running",
+      "success": "Success",
+      "error": "Failed",
+      "skip": "Skipped"
+    },
+    "runs": {
+      "viewLog": "Logs",
+      "drawerTitle": "Run history · {name}",
+      "nodeLog": "Node log #{id}",
+      "noLog": "(No log yet)"
+    },
+    "accounts": {
+      "acme": "ACME account",
+      "addAcme": "Add account",
+      "deleteAcme": "Delete this account?",
+      "dnsProviders": "DNS provider credentials",
+      "addCred": "Add credential",
+      "deleteCred": "Delete this credential?"
+    },
+    "column": {
+      "task": "Task",
+      "domains": "Domains",
+      "challenge": "Challenge",
+      "certStatus": "Certificate status",
+      "targets": "Deployment targets",
+      "renew": "Renewal",
+      "nextRun": "Next run",
+      "expiry": "Expires",
+      "daysLeft": "Days left",
+      "status": "Status",
+      "path": "Storage path (click to copy)",
+      "issuedAt": "Issued at",
+      "id": "ID",
+      "startedAt": "Started",
+      "finishedAt": "Finished",
+      "email": "Email",
+      "provider": "Provider",
+      "name": "Name",
+      "type": "Type",
+      "actions": "Actions"
+    },
+    "wizard": {
+      "title": "Request certificate",
+      "step": {
+        "info": "Request info",
+        "challenge": "Challenge type",
+        "deploy": "Deployment"
+      },
+      "taskName": "Task name",
+      "taskNamePlaceholder": "e.g. Primary site certificate",
+      "domains": "Domains (press Enter to add, wildcard *.example.com supported)",
+      "domainsPlaceholder": "example.com (press Enter to add, separate multiple with commas/spaces)",
+      "acmeAccount": "ACME account",
+      "acmePlaceholder": "Select account",
+      "noAccount": "No account? Create one quickly",
+      "renewDays": "Renew ahead (days)",
+      "cron": "Check cron (daily expiry check and renewal)",
+      "autoRenew": "Auto renew",
+      "autoRenewHint": "Skip when not due (certd SkipWhenSucceed policy)",
+      "challenge": "Challenge type",
+      "httpDesc": "nginx already forwards /.well-known/acme-challenge to the panel challenge port; no extra configuration needed. Wildcards are not supported",
+      "dnsDesc": "Add a TXT record through the DNS provider API to verify; wildcard certificates supported",
+      "dnsCred": "DNS credential (provider + API key)",
+      "dnsCredPlaceholder": "Select credential",
+      "noCred": "No credential? Add a DNS credential",
+      "httpAlert": "HTTP-01 challenges are forwarded automatically by nginx; the site conf already includes the forwarding rule, so no manual configuration is needed.",
+      "deployAlert": "After issuance the following deployment targets run in parallel (multiple allowed). Without any, the certificate is only saved to the store (",
+      "deployAlertSuffix": ").",
+      "taskId": "Task ID",
+      "runId": "Run ID",
+      "fileSeparator": ", ",
+      "targetRemove": "Remove",
+      "browse": "Browse",
+      "hostsEmpty": "No usable SSH hosts: add one on the Hosts page first, with an SSH password or private key configured. The built-in Local machine is excluded; for local deployment choose the Nginx site target above.",
+      "goHosts": "Add hosts",
+      "sslPathsTitle": "Written to local paths after issuance (referenced directly by app/site configs):",
+      "sslCertLabel": " (certificate, ssl_certificate)",
+      "sslKeyLabel": " (private key, ssl_certificate_key)",
+      "addTarget": "Add deployment target",
+      "prev": "Previous",
+      "next": "Next",
+      "submit": "Submit task",
+      "domainFallback": "Certificate primary domain"
+    },
+    "acct": {
+      "quickTitle": "Quick create ACME account",
+      "title": "ACME account",
+      "email": "Email",
+      "type": "Type",
+      "leStagingQuick": "Let's Encrypt staging (recommended for testing)",
+      "leStaging": "Let's Encrypt staging",
+      "leProd": "Let's Encrypt production",
+      "customDir": "Custom ACME directory",
+      "dirUrl": "Directory URL",
+      "keyPem": "Private key PEM (leave empty to generate)"
+    },
+    "cred": {
+      "title": "Add DNS credential",
+      "name": "Credential name",
+      "namePlaceholder": "My Cloudflare",
+      "provider": "DNS provider"
+    },
+    "view": {
+      "keyTitle": "Private key (PEM)",
+      "certTitle": "Certificate (PEM)"
+    },
+    "picker": {
+      "title": "Select certificate / private key file"
+    },
+    "hosts": {
+      "loadFailed": "Failed to load SSH hosts. Click refresh to retry.",
+      "none": "No usable SSH hosts"
+    },
+    "field": {
+      "select": "Select {title}"
+    },
+    "option": {
+      "account": "{email} ({type})",
+      "credential": "{name} ({provider})",
+      "host": "{name} ({endpoint})",
+      "certificate": "{domains} (expires {date})"
+    },
+    "toast": {
+      "pathCopied": "Path copied",
+      "copyFailed": "Copy failed. Select and copy manually.",
+      "hostsLoadFailed": "Failed to load SSH hosts. Click refresh to retry.",
+      "dataLoadFailed": "Failed to load {failed} certificate data sets. Try again later.",
+      "nameRequired": "Task name and domains are required",
+      "accountRequired": "Select or quickly create an ACME account",
+      "credRequired": "DNS-01 requires a DNS credential",
+      "targetFieldRequired": "Complete \"{field}\" for deployment target \"{target}\"",
+      "taskSaved": "Task saved. Click Run now to issue, or wait for cron auto renewal.",
+      "runStarted": "Started. Streaming logs in real time…",
+      "runFailed": "Run failed: {error}",
+      "accountSaved": "Account saved",
+      "credSaved": "Credential saved"
+    },
+    "site": {
+      "action": {
+        "maintenance": "Maintenance",
+        "restore": "Restore",
+        "disable": "Disable",
+        "enable": "Enable",
+        "config": "Config",
+        "unlink": "Unlink",
+        "unlinkCancel": "Cancel"
+      },
+      "edit": {
+        "title": "Edit site",
+        "domain": "Domain",
+        "type": "Type",
+        "proxy": "Reverse proxy",
+        "static": "Static directory",
+        "upstream": "Upstream",
+        "root": "Static directory",
+        "rootPlaceholder": "Leave empty to auto-create /usr/share/nginx/html/sites/<domain>",
+        "https": "HTTPS",
+        "httpsHint": "Request a certificate on the Certificates page to deploy automatically",
+        "remark": "Note",
+        "maintenanceHtml": "Site maintenance page HTML (leave empty for global template)",
+        "maintenanceHtmlPlaceholder": "Custom maintenance page (supports {{domain}} {{time}} {{message}} variables)"
+      },
+      "confirm": {
+        "title": "Site configuration (advanced mode)",
+        "save": "Save and reload"
+      },
+      "deleteConfirm": "Delete this site? (zjpanel.json will be updated accordingly)",
+      "unlinkConfirm": "Unlink from this app? The site and its nginx config remain; only the ownership in zjpanel.json is removed.",
+      "toast": {
+        "stateChanged": "State changed",
+        "saved": "Saved (nginx reloaded)",
+        "readConfFailed": "Failed to read site configuration",
+        "confSaved": "Configuration saved and reloaded",
+        "unlinked": "Unlinked",
+        "deleted": "Deleted"
+      },
+      "ssl": {
+        "title": "Certificate source",
+        "sourceAuto": "Automatic (follow certificate task deployment)",
+        "sourceRepo": "Select from certificate store",
+        "sourceCustom": "Specify paths manually",
+        "selectCert": "Select an issued certificate",
+        "selectCertPlaceholder": "Select certificate (by domain and expiry)",
+        "repoHint": "On save the certificate is copied into the site certificate directory ({prefix}/ssl/{domain}/): same-domain certificates update automatically on renewal; cross-domain copies are one-off and must be re-selected here after renewal.",
+        "certFile": "Certificate file (fullchain.pem)",
+        "certFilePathPlaceholder": "e.g. /etc/nginx/ssl/example.com/fullchain.pem",
+        "keyFile": "Private key file (privkey.pem)",
+        "keyFilePathPlaceholder": "e.g. /etc/nginx/ssl/example.com/privkey.pem",
+        "browse": "Browse",
+        "customHint": "Paths are on the host where the panel runs (inside the container); nginx reads them directly. Certificate and private key must be filled in pairs; files are checked on save.",
+        "autoHint": "Request a certificate on the Certificates page to deploy automatically; this site will reference {prefix}/ssl/{domain}/fullchain.pem.",
+        "siteDomain": "site domain",
+        "pickerTitle": "Select certificate / private key file"
+      },
+      "domainInput": {
+        "placeholder": "Type a domain and press Enter (comma/space separated)"
+      }
+    }
+  }
+}

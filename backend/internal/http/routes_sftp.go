@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"path"
 
-	sftplib "github.com/pkg/sftp"
 	"github.com/gin-gonic/gin"
+	sftplib "github.com/pkg/sftp"
 
 	"zjpanel/backend/internal/sftp"
 )
@@ -42,7 +42,7 @@ func (s *Server) registerSftpRoutes() {
 			Content string `json:"content"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Path == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path 必填"})
+			fail(c, http.StatusBadRequest, "sftp.path_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -50,9 +50,11 @@ func (s *Server) registerSftpRoutes() {
 		})
 	})
 	g.POST("/hosts/:hostId/mkdir", func(c *gin.Context) {
-		var req struct{ Path string `json:"path"` }
+		var req struct {
+			Path string `json:"path"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Path == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path 必填"})
+			fail(c, http.StatusBadRequest, "sftp.path_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -60,9 +62,11 @@ func (s *Server) registerSftpRoutes() {
 		})
 	})
 	g.POST("/hosts/:hostId/touch", func(c *gin.Context) {
-		var req struct{ Path string `json:"path"` }
+		var req struct {
+			Path string `json:"path"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Path == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path 必填"})
+			fail(c, http.StatusBadRequest, "sftp.path_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -75,7 +79,7 @@ func (s *Server) registerSftpRoutes() {
 			To   string `json:"to"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.From == "" || req.To == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "from/to 必填"})
+			fail(c, http.StatusBadRequest, "sftp.rename_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -88,7 +92,7 @@ func (s *Server) registerSftpRoutes() {
 			Mode string `json:"mode"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Path == "" || req.Mode == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path/mode 必填"})
+			fail(c, http.StatusBadRequest, "sftp.chmod_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -100,7 +104,7 @@ func (s *Server) registerSftpRoutes() {
 			Paths []string `json:"paths"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.Paths) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "paths 必填"})
+			fail(c, http.StatusBadRequest, "sftp.paths_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -119,7 +123,7 @@ func (s *Server) registerSftpRoutes() {
 			Dest   string   `json:"dest"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.Paths) == 0 || req.Dest == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "paths/dest 必填"})
+			fail(c, http.StatusBadRequest, "sftp.compress_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -128,11 +132,11 @@ func (s *Server) registerSftpRoutes() {
 	})
 	g.POST("/hosts/:hostId/decompress", func(c *gin.Context) {
 		var req struct {
-			Path   string `json:"path"`
+			Path    string `json:"path"`
 			DestDir string `json:"destDir"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Path == "" || req.DestDir == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "path/destDir 必填"})
+			fail(c, http.StatusBadRequest, "sftp.decompress_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -144,7 +148,7 @@ func (s *Server) registerSftpRoutes() {
 		p := cleanSftpPath(c.Query("path"))
 		fh, err := c.FormFile("file")
 		if err != nil || p == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file/path 必填"})
+			fail(c, http.StatusBadRequest, "sftp.upload_required", nil)
 			return
 		}
 		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
@@ -172,14 +176,14 @@ func (s *Server) registerSftpRoutes() {
 	g.GET("/hosts/:hostId/download", func(c *gin.Context) {
 		p := cleanSftpPath(c.Query("path"))
 		if p == "/" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请指定文件路径"})
+			fail(c, http.StatusBadRequest, "sftp.download_path_required", nil)
 			return
 		}
 		hostID := hostIDParam(c)
 		for attempt := 0; attempt < 2; attempt++ {
 			cli, err := s.Sftp.Client(hostID)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "sftp.operation_failed", err)
 				return
 			}
 			f, err := cli.Open(p)
@@ -188,13 +192,13 @@ func (s *Server) registerSftpRoutes() {
 					s.Sftp.Drop(hostID) // 缓存连接可能已失效，重拨一次
 					continue
 				}
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				failErr(c, http.StatusBadRequest, "sftp.download_failed", err)
 				return
 			}
 			st, err := f.Stat()
 			if err != nil || st.IsDir() {
 				_ = f.Close()
-				c.JSON(http.StatusBadRequest, gin.H{"error": "目标不是普通文件"})
+				fail(c, http.StatusBadRequest, "sftp.not_regular_file", nil)
 				return
 			}
 			name := path.Base(p)
@@ -210,12 +214,12 @@ func (s *Server) registerSftpRoutes() {
 func (s *Server) withSftp(c *gin.Context, fn func(*sftplib.Client) (map[string]any, error)) {
 	hostID := hostIDParam(c)
 	if hostID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的主机 ID"})
+		fail(c, http.StatusBadRequest, "hosts.invalid_id", nil)
 		return
 	}
 	res, err := s.sftpDo(hostID, fn)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		failErr(c, http.StatusBadRequest, "sftp.operation_failed", err)
 		return
 	}
 	out := gin.H{"ok": true}

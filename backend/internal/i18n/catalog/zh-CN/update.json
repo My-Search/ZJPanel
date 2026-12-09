@@ -1,0 +1,11 @@
+{
+  "update.check_failed": "检查更新失败",
+  "update.apply_failed": "应用更新失败",
+  "update.apply_in_progress": "更新已在进行中，请勿重复点击",
+  "update.apply_no_download_url": "版本清单未提供下载地址，无法自更新；请在宿主机执行 ./update.sh",
+  "update.apply_repo_unrecognized": "无法从更新清单 URL 识别 GitHub 仓库（{url}）",
+  "update.apply_download_failed": "下载失败: {error}",
+  "update.apply_hash_failed": "二进制 SHA-256 校验失败（期望 {expected}，实际 {actual}），已拒绝更新以防篡改",
+  "update.apply_binary_ready": "新版本 {tag}（{size} MB）已下载并替换，面板正在重启，页面将在数秒后自动恢复。",
+  "update.apply_compose_ready": "compose 已固定为 {image}，已清理本地旧镜像，正在重建容器并拉取新镜像，页面将在数十秒后自动恢复。"
+}

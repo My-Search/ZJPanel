@@ -1,7 +1,7 @@
 <template>
   <!-- 顶栏触发：常驻 WS 连接，运行中会话数作角标（与会话状态解耦，弹框开关不影响） -->
   <a-badge :count="ops.running" :offset="[-2, 4]" size="small">
-    <a-button type="text" class="ops-btn" title="运维Agent" @click="openWorkbench">
+    <a-button type="text" class="ops-btn" :title="t('opsagent.title')" @click="openWorkbench">
       <RobotOutlined />
     </a-button>
   </a-badge>
@@ -21,7 +21,7 @@
         <button
           type="button"
           class="owm-logo owm-logo-btn"
-          :title="sideOpen ? '收起会话列表' : '展开会话列表'"
+          :title="sideOpen ? t('opsagent.session.collapse') : t('opsagent.session.expand')"
           @click="toggleSide"
         >
           <!-- 标识：中性单色方脸，不用品牌渐变 -->
@@ -38,8 +38,8 @@
           <MenuUnfoldOutlined v-else class="owm-logo-fold" />
         </button>
         <span class="owm-name">
-          <b>运维Agent</b>
-          <small>会话在服务器后台运行 · 关闭/刷新页面不中断</small>
+          <b>{{ t('opsagent.title') }}</b>
+          <small>{{ t('opsagent.subtitle') }}</small>
         </span>
       </div>
     </template>
@@ -51,20 +51,20 @@
           <div class="om-actions">
             <template v-if="!searchOpen">
               <a-button type="primary" class="om-new" @click="startNew">
-                <PlusOutlined /> 新会话
+                <PlusOutlined /> {{ t('opsagent.session.new') }}
               </a-button>
               <!-- 会话列表菜单：搜索 / 全部标记已读（原独立搜索图标收进菜单，节省横向空间） -->
               <a-dropdown :trigger="['click']" placement="bottomRight">
-                <a-button type="text" class="om-side-more" title="更多操作" aria-label="更多操作">
+                <a-button type="text" class="om-side-more" :title="t('opsagent.session.more')" :aria-label="t('opsagent.session.more')">
                   <MoreOutlined />
                 </a-button>
                 <template #overlay>
                   <a-menu class="om-side-menu" @click="onSideMenu">
                     <a-menu-item key="search">
-                      <SearchOutlined class="om-side-menu-icon" /> 搜索会话
+                      <SearchOutlined class="om-side-menu-icon" /> {{ t('opsagent.session.search') }}
                     </a-menu-item>
                     <a-menu-item key="read-all">
-                      <CheckOutlined class="om-side-menu-icon" /> 全部标记已读
+                      <CheckOutlined class="om-side-menu-icon" /> {{ t('opsagent.session.markAllRead') }}
                     </a-menu-item>
                   </a-menu>
                 </template>
@@ -75,13 +75,13 @@
                 ref="searchRef"
                 v-model:value="searchInput"
                 class="om-search"
-                placeholder="搜索标题 / 发送内容"
+                :placeholder="t('opsagent.session.searchPlaceholder')"
                 allow-clear
                 @press-enter="onSearchInput"
               >
                 <template #prefix><SearchOutlined class="om-search-prefix" /></template>
               </a-input>
-              <a-tooltip title="关闭搜索">
+              <a-tooltip :title="t('opsagent.session.closeSearch')">
                 <a-button type="text" class="om-search-close" @click="toggleSearch">
                   <CloseOutlined />
                 </a-button>
@@ -100,13 +100,13 @@
                 <span class="om-dot" :class="dotClass(s)">
                   <LoadingOutlined v-if="s.status === 'running'" spin />
                 </span>
-                <span class="om-sess-title">{{ s.title || '（无标题）' }}</span>
+                <span class="om-sess-title">{{ s.title || t('opsagent.session.untitled') }}</span>
                 <span class="om-sess-acts">
-                  <a-tooltip title="下载会话（Markdown）">
-                    <span class="om-sess-dl" title="下载会话" @click.stop="downloadSession(s)"><DownloadOutlined /></span>
+                  <a-tooltip :title="t('opsagent.session.downloadMarkdown')">
+                    <span class="om-sess-dl" :title="t('opsagent.session.download')" @click.stop="downloadSession(s)"><DownloadOutlined /></span>
                   </a-tooltip>
-                  <a-popconfirm title="删除该会话及消息？" @confirm="ops.removeSession(s.id)">
-                    <span class="om-sess-del" title="删除会话" @click.stop><DeleteOutlined /></span>
+                  <a-popconfirm :title="t('opsagent.session.deleteConfirm')" @confirm="ops.removeSession(s.id)">
+                    <span class="om-sess-del" :title="t('common.delete')" @click.stop><DeleteOutlined /></span>
                   </a-popconfirm>
                 </span>
               </div>
@@ -116,11 +116,11 @@
                 <span class="om-sess-time">{{ fmtTime(s.updatedAt) }}</span>
               </div>
             </div>
-            <div v-if="!ops.sessions.length" class="om-empty">{{ ops.sessionQuery ? '未找到匹配的会话' : '暂无会话' }}</div>
+            <div v-if="!ops.sessions.length" class="om-empty">{{ ops.sessionQuery ? t('opsagent.session.notFound') : t('opsagent.session.empty') }}</div>
             <div v-else-if="ops.sessions.length < ops.sessionsTotal" class="om-more" @click="ops.loadMoreSessions()">
-              加载更多（还有 {{ ops.sessionsTotal - ops.sessions.length }} 条）
+              {{ t('opsagent.session.loadMore', { n: ops.sessionsTotal - ops.sessions.length }) }}
             </div>
-            <div v-else-if="ops.sessions.length > 20" class="om-more om-more-end">没有更多了</div>
+            <div v-else-if="ops.sessions.length > 20" class="om-more om-more-end">{{ t('opsagent.session.noMore') }}</div>
           </div>
         </aside>
       </transition>
@@ -135,7 +135,7 @@
           v-if="ops.settings && !ops.settings.llm.ready"
           type="warning"
           show-icon
-          message="尚未配置模型：请前往「设置 → 运维Agent」填写 LLM 地址、API Key 与模型名后再开始对话。"
+          :message="t('opsagent.llmNotReady')"
           style="margin: 12px 16px 0"
         />
         <div v-if="curError" class="om-error"><CloseCircleOutlined /> {{ curError }}</div>
@@ -144,20 +144,20 @@
           <!-- 空态：欢迎页（新会话发送首条消息前显示；输入区始终在下方，发送即创建会话） -->
           <div v-if="ops.currentId == null" class="om-guide">
             <div class="om-guide-icon"><RobotOutlined /></div>
-            <h3>AI 运维智能体</h3>
-            <p class="om-guide-sub">描述任务，Agent 会调用面板工具查询与操作，并在授权模式下执行防御动作</p>
+            <h3>{{ t('opsagent.guide.title') }}</h3>
+            <p class="om-guide-sub">{{ t('opsagent.guide.subtitle') }}</p>
             <div class="om-guide-cards">
-              <div class="om-guide-card" @click="fillExample('查看面板整体状态，检查证书临期与站点异常')">
+              <div class="om-guide-card" @click="fillExample(t('opsagent.guide.statusPrompt'))">
                 <DashboardOutlined class="om-gc-icon" />
-                <span>查看面板整体状态<br /><small>证书临期 · 站点异常</small></span>
+                <span>{{ t('opsagent.guide.statusTitle') }}<br /><small>{{ t('opsagent.guide.statusHint') }}</small></span>
               </div>
-              <div class="om-guide-card" @click="fillExample('分析最近的安全事件，如有攻击来源请给出处置建议')">
+              <div class="om-guide-card" @click="fillExample(t('opsagent.guide.securityPrompt'))">
                 <SafetyOutlined class="om-gc-icon" />
-                <span>分析安全事件<br /><small>攻击来源 · 处置建议</small></span>
+                <span>{{ t('opsagent.guide.securityTitle') }}<br /><small>{{ t('opsagent.guide.securityHint') }}</small></span>
               </div>
-              <div class="om-guide-card" @click="fillExample('检查所有主机的磁盘与内存占用，汇总成表格')">
+              <div class="om-guide-card" @click="fillExample(t('opsagent.guide.hostsPrompt'))">
                 <CloudServerOutlined class="om-gc-icon" />
-                <span>巡检所有主机<br /><small>磁盘 · 内存 · 负载</small></span>
+                <span>{{ t('opsagent.guide.hostsTitle') }}<br /><small>{{ t('opsagent.guide.hostsHint') }}</small></span>
               </div>
             </div>
           </div>
@@ -165,12 +165,12 @@
           <template v-else>
             <div class="om-col">
               <div v-if="ops.currentId != null && ops.msgHasOlder[ops.currentId]" class="om-load-older">
-                <a-button size="small" type="link" :loading="loadingOlder" @click="loadOlder">加载更早消息</a-button>
+                <a-button size="small" type="link" :loading="loadingOlder" @click="loadOlder">{{ t('opsagent.loadOlder') }}</a-button>
               </div>
               <template v-for="u in projection.units" :key="u.type === 'turn' ? u.turn.key : 's' + u.msg.id">
                 <!-- 压缩分隔条：早期上下文已压成摘要（原始记录保留在库） -->
                 <div v-if="u.type === 'summary'" class="om-compact">
-                  <CompressOutlined /> 早期上下文已压缩（{{ summaryCount(u.msg) }} 条）· 摘要已注入模型上下文
+                  <CompressOutlined /> {{ t('opsagent.summary', { n: summaryCount(u.msg) }) }}
                 </div>
                 <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
                 <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
@@ -179,12 +179,12 @@
               <!-- 等待首 token / 工具间隙的思考占位 -->
               <div v-if="projection.showThinking" class="om-thinking">
                 <LoadingOutlined spin class="om-thinking-icon" />
-                <span class="om-shimmer">正在思考</span>
+                <span class="om-shimmer">{{ t('opsagent.thinking') }}</span>
               </div>
             </div>
             <transition name="om-fadeup">
               <button v-if="showBackToBottom" class="om-to-bottom" @click="resetToBottom">
-                <ArrowDownOutlined /> 回到底部
+                <ArrowDownOutlined /> {{ t('opsagent.backToBottom') }}
               </button>
             </transition>
           </template>
@@ -198,12 +198,12 @@
         />
         <!-- confirm 模式：待确认操作卡片 -->
         <div v-else-if="pendingMsg && curSession?.status === 'waiting_confirm'" class="om-confirm">
-          <div class="om-confirm-title"><ExclamationCircleOutlined /> 待确认操作 · 「执行前确认」模式下处置操作需人工放行</div>
+          <div class="om-confirm-title"><ExclamationCircleOutlined /> {{ t('opsagent.confirm.pending') }}</div>
           <div class="om-confirm-tool"><span class="om-confirm-name">{{ pendingMsg.toolName }}</span> <span class="om-confirm-args1">{{ fmtArgs(pendingMsg.toolArgs) }}</span></div>
           <pre class="om-confirm-args">{{ prettyArgs(pendingMsg.toolArgs) }}</pre>
           <div class="om-confirm-actions">
-            <a-button size="small" @click="ops.confirm(curSession!.id, false)">拒绝</a-button>
-            <a-button size="small" type="primary" danger @click="ops.confirm(curSession!.id, true)">确认执行</a-button>
+            <a-button size="small" @click="ops.confirm(curSession!.id, false)">{{ t('opsagent.confirm.decline') }}</a-button>
+            <a-button size="small" type="primary" danger @click="ops.confirm(curSession!.id, true)">{{ t('opsagent.confirm.approve') }}</a-button>
           </div>
         </div>
 
@@ -222,17 +222,17 @@
           <div v-if="openTodos.length" class="om-todo">
             <button type="button" class="om-todo-head" :aria-expanded="todoExpanded" @click="todoExpanded = !todoExpanded">
               <UnorderedListOutlined class="om-todo-icon" />
-              <span class="om-todo-count">待办 {{ todoDone }}/{{ curTodos.length }}</span>
+              <span class="om-todo-count">{{ t('opsagent.todo.count', { done: todoDone, total: curTodos.length }) }}</span>
               <span class="om-todo-now">{{ currentTodo?.content || '' }}</span>
               <DownOutlined class="om-todo-caret" :class="{ open: todoExpanded }" />
             </button>
             <div class="om-todo-progress"><span :style="{ width: todoPercent + '%' }"></span></div>
             <div v-if="todoExpanded" class="om-todo-list">
-              <div v-for="t in curTodos" :key="t.id" class="om-todo-item" :class="'st-' + t.status">
-                <CheckCircleOutlined v-if="t.status === 'completed'" class="om-todo-st done" />
-                <LoadingOutlined v-else-if="t.status === 'in_progress'" class="om-todo-st doing" spin />
+              <div v-for="td in curTodos" :key="td.id" class="om-todo-item" :class="'st-' + td.status">
+                <CheckCircleOutlined v-if="td.status === 'completed'" class="om-todo-st done" />
+                <LoadingOutlined v-else-if="td.status === 'in_progress'" class="om-todo-st doing" spin />
                 <ClockCircleOutlined v-else class="om-todo-st pending" />
-                <span class="om-todo-text">{{ t.content }}</span>
+                <span class="om-todo-text">{{ td.content }}</span>
               </div>
             </div>
           </div>
@@ -241,7 +241,7 @@
           <div v-if="curQueue.length" class="om-queue">
             <div class="om-queue-head">
               <ClockCircleOutlined class="om-queue-icon" />
-              <span class="om-queue-title">排队 {{ curQueue.length }} 条</span>
+              <span class="om-queue-title">{{ t('opsagent.queue.count', { n: curQueue.length }) }}</span>
               <span class="om-queue-tip">{{ queueTip }}</span>
             </div>
             <div class="om-queue-list">
@@ -254,20 +254,20 @@
                   :alt="q.attachments[0].name"
                   @click="previewAttachment(q.attachments[0])"
                 />
-                <span class="om-queue-text" :title="q.content || '（附件）'">
-                  {{ q.content || '（附件）' }}
-                  <span v-if="q.attachments?.length" class="om-queue-attach">· {{ isImageAttachment(q.attachments[0]) ? `图 ${q.attachments.length}` : `附件 ${q.attachments.length}` }}</span>
-                  <span v-if="q.references?.length" class="om-queue-attach">· 引用 {{ q.references.length }}</span>
+                <span class="om-queue-text" :title="q.content || t('opsagent.queue.attachmentTitle')">
+                  {{ q.content || t('opsagent.queue.attachmentTitle') }}
+                  <span v-if="q.attachments?.length" class="om-queue-attach">· {{ isImageAttachment(q.attachments[0]) ? t('opsagent.queue.imageCount', { n: q.attachments.length }) : t('opsagent.queue.fileCount', { n: q.attachments.length }) }}</span>
+                  <span v-if="q.references?.length" class="om-queue-attach">· {{ t('opsagent.queue.refCount', { n: q.references.length }) }}</span>
                 </span>
                 <a-popconfirm
-                  title="立即发送这条排队消息？运行中将打断当前任务（当前工具调用结束后生效）"
-                  ok-text="立即发送"
-                  cancel-text="取消"
+                  :title="t('opsagent.queue.sendNowConfirm')"
+                  :ok-text="t('opsagent.queue.sendNow')"
+                  :cancel-text="t('common.cancel')"
                   @confirm="promoteQueued(q)"
                 >
-                  <button type="button" class="om-queue-act" title="立即发送这条排队消息"><ThunderboltOutlined /></button>
+                  <button type="button" class="om-queue-act" :title="t('opsagent.queue.sendNowTitle')"><ThunderboltOutlined /></button>
                 </a-popconfirm>
-                <a-tooltip title="取消这条排队">
+                <a-tooltip :title="t('opsagent.queue.cancel')">
                   <button type="button" class="om-queue-act del" @click="removeQueued(q)"><CloseOutlined /></button>
                 </a-tooltip>
               </div>
@@ -282,7 +282,7 @@
                 <span class="om-attach-file-name">{{ a.name }}</span>
                 <span class="om-attach-file-size">{{ fmtBytes(a.size) }}</span>
               </span>
-              <button type="button" class="om-attach-del" title="移除附件" @click="removeAttachment(a.id)">
+              <button type="button" class="om-attach-del" :title="t('opsagent.attach.remove')" @click="removeAttachment(a.id)">
                 <CloseOutlined />
               </button>
             </div>
@@ -299,7 +299,7 @@
             >
               <component :is="refIcon(r.kind)" class="om-ref-ico" />
               <span class="om-ref-label">{{ r.label }}</span>
-              <button type="button" class="om-ref-del" title="移除引用" @click="removeRef(r)"><CloseOutlined /></button>
+              <button type="button" class="om-ref-del" :title="t('opsagent.ref.remove')" @click="removeRef(r)"><CloseOutlined /></button>
             </span>
           </div>
           <div class="om-input-wrap" ref="inputWrapEl">
@@ -320,7 +320,7 @@
               v-model="input"
               class="om-input"
               rows="3"
-              placeholder="描述任务…（@ 引用应用/网站/主机文件或目录；可直接粘贴文件或图片）"
+              :placeholder="t('opsagent.composer.placeholder')"
               @input="onComposerInput"
               @keydown="onComposerKeydown"
               @paste="onComposerPaste"
@@ -336,12 +336,12 @@
             @change="onPickFiles"
           />
           <div class="om-composer-bar">
-            <a-tooltip title="引用资源（应用/网站/主机/文件/目录），也可在输入框直接打 @">
+            <a-tooltip :title="t('opsagent.ref.picker')">
               <button type="button" class="om-plus om-ref-btn" :class="{ on: refPickerOpen }" @click="triggerRefPicker">
                 <span class="om-at-glyph">@</span>
               </button>
             </a-tooltip>
-            <a-tooltip title="添加附件（文件/图片，也可直接粘贴）">
+            <a-tooltip :title="t('opsagent.attach.add')">
               <button type="button" class="om-plus om-attach-btn" :disabled="uploading > 0" @click="pickFiles">
                 <PaperClipOutlined />
               </button>
@@ -373,7 +373,7 @@
             <a-dropdown :trigger="['click']" placement="topLeft" :disabled="effortLocked">
               <button type="button" class="om-pill om-pill-effort" :class="{ locked: effortLocked }" :title="effortTip">
                 <RiseOutlined class="om-pill-icon" />
-                <span class="om-pill-label">思考 {{ effortLabel(effortValue) }}</span>
+                <span class="om-pill-label">{{ t('opsagent.effort.pill', { name: effortLabel(effortValue) }) }}</span>
                 <LockOutlined v-if="effortLocked" class="om-pill-caret" />
                 <DownOutlined v-else class="om-pill-caret" />
               </button>
@@ -382,7 +382,7 @@
                   <a-menu-item v-for="e in effortMenu" :key="e">
                     <div class="om-effort-opt">
                       <span class="om-effort-name">{{ effortLabel(e) }}</span>
-                      <small class="om-effort-raw">{{ e === EFFORT_MODEL_DEFAULT ? '不发送' : e }}</small>
+                      <small class="om-effort-raw">{{ e === EFFORT_MODEL_DEFAULT ? t('opsagent.effort.notSent') : e }}</small>
                       <CheckOutlined v-if="e === effortValue" class="om-mode-check" />
                     </div>
                   </a-menu-item>
@@ -395,7 +395,7 @@
                 type="button"
                 class="om-pill om-pill-host"
                 :class="{ 'is-empty': !hostLabelName, locked: !!curSession }"
-                :title="curSession ? '会话已创建，绑定主机不可更改' : '选择本次会话要操作的主机（可选）'"
+                :title="curSession ? t('opsagent.host.lockedTip') : t('opsagent.host.pickTip')"
               >
                 <CloudServerOutlined class="om-pill-icon" />
                 <span class="om-pill-label">{{ hostLabel }}</span>
@@ -404,7 +404,7 @@
               </button>
               <template #overlay>
                 <a-menu class="om-pill-menu om-host-menu" :selected-keys="hostSel != null ? [String(hostSel)] : ['none']" @click="onHostMenu">
-                  <a-menu-item key="none"><span class="om-host-none">不绑定主机</span></a-menu-item>
+                  <a-menu-item key="none"><span class="om-host-none">{{ t('opsagent.host.none') }}</span></a-menu-item>
                   <a-menu-item v-for="h in hosts" :key="String(h.id)">{{ h.name }}</a-menu-item>
                 </a-menu>
               </template>
@@ -422,68 +422,68 @@
                 <div class="om-tools-panel">
                   <div class="om-tools-head">
                     <span class="om-tools-ico"><ToolOutlined /></span>
-                    <span class="om-tools-title">可用工具</span>
+                    <span class="om-tools-title">{{ t('opsagent.tools.title') }}</span>
                     <span class="om-tools-count">{{ tools.length }}</span>
-                    <button type="button" class="om-tools-close" title="关闭" @click.stop="toolsOpen = false">
+                    <button type="button" class="om-tools-close" :title="t('common.close')" @click.stop="toolsOpen = false">
                       <CloseOutlined />
                     </button>
                   </div>
                   <div class="om-tools-body">
-                    <a-input v-model:value="toolQuery" size="small" allow-clear placeholder="搜索工具名称 / 用途" class="om-tools-search">
+                    <a-input v-model:value="toolQuery" size="small" allow-clear :placeholder="t('opsagent.tools.searchPlaceholder')" class="om-tools-search">
                       <template #prefix><SearchOutlined /></template>
                     </a-input>
-                    <div class="om-tools-tip">已按「{{ modeLabel }}」过滤；处置类工具会单独标注。</div>
+                    <div class="om-tools-tip">{{ t('opsagent.tools.filtered', { mode: modeLabel }) }}</div>
                     <div v-if="unsyncedExtNames" class="om-tools-tip om-tools-warn">
-                      外部 MCP（{{ unsyncedExtNames }}）尚未同步工具清单，请到 设置 → 运维Agent → 外部 MCP 点「同步工具」。
+                      {{ t('opsagent.tools.extUnsynced', { names: unsyncedExtNames }) }}
                     </div>
                     <a-spin :spinning="toolsLoading">
                       <div class="om-tools-scroll">
                         <template v-if="builtinTools.length">
-                          <div class="om-tools-group">内置工具</div>
-                          <div v-for="t in builtinTools" :key="t.name" class="om-tool-row">
+                          <div class="om-tools-group">{{ t('opsagent.tools.groupBuiltin') }}</div>
+                          <div v-for="tool in builtinTools" :key="tool.name" class="om-tool-row">
                             <div class="om-tool-name">
-                              <span class="mono">{{ t.name }}</span>
-                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                              <span class="mono">{{ tool.name }}</span>
+                              <a-tag v-if="tool.mutating" color="red" class="om-tool-tag">{{ t('opsagent.tools.tagMutating') }}</a-tag>
                             </div>
-                            <div class="om-tool-desc">{{ t.desc }}</div>
+                            <div class="om-tool-desc">{{ tool.desc }}</div>
                           </div>
                         </template>
                         <template v-if="panelTools.length">
-                          <div class="om-tools-group">面板工具</div>
-                          <div v-for="t in panelTools" :key="t.name" class="om-tool-row">
+                          <div class="om-tools-group">{{ t('opsagent.tools.groupPanel') }}</div>
+                          <div v-for="tool in panelTools" :key="tool.name" class="om-tool-row">
                             <div class="om-tool-name">
-                              <span class="mono">{{ t.name }}</span>
-                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                              <span class="mono">{{ tool.name }}</span>
+                              <a-tag v-if="tool.mutating" color="red" class="om-tool-tag">{{ t('opsagent.tools.tagMutating') }}</a-tag>
                             </div>
-                            <div class="om-tool-desc">{{ t.desc }}</div>
+                            <div class="om-tool-desc">{{ tool.desc }}</div>
                           </div>
                         </template>
                         <template v-if="extMcpTools.length">
-                          <div class="om-tools-group">外部 MCP</div>
-                          <div v-for="t in extMcpTools" :key="t.name" class="om-tool-row">
+                          <div class="om-tools-group">{{ t('opsagent.tools.groupExt') }}</div>
+                          <div v-for="tool in extMcpTools" :key="tool.name" class="om-tool-row">
                             <div class="om-tool-name">
-                              <span class="mono">{{ t.name }}</span>
-                              <a-tag v-if="t.server" class="om-tool-tag">{{ t.server }}</a-tag>
-                              <a-tag v-if="t.mutating" color="red" class="om-tool-tag">处置类</a-tag>
+                              <span class="mono">{{ tool.name }}</span>
+                              <a-tag v-if="tool.server" class="om-tool-tag">{{ tool.server }}</a-tag>
+                              <a-tag v-if="tool.mutating" color="red" class="om-tool-tag">{{ t('opsagent.tools.tagMutating') }}</a-tag>
                             </div>
-                            <div class="om-tool-desc">{{ t.desc }}</div>
+                            <div class="om-tool-desc">{{ tool.desc }}</div>
                           </div>
                         </template>
-                        <div v-if="!filteredTools.length && !toolsLoading" class="om-tools-empty">没有匹配的工具</div>
+                        <div v-if="!filteredTools.length && !toolsLoading" class="om-tools-empty">{{ t('opsagent.tools.empty') }}</div>
                       </div>
                     </a-spin>
                   </div>
                 </div>
               </template>
-              <button type="button" class="om-pill om-pill-tools" :class="{ on: toolsOpen }" title="查看当前可用工具">
+              <button type="button" class="om-pill om-pill-tools" :class="{ on: toolsOpen }" :title="t('opsagent.tools.openTip')">
                 <ToolOutlined class="om-pill-icon" />
-                <span class="om-pill-label">工具</span>
+                <span class="om-pill-label">{{ t('opsagent.tools.pill') }}</span>
               </button>
             </a-popover>
             <a-tooltip placement="top">
               <template #title>
                 <div class="om-ctx-tip">
-                  <div class="om-ctx-tip-title">上下文用量（估算）</div>
+                  <div class="om-ctx-tip-title">{{ t('opsagent.context.title') }}</div>
                   <div class="om-ctx-tip-value">{{ ctxTipValue }}</div>
                   <div class="om-ctx-tip-sub">{{ ctxTipSub }}</div>
                 </div>
@@ -496,27 +496,27 @@
                 <span class="om-ctx-label" v-if="ctxReady">{{ ctxPercent }}%</span>
               </span>
             </a-tooltip>
-            <span class="om-kbd om-hint">{{ canContinue ? '任务已停止 · 点继续接着跑' : busySession ? 'Enter 排队发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}</span>
+            <span class="om-kbd om-hint">{{ canContinue ? t('opsagent.composer.hintContinue') : busySession ? t('opsagent.composer.hintQueue') : t('opsagent.composer.hintSend') }}</span>
             <a-popconfirm
               v-if="curSession && curSession.status === 'running'"
-              title="打断当前任务，立即发送这条消息？（当前工具调用结束后生效）"
-              ok-text="立即发送"
-              cancel-text="取消"
+              :title="t('opsagent.composer.sendNowConfirm')"
+              :ok-text="t('opsagent.composer.sendNow')"
+              :cancel-text="t('common.cancel')"
               @confirm="interruptSendNow"
             >
-              <a-button size="small" class="om-now" :loading="sending" :disabled="!canSend || uploading > 0" title="立即发送（打断当前任务）">
+              <a-button size="small" class="om-now" :loading="sending" :disabled="!canSend || uploading > 0" :title="t('opsagent.composer.sendNowTitle')">
                 <template #icon><ThunderboltOutlined /></template>
               </a-button>
             </a-popconfirm>
-            <a-tooltip v-if="curSession && curSession.status === 'running'" title="停止会话">
+            <a-tooltip v-if="curSession && curSession.status === 'running'" :title="t('opsagent.composer.stop')">
               <a-button size="small" type="primary" danger class="om-stop" @click="ops.stop(curSession.id)">
                 <template #icon><PoweroffOutlined /></template>
               </a-button>
             </a-tooltip>
-            <a-tooltip v-if="canContinue" placement="topRight" title="继续上次未完成的任务（无需输入内容）">
+            <a-tooltip v-if="canContinue" placement="topRight" :title="t('opsagent.composer.continueTitle')">
               <button
                 type="button" class="om-continue" :disabled="sending || uploading > 0"
-                aria-label="继续" @click="continueSession"
+                :aria-label="t('opsagent.composer.continue')" @click="continueSession"
               >
                 <LoadingOutlined v-if="sending" spin />
                 <svg v-else viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
@@ -526,7 +526,7 @@
             </a-tooltip>
             <a-button v-else size="small" type="primary" class="om-send" :loading="sending" :disabled="!canSend || uploading > 0" @click="send">
               <template #icon><SendOutlined /></template>
-              {{ busySession ? '排队' : '发送' }}
+              {{ busySession ? t('opsagent.composer.queue') : t('opsagent.composer.send') }}
             </a-button>
           </div>
         </div>
@@ -548,6 +548,8 @@ import {
   AppstoreOutlined, GlobalOutlined, FolderOpenOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import { fmtDateTime, fmtNumber } from '../utils/format'
 import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
@@ -562,6 +564,7 @@ import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
 import { isPending, summaryCount, fmtArgs, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
+const { t } = useI18n()
 const input = ref('')
 // 新会话的草稿选择（防御模式/绑定主机/思考强度）：localStorage 持久化，页面刷新后重开仍能回显上次所选
 const DRAFT_KEY = 'zj.opsagent.composer'
@@ -620,11 +623,11 @@ function refIcon(kind: OpsRefKind) {
   return CloudServerOutlined
 }
 function refTitle(r: OpsRef) {
-  if (r.kind === 'dir') return `目录引用：${r.label}（发送后模型可读取该目录内容）`
-  if (r.kind === 'file') return `文件引用：${r.label}（发送后模型可用 read_file 读取）`
-  if (r.kind === 'app') return `应用引用：${r.label}（发送后模型获得应用目录/服务/站点信息）`
-  if (r.kind === 'site') return `网站引用：${r.label}`
-  return `主机引用：${r.label}`
+  if (r.kind === 'dir') return t('opsagent.ref.dirTitle', { name: r.label })
+  if (r.kind === 'file') return t('opsagent.ref.fileTitle', { name: r.label })
+  if (r.kind === 'app') return t('opsagent.ref.appTitle', { name: r.label })
+  if (r.kind === 'site') return t('opsagent.ref.siteTitle', { name: r.label })
+  return t('opsagent.ref.hostTitle', { name: r.label })
 }
 function removeRef(r: OpsRef) {
   const key = refKey(r)
@@ -699,7 +702,7 @@ function onRefPick(refs: OpsRef[]) {
     if (composerRefs.value.length >= MAX_REFS) { skipped++; continue }
     composerRefs.value.push(r)
   }
-  if (skipped > 0) message.warning(`最多引用 ${MAX_REFS} 个资源，已忽略超出部分`)
+  if (skipped > 0) message.warning(t('opsagent.ref.limit', { n: MAX_REFS }))
   nextTick(() => taRef.value?.focus())
 }
 function triggerRefPicker() {
@@ -760,11 +763,11 @@ async function addFiles(files: File[]) {
   if (!files.length) return
   for (const f of files) {
     if (composerAttachments.value.length >= MAX_ATTACHMENTS) {
-      message.warning(`最多添加 ${MAX_ATTACHMENTS} 个附件`)
+      message.warning(t('opsagent.attach.max', { n: MAX_ATTACHMENTS }))
       break
     }
     if (f.size > 20 * 1024 * 1024) {
-      message.warning(`「${f.name}」超过 20MB，请先压缩或拆分`)
+      message.warning(t('opsagent.attach.tooLarge', { name: f.name }))
       continue
     }
     uploading.value++
@@ -772,7 +775,7 @@ async function addFiles(files: File[]) {
       const a = await ops.uploadAttachment(f)
       composerAttachments.value.push(a)
     } catch (e: any) {
-      message.error(e?.response?.data?.error || e?.message || `「${f.name}」上传失败`)
+      message.error(e?.response?.data?.error || e?.message || t('opsagent.attach.uploadFailed', { name: f.name }))
     } finally {
       uploading.value--
     }
@@ -842,9 +845,9 @@ async function onSideMenu(info: { key: string | number }) {
   if (key === 'read-all') {
     try {
       await ops.markAllViewed()
-      message.success('已把全部会话标为已读')
+      message.success(t('opsagent.session.markAllReadDone'))
     } catch (e: any) {
-      message.error(e?.response?.data?.error || '操作失败')
+      message.error(e?.response?.data?.error || t('errors.operationFailed'))
     }
   }
 }
@@ -873,9 +876,9 @@ async function onCancelBackgroundJob(job: OpsJob) {
   if (ops.currentId == null) return
   try {
     await ops.cancelJob(ops.currentId, job.id)
-    message.success(`已终止后台命令 #${job.id}`)
+    message.success(t('opsagent.jobs.cancelDone', { id: job.id }))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '终止后台命令失败')
+    message.error(e?.response?.data?.error || t('opsagent.jobs.cancelFailed'))
   }
 }
 // 会话是否正忙（运行中/待确认）：此时发送走「排队」，另给「立即发送」打断入口
@@ -893,9 +896,9 @@ const canContinue = computed(() => {
 })
 const queueTip = computed(() => {
   const st = curSession.value?.status
-  if (st === 'interrupted' || st === 'error') return '已暂停 · 点「立即发送」继续'
-  if (st === 'running' || st === 'waiting_confirm') return '当前任务结束后逐条自动发送'
-  return '正在发送'
+  if (st === 'interrupted' || st === 'error') return t('opsagent.queue.tipPaused')
+  if (st === 'running' || st === 'waiting_confirm') return t('opsagent.queue.tipRunning')
+  return t('opsagent.queue.tipSending')
 })
 
 // ---- 分叉 / 回退 ----
@@ -911,14 +914,14 @@ async function downloadSession(s: OpsSession) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${(s.title || '运维会话').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)}.md`
+    a.download = `${(s.title || t('opsagent.session.defaultTitle')).replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)}.md`
     document.body.appendChild(a)
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    message.success('会话已开始下载')
+    message.success(t('opsagent.session.downloadStarted'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || e?.message || '下载失败')
+    message.error(e?.response?.data?.error || e?.message || t('opsagent.session.downloadFailed'))
   }
 }
 /** 分叉：复制该点之前的会话历史到新会话，并切换过去。 */
@@ -928,10 +931,10 @@ async function onFork(msg: OpsMessage) {
   forking.value = true
   try {
     const sess = await ops.fork(id, msg.id)
-    message.success(`已分叉为新会话：${sess.title}`)
+    message.success(t('opsagent.fork.done', { title: sess.title }))
     if (isMobile.value) sideOpen.value = false
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '分叉失败')
+    message.error(e?.response?.data?.error || t('opsagent.fork.failed'))
   } finally {
     forking.value = false
   }
@@ -953,17 +956,15 @@ function confirmRewind(opts: {
     title: opts.title,
     content: h('div', [
       h('p', { style: 'margin-bottom:8px' }, [
-        opts.messageId > 0
-          ? '该消息之后的所有对话、排队消息与任务清单都会被删除，会话从这里继续。'
-          : '该会话的全部消息、排队消息与任务清单都会被删除，会话回到初始状态。',
+        opts.messageId > 0 ? t('opsagent.rewind.cutAfter') : t('opsagent.rewind.cutAll'),
       ]),
       h('p', { style: 'margin-bottom:8px;color:#909399;font-size:12px' },
-        `回退点：${opts.preview || '（图片消息）'}`),
+        t('opsagent.rewind.point', { preview: opts.preview || t('opsagent.rewind.imageMessage') })),
       h('p', { style: 'margin:0;color:#cf1322;font-size:12px' },
-        '之后写过/编辑过的文件不会自动还原，会在回退点下方生成一份清单，可复制给 AI 还原。'),
+        t('opsagent.rewind.filesNote')),
     ]),
     okText: opts.okText,
-    cancelText: '取消',
+    cancelText: t('common.cancel'),
     // 绿色确认按钮（回退可恢复，不用红色危险色）；Modal 挂在 body 上，样式放非 scoped 块
     okButtonProps: { type: 'primary', class: 'om-rewind-ok' } as any,
     onOk: async () => {
@@ -971,11 +972,11 @@ function confirmRewind(opts: {
       try {
         const r = await ops.rewind(id, opts.messageId)
         message.success(r.files.length
-          ? `已回退，生成 ${r.files.length} 条文件还原记录`
-          : '已回退，该点之后没有文件改动')
+          ? t('opsagent.rewind.doneFiles', { n: r.files.length })
+          : t('opsagent.rewind.noFiles'))
         opts.onDone?.(r)
       } catch (e: any) {
-        message.error(e?.response?.data?.error || '回退失败')
+        message.error(e?.response?.data?.error || t('opsagent.rewind.failed'))
       } finally {
         rewinding.value = false
       }
@@ -987,8 +988,8 @@ function onRewind(msg: OpsMessage) {
   confirmRewind({
     messageId: msg.id,
     preview: (msg.content || '').replace(/\s+/g, ' ').slice(0, 60),
-    title: '回退到此消息？',
-    okText: '确认回退',
+    title: t('opsagent.rewind.titleMessage'),
+    okText: t('opsagent.rewind.ok'),
   })
 }
 
@@ -1003,9 +1004,9 @@ async function onEdit(msg: OpsMessage) {
   const preview = (msg.content || '').replace(/\s+/g, ' ').slice(0, 60)
   confirmRewind({
     messageId: prev,
-    preview: preview || '（图片消息）',
-    title: '编辑这条消息？',
-    okText: '回退并编辑',
+    preview,
+    title: t('opsagent.rewind.titleEdit'),
+    okText: t('opsagent.rewind.okEdit'),
     onDone: () => {
       // 回退点之后的消息已删，把原文与图片引用放回输入区
       input.value = msg.content || ''
@@ -1020,10 +1021,10 @@ async function onEdit(msg: OpsMessage) {
   })
 }
 
-const openTodos = computed(() => curTodos.value.filter(t => t.status !== 'completed'))
-const todoDone = computed(() => curTodos.value.filter(t => t.status === 'completed').length)
+const openTodos = computed(() => curTodos.value.filter(td => td.status !== 'completed'))
+const todoDone = computed(() => curTodos.value.filter(td => td.status === 'completed').length)
 const todoPercent = computed(() => curTodos.value.length ? Math.round((todoDone.value / curTodos.value.length) * 100) : 0)
-const currentTodo = computed(() => curTodos.value.find(t => t.status === 'in_progress') || openTodos.value[0] || null)
+const currentTodo = computed(() => curTodos.value.find(td => td.status === 'in_progress') || openTodos.value[0] || null)
 const todoExpanded = ref(false)
 watch(() => ops.currentId, () => { todoExpanded.value = false })
 watch(() => openTodos.value.length, n => { if (!n) todoExpanded.value = false })
@@ -1036,7 +1037,7 @@ const hostLabelName = computed(() => {
   const id = curSession.value ? curSession.value.hostId ?? undefined : hostId.value
   return hosts.value.find(h => h.id === id)?.name || ''
 })
-const hostLabel = computed(() => hostLabelName.value || (curSession.value ? '未绑定主机' : '绑定主机'))
+const hostLabel = computed(() => hostLabelName.value || (curSession.value ? t('opsagent.host.unbound') : t('opsagent.host.bind')))
 // 自定义下拉（胶囊触发器 + a-menu）：模式/主机都不再依赖 a-select 的边框样式
 const onModeMenu = (info: { key: string | number }) => { void onModeChange(String(info.key) as OpsMode) }
 const onHostMenu = (info: { key: string | number }) => {
@@ -1052,9 +1053,9 @@ async function loadOlder() {
   loadingOlder.value = true
   try {
     const n = await ops.fetchOlderMessages(id)
-    if (!n) message.info('已经到最早消息了')
+    if (!n) message.info(t('opsagent.noOlder'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '加载更早消息失败')
+    message.error(e?.response?.data?.error || t('opsagent.loadOlderFailed'))
   } finally {
     loadingOlder.value = false
   }
@@ -1071,9 +1072,9 @@ const modeLocked = computed(() => {
 })
 const modeLabel = computed(() => opsModeLabel(curMode.value))
 const modeTip = computed(() => {
-  if (!curSession.value) return '本次会话的防御模式：仅观察只做分析建议，执行前确认需人工放行，自动处置直接执行（全程审计）'
-  if (modeLocked.value) return '会话运行中不可切换防御模式，停止后可改'
-  return '切换该会话的防御模式（下一轮对话生效）'
+  if (!curSession.value) return t('opsagent.mode.newTip')
+  if (modeLocked.value) return t('opsagent.mode.locked')
+  return t('opsagent.mode.switchTip')
 })
 // ---- 思考强度（会话级 reasoning_effort）----
 // 候选列表来自设置页；新会话默认用配置默认值，已有会话默认展示自身快照值。
@@ -1094,9 +1095,9 @@ const effortLocked = computed(() => modeLocked.value)
 const customEffort = computed(() => ops.settings?.agent?.customEffort || '')
 const effortTip = computed(() => {
   if (curSession.value) {
-    return effortLocked.value ? '会话运行中不可切换思考强度，停止后可改' : '切换本会话的思考强度（下一轮对话生效）'
+    return effortLocked.value ? t('opsagent.effort.locked') : t('opsagent.effort.switchTip')
   }
-  return '本次新会话的思考强度，默认取「事件与防御 → 自定义会话思考强度」（可为「模型默认」，此时不发送 reasoning_effort）'
+  return t('opsagent.effort.newTip')
 })
 function onEffortMenu(info: { key: string | number }) {
   const v = String(info.key)
@@ -1110,9 +1111,9 @@ function onEffortMenu(info: { key: string | number }) {
   void (async () => {
     try {
       const applied = await ops.setSessionEffort(sess.id, v)
-      message.success(`思考强度已切换为「${effortLabel(applied)}」`)
+      message.success(t('opsagent.effort.switched', { name: effortLabel(applied) }))
     } catch (e: any) {
-      message.error(e?.response?.data?.error || '切换失败')
+      message.error(e?.response?.data?.error || t('opsagent.effort.switchFailed'))
     }
   })()
 }
@@ -1136,11 +1137,11 @@ const toolQuery = ref('')
 const filteredTools = computed(() => {
   const q = toolQuery.value.trim().toLowerCase()
   if (!q) return tools.value
-  return tools.value.filter(t => t.name.toLowerCase().includes(q) || (t.desc || '').toLowerCase().includes(q))
+  return tools.value.filter(tool => tool.name.toLowerCase().includes(q) || (tool.desc || '').toLowerCase().includes(q))
 })
-const builtinTools = computed(() => filteredTools.value.filter(t => t.builtin))
-const panelTools = computed(() => filteredTools.value.filter(t => !t.builtin && t.source !== 'ext'))
-const extMcpTools = computed(() => filteredTools.value.filter(t => t.source === 'ext'))
+const builtinTools = computed(() => filteredTools.value.filter(tool => tool.builtin))
+const panelTools = computed(() => filteredTools.value.filter(tool => !tool.builtin && tool.source !== 'ext'))
+const extMcpTools = computed(() => filteredTools.value.filter(tool => tool.source === 'ext'))
 const unsyncedExtNames = computed(() => (ops.extmcp?.servers || [])
   .filter(s => s.enabled && (!s.status?.syncedAt || new Date(s.status.syncedAt).getFullYear() < 2000))
   .map(s => s.name || s.id)
@@ -1152,7 +1153,7 @@ async function loadTools() {
     const r = await get<{ items: OpsToolInfo[] }>(`/api/opsagent/tools?${q}`)
     tools.value = r.items || []
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '获取工具列表失败')
+    message.error(e?.response?.data?.error || t('opsagent.tools.loadFailed'))
   } finally {
     toolsLoading.value = false
   }
@@ -1192,7 +1193,7 @@ async function onAskSubmit(answers: Record<string, string>) {
   try {
     await ops.answerAsk(id, pa.callId, 'accept', answers)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '提交回答失败')
+    message.error(e?.response?.data?.error || t('opsagent.ask.submitFailed'))
   } finally {
     asking.value = false
   }
@@ -1205,7 +1206,7 @@ async function onAskDecline() {
   try {
     await ops.answerAsk(id, pa.callId, 'decline', {})
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '跳过失败')
+    message.error(e?.response?.data?.error || t('opsagent.ask.declineFailed'))
   } finally {
     asking.value = false
   }
@@ -1221,16 +1222,25 @@ async function onModeChange(mode: OpsMode) {
   if (modeLocked.value || mode === sess.defenseMode) return
   try {
     await ops.setSessionMode(sess.id, mode)
-    message.success(`防御模式已切换为「${opsModeLabel(mode)}」`)
+    message.success(t('opsagent.mode.switched', { name: opsModeLabel(mode) }))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '切换失败')
+    message.error(e?.response?.data?.error || t('opsagent.mode.switchFailed'))
   }
 }
 
-const statusLabel = (s: string) =>
-  ({ running: '运行中', waiting_confirm: '待确认', idle: '已完成', interrupted: '已中断', error: '出错' }[s] || s)
+const statusLabels = computed<Record<string, string>>(() => ({
+  running: t('opsagent.status.running'),
+  waiting_confirm: t('opsagent.status.waitingConfirm'),
+  idle: t('opsagent.status.idle'),
+  interrupted: t('opsagent.status.interrupted'),
+  error: t('opsagent.status.error'),
+}))
+const statusLabel = (s: string) => statusLabels.value[s] || s
 const sourceLabel = (s: OpsSession) =>
-  s.source === 'inspect' ? '巡检' : s.source === 'fork' ? '分叉' : s.source.startsWith('event:') ? '事件' : ''
+  s.source === 'inspect' ? t('opsagent.source.inspect')
+    : s.source === 'fork' ? t('opsagent.source.fork')
+      : s.source.startsWith('event:') ? t('opsagent.source.event')
+        : ''
 // 已查看判定统一走 store 的 isSessionRead（时间戳解析比较，兼容 Z/时区偏移两种格式）
 const isRead = isSessionRead
 const dotClass = (s: OpsSession) => {
@@ -1259,25 +1269,35 @@ const ctxDash = computed(() => {
   return `${filled.toFixed(2)} ${RING_CIRC.toFixed(2)}`
 })
 const ctxTipValue = computed(() =>
-  ctxReady.value ? `${fmtTokens(ctx.value!.tokens)} / ${fmtTokens(ctx.value!.limit)} tokens（${ctxPercent.value}%）` : '等待本轮模型返回',
+  ctxReady.value
+    ? t('opsagent.context.value', {
+      used: fmtTokens(ctx.value!.tokens),
+      limit: fmtTokens(ctx.value!.limit),
+      percent: ctxPercent.value,
+    })
+    : t('opsagent.context.waiting'),
 )
 const ctxTipSub = computed(() =>
-  ctxReady.value ? '估算值 · 超过窗口 75% 时自动压缩早期上下文' : '发送消息后开始统计，每轮模型调用后实时更新',
+  ctxReady.value ? t('opsagent.context.subEstimated') : t('opsagent.context.subWaiting'),
 )
 const ctxAria = computed(() =>
-  ctxReady.value ? `上下文占用 ${ctxPercent.value}%（${ctx.value!.tokens} / ${ctx.value!.limit} tokens）` : '上下文用量统计中',
+  ctxReady.value
+    ? t('opsagent.context.aria', {
+      percent: ctxPercent.value,
+      used: fmtNumber(ctx.value!.tokens),
+      limit: fmtNumber(ctx.value!.limit),
+    })
+    : t('opsagent.context.ariaWaiting'),
 )
 const fmtTokens = (n?: number) => {
   if (!n || n <= 0) return '0'
   return n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + 'k' : String(n)
 }
-const fmtTime = (t: string) => {
-  const d = new Date(t)
-  return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
+const fmtTime = (ts: string) =>
+  fmtDateTime(ts, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 
-const fillExample = (t: string) => {
-  input.value = t
+const fillExample = (example: string) => {
+  input.value = example
   nextTick(() => taRef.value?.focus())
 }
 
@@ -1321,20 +1341,22 @@ const startNew = () => {
   nextTick(() => taRef.value?.focus())
 }
 
+// 状态帧滞后（本地显示空闲、服务端已开始跑）时后端返回该错误码：不弹报错，自动改走排队。
+const ERR_SESSION_RUNNING = 'opsagent.session_running'
+
 // 「继续」：中断/异常停止后一键续跑（不污染输入框，等同发送一条「继续」）
-const CONTINUE_MESSAGE = '继续'
 async function continueSession() {
   const id = ops.currentId
   if (id == null || sending.value) return
   sending.value = true
   try {
-    await ops.sendMessage(id, CONTINUE_MESSAGE)
+    await ops.sendMessage(id, t('opsagent.composer.continue'))
     // WS 断连时状态帧可能丢，主动拉一次详情，避免继续按钮一直挂着
     void ops.fetchSessionDetail(id)
   } catch (e: any) {
     const err = String(e?.response?.data?.error || '')
     // 状态帧滞后：服务端已在运行就直接当作已继续，避免重复提示
-    if (!err.includes('会话正在运行中')) message.error(err || '继续失败')
+    if (e?.response?.data?.code !== ERR_SESSION_RUNNING) message.error(err || t('opsagent.composer.continueFailed'))
     void ops.fetchSessionDetail(id)
   } finally {
     sending.value = false
@@ -1364,20 +1386,20 @@ async function send() {
   } catch (e: any) {
     const err = String(e?.response?.data?.error || '')
     // 状态帧滞后（本地显示空闲、服务端已开始跑）：不弹报错，自动改走排队
-    if (ops.currentId != null && err.includes('会话正在运行中')) {
+    if (ops.currentId != null && e?.response?.data?.code === ERR_SESSION_RUNNING) {
       try {
         await ops.enqueueMessage(ops.currentId, msg, attachmentIds, references)
         input.value = ''
         clearAttachments()
         clearRefs()
         closeRefPickerSilently()
-        message.info('会话刚开始运行，消息已加入排队')
+        message.info(t('opsagent.queue.enqueued'))
       } catch (e2: any) {
-        message.error(e2?.response?.data?.error || '排队失败')
+        message.error(e2?.response?.data?.error || t('opsagent.queue.enqueueFailed'))
       }
       return
     }
-    message.error(err || '发送失败')
+    message.error(err || t('opsagent.composer.failed'))
   } finally {
     sending.value = false
     onContentChanged()
@@ -1397,9 +1419,9 @@ async function interruptSendNow() {
     clearAttachments()
     clearRefs()
     closeRefPickerSilently()
-    if (r?.interrupted) message.success('已打断当前任务，正在立即发送')
+    if (r?.interrupted) message.success(t('opsagent.composer.interrupted'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '发送失败')
+    message.error(e?.response?.data?.error || t('opsagent.composer.failed'))
   } finally {
     sending.value = false
     onContentChanged()
@@ -1411,9 +1433,9 @@ async function promoteQueued(q: OpsQueueItem) {
   if (ops.currentId == null) return
   try {
     const r = await ops.promoteQueued(ops.currentId, q.id)
-    if (r?.interrupted) message.success('已打断当前任务，正在发送该条排队消息')
+    if (r?.interrupted) message.success(t('opsagent.queue.promoted'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '操作失败')
+    message.error(e?.response?.data?.error || t('errors.operationFailed'))
   }
 }
 
@@ -1422,7 +1444,7 @@ async function removeQueued(q: OpsQueueItem) {
   try {
     await ops.removeQueued(ops.currentId, q.id)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '取消失败')
+    message.error(e?.response?.data?.error || t('opsagent.queue.cancelFailed'))
   }
 }
 
@@ -1442,10 +1464,10 @@ async function loadHosts() {
   try {
     const list = await get<any[]>('/api/hosts')
     hosts.value = (list || []).map(h => ({
-    id: h.id,
-    // 本机伪主机默认名就叫「本机」，避免显示成「本机（本机）」；改名后再补标记
-    name: h.local && !String(h.name || '').includes('本机') ? h.name + '（本机）' : h.name,
-  }))
+      id: h.id,
+      // 名称由后端按界面语言本地化（内置本机为默认名，用户改名后补「本机」标记）。
+      name: h.name,
+    }))
   } catch { /* ignore */ }
 }
 

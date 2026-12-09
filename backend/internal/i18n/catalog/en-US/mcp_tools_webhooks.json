@@ -1,0 +1,4 @@
+{
+  "mcp.tool.webhooks_list.description": "List all Hooks in the Webhooks plugin (id/project path/enabled)",
+  "mcp.tool.webhooks_trigger.description": "Manually trigger one Hook deployment"
+}

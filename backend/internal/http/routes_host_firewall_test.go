@@ -52,6 +52,17 @@ func doJSON(t *testing.T, s *Server, method, path, body string) *httptest.Respon
 	return w
 }
 
+// errCodeOf 断言错误响应体可解析，并返回稳定的语义错误码（不依赖界面语言文案）。
+func errCodeOf(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析错误响应失败: %v body=%s", err, w.Body.String())
+	}
+	code, _ := body["code"].(string)
+	return code
+}
+
 func TestHostFirewallConfigAndState(t *testing.T) {
 	s, hostID := newFirewallRouteServer(t)
 	base := "/api/hosts/" + itoa(hostID) + "/firewall"
@@ -102,15 +113,15 @@ func TestHostFirewallApplyGuard(t *testing.T) {
 
 	// Agent 离线时应用必须被拦住，不能产生“已应用”的假象。
 	w := doJSON(t, s, http.MethodPost, base+"/apply", `{"enabled":true,"rules":[{"protocol":"tcp","portSpec":"80","enabled":true}]}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "离线") {
+	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_apply_failed" {
 		t.Fatalf("离线 apply 应 400，code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = doJSON(t, s, http.MethodPost, base+"/confirm", `{"revision":1}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "离线") {
+	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_confirm_failed" {
 		t.Fatalf("离线 confirm 应 400，code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = doJSON(t, s, http.MethodPost, base+"/rollback", "")
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "离线") {
+	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_rollback_failed" {
 		t.Fatalf("离线 rollback 应 400，code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = doJSON(t, s, http.MethodPost, base+"/apply", `not-json`)
@@ -155,7 +166,7 @@ func TestHostFirewallLocalHostAccepted(t *testing.T) {
 		t.Skip("当前测试环境有 nft，跳过缺失预检用例")
 	}
 	w = doJSON(t, s, http.MethodPost, base+"/apply", `{"enabled":true}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "本机防火墙不可用") {
+	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_apply_failed" {
 		t.Fatalf("本机缺少 nft 时 apply 应 400 预检错误，code=%d body=%s", w.Code, w.Body.String())
 	}
 }

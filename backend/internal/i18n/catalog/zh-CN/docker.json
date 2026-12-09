@@ -1,0 +1,10 @@
+{
+  "docker.info_failed": "读取 Docker 信息失败",
+  "docker.containers_failed": "读取容器列表失败",
+  "docker.stats_failed": "读取容器状态失败",
+  "docker.container_action_failed": "容器操作失败",
+  "docker.images_failed": "读取镜像列表失败",
+  "docker.image_remove_failed": "删除镜像失败",
+  "docker.networks_failed": "读取网络列表失败",
+  "docker.volumes_failed": "读取存储卷列表失败"
+}

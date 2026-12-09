@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/backup"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	portforwardpanel "zjpanel/backend/internal/portforward/panel"
 )
@@ -55,7 +56,7 @@ func (s *Server) regBackupAdmin() {
 	}, func(action string, args map[string]any) (string, error) {
 		switch action {
 		case "items":
-			return mcpJSON(map[string]any{"items": backup.ItemMetas()})
+			return mcpJSON(map[string]any{"items": backup.ItemMetas(i18n.LastSeen())})
 		case "list":
 			list, err := s.Backup.List()
 			if err != nil {

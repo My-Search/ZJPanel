@@ -4,28 +4,28 @@
     <a-card size="small" class="list-card" :body-style="listBodyStyle">
       <div class="list-head">
         <div class="search-wrap">
-          <a-input v-model:value="kw" class="host-search" placeholder="搜索主机 / 地址 / 分组" allow-clear>
+          <a-input v-model:value="kw" class="host-search" :placeholder="t('hosts.list.searchPlaceholder')" allow-clear>
             <template #prefix><SearchOutlined class="search-icon" /></template>
           </a-input>
         </div>
         <div class="add-host-wrap">
           <a-dropdown>
             <a-button type="primary" block class="add-host-btn">
-              <PlusOutlined /> 添加主机
+              <PlusOutlined /> {{ t('hosts.list.addHost') }}
             </a-button>
             <template #overlay>
               <a-menu @click="({ key }: any) => key === 'ssh' ? openAdd() : openRegister()">
-                <a-menu-item key="ssh">SSH 添加（可顺带装 Agent）</a-menu-item>
-                <a-menu-item key="cmd">命令安装（复制到目标机执行）</a-menu-item>
+                <a-menu-item key="ssh">{{ t('hosts.list.addViaSsh') }}</a-menu-item>
+                <a-menu-item key="cmd">{{ t('hosts.list.addViaCommand') }}</a-menu-item>
               </a-menu>
             </template>
           </a-dropdown>
         </div>
         <a-button class="transfer-btn" @click="transferOpen = true">
-          <SwapOutlined /> 跨主机传输
+          <SwapOutlined /> {{ t('hosts.list.transfer') }}
         </a-button>
         <a-button class="mesh-btn" :type="hostView === 'mesh' ? 'primary' : 'default'" @click="toggleMeshView">
-          <ApartmentOutlined /> 虚拟组网
+          <ApartmentOutlined /> {{ t('hosts.list.mesh') }}
         </a-button>
       </div>
       <div class="list-body">
@@ -38,20 +38,20 @@
           <div class="host-meta">
             <div class="host-name" :title="h.name">
               {{ h.name }}
-              <a-tag v-if="h.local" class="mini-tag">内置</a-tag>
-              <a-tag v-else-if="!h.claimed" class="mini-tag" color="orange">待认领</a-tag>
+              <a-tag v-if="h.local" class="mini-tag">{{ t('hosts.list.builtIn') }}</a-tag>
+              <a-tag v-else-if="!h.claimed" class="mini-tag" color="orange">{{ t('hosts.list.unclaimed') }}</a-tag>
             </div>
             <div class="host-addr mono">{{ addrText(h) }}</div>
-            <div v-if="h.meshIp" class="host-mesh mono" :title="'组网虚拟 IP'">
+            <div v-if="h.meshIp" class="host-mesh mono" :title="t('hosts.list.meshIpTitle')">
               <ApartmentOutlined /> {{ h.meshIp }}
             </div>
           </div>
           <div class="host-right">
-            <a-tag v-if="h.outdated" color="orange" class="mini-tag">可升级</a-tag>
+            <a-tag v-if="h.outdated" color="orange" class="mini-tag">{{ t('hosts.list.upgradable') }}</a-tag>
             <span v-else-if="h.agentVersion && !h.local" class="ver">{{ fmtVer(h.agentVersion) }}</span>
           </div>
         </div>
-        <a-empty v-if="!filtered.length" :image="simpleImage" description="暂无主机" />
+        <a-empty v-if="!filtered.length" :image="simpleImage" :description="t('hosts.list.empty')" />
       </div>
     </a-card>
 
@@ -66,67 +66,67 @@
             <div class="dh-title">
               {{ current.name }}
               <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
-              <span v-if="current.outdated" class="status-pill sp-warn">Agent 落后：{{ fmtVer(current.agentVersion) }} → {{ fmtVer(current.panelVersion) }}</span>
+              <span v-if="current.outdated" class="status-pill sp-warn">{{ t('hosts.list.agentBehind', { from: fmtVer(current.agentVersion), to: fmtVer(current.panelVersion) }) }}</span>
               <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" :title="meshPillTitle(current)">
                 <ApartmentOutlined /> {{ current.meshIp }}
               </span>
             </div>
             <div class="dh-sub">
-              <span class="mono">{{ current.local ? '127.0.0.1（面板容器）' : (current.host ? `${current.username ? current.username + '@' : ''}${current.host}${current.port ? ':' + current.port : ''}` : (current.hostname ? current.hostname + (current.remoteIp ? ' · ' + current.remoteIp : '') : '等待 Agent 回连后上报地址')) }}</span>
-              <template v-if="current.remoteIp"><span class="sep">|</span><span>回连 IP <span class="mono">{{ current.remoteIp }}</span></span></template>
-              <template v-if="current.lastSeen"><span class="sep">|</span><span>最后在线 {{ fmtTime(current.lastSeen) }}</span></template>
+              <span class="mono">{{ detailAddr }}</span>
+              <template v-if="current.remoteIp"><span class="sep">|</span><span>{{ t('hosts.list.remoteIp') }} <span class="mono">{{ current.remoteIp }}</span></span></template>
+              <template v-if="current.lastSeen"><span class="sep">|</span><span>{{ t('hosts.list.lastSeen', { time: fmtDateTime(current.lastSeen) }) }}</span></template>
             </div>
           </div>
           <a-space wrap class="dh-actions">
-            <a-button class="pill-btn" v-if="!current.local" @click="testHost" :loading="testing"><LinkOutlined /> 测试连接</a-button>
-            <a-button v-if="canInstall" class="pill-btn" type="primary" :loading="installing" @click="installAgent">安装 Agent</a-button>
-            <a-button v-if="current.online && !current.local && current.outdated && tab !== 'settings'" class="pill-btn" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> 升级 Agent</a-button>
+            <a-button class="pill-btn" v-if="!current.local" @click="testHost" :loading="testing"><LinkOutlined /> {{ t('hosts.list.testConnection') }}</a-button>
+            <a-button v-if="canInstall" class="pill-btn" type="primary" :loading="installing" @click="installAgent">{{ t('hosts.list.installAgent') }}</a-button>
+            <a-button v-if="current.online && !current.local && current.outdated && tab !== 'settings'" class="pill-btn" @click="upgradeAgent" :loading="upgrading"><ReloadOutlined /> {{ t('hosts.list.upgradeAgent') }}</a-button>
           </a-space>
         </div>
 
         <a-tabs v-model:activeKey="tab" size="small" class="detail-tabs">
           <a-tab-pane key="overview">
-            <template #tab><DashboardOutlined /><span class="tab-text">概览</span></template>
+            <template #tab><DashboardOutlined /><span class="tab-text">{{ t('hosts.list.tabOverview') }}</span></template>
             <div class="pane">
               <a-alert
                 v-if="current.local" type="info" show-icon
-                message="这是内置的「本机」条目，承接面板容器内的本地 Shell；不需要也不支持安装 Agent。"
+                :message="t('hosts.list.localHint')"
               />
               <a-row :gutter="12" v-if="!current.local">
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">CPU</div><div class="stat-value">{{ m.cpu ? m.cpu.toFixed(1) : '-' }}<span class="unit">%</span></div><div class="stat-sub">负载 {{ fmtLoad(m.load1) }} / {{ fmtLoad(m.load5) }} / {{ fmtLoad(m.load15) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">内存</div><div class="stat-value">{{ pct(m.memAvailable, m.memTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ fmtBytes((m.memTotal || 0) - (m.memAvailable || 0)) }} / {{ fmtBytes(m.memTotal) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">磁盘 /</div><div class="stat-value">{{ pct((m.diskTotal || 0) - (m.diskUsed || 0), m.diskTotal) }}<span class="unit">%</span></div><div class="stat-sub">已用 {{ fmtBytes(m.diskUsed) }} / {{ fmtBytes(m.diskTotal) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">连接 / SSH</div><div class="stat-value">{{ m.conns ?? '-' }}<span class="unit">/ {{ m.sshSessions ?? '-' }}</span></div><div class="stat-sub">运行 {{ uptimeText }}</div></a-card></a-col>
+                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">CPU</div><div class="stat-value">{{ m.cpu ? m.cpu.toFixed(1) : '-' }}<span class="unit">%</span></div><div class="stat-sub">{{ t('hosts.overview.load', { l1: fmtLoad(m.load1), l5: fmtLoad(m.load5), l15: fmtLoad(m.load15) }) }}</div></a-card></a-col>
+                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.memory') }}</div><div class="stat-value">{{ pct(m.memAvailable, m.memTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ fmtBytes((m.memTotal || 0) - (m.memAvailable || 0)) }} / {{ fmtBytes(m.memTotal) }}</div></a-card></a-col>
+                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.disk') }}</div><div class="stat-value">{{ pct((m.diskTotal || 0) - (m.diskUsed || 0), m.diskTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ t('hosts.overview.diskUsed', { used: fmtBytes(m.diskUsed), total: fmtBytes(m.diskTotal) }) }}</div></a-card></a-col>
+                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.connections') }}</div><div class="stat-value">{{ m.conns ?? '-' }}<span class="unit">/ {{ m.sshSessions ?? '-' }}</span></div><div class="stat-sub">{{ t('hosts.overview.uptime', { uptime: uptimeText }) }}</div></a-card></a-col>
               </a-row>
               <div v-if="!current.local" class="overview-meta">
-                每 5 秒自动刷新 · 指标采样 {{ m.t ? fmtTime(m.t) : '等待上报' }}
+                {{ t('hosts.overview.meta', { time: m.t ? fmtDateTime(m.t) : t('hosts.overview.waitingReport') }) }}
               </div>
 
               <a-row :gutter="12" style="margin-top: 12px">
                 <a-col :xs="24" :lg="14">
-                  <a-card size="small" title="监听端口" :body-style="{ padding: '0 8px 8px' }">
+                  <a-card size="small" :title="t('hosts.overview.listeningPorts')" :body-style="{ padding: '0 8px 8px' }">
                     <a-table
                       :data-source="ports" :columns="portCols" row-key="key" size="small"
                       :scroll="narrow ? undefined : { x: 380 }"
-                      :pagination="{ pageSize: 8, size: 'small' }" :locale="{ emptyText: '未采集到端口（Agent 在线后自动上报）' }"
+                      :pagination="{ pageSize: 8, size: 'small' }" :locale="{ emptyText: t('hosts.overview.noPorts') }"
                     />
                   </a-card>
                 </a-col>
                 <a-col :xs="24" :lg="10">
                   <a-card size="small" title="Agent" style="height: 100%">
                     <a-descriptions :column="1" size="small">
-                      <a-descriptions-item label="状态">{{ statusText(current) }}</a-descriptions-item>
-                      <a-descriptions-item label="版本">{{ fmtVer(current.agentVersion) || '-' }}（面板 {{ fmtVer(current.panelVersion) || '-' }}）</a-descriptions-item>
-                      <a-descriptions-item label="协议">{{ current.agentProto || '-' }}</a-descriptions-item>
-                      <a-descriptions-item label="系统">{{ osText }}</a-descriptions-item>
-                      <a-descriptions-item v-if="current.kernel" label="内核">{{ current.kernel }}</a-descriptions-item>
-                      <a-descriptions-item v-if="current.deviceModel" label="机型">{{ current.deviceModel }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('common.status')">{{ statusText(current) }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('common.version')">{{ fmtVer(current.agentVersion) || '-' }}{{ t('hosts.overview.panelVersion', { ver: fmtVer(current.panelVersion) || '-' }) }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('hosts.overview.protocol')">{{ current.agentProto || '-' }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('hosts.overview.os')">{{ osText }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.kernel" :label="t('hosts.overview.kernel')">{{ current.kernel }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.deviceModel" :label="t('hosts.overview.deviceModel')">{{ current.deviceModel }}</a-descriptions-item>
                       <a-descriptions-item v-if="current.cpuModel" label="CPU">
-                        {{ current.cpuModel }}<template v-if="current.cores"> · {{ current.cores }} 核</template>
+                        {{ current.cpuModel }}<template v-if="current.cores">{{ t('hosts.overview.cores', { n: current.cores }) }}</template>
                       </a-descriptions-item>
-                      <a-descriptions-item v-if="current.hostname" label="主机名">{{ current.hostname }}</a-descriptions-item>
-                      <a-descriptions-item label="分组">{{ current.group || '-' }}</a-descriptions-item>
-                      <a-descriptions-item label="最后心跳">{{ current.lastSeen ? fmtTime(current.lastSeen) : '-' }}</a-descriptions-item>
+                      <a-descriptions-item v-if="current.hostname" :label="t('hosts.overview.hostname')">{{ current.hostname }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('hosts.list.group')">{{ current.group || '-' }}</a-descriptions-item>
+                      <a-descriptions-item :label="t('hosts.overview.lastHeartbeat')">{{ current.lastSeen ? fmtDateTime(current.lastSeen) : '-' }}</a-descriptions-item>
                     </a-descriptions>
                   </a-card>
                 </a-col>
@@ -135,39 +135,39 @@
           </a-tab-pane>
 
           <a-tab-pane key="defense">
-            <template #tab><SafetyCertificateOutlined /><span class="tab-text">防御</span></template>
+            <template #tab><SafetyCertificateOutlined /><span class="tab-text">{{ t('hosts.list.tabDefense') }}</span></template>
             <div class="pane defense-pane">
               <a-alert
                 v-if="!current.local && !defenseSupported" type="warning" show-icon
-                message="当前系统暂不支持主机防御/防火墙托管：SSH 防御、基线审计与 nftables 规则仅由 Linux Agent 提供。"
+                :message="t('hosts.defense.unsupported')"
               />
               <a-alert
                 v-else-if="!current.online || current.local" type="warning" show-icon
-                :message="current.local ? '内置主机不运行 Agent，无法执行主机防御检查。' : `主机防御需要 Agent 在线${current.lastSeen ? '（最后心跳 ' + fmtTime(current.lastSeen) + '）' : ''}；请检查 Agent 服务或等待回连。`"
+                :message="current.local ? t('hosts.defense.localNoAgent') : defenseOfflineMessage"
               >
                 <template v-if="!current.local" #action>
-                  <a-button size="small" :loading="agentChecking" @click="refreshAgentStatus">刷新状态</a-button>
+                  <a-button size="small" :loading="agentChecking" @click="refreshAgentStatus">{{ t('hosts.list.refreshStatus') }}</a-button>
                 </template>
               </a-alert>
               <a-alert
                 v-else-if="current.outdated" type="warning" show-icon
-                :message="`Agent 版本落后（${fmtVer(current.agentVersion) || '-'} → ${fmtVer(current.panelVersion)}），回连时会自动升级；也可点右侧立即升级。`"
+                :message="t('hosts.defense.outdated', { from: fmtVer(current.agentVersion) || '-', to: fmtVer(current.panelVersion) })"
                 style="margin-bottom: 12px"
               >
                 <template #action>
-                  <a-button size="small" type="primary" ghost :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> 升级 Agent</a-button>
+                  <a-button size="small" type="primary" ghost :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> {{ t('hosts.list.upgradeAgent') }}</a-button>
                 </template>
               </a-alert>
 
               <div class="def-panel">
                 <div class="defense-head">
                   <div>
-                    <div class="defense-title"><SafetyCertificateOutlined class="defense-title-icon" /> 主机内外防御</div>
-                    <div class="hint">只读基线审计 + nftables 主机层封禁；Agent 在线时每 6 小时自动检查，结果保存在面板，刷新页面不会丢。</div>
+                    <div class="defense-title"><SafetyCertificateOutlined class="defense-title-icon" /> {{ t('hosts.defense.title') }}</div>
+                    <div class="hint">{{ t('hosts.defense.intro') }}</div>
                   </div>
                   <a-space wrap>
-                    <a-button class="pill-btn" :disabled="!canCheck" :loading="runningAll" @click="runAllChecks">全部检查</a-button>
-                    <a-button class="pill-btn" type="primary" :disabled="!canCheck" :loading="fwLoading" @click="refreshFirewall"><ReloadOutlined /> 刷新防火墙</a-button>
+                    <a-button class="pill-btn" :disabled="!canCheck" :loading="runningAll" @click="runAllChecks">{{ t('hosts.defense.runAll') }}</a-button>
+                    <a-button class="pill-btn" type="primary" :disabled="!canCheck" :loading="fwLoading" @click="refreshFirewall"><ReloadOutlined /> {{ t('hosts.defense.refreshFirewall') }}</a-button>
                   </a-space>
                 </div>
 
@@ -182,7 +182,7 @@
                             <span
                               class="risk-pill"
                               :class="checks[d.kind].error ? 'rp-critical' : (checks[d.kind].at ? 'rp-' + (riskOf(d.kind) || 'none') : 'rp-none')"
-                            >{{ checks[d.kind].error ? '检查失败' : (checks[d.kind].at ? riskText(riskOf(d.kind)) : '未检查') }}</span>
+                            >{{ checks[d.kind].error ? t('hosts.defense.checkFailed') : (checks[d.kind].at ? riskText(riskOf(d.kind)) : t('hosts.defense.notChecked')) }}</span>
                           </div>
                           <div class="def-desc">{{ d.desc }}</div>
                         </div>
@@ -190,65 +190,64 @@
                       <div class="def-foot">
                         <span class="hint def-time" :title="checks[d.kind].error">
                           <ClockCircleOutlined />
-                          {{ checks[d.kind].error || (checks[d.kind].at ? fmtTime(checks[d.kind].at) : '尚未运行') }}
+                          {{ checks[d.kind].error || (checks[d.kind].at ? fmtDateTime(checks[d.kind].at) : t('hosts.defense.notRun')) }}
                         </span>
                         <a-button
                           class="def-link" size="small" type="link" :disabled="!canCheck" :loading="checks[d.kind].loading"
                           @click="runCheck(d.kind)"
-                        >检查 <ArrowRightOutlined /></a-button>
+                        >{{ t('hosts.defense.check') }} <ArrowRightOutlined /></a-button>
                       </div>
                     </div>
                   </a-col>
                 </a-row>
               </div>
 
-              <a-card size="small" class="def-fw" title="主动防御（SSH 爆破）">
+<a-card size="small" class="def-fw" :title="t('hosts.defense.sshBruteForce')">
                 <template #extra>
                   <a-space>
-                    <span class="status-pill" :class="pol.enabled ? 'sp-ok' : 'sp-off'">{{ pol.enabled ? '已启用' : '已停用' }}</span>
-                    <a-button class="pill-btn" type="primary" :loading="polSaving" @click="savePolicy"><SendOutlined /> 保存并下发</a-button>
+                    <span class="status-pill" :class="pol.enabled ? 'sp-ok' : 'sp-off'">{{ pol.enabled ? t('common.enabled') : t('hosts.common.stopped') }}</span>
+                    <a-button class="pill-btn" type="primary" :loading="polSaving" @click="savePolicy"><SendOutlined /> {{ t('hosts.defense.saveAndPush') }}</a-button>
                   </a-space>
                 </template>
                 <div class="pol-grid">
                   <div class="pol-item">
-                    <span class="pol-label">启用检测</span>
-                    <a-switch v-model:checked="pol.enabled" checked-children="开" un-checked-children="关" />
+                    <span class="pol-label">{{ t('hosts.defense.detectEnabled') }}</span>
+                    <a-switch v-model:checked="pol.enabled" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
                   </div>
                   <div class="pol-item">
-                    <span class="pol-label">自动封禁</span>
-                    <a-switch v-model:checked="pol.ssh.autoBan" checked-children="开" un-checked-children="关" />
+                    <span class="pol-label">{{ t('hosts.defense.autoBan') }}</span>
+                    <a-switch v-model:checked="pol.ssh.autoBan" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
                   </div>
                   <div class="pol-item">
-                    <span class="pol-label">封私网段</span>
-                    <a-switch v-model:checked="pol.banPrivate" checked-children="开" un-checked-children="关" />
+                    <span class="pol-label">{{ t('hosts.defense.banPrivate') }}</span>
+                    <a-switch v-model:checked="pol.banPrivate" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
                   </div>
                   <div class="pol-item">
-                    <span class="pol-label">统计窗口</span>
-                    <a-input-number v-model:value="polWindow" :min="1" :max="1440" addon-after="分钟" style="width: 132px" />
+                    <span class="pol-label">{{ t('hosts.defense.window') }}</span>
+                    <a-input-number v-model:value="polWindow" :min="1" :max="1440" :addon-after="t('hosts.defense.minutes')" style="width: 132px" />
                   </div>
                   <div class="pol-item">
-                    <span class="pol-label">失败阈值</span>
-                    <a-input-number v-model:value="pol.ssh.maxFails" :min="3" :max="1000" addon-after="次" style="width: 132px" />
+                    <span class="pol-label">{{ t('hosts.defense.failThreshold') }}</span>
+                    <a-input-number v-model:value="pol.ssh.maxFails" :min="3" :max="1000" :addon-after="t('hosts.defense.times')" style="width: 132px" />
                   </div>
                   <div class="pol-item">
-                    <span class="pol-label">封禁时长</span>
+                    <span class="pol-label">{{ t('hosts.defense.banDuration') }}</span>
                     <a-select v-model:value="pol.ssh.banSeconds" :options="ttlOptions" style="width: 132px" />
                   </div>
                 </div>
                 <div class="pol-item" style="margin-top: 8px">
-                  <span class="pol-label">白名单</span>
+                  <span class="pol-label">{{ t('hosts.defense.whitelist') }}</span>
                   <a-select
-                    v-model:value="pol.whitelist" mode="tags" placeholder="IP 或 CIDR，如 10.0.0.0/8"
+                    v-model:value="pol.whitelist" mode="tags" :placeholder="t('hosts.defense.whitelistPlaceholder')"
                     style="flex: 1; min-width: 200px" :max-tag-count="6" allow-clear
                   />
                 </div>
                 <div class="hint" style="margin-top: 8px">
-                  策略全局一份，保存后即时下发各在线主机：Agent 本机 tail SSH 认证日志实时检测，达到阈值即写入独立 nftables 表封禁（到期自动解封），断网时按最后下发的策略继续工作。
-                  攻击事件上报后可在「事件」查看；AI 运维开启订阅后会自动创建分析会话做加强处置。回环、面板地址与私网段默认受保护不封禁。
+                  {{ t('hosts.defense.policyHint') }}
                 </div>
               </a-card>
 
-              <a-card size="small" class="def-fw" title="主机层封禁">
+              <a-card size="small" class="def-fw" :title="t('hosts.defense.hostBan')">
                 <template #extra>
                   <a-tag :color="fw?.active ? 'green' : 'orange'">
                     {{ fwText }}
@@ -257,13 +256,13 @@
                 <div class="fw-bar">
                   <span class="fw-dot" :class="fw?.active ? 'on' : 'off'" />
                   <span class="fw-meta">{{ fwMeta }}</span>
-                  <span class="hint">已封禁 {{ bans.length }} 个 IP</span>
+                  <span class="hint">{{ t('hosts.defense.bannedCount', { n: bans.length }) }}</span>
                 </div>
 
                 <div class="ban-form">
-                  <a-input v-model:value="banIp" placeholder="IPv4 地址，如 203.0.113.10" class="ban-input" allow-clear />
+                  <a-input v-model:value="banIp" :placeholder="t('hosts.defense.banPlaceholder')" class="ban-input" allow-clear />
                   <a-select v-model:value="banTtl" :options="ttlOptions" class="ban-ttl" />
-                  <a-button danger :disabled="!canCheck || !banIp" :loading="banning" @click="doBan">封禁</a-button>
+                  <a-button danger :disabled="!canCheck || !banIp" :loading="banning" @click="doBan">{{ t('hosts.defense.ban') }}</a-button>
                 </div>
 
                 <a-table
@@ -272,23 +271,23 @@
                 >
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'ip'"><span class="mono">{{ record.ip }}</span></template>
-                    <template v-else-if="column.key === 'expires'">{{ fmtTtl(record.expires) || '到期时间未知' }}</template>
+                    <template v-else-if="column.key === 'expires'">{{ fmtTtl(record.expires) || t('hosts.defense.expiresUnknown') }}</template>
                     <template v-else-if="column.key === 'act'">
-                      <a-button size="small" type="link" danger @click="doUnban(record.ip)">解封</a-button>
+                      <a-button size="small" type="link" danger @click="doUnban(record.ip)">{{ t('hosts.defense.unban') }}</a-button>
                     </template>
                   </template>
                 </a-table>
-                <div v-else class="hint" style="margin-top: 8px">暂无封禁。封禁写入独立表 inet zjpanel，不改动系统已有防火墙规则。</div>
+                <div v-else class="hint" style="margin-top: 8px">{{ t('hosts.defense.noBans') }}</div>
 
                 <div class="hint" style="margin-top: 8px">
-                  封禁立即生效并自动过期。请谨慎封禁面板或 SSH 来源 IP，误封可能切断 Agent 回连；封禁记录可在「事件」追溯。
+                  {{ t('hosts.defense.banHint') }}
                 </div>
               </a-card>
 
-              <a-card size="small" class="def-result" title="检查结果">
+              <a-card size="small" class="def-result" :title="t('hosts.defense.results')">
                 <template #extra>
                   <a-radio-group v-model:value="findFilter" size="small" button-style="solid" class="def-filter">
-                    <a-radio-button value="">全部</a-radio-button>
+                    <a-radio-button value="">{{ t('common.all') }}</a-radio-button>
                     <a-radio-button v-for="d in checkDefs" :key="d.kind" :value="d.kind">{{ d.short }}</a-radio-button>
                   </a-radio-group>
                 </template>
@@ -308,25 +307,25 @@
                     </template>
                   </template>
                 </a-table>
-                <a-empty v-else :image="simpleImage" description="还没有检查结果，点上方「检查」或「全部检查」" />
+                <a-empty v-else :image="simpleImage" :description="t('hosts.defense.noResults')" />
               </a-card>
             </div>
           </a-tab-pane>
 
           <a-tab-pane key="firewall">
-            <template #tab><SafetyOutlined /><span class="tab-text">防火墙</span></template>
+            <template #tab><SafetyOutlined /><span class="tab-text">{{ t('hosts.list.tabFirewall') }}</span></template>
             <div class="pane fw-pane">
               <HostFirewall
                 v-if="firewallSupported"
                 :host-id="current.id" :local="!!current.local" :online="!!current.online"
                 :active="tab === 'firewall'"
               />
-              <a-empty v-else :image="simpleImage" description="当前系统暂不支持主机防火墙托管（仅 Linux Agent 提供 nftables）" />
+              <a-empty v-else :image="simpleImage" :description="t('hosts.defense.firewallUnsupported')" />
             </div>
           </a-tab-pane>
 
           <a-tab-pane key="portforward">
-            <template #tab><SwapOutlined /><span class="tab-text">端口转发</span></template>
+            <template #tab><SwapOutlined /><span class="tab-text">{{ t('hosts.list.tabPortForward') }}</span></template>
             <div class="pane">
               <HostPortForward
                 v-if="portfwdSupported"
@@ -337,33 +336,32 @@
               <a-empty v-else :image="simpleImage">
                 <template #description>
                   <div v-if="current.online && missingCaps.length">
-                    该 Agent 缺少能力：{{ missingCaps.join('、') }}。通常是 Agent 版本落后于面板，
-                    点下方「重新安装 Agent」即可升级并重启。
+                    {{ t('hosts.portForward.missingCaps', { caps: missingCaps.join(t('hosts.common.listSep')) }) }}
                   </div>
-                  <div v-else>当前系统暂不支持端口转发（需 Linux/Windows Agent v1.0.69+，且 Agent 在线）</div>
+                  <div v-else>{{ t('hosts.portForward.unsupported') }}</div>
                 </template>
                 <a-button
                   v-if="current.online && !current.local" size="small" :loading="reinstalling"
                   @click="reinstallAgent"
                 >
-                  <SyncOutlined /> 重新安装 Agent
+                  <SyncOutlined /> {{ t('hosts.list.reinstallAgent') }}
                 </a-button>
               </a-empty>
             </div>
           </a-tab-pane>
 
           <a-tab-pane key="events">
-            <template #tab><AlertOutlined /><span class="tab-text">事件</span></template>
+            <template #tab><AlertOutlined /><span class="tab-text">{{ t('hosts.list.tabEvents') }}</span></template>
             <div class="pane">
               <a-table
                 :data-source="events" :columns="eventCols" row-key="id" size="small"
-                :pagination="false" :scroll="{ x: 560 }" :locale="{ emptyText: '暂无事件' }"
+                :pagination="false" :scroll="{ x: 560 }" :locale="{ emptyText: t('hosts.events.empty') }"
               >
                 <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
+                  <template v-if="column.key === 'time'">{{ fmtDateTime(record.time) }}</template>
                   <template v-else-if="column.key === 'severity'">
                     <a-tag :color="record.severity === 'critical' ? 'red' : record.severity === 'warn' ? 'orange' : 'blue'">
-                      {{ record.severity === 'critical' ? '严重' : record.severity === 'warn' ? '警告' : '提示' }}
+                      {{ record.severity === 'critical' ? t('hosts.events.critical') : record.severity === 'warn' ? t('hosts.events.warn') : t('hosts.events.info') }}
                     </a-tag>
                   </template>
                 </template>
@@ -372,7 +370,7 @@
           </a-tab-pane>
 
           <a-tab-pane key="terminal">
-            <template #tab><CodeOutlined /><span class="tab-text">终端</span></template>
+            <template #tab><CodeOutlined /><span class="tab-text">{{ t('hosts.list.tabTerminal') }}</span></template>
             <div class="pane term-pane">
               <HostTerminal
                 :host-id="current.local ? null : current.id"
@@ -386,130 +384,131 @@
           </a-tab-pane>
 
           <a-tab-pane key="settings">
-            <template #tab><SettingOutlined /><span class="tab-text">设置</span></template>
+            <template #tab><SettingOutlined /><span class="tab-text">{{ t('hosts.list.tabSettings') }}</span></template>
             <div class="pane">
               <a-form layout="vertical" style="max-width: 720px">
                 <a-row :gutter="12">
-                  <a-col :xs="24" :sm="12"><a-form-item label="名称"><a-input v-model:value="edit.name" /></a-form-item></a-col>
-                  <a-col :xs="24" :sm="12"><a-form-item label="分组"><a-input v-model:value="edit.group" placeholder="如 生产 / 边缘" /></a-form-item></a-col>
+                  <a-col :xs="24" :sm="12"><a-form-item :label="t('common.name')"><a-input v-model:value="edit.name" /></a-form-item></a-col>
+                  <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.group')"><a-input v-model:value="edit.group" :placeholder="t('hosts.list.groupPlaceholder')" /></a-form-item></a-col>
                 </a-row>
-                <a-form-item label="面板地址（目标机访问面板用的地址）">
+                <a-form-item :label="t('hosts.list.panelUrlLabel')">
                   <a-input v-model:value="panelUrl" placeholder="https://panel.example.com" />
-                  <div class="hint">Agent 从这里回连；填错会导致「已安装但一直离线」。留空则用当前浏览器地址。</div>
+                  <div class="hint">{{ t('hosts.list.panelUrlHint') }}</div>
                 </a-form-item>
                 <a-space>
-                  <a-button type="primary" :loading="saving" @click="saveHost">保存</a-button>
+                  <a-button type="primary" :loading="saving" @click="saveHost">{{ t('common.save') }}</a-button>
                   <template v-if="!current.local && current.online">
-                    <a-button v-if="current.outdated" :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> 升级 Agent</a-button>
-                    <a-button v-else :loading="reinstalling" @click="reinstallAgent"><SyncOutlined /> 重新安装 Agent</a-button>
+                    <a-button v-if="current.outdated" :loading="upgrading" @click="upgradeAgent"><ReloadOutlined /> {{ t('hosts.list.upgradeAgent') }}</a-button>
+                    <a-button v-else :loading="reinstalling" @click="reinstallAgent"><SyncOutlined /> {{ t('hosts.list.reinstallAgent') }}</a-button>
                   </template>
-                  <a-button v-if="!current.local" @click="openRebind">换绑到其它主机</a-button>
+                  <a-button v-if="!current.local" @click="openRebind">{{ t('hosts.list.rebind') }}</a-button>
                   <a-popconfirm
-                    v-if="!current.local" title="确认卸载该主机的 Agent？卸载成功后才能删除记录。"
+                    v-if="!current.local" :title="t('hosts.list.uninstallConfirm')"
+                    :ok-text="t('common.confirm')" :cancel-text="t('common.cancel')"
                     @confirm="uninstallAgent"
                   >
-                    <a-button danger :disabled="!current.online">卸载 Agent</a-button>
+                    <a-button danger :disabled="!current.online">{{ t('hosts.list.uninstallAgent') }}</a-button>
                   </a-popconfirm>
-                  <a-popconfirm v-if="!current.local" title="删除该主机记录？" @confirm="removeHost">
-                    <a-button danger type="text" :disabled="current.online">删除记录</a-button>
+                  <a-popconfirm v-if="!current.local" :title="t('hosts.list.removeConfirm')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="removeHost">
+                    <a-button danger type="text" :disabled="current.online">{{ t('hosts.list.removeRecord') }}</a-button>
                   </a-popconfirm>
                 </a-space>
                 <div v-if="!current.local && current.online" class="hint">
-                  {{ current.outdated ? '有新版本：这里显示升级；回连时也会自动升级。' : '已是最新版本：重新安装用于修复 Agent 二进制或服务异常。' }}
+                  {{ current.outdated ? t('hosts.list.upgradeHint') : t('hosts.list.latestHint') }}
                 </div>
                 <div v-if="!current.local" class="hint">
-                  换绑：旧机器下线/重装后，把这条记录（连同组网 IP、端口转发与防火墙策略配置）交给另一台机器，不必删记录重建。
+                  {{ t('hosts.list.rebindHint') }}
                 </div>
               </a-form>
             </div>
           </a-tab-pane>
         </a-tabs>
       </template>
-      <a-empty v-else :description="narrow ? '选择上方主机查看详情' : '选择左侧主机查看详情'" style="padding: 80px 0" />
+      <a-empty v-else :description="narrow ? t('hosts.list.selectHostMobile') : t('hosts.list.selectHost')" style="padding: 80px 0" />
     </a-card>
 
     <!-- 添加主机 -->
-    <a-modal v-model:open="addOpen" title="SSH 添加主机" :width="narrow ? '94vw' : 520" :confirm-loading="addSaving" @ok="saveNewHost" ok-text="保存">
+    <a-modal v-model:open="addOpen" :title="t('hosts.list.addTitle')" :width="narrow ? '94vw' : 520" :confirm-loading="addSaving" @ok="saveNewHost" :ok-text="t('common.save')">
       <a-form layout="vertical">
         <a-row :gutter="12">
-          <a-col :xs="24" :sm="12"><a-form-item label="名称"><a-input v-model:value="form.name" placeholder="可留空，默认用地址" /></a-form-item></a-col>
-          <a-col :xs="24" :sm="12"><a-form-item label="分组"><a-input v-model:value="form.group" placeholder="可留空" /></a-form-item></a-col>
+          <a-col :xs="24" :sm="12"><a-form-item :label="t('common.name')"><a-input v-model:value="form.name" :placeholder="t('hosts.list.namePlaceholder')" /></a-form-item></a-col>
+          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.group')"><a-input v-model:value="form.group" :placeholder="t('hosts.list.optionalPlaceholder')" /></a-form-item></a-col>
         </a-row>
         <a-row :gutter="12">
-          <a-col :span="16"><a-form-item label="地址" required><a-input v-model:value="form.host" placeholder="1.2.3.4 或域名" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="端口"><a-input-number v-model:value="form.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
+          <a-col :span="16"><a-form-item :label="t('hosts.list.hostAddr')" required><a-input v-model:value="form.host" :placeholder="t('hosts.list.hostPlaceholder')" /></a-form-item></a-col>
+          <a-col :span="8"><a-form-item :label="t('hosts.list.port')"><a-input-number v-model:value="form.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
         </a-row>
         <a-row :gutter="12">
-          <a-col :xs="24" :sm="12"><a-form-item label="用户" required><a-input v-model:value="form.username" placeholder="root" /></a-form-item></a-col>
+          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.username')" required><a-input v-model:value="form.username" placeholder="root" /></a-form-item></a-col>
           <a-col :xs="24" :sm="12">
-            <a-form-item label="认证">
+            <a-form-item :label="t('hosts.list.auth')">
               <a-radio-group v-model:value="form.authType">
-                <a-radio-button value="password">密码</a-radio-button>
-                <a-radio-button value="key">私钥</a-radio-button>
+                <a-radio-button value="password">{{ t('hosts.list.password') }}</a-radio-button>
+                <a-radio-button value="key">{{ t('hosts.list.privateKey') }}</a-radio-button>
               </a-radio-group>
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item v-if="form.authType === 'password'" label="密码"><a-input-password v-model:value="form.password" /></a-form-item>
+        <a-form-item v-if="form.authType === 'password'" :label="t('hosts.list.password')"><a-input-password v-model:value="form.password" /></a-form-item>
         <template v-else>
-          <a-form-item label="私钥"><a-textarea v-model:value="form.privateKey" :rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></a-form-item>
-          <a-form-item label="私钥口令（可选）"><a-input-password v-model:value="form.passphrase" /></a-form-item>
+          <a-form-item :label="t('hosts.list.privateKey')"><a-textarea v-model:value="form.privateKey" :rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></a-form-item>
+          <a-form-item :label="t('hosts.list.passphrase')"><a-input-password v-model:value="form.passphrase" /></a-form-item>
         </template>
-        <a-form-item label="面板地址（可选）">
+        <a-form-item :label="t('hosts.list.panelUrlOptional')">
           <a-input v-model:value="form.panelUrl" :placeholder="defaultPanelUrl" />
         </a-form-item>
-        <a-checkbox v-model:checked="form.install">保存后立即通过 SSH 安装 Agent（推荐）</a-checkbox>
+        <a-checkbox v-model:checked="form.install">{{ t('hosts.list.installAfterSave') }}</a-checkbox>
       </a-form>
     </a-modal>
 
     <!-- 命令安装 -->
-    <a-modal v-model:open="regOpen" title="命令安装 Agent" :footer="null" :width="narrow ? '94vw' : 720">
+    <a-modal v-model:open="regOpen" :title="t('hosts.list.cmdInstallTitle')" :footer="null" :width="narrow ? '94vw' : 720">
       <a-form layout="vertical">
         <a-row :gutter="12">
-          <a-col :xs="24" :sm="12"><a-form-item label="名称（可留空）"><a-input v-model:value="reg.name" /></a-form-item></a-col>
-          <a-col :xs="24" :sm="12"><a-form-item label="分组（可留空）"><a-input v-model:value="reg.group" /></a-form-item></a-col>
+          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.nameOptional')"><a-input v-model:value="reg.name" /></a-form-item></a-col>
+          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.groupOptional')"><a-input v-model:value="reg.group" /></a-form-item></a-col>
         </a-row>
-        <a-form-item label="面板地址（目标机访问面板用的地址）">
+        <a-form-item :label="t('hosts.list.panelUrlLabel')">
           <a-input v-model:value="reg.panelUrl" :placeholder="defaultPanelUrl" />
         </a-form-item>
-        <a-button type="primary" :loading="regLoading" @click="genCommand">生成安装命令</a-button>
+        <a-button type="primary" :loading="regLoading" @click="genCommand">{{ t('hosts.list.genCommand') }}</a-button>
         <InstallCommandBox
           v-if="regReady" v-model:active-key="regOS"
           :commands="regCommands" :script-url="regScriptUrl" :ps-script-url="regPsScriptUrl"
         >
-          <a-button size="small" type="link" @click="regOpen = false; load()">完成（回连后出现在列表）</a-button>
+          <a-button size="small" type="link" @click="regOpen = false; load()">{{ t('hosts.list.doneWaitCallback') }}</a-button>
         </InstallCommandBox>
       </a-form>
     </a-modal>
 
     <!-- 换绑：同一条主机记录改由另一台机器接管 -->
-    <a-modal v-model:open="rebindOpen" title="换绑到其它主机" :footer="null" :width="narrow ? '94vw' : 720">
-      <a-alert type="warning" show-icon :message="`换绑后「${rebindHostName}」这条记录由新机器接管`">
+    <a-modal v-model:open="rebindOpen" :title="t('hosts.list.rebindTitle')" :footer="null" :width="narrow ? '94vw' : 720">
+      <a-alert type="warning" show-icon :message="t('hosts.list.rebindAlert', { name: rebindHostName })">
         <template #description>
           <ul class="rebind-tips">
-            <li>旧机器上的 Agent 会被立即断开，凭据作废（建议先在旧机器卸载，避免它反复重连失败）。</li>
-            <li>这台主机的 SSH 地址与凭据会被清空（它们属于旧机器）。</li>
-            <li>名称、分组、组网 IP、隧道开关、端口转发规则保留，新机器回连后自动下发；防火墙策略保留，但需要在新机器上重新应用（首次连接时防火墙上尚无规则）。</li>
-            <li>防御检查结果会被清除；事件历史保留。</li>
+            <li>{{ t('hosts.list.rebindTip1') }}</li>
+            <li>{{ t('hosts.list.rebindTip2') }}</li>
+            <li>{{ t('hosts.list.rebindTip3') }}</li>
+            <li>{{ t('hosts.list.rebindTip4') }}</li>
           </ul>
         </template>
       </a-alert>
       <a-form layout="vertical" style="margin-top: 14px">
-        <a-form-item label="面板地址（新机器访问面板用的地址）">
+        <a-form-item :label="t('hosts.list.rebindPanelUrl')">
           <a-input v-model:value="rebindPanelUrl" :placeholder="defaultPanelUrl" />
         </a-form-item>
-        <a-button type="primary" :loading="rebindLoading" @click="genRebind">生成换绑安装命令</a-button>
+        <a-button type="primary" :loading="rebindLoading" @click="genRebind">{{ t('hosts.list.genRebindCommand') }}</a-button>
         <InstallCommandBox
           v-if="rebindReady" v-model:active-key="rebindOS"
           :commands="rebindCommands" :script-url="rebindScriptUrl" :ps-script-url="rebindPsScriptUrl"
         >
-          <a-button size="small" type="link" @click="rebindOpen = false; load()">完成（新机器回连后自动转正）</a-button>
+          <a-button size="small" type="link" @click="rebindOpen = false; load()">{{ t('hosts.list.rebindDoneTip') }}</a-button>
         </InstallCommandBox>
       </a-form>
     </a-modal>
 
     <!-- 安装输出 -->
-    <a-modal v-model:open="outOpen" title="安装输出" :footer="null" :width="narrow ? '94vw' : 760">
+    <a-modal v-model:open="outOpen" :title="t('hosts.list.installOutput')" :footer="null" :width="narrow ? '94vw' : 760">
       <pre class="out-box mono">{{ output }}</pre>
     </a-modal>
 
@@ -533,18 +532,21 @@ import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
 import InstallCommandBox from '../components/InstallCommandBox.vue'
 import MeshPanel from './MeshPage.vue'
-import { get, getQuiet, post, put, del, wsTopic, fmtBytes, fmtTime, fmtVer } from '../api'
+import { get, getQuiet, post, put, del, wsTopic } from '../api'
+import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtVer } from '../utils/format'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
+const { t } = useI18n()
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE
 
 // meshPillTitle 组网地址的说明：开了隧道才能 ping 通，否则只是转发目标标识。
 // 直接写在 tooltip 里，避免用户 ping 不通时以为是故障。
 const meshPillTitle = (h: any) => {
   if (!h) return ''
-  if (h.tunnelStatus === 'up') return `组网地址 ${h.meshIp}：隧道已连通，可直接 ping`
-  if (h.tunnelEnabled) return `组网地址 ${h.meshIp}：隧道已开启但当前未连通（${h.tunnelError || h.tunnelStatus || '等待 Agent'}）`
-  return `组网地址 ${h.meshIp}：仅用于跨主机转发的目标标识，开启隧道后才能 ping 通`
+  if (h.tunnelStatus === 'up') return t('hosts.mesh.tunnelUp', { ip: h.meshIp })
+  if (h.tunnelEnabled) return t('hosts.mesh.tunnelPending', { ip: h.meshIp, reason: h.tunnelError || h.tunnelStatus || t('hosts.mesh.waitAgent') })
+  return t('hosts.mesh.noTunnel', { ip: h.meshIp })
 }
 
 // 终端通道：没有 SSH 凭据一律走 Agent 交互终端。
@@ -602,14 +604,16 @@ watch(() => current.value?.id, () => {
 })
 
 // 防御：五类只读基线 + 主机层封禁
-const checkDefs = [
-  { kind: 'ssh', title: 'SSH 基线', short: 'SSH', desc: 'root 登录、密钥登录、禁止 root、空密码', icon: markRaw(LoginOutlined), tone: 'blue' },
-  { kind: 'accounts', title: '账号基线', short: '账号', desc: 'UID 0、空密码、sudo 免密、密钥权限', icon: markRaw(TeamOutlined), tone: 'red' },
-  { kind: 'persistence', title: '持久化点', short: '持久化', desc: 'cron、systemd、rc.local、ld.so.preload', icon: markRaw(HddOutlined), tone: 'violet' },
-  { kind: 'exposure', title: '暴露面', short: '暴露面', desc: '公网监听端口、高危端口、防火墙状态', icon: markRaw(GlobalOutlined), tone: 'green' },
-  { kind: 'webshell', title: 'Webshell 扫描', short: '后门', desc: '常见一句话后门与命令执行特征', icon: markRaw(BugOutlined), tone: 'teal' },
-]
-const checks = reactive<any>(Object.fromEntries(checkDefs.map(d => [d.kind, { loading: false, findings: [] as any[], at: '', error: '' }])))
+const CHECK_KINDS = ['ssh', 'accounts', 'persistence', 'exposure', 'webshell'] as const
+// 卡片标题/简称/描述随语言切换，但 kind 与图标是固定的
+const checkDefs = computed(() => [
+  { kind: 'ssh', title: t('hosts.defense.checkSsh'), short: t('hosts.defense.checkSshShort'), desc: t('hosts.defense.checkSshDesc'), icon: markRaw(LoginOutlined), tone: 'blue' },
+  { kind: 'accounts', title: t('hosts.defense.checkAccounts'), short: t('hosts.defense.checkAccountsShort'), desc: t('hosts.defense.checkAccountsDesc'), icon: markRaw(TeamOutlined), tone: 'red' },
+  { kind: 'persistence', title: t('hosts.defense.checkPersistence'), short: t('hosts.defense.checkPersistenceShort'), desc: t('hosts.defense.checkPersistenceDesc'), icon: markRaw(HddOutlined), tone: 'violet' },
+  { kind: 'exposure', title: t('hosts.defense.checkExposure'), short: t('hosts.defense.checkExposureShort'), desc: t('hosts.defense.checkExposureDesc'), icon: markRaw(GlobalOutlined), tone: 'green' },
+  { kind: 'webshell', title: t('hosts.defense.checkWebshell'), short: t('hosts.defense.checkWebshellShort'), desc: t('hosts.defense.checkWebshellDesc'), icon: markRaw(BugOutlined), tone: 'teal' },
+])
+const checks = reactive<any>(Object.fromEntries(CHECK_KINDS.map(kind => [kind, { loading: false, findings: [] as any[], at: '', error: '' }])))
 const findFilter = ref('')
 const runningAll = ref(false)
 const fwLoading = ref(false)
@@ -617,12 +621,7 @@ const fw = ref<any>(null)
 const banIp = ref('')
 const banTtl = ref(3600)
 const banning = ref(false)
-const ttlOptions = [
-  { label: '1 小时', value: 3600 },
-  { label: '6 小时', value: 6 * 3600 },
-  { label: '1 天', value: 24 * 3600 },
-  { label: '7 天', value: 7 * 24 * 3600 },
-]
+const ttlOptions = computed(() => [3600, 6 * 3600, 24 * 3600, 7 * 24 * 3600].map(v => ({ label: fmtDuration(v), value: v })))
 
 const addOpen = ref(false)
 const addSaving = ref(false)
@@ -679,8 +678,8 @@ const missingCaps = computed(() => {
   const caps = capsOf(h)
   if (!caps.length) return [] as string[] // 无 caps = 旧 Linux Agent，按 legacy 兜底
   const out: string[] = []
-  if (!caps.includes('portfwd')) out.push('端口转发')
-  if (!caps.includes('shell')) out.push('交互终端')
+  if (!caps.includes('portfwd')) out.push(t('hosts.list.capPortForward'))
+  if (!caps.includes('shell')) out.push(t('hosts.list.capShell'))
   return out
 })
 const canCheck = computed(() => !!(current.value && current.value.online && !current.value.local && defenseSupported.value))
@@ -694,7 +693,7 @@ const osText = computed(() => {
   return parts.join(' · ') || '-'
 })
 
-const allFindings = computed(() => checkDefs.flatMap(d =>
+const allFindings = computed(() => checkDefs.value.flatMap(d =>
   (checks[d.kind].findings || []).map((f: any, i: number) => ({ ...f, _kind: d.kind, _title: d.short, _key: `${d.kind}-${i}-${f.key}` })),
 ))
 const visibleFindings = computed(() => findFilter.value ? allFindings.value.filter((f: any) => f._kind === findFilter.value) : allFindings.value)
@@ -708,27 +707,27 @@ const riskOf = (kind: string) => {
   // 检查成功且没有发现项 = 正常；不能因为 findings 为空就退回「未检查」
   return 'ok'
 }
-const riskText = (r: string) => r === 'critical' ? '高危' : r === 'warn' ? '建议' : r === 'ok' ? '正常' : '未检查'
+const riskText = (r: string) => r === 'critical' ? t('hosts.defense.riskCritical') : r === 'warn' ? t('hosts.defense.riskWarn') : r === 'ok' ? t('hosts.defense.riskOk') : t('hosts.defense.notChecked')
 const riskColor = (r: string) => r === 'critical' ? 'red' : r === 'warn' ? 'orange' : r === 'ok' ? 'green' : 'default'
 // nft 输出形如 3599s，转成人类可读的剩余时间
 const fmtTtl = (v: any) => {
   const m = /^(\d+)s$/.exec(String(v || ''))
   if (!m) return String(v || '')
-  const sec = Number(m[1])
-  if (sec >= 86400) return `${Math.round(sec / 86400)} 天`
-  if (sec >= 3600) return `${Math.round(sec / 3600)} 小时`
-  if (sec >= 60) return `${Math.round(sec / 60)} 分钟`
-  return `${sec} 秒`
+  return fmtDuration(Number(m[1]))
 }
 const fwText = computed(() => {
-  if (!fw.value) return '未获取'
-  if (!fw.value.active) return '未启用'
-  return fw.value.backend === 'none' ? '未检测到' : '已启用'
+  if (!fw.value) return t('hosts.defense.fwUnknown')
+  if (!fw.value.active) return t('hosts.defense.fwDisabled')
+  return fw.value.backend === 'none' ? t('hosts.defense.fwNotDetected') : t('hosts.defense.fwActive')
 })
 const fwMeta = computed(() => {
-  if (!fw.value) return current.value?.online ? '正在获取防火墙状态…' : 'Agent 离线，无法获取'
-  if (fw.value.backend === 'none') return '未检测到 nftables / ufw / firewalld / iptables 规则'
-  return `${fw.value.backend} · ${fw.value.rules || 0} 条规则 · ${fw.value.active ? '生效中' : '未生效'}`
+  if (!fw.value) return current.value?.online ? t('hosts.defense.fwFetching') : t('hosts.defense.fwOffline')
+  if (fw.value.backend === 'none') return t('hosts.defense.fwNoRules')
+  return t('hosts.defense.fwMeta', {
+    backend: fw.value.backend,
+    rules: fw.value.rules || 0,
+    state: fw.value.active ? t('hosts.defense.stateActive') : t('hosts.defense.stateInactive'),
+  })
 })
 const bans = computed(() => fw.value?.bans || [])
 
@@ -758,69 +757,90 @@ const savePolicy = async () => {
   try {
     pol.ssh.windowSecs = Math.max(60, (polWindow.value || 10) * 60)
     const r = await put<any>('/api/hosts/defense-policy', JSON.parse(JSON.stringify(pol)))
-    message.success(`已保存并下发（${r.pushed || 0} 台在线主机生效）`)
+    message.success(t('hosts.defense.policySaved', { n: r.pushed || 0 }))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally { polSaving.value = false }
 }
 
 const statusClass = (h: any) => h.local ? 'dot-local' : h.online ? 'dot-on' : h.agentStatus === 'pending' ? 'dot-pending' : h.agentStatus === 'uninstalled' ? 'dot-off' : 'dot-off'
-const statusText = (h: any) => h.local ? '内置' : h.agentStatus === 'local' ? '内置' : h.online ? '在线' : h.agentStatus === 'pending' ? '待回连' : h.agentStatus === 'uninstalled' ? '已卸载' : h.agentStatus === 'none' || !h.agentStatus ? '未安装' : '离线'
+const statusText = (h: any) => h.local || h.agentStatus === 'local'
+  ? t('hosts.list.builtIn')
+  : h.online
+    ? t('hosts.list.statusOnline')
+    : h.agentStatus === 'pending'
+      ? t('hosts.list.statusPending')
+      : h.agentStatus === 'uninstalled'
+        ? t('hosts.list.statusUninstalled')
+        : h.agentStatus === 'none' || !h.agentStatus
+          ? t('hosts.list.statusNotInstalled')
+          : t('hosts.list.statusOffline')
 const statusTone = (h: any) => h.local ? 'info' : h.online ? 'ok' : h.agentStatus === 'pending' ? 'warn' : 'off'
 
 // 主机地址展示：SSH 主机显示 user@host:port；命令安装（无 SSH 地址）显示 Agent 回连上报的
 // hostname 与回连 IP，而不是永远一句「待回连，地址未上报」——Windows 命令安装的主机从来
 // 没有 host 字段，用户因此以为 Agent 没连上。
 const addrText = (h: any) => {
-  if (h.local) return '面板所在机器'
+  if (h.local) return t('hosts.list.statusPanelMachine')
   if (h.host) return `${h.username ? h.username + '@' : ''}${h.host}${h.port ? ':' + h.port : ''}`
   const parts: string[] = []
   if (h.hostname) parts.push(h.hostname)
   if (h.remoteIp) parts.push(h.remoteIp)
   if (parts.length) return parts.join(' · ')
-  return h.agentStatus === 'pending' ? '等待 Agent 回连' : '地址未上报'
+  return h.agentStatus === 'pending' ? t('hosts.list.addrWaitAgent') : t('hosts.list.addrNotReported')
 }
+// 详情页头部地址：内置主机是容器内 127.0.0.1，其余优先 SSH 地址，其次 Agent 上报的机器名/IP
+const detailAddr = computed(() => {
+  const h = current.value
+  if (!h) return ''
+  if (h.local) return t('hosts.list.localAddr')
+  if (h.host) return `${h.username ? h.username + '@' : ''}${h.host}${h.port ? ':' + h.port : ''}`
+  if (h.hostname) return h.hostname + (h.remoteIp ? ' · ' + h.remoteIp : '')
+  return t('hosts.list.waitAgentAddr')
+})
+// 防御页离线提示：最后心跳存在时把时间一并说明，避免用户以为页面卡在旧的在线态
+const defenseOfflineMessage = computed(() => current.value?.lastSeen
+  ? t('hosts.defense.needOnlineLastSeen', { time: fmtDateTime(current.value.lastSeen) })
+  : t('hosts.defense.needOnline'))
 
-const portCols = [
-  { title: '协议', dataIndex: 'proto', key: 'proto', width: 70 },
-  { title: '地址', dataIndex: 'addr', key: 'addr', width: 140 },
-  { title: '端口', dataIndex: 'port', key: 'port', width: 80 },
-]
-const eventCols = [
-  { title: '时间', key: 'time', width: 160 },
-  { title: '级别', key: 'severity', width: 80 },
-  { title: '类型', dataIndex: 'kind', key: 'kind', width: 160 },
-  { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
-]
-const defCols = [
-  { title: '类型', key: 'kind', width: 76 },
-  { title: '配置项', dataIndex: 'key', key: 'key', width: 170 },
-  { title: '当前值', dataIndex: 'value', key: 'value', width: 220, ellipsis: true },
-  { title: '结论', key: 'risk', width: 76 },
-  { title: '建议', dataIndex: 'advice', key: 'advice', ellipsis: true },
-]
-const banCols = [
+const portCols = computed(() => [
+  { title: t('hosts.overview.colProto'), dataIndex: 'proto', key: 'proto', width: 70 },
+  { title: t('hosts.overview.colAddr'), dataIndex: 'addr', key: 'addr', width: 140 },
+  { title: t('hosts.overview.colPort'), dataIndex: 'port', key: 'port', width: 80 },
+])
+const eventCols = computed(() => [
+  { title: t('common.time'), key: 'time', width: 160 },
+  { title: t('hosts.events.severity'), key: 'severity', width: 80 },
+  { title: t('common.type'), dataIndex: 'kind', key: 'kind', width: 160 },
+  { title: t('common.details'), dataIndex: 'detail', key: 'detail', ellipsis: true },
+])
+const defCols = computed(() => [
+  { title: t('common.type'), key: 'kind', width: 76 },
+  { title: t('hosts.defense.colItem'), dataIndex: 'key', key: 'key', width: 170 },
+  { title: t('hosts.defense.colValue'), dataIndex: 'value', key: 'value', width: 220, ellipsis: true },
+  { title: t('hosts.defense.colVerdict'), key: 'risk', width: 76 },
+  { title: t('hosts.defense.colAdvice'), dataIndex: 'advice', key: 'advice', ellipsis: true },
+])
+const banCols = computed(() => [
   { title: 'IP', dataIndex: 'ip', key: 'ip', width: 132 },
-  { title: '剩余时间', dataIndex: 'expires', key: 'expires', width: 118 },
-  { title: '操作', key: 'act', width: 64 },
-]
+  { title: t('hosts.defense.colExpires'), dataIndex: 'expires', key: 'expires', width: 118 },
+  { title: t('common.actions'), key: 'act', width: 64 },
+])
 
 const pct = (used: any, total: any) => {
-  const t = Number(total) || 0
-  if (!t) return '-'
-  return ((1 - (Number(used) || 0) / t) * 100).toFixed(0)
+  const tot = Number(total) || 0
+  if (!tot) return '-'
+  return ((1 - (Number(used) || 0) / tot) * 100).toFixed(0)
 }
 // Agent 上报的是原始 float（Windows 上常见 0.0000748654215418 这类长尾小数），
 // 直接渲染会把卡片撑成多行并压到下方的刷新说明上；负载两位小数已足够表达趋势。
 const fmtLoad = (v: any) => {
   const n = Number(v)
-  return Number.isFinite(n) ? n.toFixed(2) : '-'
+  return Number.isFinite(n) ? fmtNumber(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'
 }
 const uptimeText = computed(() => {
   const s = Number(m.value.uptime) || 0
-  if (!s) return '-'
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600)
-  return d ? `${d} 天 ${h} 小时` : `${h} 小时`
+  return s ? fmtDuration(s) : '-'
 })
 
 const load = async () => {
@@ -853,17 +873,17 @@ const refreshAgentStatus = async () => {
   try {
     await load()
     await loadMetrics()
-    if (current.value) message.success(current.value.online ? 'Agent 在线' : 'Agent 仍未回连')
+    if (current.value) message.success(current.value.online ? t('hosts.list.agentOnline') : t('hosts.list.agentStillOffline'))
   } catch (e: any) {
-    message.error(e?.message || '刷新失败')
+    message.error(e?.message || t('hosts.list.refreshFailed'))
   } finally {
     agentChecking.value = false
   }
 }
 
 const resetDefense = () => {
-  checkDefs.forEach(d => {
-    checks[d.kind].findings = []; checks[d.kind].at = ''; checks[d.kind].error = ''; checks[d.kind].loading = false
+  CHECK_KINDS.forEach(kind => {
+    checks[kind].findings = []; checks[kind].at = ''; checks[kind].error = ''; checks[kind].loading = false
   })
   findFilter.value = ''
   fw.value = null
@@ -876,7 +896,7 @@ const loadChecks = async (hostId = current.value?.id) => {
   try {
     const r = await getQuiet<any>(`/api/hosts/${hostId}/checks`)
     if (current.value?.id !== hostId) return
-    checkDefs.forEach(d => {
+    checkDefs.value.forEach(d => {
       const c = r?.[d.kind]
       checks[d.kind].at = c?.checkedAt || ''
       checks[d.kind].error = c?.error || ''
@@ -957,9 +977,9 @@ const testHost = async () => {
   testing.value = true
   try {
     const r = await post<any>(`/api/hosts/${current.value.id}/test`)
-    message[r.ok ? 'success' : 'error'](r.ok ? 'SSH 连接正常' : (r.error || '连接失败'))
+    message[r.ok ? 'success' : 'error'](r.ok ? t('hosts.list.sshOk') : (r.error || t('hosts.list.connectFailed')))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '连接失败')
+    message.error(e?.response?.data?.error || t('hosts.list.connectFailed'))
   } finally { testing.value = false }
 }
 
@@ -969,12 +989,12 @@ const installAgent = async () => {
     const r = await post<any>(`/api/hosts/${current.value.id}/agent/install`, { panelUrl: panelUrl.value || '' }, { timeout: 300000 })
     output.value = r.output || ''
     outOpen.value = true
-    message.success('安装脚本已执行，等待 Agent 回连')
+    message.success(t('hosts.list.installStarted'))
     setTimeout(load, 3000)
   } catch (e: any) {
     output.value = e?.response?.data?.output || ''
     outOpen.value = !!output.value
-    message.error(e?.response?.data?.error || '安装失败')
+    message.error(e?.response?.data?.error || t('hosts.list.installFailed'))
   } finally { installing.value = false }
 }
 
@@ -989,14 +1009,14 @@ const upgradeAgent = async () => {
   upgrading.value = true
   try {
     const r = await post<any>(`/api/hosts/${hostId}/agent/upgrade`, undefined, { timeout: 300000 })
-    output.value = r.output || '已下发升级'
+    output.value = r.output || t('hosts.list.upgradeDispatched')
     outOpen.value = true
-    message.success('升级指令已下发，等待 Agent 重启回连')
+    message.success(t('hosts.list.upgradeWaiting'))
     // Agent 会主动断开重连，回连时 hello 上报新版本；轮询到版本变化再提示，
     // 避免「提示成功但实际没升级」。最多等 90s，超时给出可操作的排查提示。
     void waitAgentVersion(hostId, fromVer)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '升级失败')
+    message.error(e?.response?.data?.error || t('hosts.list.upgradeFailed'))
   } finally { upgrading.value = false }
 }
 
@@ -1010,13 +1030,13 @@ const waitAgentVersion = async (hostId: number, fromVer: string) => {
       const h = (list || []).find((x: any) => x.id === hostId)
       if (!h) return
       if (h.agentVersion && h.agentVersion !== fromVer) {
-        message.success(`Agent 已升级到 ${fmtVer(h.agentVersion)}`)
+        message.success(t('hosts.list.upgradedTo', { ver: fmtVer(h.agentVersion) }))
         await load()
         return
       }
     } catch { /* 网络抖动继续等 */ }
   }
-  message.warning('升级指令已下发，但 90 秒内未检测到版本变化：请在目标机查看 Agent 日志（Windows %ProgramData%\\ZJPanel\\Agent\\agent.log / Linux journalctl -u zjagent）', 8)
+  message.warning(t('hosts.list.upgradeTimeout'), 8)
 }
 
 // 重新安装 Agent（已是最新版本时用）：SSH 主机走幂等注入脚本（校正配置 + 重装二进制 + 重启），
@@ -1031,14 +1051,14 @@ const reinstallAgent = async () => {
     const r = hasSsh
       ? await post<any>(`/api/hosts/${id}/agent/install`, { panelUrl: panelUrl.value || '' }, { timeout: 300000 })
       : await post<any>(`/api/hosts/${id}/agent/upgrade`, undefined, { timeout: 300000 })
-    output.value = r.output || '已下发重新安装'
+    output.value = r.output || t('hosts.list.reinstallDispatched')
     outOpen.value = true
-    message.success(hasSsh ? '重装脚本已执行，Agent 会重启并回连' : '重装指令已下发，Agent 会重启并回连')
+    message.success(hasSsh ? t('hosts.list.reinstallStartedSsh') : t('hosts.list.reinstallStartedAgent'))
     setTimeout(load, 3000)
   } catch (e: any) {
     output.value = e?.response?.data?.output || ''
     outOpen.value = !!output.value
-    message.error(e?.response?.data?.error || '重新安装失败')
+    message.error(e?.response?.data?.error || t('hosts.list.reinstallFailed'))
   } finally { reinstalling.value = false }
 }
 
@@ -1046,21 +1066,21 @@ const uninstallAgent = async () => {
   try {
     const r = await post(`/api/hosts/${current.value.id}/agent/uninstall`)
     if (r.warning) message.warning(r.warning, 6)
-    else message.success('Agent 已卸载，可以删除记录了')
+    else message.success(t('hosts.list.uninstalled'))
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '卸载失败')
+    message.error(e?.response?.data?.error || t('hosts.list.uninstallFailed'))
   }
 }
 
 const removeHost = async () => {
   try {
     await del(`/api/hosts/${current.value.id}`)
-    message.success('已删除')
+    message.success(t('hosts.common.deleted'))
     current.value = null
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '删除失败')
+    message.error(e?.response?.data?.error || t('errors.deleteFailed'))
   }
 }
 
@@ -1072,16 +1092,16 @@ const saveHost = async () => {
       host: current.value.host, port: current.value.port, username: current.value.username,
       authType: current.value.authType,
     })
-    message.success('已保存')
+    message.success(t('hosts.list.saved'))
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally { saving.value = false }
 }
 
 const runCheck = async (kind: string, silent = false, hostId = current.value?.id) => {
   if (!canCheck.value || !hostId) return false
-  const def = checkDefs.find(d => d.kind === kind)
+  const def = checkDefs.value.find(d => d.kind === kind)
   checks[kind].loading = true
   try {
     const r = await post<any>(`/api/hosts/${hostId}/check/${kind}`)
@@ -1090,10 +1110,10 @@ const runCheck = async (kind: string, silent = false, hostId = current.value?.id
     checks[kind].findings = r.result?.findings || []
     checks[kind].at = new Date().toISOString()
     checks[kind].error = ''
-    if (!silent) message.success(`${def?.title || kind}检查完成`)
+    if (!silent) message.success(t('hosts.defense.checkDone', { name: def?.title || kind }))
     return true
   } catch (e: any) {
-    const msg = e?.response?.data?.error || `${def?.title || kind}检查失败`
+    const msg = e?.response?.data?.error || t('hosts.defense.checkFailedWith', { name: def?.title || kind })
     if (current.value?.id === hostId) {
       checks[kind].at = new Date().toISOString()
       checks[kind].error = msg
@@ -1110,12 +1130,12 @@ const runAllChecks = async () => {
   runningAll.value = true
   let okCount = 0
   try {
-    for (const d of checkDefs) {
+    for (const d of checkDefs.value) {
       if (current.value?.id !== hostId) break
       if (await runCheck(d.kind, true, hostId)) okCount++
     }
     if (current.value?.id === hostId) {
-      message[okCount === checkDefs.length ? 'success' : 'warning'](`完成 ${okCount}/${checkDefs.length} 项检查`)
+      message[okCount === checkDefs.value.length ? 'success' : 'warning'](t('hosts.defense.allDone', { ok: okCount, total: checkDefs.value.length }))
     }
   } finally { runningAll.value = false }
 }
@@ -1128,31 +1148,31 @@ const refreshFirewall = async () => {
     const r = await getQuiet<any>(`/api/hosts/${hostId}/firewall`)
     if (current.value?.id === hostId) fw.value = r
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '获取防火墙状态失败')
+    message.error(e?.response?.data?.error || t('hosts.defense.loadFailed'))
   } finally { fwLoading.value = false }
 }
 
 const doBan = async () => {
   const ip = banIp.value.trim()
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { message.warning('请输入合法 IPv4 地址'); return }
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { message.warning(t('hosts.defense.invalidIp')); return }
   banning.value = true
   try {
     const r = await post<any>(`/api/hosts/${current.value.id}/bans`, { ip, seconds: banTtl.value })
-    message.success(r.output || `已封禁 ${ip}`)
+    message.success(r.output || t('hosts.defense.banned', { ip }))
     banIp.value = ''
     await refreshFirewall()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '封禁失败')
+    message.error(e?.response?.data?.error || t('hosts.defense.banFailed'))
   } finally { banning.value = false }
 }
 
 const doUnban = async (ip: string) => {
   try {
     const r = await del<any>(`/api/hosts/${current.value.id}/bans/${ip}`)
-    message.success(r.output || `已解封 ${ip}`)
+    message.success(r.output || t('hosts.defense.unbanned', { ip }))
     await refreshFirewall()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '解封失败')
+    message.error(e?.response?.data?.error || t('hosts.defense.unbanFailed'))
   }
 }
 
@@ -1164,18 +1184,18 @@ const openAdd = () => {
   addOpen.value = true
 }
 const saveNewHost = async () => {
-  if (!form.host) { message.warning('地址必填'); return }
+  if (!form.host) { message.warning(t('hosts.list.hostRequired')); return }
   addSaving.value = true
   try {
     const r = await post<any>('/api/hosts', form)
-    if (r.ok === false) { message.error(r.error || '安装失败'); output.value = r.output || ''; outOpen.value = !!output.value }
+    if (r.ok === false) { message.error(r.error || t('hosts.list.installFailed')); output.value = r.output || ''; outOpen.value = !!output.value }
     else {
-      message.success(form.install ? '主机已保存，Agent 安装已执行' : '主机已保存')
+      message.success(form.install ? t('hosts.list.savedAndInstalled') : t('hosts.list.saved'))
       addOpen.value = false
       await load()
     }
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '保存失败')
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally { addSaving.value = false }
 }
 
@@ -1201,7 +1221,7 @@ const genCommand = async () => {
     regPsScriptUrl.value = r.psScriptUrl || ''
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '生成失败')
+    message.error(e?.response?.data?.error || t('hosts.list.genFailed'))
   } finally { regLoading.value = false }
 }
 
@@ -1228,10 +1248,10 @@ const genRebind = async () => {
     rebindReady.value = true
     rebindScriptUrl.value = r.scriptUrl || ''
     rebindPsScriptUrl.value = r.psScriptUrl || ''
-    message.success('已作废旧机器凭据，把命令拿到新机器上执行即可')
+    message.success(t('hosts.list.rebindCredentialDone'))
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '换绑失败')
+    message.error(e?.response?.data?.error || t('hosts.list.rebindFailed'))
   } finally { rebindLoading.value = false }
 }
 

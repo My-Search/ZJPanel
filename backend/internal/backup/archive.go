@@ -17,6 +17,7 @@ import (
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/compose"
+	"zjpanel/backend/internal/i18n"
 )
 
 // collectedFile 待打包文件：宿主机绝对路径 + 归档内相对路径。
@@ -185,10 +186,11 @@ func copyTarEntry(tw *tar.Writer, fh *os.File, size int64) (changed bool, err er
 	return false, nil
 }
 
-// emitStep 进度回调安全触发（nil 回调直接跳过：单测/无推送场景）。
-func emitStep(step func(string), format string, args ...any) {
+// emitStep 进度回调安全触发（nil 回调直接跳过：单测/无推送场景）；
+// 文案键在 catalog 内，按任务发起时的界面语言落日志。
+func emitStep(step func(string), key string, params map[string]any) {
 	if step != nil {
-		step(fmt.Sprintf(format, args...))
+		step(i18n.L(key, params))
 	}
 }
 
@@ -203,7 +205,7 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 	if err := os.MkdirAll(s.backupsDir, 0o755); err != nil {
 		return nil, err
 	}
-	emitStep(step, "已收集 %d 个文件，开始打包（磁盘剩余 %s）", len(files), humanFreeBytes(diskFreeBytes(s.backupsDir)))
+	emitStep(step, "job.backup.collect", map[string]any{"files": len(files), "free": humanFreeBytes(diskFreeBytes(s.backupsDir))})
 
 	now := time.Now()
 	name := backupName(now)
@@ -268,7 +270,7 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 		total += st.Size()
 		// 大目录打包可能持续数分钟，定期报进度避免前台看起来无响应。
 		if len(files) > 400 && (i+1)%200 == 0 {
-			emitStep(step, "打包进度 %d/%d 文件（累计 %s，磁盘剩余 %s）", i+1, len(files), humanBytes(total), humanFreeBytes(free))
+			emitStep(step, "job.backup.pack_progress", map[string]any{"done": i + 1, "total": len(files), "size": humanBytes(total), "free": humanFreeBytes(free)})
 		}
 	}
 
@@ -278,10 +280,11 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 		more := ""
 		if len(sample) > 3 {
 			sample = sample[:3]
-			more = " 等"
+			more = i18n.L("job.backup.changed_more", nil)
 		}
-		emitStep(step, "%d 个文件在打包期间发生变化，已按快照大小写入（日志/数据库等活文件属正常现象）：%s%s",
-			len(changedFiles), strings.Join(sample, "、"), more)
+		emitStep(step, "job.backup.changed", map[string]any{
+			"n": len(changedFiles), "list": strings.Join(sample, i18n.L("job.backup.list_sep", nil)), "more": more,
+		})
 	}
 
 	// 清单写入包内 _manifest.json
@@ -324,7 +327,7 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 				return nil, fmt.Errorf("磁盘剩余空间不足以生成加密包（需约 %s，仅剩 %s）", humanBytes(pst.Size()), humanFreeBytes(free))
 			}
 		}
-		emitStep(step, "备份包加密（age 流式）…")
+		emitStep(step, "job.backup.encrypt", nil)
 		if err := func() error {
 			src, err := os.Open(path)
 			if err != nil {
@@ -344,7 +347,7 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 	finalPath := filepath.Join(s.backupsDir, finalName)
 
 	// 计算整包 SHA256 与最终大小（加密包按最终产物计算）。
-	emitStep(step, "计算整包 SHA256…")
+	emitStep(step, "job.backup.hash", nil)
 	if hf, err := os.Open(finalPath); err == nil {
 		if _, err := io.Copy(hash, hf); err == nil {
 			_ = hf.Close()
@@ -437,7 +440,7 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 		out.Close()
 		res.Restored = append(res.Restored, hdr.Name)
 		if len(res.Restored)%100 == 0 {
-			emitStep(step, "已写回 %d 个文件…", len(res.Restored))
+			emitStep(step, "job.backup.restored", map[string]any{"n": len(res.Restored)})
 		}
 	}
 	return res, nil

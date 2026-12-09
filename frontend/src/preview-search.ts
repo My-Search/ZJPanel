@@ -1,7 +1,7 @@
 // 临时预览入口：核对会话搜索态样式，核对完删除
 import { createApp, h } from 'vue'
 import Antd, { ConfigProvider, message, theme as antd } from 'ant-design-vue'
-import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { antdLocale, i18n } from './i18n'
 import './styles/tokens.css'
 import OpsAgentWorkbench from './components/OpsAgentWorkbench.vue'
 import { useOpsAgent } from './store/opsagent'
@@ -22,7 +22,7 @@ const ops = useOpsAgent()
 ops.open = true
 
 createApp({
-  render: () => h(ConfigProvider, { theme: themeCfg, locale: zhCN }, { default: () => h(OpsAgentWorkbench) }),
-}).use(Antd).mount('#app')
+  render: () => h(ConfigProvider, { theme: themeCfg, locale: antdLocale() }, { default: () => h(OpsAgentWorkbench) }),
+}).use(i18n).use(Antd).mount('#app')
 
 setTimeout(() => (document.querySelector('.om-search-toggle') as HTMLElement | null)?.click(), 300)

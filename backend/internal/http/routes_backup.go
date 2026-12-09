@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/backup"
+	"zjpanel/backend/internal/i18n"
 )
 
 // registerBackupRoutes 备份与恢复：清单、生成、下载、删除、远程配置与上传/下载远程。
@@ -19,14 +20,14 @@ func (s *Server) registerBackupRoutes() {
 
 	// 可备份项清单（前端勾选渲染）
 	g.GET("/items", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"items": backup.ItemMetas()})
+		c.JSON(http.StatusOK, gin.H{"items": backup.ItemMetas(localeOf(c))})
 	})
 
 	// 本地备份列表
 	g.GET("/list", func(c *gin.Context) {
 		list, err := s.Backup.List()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "backup.list_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"list": list})
@@ -41,7 +42,7 @@ func (s *Server) registerBackupRoutes() {
 		_ = c.ShouldBindJSON(&req)
 		job, err := s.Backup.StartBuild(req.Items, backup.TriggerManual)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.create_failed", err)
 			return
 		}
 		s.audit(c, "backup.create", job.Target)
@@ -75,12 +76,12 @@ func (s *Server) registerBackupRoutes() {
 	g.PUT("/schedule", func(c *gin.Context) {
 		var req backup.ScheduleConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		v, err := s.Backup.SaveSchedule(req)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.save_schedule_failed", err)
 			return
 		}
 		s.audit(c, "backup.schedule", fmt.Sprintf("enabled=%v cron=%s", v.Enabled, v.Cron))
@@ -92,7 +93,7 @@ func (s *Server) registerBackupRoutes() {
 		name := c.Query("name")
 		p, err := s.Backup.OpenPath(name)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "备份包不存在"})
+			fail(c, http.StatusBadRequest, "backup.not_found", nil)
 			return
 		}
 		c.FileAttachment(p, filepath.Base(p))
@@ -102,7 +103,7 @@ func (s *Server) registerBackupRoutes() {
 	g.DELETE("/:name", func(c *gin.Context) {
 		name := c.Param("name")
 		if err := s.Backup.Delete(name); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.delete_failed", err)
 			return
 		}
 		s.audit(c, "backup.delete", name)
@@ -114,20 +115,20 @@ func (s *Server) registerBackupRoutes() {
 	g.POST("/restore", func(c *gin.Context) {
 		file, err := c.FormFile("file")
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请上传备份包"})
+			fail(c, http.StatusBadRequest, "backup.upload_required", nil)
 			return
 		}
 		items := strings.Split(c.PostForm("items"), ",")
 		// 先落到临时文件再恢复，避免直接从 multipart 流写回系统目录。
 		tmp, err := s.Backup.RestoreUpload(file)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.restore_upload_failed", err)
 			return
 		}
 		job, err := s.Backup.StartRestore(tmp, items)
 		if err != nil {
 			s.Backup.RemoveTemp(tmp)
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.restore_failed", err)
 			return
 		}
 		s.audit(c, "backup.restore", file.Filename)
@@ -142,11 +143,11 @@ func (s *Server) registerBackupRoutes() {
 	g.PUT("/remote", func(c *gin.Context) {
 		var req backup.RemoteConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		if err := s.Backup.SaveRemote(req); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "backup.save_remote_failed", err)
 			return
 		}
 		s.audit(c, "backup.remote", req.Kind)
@@ -157,11 +158,11 @@ func (s *Server) registerBackupRoutes() {
 	g.POST("/remote/test", func(c *gin.Context) {
 		var req backup.RemoteConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		if err := s.Backup.TestRemote(req); err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
+			failErrWith(c, http.StatusOK, "backup.test_remote_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -175,16 +176,16 @@ func (s *Server) registerBackupRoutes() {
 	g.PUT("/crypt", func(c *gin.Context) {
 		var req backup.CryptConfig
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		// 启用加密必须具备可用密码：本次未填则要求此前已设置过。
 		if req.Enabled && strings.TrimSpace(req.Password) == "" && !s.Backup.CryptView().PasswordSet {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请填写加密密码"})
+			fail(c, http.StatusBadRequest, "backup.encryption_password_required", nil)
 			return
 		}
 		if err := s.Backup.SaveCrypt(req); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "backup.save_crypt_failed", err)
 			return
 		}
 		s.audit(c, "backup.crypt", fmt.Sprintf("enabled=%v", req.Enabled))
@@ -196,7 +197,7 @@ func (s *Server) registerBackupRoutes() {
 		name := c.Param("name")
 		job, err := s.Backup.StartUpload(name, backup.TriggerManual)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.upload_remote_failed", err)
 			return
 		}
 		s.audit(c, "backup.upload-remote", name)
@@ -208,7 +209,7 @@ func (s *Server) registerBackupRoutes() {
 		name := c.Param("name")
 		job, err := s.Backup.StartDownload(name)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.download_remote_failed", err)
 			return
 		}
 		s.audit(c, "backup.download-remote", name)
@@ -230,7 +231,7 @@ func (s *Server) registerBackupRoutes() {
 			RedirectURI string `json:"redirectUri"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Kind == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		redirect := req.RedirectURI
@@ -239,7 +240,7 @@ func (s *Server) registerBackupRoutes() {
 		}
 		authURL, err := s.Backup.OAuthAuthorizeURL(req.Kind, redirect, req.Return)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "backup.oauth_start_failed", err)
 			return
 		}
 		s.audit(c, "backup.oauth.start", req.Kind)
@@ -255,12 +256,13 @@ func (s *Server) registerBackupRoutes() {
 			if desc == "" {
 				desc = e
 			}
-			renderOAuthResult(c, false, "授权未完成", desc, "/")
+			renderOAuthResult(c, false, i18n.T(localeOf(c), "backup.oauth.not_completed", nil), desc, "/")
 			return
 		}
 		st, ok := backup.TakeOAuthState(c.Query("state"))
 		if !ok {
-			renderOAuthResult(c, false, "授权校验失败", "链接已过期或 state 不匹配，请回到设置页重新发起授权", "/")
+			renderOAuthResult(c, false, i18n.T(localeOf(c), "backup.oauth.verification_failed", nil),
+				i18n.T(localeOf(c), "backup.oauth.state_mismatch", nil), "/")
 			return
 		}
 		redirect := st.RedirectURI
@@ -269,21 +271,27 @@ func (s *Server) registerBackupRoutes() {
 		}
 		account, err := s.Backup.CompleteOAuth(st.Kind, c.Query("code"), redirect)
 		if err != nil {
-			renderOAuthResult(c, false, "授权失败", err.Error(), st.ReturnPath)
+			loc := localeOf(c)
+			detail := err.Error()
+			if loc != i18n.ZH && i18n.HasCJK(detail) {
+				detail = i18n.T(loc, "backup.oauth.failed_hint", nil)
+			}
+			renderOAuthResult(c, false, i18n.T(loc, "backup.oauth.failed", nil), detail, st.ReturnPath)
 			return
 		}
 		s.audit(c, "backup.oauth.callback", st.Kind)
-		detail := "云盘已连接"
+		loc := localeOf(c)
+		detail := i18n.T(loc, "backup.oauth.cloud_connected", nil)
 		if account != "" {
-			detail = "已授权账号 " + account
+			detail = i18n.T(loc, "backup.oauth.authorized_account", nil) + " " + account
 		}
-		renderOAuthResult(c, true, "授权成功", detail, st.ReturnPath)
+		renderOAuthResult(c, true, i18n.T(loc, "backup.oauth.success", nil), detail, st.ReturnPath)
 	})
 
 	// 撤销授权：清除刷新令牌，保留客户端凭据便于重新授权。
 	g.POST("/oauth/clear", func(c *gin.Context) {
 		if err := s.Backup.ClearOAuth(); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "backup.oauth_clear_failed", err)
 			return
 		}
 		s.audit(c, "backup.oauth.clear", "")
@@ -313,8 +321,14 @@ func renderOAuthResult(c *gin.Context, ok bool, title, detail, returnPath string
 	if !ok {
 		color = "#ef4444"
 	}
+	loc := localeOf(c)
+	lang := "en"
+	if loc == i18n.ZH {
+		lang = "zh-CN"
+	}
+	returnText := i18n.T(loc, "backup.oauth.return_panel", nil)
 	page := fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>%s</title>
 <style>
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;
@@ -327,9 +341,9 @@ p{margin:0;font-size:13px;line-height:1.7;color:#94a3b8;word-break:break-all}
 a{display:inline-block;margin-top:18px;font-size:13px;color:#93c5fd;text-decoration:none}
 </style></head><body><div class="card">
 <div class="dot">%s</div><h1>%s</h1><p>%s</p>
-<a href="%s">返回面板</a>
+<a href="%s">%s</a>
 </div><script>setTimeout(function(){try{window.close()}catch(e){}},900)</script></body></html>`,
-		html.EscapeString(title), color, map[bool]string{true: "✓", false: "!"}[ok],
-		html.EscapeString(title), html.EscapeString(detail), html.EscapeString(returnPath))
+		lang, html.EscapeString(title), color, map[bool]string{true: "✓", false: "!"}[ok],
+		html.EscapeString(title), html.EscapeString(detail), html.EscapeString(returnPath), html.EscapeString(returnText))
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
 }

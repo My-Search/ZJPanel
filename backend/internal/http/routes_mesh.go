@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -91,7 +92,7 @@ func (s *Server) registerMeshRoutes() {
 	g.GET("", func(c *gin.Context) {
 		view, err := s.Mesh.Overview(c.Request.Context(), s.PortForward)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.mesh_overview_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, view)
@@ -99,7 +100,7 @@ func (s *Server) registerMeshRoutes() {
 
 	g.POST("/sync", func(c *gin.Context) {
 		if err := s.Mesh.ResyncAll(c.Request.Context()); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "network.mesh_sync_failed", err)
 			return
 		}
 		s.audit(c, "mesh.sync", "all")
@@ -111,11 +112,11 @@ func (s *Server) registerMeshRoutes() {
 		hostID := idParam(c)
 		action := c.Param("action")
 		if action != "enable" && action != "disable" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "未知操作: " + action})
+			fail(c, http.StatusBadRequest, "network.unknown_action", gin.H{"action": action})
 			return
 		}
 		if err := s.Mesh.SetTunnelEnabled(hostID, action == "enable"); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.tunnel_toggle_failed", err)
 			return
 		}
 		s.audit(c, "mesh.tunnel."+action, strconv.Itoa(int(hostID)))
@@ -138,7 +139,7 @@ func (s *Server) registerMeshRoutes() {
 			RiskAck     bool     `json:"riskAck"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		item, err := s.Mesh.CreateRule(c.Request.Context(), req.SrcHostID, req.DstHostID, mesh.RuleInput{
@@ -169,7 +170,7 @@ func (s *Server) registerMeshRoutes() {
 			RiskAck     bool     `json:"riskAck"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		item, err := s.Mesh.UpdateRule(c.Request.Context(), id, req.SrcHostID, req.DstHostID, mesh.RuleInput{
@@ -219,8 +220,10 @@ func queryUint(c *gin.Context, key string) uint {
 
 func writeMeshError(c *gin.Context, err error) {
 	status := http.StatusBadRequest
-	if strings.Contains(err.Error(), "离线") || strings.Contains(err.Error(), "relay") {
+	code := "network.mesh_operation_failed"
+	if errors.Is(err, mesh.ErrHostOffline) || strings.Contains(err.Error(), "relay") {
 		status = http.StatusConflict
+		code = "network.mesh_offline"
 	}
-	c.JSON(status, gin.H{"error": err.Error()})
+	failErr(c, status, code, err)
 }

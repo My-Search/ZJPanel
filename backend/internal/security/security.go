@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
@@ -561,9 +562,9 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 			continue
 		}
 		s.emit("扫描探测", "warn", w.ipSite[ip], ip, w.ipCountry[ip], w.ipPath[ip], w.ipUA[ip],
-			fmt.Sprintf("60s 内命中敏感路径 %d 次", c), int(c), now)
+			i18n.L("security.detail.sensitive", map[string]any{"n": c}), int(c), now)
 		if c >= 20 && s.view.AutoBan {
-			bans = append(bans, autoBan{IP: ip, Reason: "扫描敏感路径"})
+			bans = append(bans, autoBan{IP: ip, Reason: i18n.L("security.ban.sensitive_path", nil)})
 		}
 	}
 
@@ -572,9 +573,9 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 			continue
 		}
 		s.emit("暴力破解", "critical", w.ipSite[ip], ip, w.ipCountry[ip], w.ipPath[ip], w.ipUA[ip],
-			fmt.Sprintf("60s 内登录失败 %d 次", c), int(c), now)
+			i18n.L("security.detail.login_fail", map[string]any{"n": c}), int(c), now)
 		if c >= 20 && s.view.AutoBan {
-			bans = append(bans, autoBan{IP: ip, Reason: "登录暴力破解"})
+			bans = append(bans, autoBan{IP: ip, Reason: i18n.L("security.ban.login_bruteforce", nil)})
 		}
 	}
 
@@ -586,7 +587,7 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		}
 		rps := c / 10
 		s.emit("CC 攻击", "warn", w.ipSite[ip], ip, w.ipCountry[ip], w.ipPath[ip], w.ipUA[ip],
-			fmt.Sprintf("10s 内 %d 次请求（约 %d rps）", c, rps), int(c), now)
+			i18n.L("security.detail.cc", map[string]any{"n": c, "rps": rps}), int(c), now)
 	}
 
 	if w.total >= 60 && w.s5*100 >= w.total*5 {
@@ -598,7 +599,7 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		}
 		// 失血定位到具体站点：取 5xx 次数最多的非停用站点，来源列直接显示域名，
 		// 不再只写「全站」让用户自己猜是哪个站出问题。
-		siteName := "全站"
+		siteName := i18n.L("security.site_all", nil)
 		var worst *siteTick
 		for name, st := range w.sites {
 			if name == "" || name == "-" || s.isIgnoredSite(name) || st.e5 <= 0 {
@@ -610,10 +611,12 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		}
 		// 只陈述观测到的 5xx 事实并给出排查方向：5xx 也可能来自业务错误或后端故障，
 		// 不在告警文案里断言「站点被打挂」。
-		detail := fmt.Sprintf("60s 内 5xx 占 %.1f%%（%d 次），请排查业务错误、后端异常或流量突增", rate, w.s5)
+		detail := i18n.L("security.detail.site_loss", map[string]any{"rate": fmt.Sprintf("%.1f", rate), "n": w.s5})
 		if worst != nil && worst.total > 0 {
-			detail = fmt.Sprintf("60s 内全站 5xx 占 %.1f%%（%d 次），该站 %d 次（%.1f%%），请排查业务错误、后端异常或流量突增",
-				rate, w.s5, worst.e5, float64(worst.e5)*100/float64(worst.total))
+			detail = i18n.L("security.detail.site_loss_multi", map[string]any{
+				"rate": fmt.Sprintf("%.1f", rate), "n": w.s5, "siteN": worst.e5,
+				"siteRate": fmt.Sprintf("%.1f", float64(worst.e5)*100/float64(worst.total)),
+			})
 		}
 		s.emit("站点失血", "critical", siteName, "", "", p, "", detail, int(w.s5), now)
 	}
@@ -625,19 +628,21 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		share := float64(n) / float64(w.total)
 		base := s.ewCtry[c]
 		if share >= 0.25 && base > 0 && share >= base*3 {
-			s.emit("地区突变", "warn", "全站", "", c, "", "",
-				fmt.Sprintf("该地区请求占比 %.0f%%（基线 %.0f%%），明显高于基线，请确认是否为正常业务增长或异常流量", share*100, base*100), int(n), now)
+			s.emit("地区突变", "warn", i18n.L("security.site_all", nil), "", c, "", "",
+				i18n.L("security.detail.region", map[string]any{
+					"share": fmt.Sprintf("%.0f", share*100), "base": fmt.Sprintf("%.0f", base*100),
+				}), int(n), now)
 		}
 	}
 
 	if l4.Supported {
 		if l4.SynRecv > 1000 {
-			s.emit("L4 攻击", "critical", "主机", "", "", "", "",
-				fmt.Sprintf("SYN_RECV 半连接堆积 %d 个，请排查 SYN Flood、上游超时或连接积压", l4.SynRecv), l4.SynRecv, now)
+			s.emit("L4 攻击", "critical", i18n.L("security.site_host", nil), "", "", "", "",
+				i18n.L("security.detail.l4_syn", map[string]any{"n": l4.SynRecv}), l4.SynRecv, now)
 		}
 		if l4.Overflows > 0 {
-			s.emit("L4 攻击", "critical", "主机", "", "", "", "",
-				fmt.Sprintf("accept 队列溢出 %d 次，新建连接排队溢出，请排查突发流量或服务处理能力", l4.Overflows), int(l4.Overflows), now)
+			s.emit("L4 攻击", "critical", i18n.L("security.site_host", nil), "", "", "", "",
+				i18n.L("security.detail.l4_accept", map[string]any{"n": l4.Overflows}), int(l4.Overflows), now)
 		}
 	}
 	return dedupBans(bans)
@@ -729,7 +734,37 @@ func (s *Service) notifyCritical(kind, detail string, now time.Time) {
 	}
 	s.lastNotify[kind] = now
 	s.notifyMu.Unlock()
-	go fn("安全告警："+kind, detail)
+
+	titleKind := kind
+	if key := securityKindKey(kind); key != "" {
+		titleKind = i18n.L(key, nil)
+	}
+	title := i18n.L("notify.security.title", map[string]any{"kind": titleKind})
+	body := detail
+	// 英文界面里保留原始中文详情会形成半截界面；详情仍可在安全中心查看。
+	if i18n.LastSeen() != i18n.ZH && i18n.HasCJK(detail) {
+		body = i18n.T(i18n.EN, "notify.security.body_generic", nil)
+	}
+	go fn(title, body)
+}
+
+// securityKindKey 把内部告警类别（中文 token，沿用旧逻辑）映射到 i18n key。
+func securityKindKey(kind string) string {
+	switch kind {
+	case "扫描探测":
+		return "notify.security.kind.scan"
+	case "暴力破解":
+		return "notify.security.kind.bruteforce"
+	case "CC 攻击":
+		return "notify.security.kind.cc"
+	case "站点失血":
+		return "notify.security.kind.siteloss"
+	case "地区突变":
+		return "notify.security.kind.region"
+	case "L4 攻击":
+		return "notify.security.kind.l4"
+	}
+	return ""
 }
 
 func (s *Service) build(w *win, l4 L4Stat, now time.Time, activeCritical, activeWarn int) Snapshot {

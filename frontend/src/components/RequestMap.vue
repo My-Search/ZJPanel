@@ -5,120 +5,119 @@
            compact（仪表盘卡片）只留只读标签，不提供管理操作 -->
       <a-popover v-if="!compact && geoLoaded !== null" v-model:open="geoPopOpen" trigger="click" placement="bottomLeft">
         <a-tag :color="geoLoaded ? 'green' : 'orange'" class="geo-tag-trigger">
-          {{ geoLoaded ? 'GeoIP 已加载' : 'GeoIP 未加载' }}<span class="geo-tag-caret">▾</span>
+          {{ geoLoaded ? t('map.geo.loaded') : t('map.geo.notLoaded') }}<span class="geo-tag-caret">▾</span>
         </a-tag>
         <template #content>
           <div class="geo-pop">
-            <div class="dim">GeoLite2 数据库：{{ geoLoaded ? '已加载' : '未加载，请下载或上传 mmdb' }}</div>
+            <div class="dim">{{ t('map.geo.dbLabel', { status: geoLoaded ? t('map.geo.dbLoaded') : t('map.geo.dbMissing') }) }}</div>
             <a-space style="margin-top: 8px" wrap>
-              <a-button size="small" @click="downloadGeo">下载 GeoLite2</a-button>
-              <a-upload :show-upload-list="false" :custom-request="uploadGeo"><a-button size="small">上传 mmdb</a-button></a-upload>
+              <a-button size="small" @click="downloadGeo">{{ t('map.geo.download') }}</a-button>
+              <a-upload :show-upload-list="false" :custom-request="uploadGeo"><a-button size="small">{{ t('map.geo.upload') }}</a-button></a-upload>
             </a-space>
             <!-- 服务器位置：显示当前来源/精度，可手动指定坐标校准（GeoLite2 对服务器 IP 常只有国家级精度） -->
             <a-divider style="margin: 10px 0" />
-            <div class="dim">服务器位置 · 当前生效：{{ serverLocText }}</div>
+            <div class="dim">{{ t('map.geo.serverLoc', { value: serverLocText }) }}</div>
             <div class="loc-inputs">
-              <a-input-number v-model:value="manualLon" placeholder="经度" :min="-180" :max="180" :step="0.0001" />
-              <a-input-number v-model:value="manualLat" placeholder="纬度" :min="-90" :max="90" :step="0.0001" />
+              <a-input-number v-model:value="manualLon" :placeholder="t('map.geo.lon')" :min="-180" :max="180" :step="0.0001" />
+              <a-input-number v-model:value="manualLat" :placeholder="t('map.geo.lat')" :min="-90" :max="90" :step="0.0001" />
             </div>
             <a-space style="margin-top: 8px">
-              <a-button size="small" type="primary" :disabled="manualLon == null || manualLat == null" @click="saveServerLoc">指定坐标</a-button>
-              <a-button size="small" :disabled="!hasManual" @click="clearServerLoc">清除手动指定</a-button>
+              <a-button size="small" type="primary" :disabled="manualLon == null || manualLat == null" @click="saveServerLoc">{{ t('map.geo.locate') }}</a-button>
+              <a-button size="small" :disabled="!hasManual" @click="clearServerLoc">{{ t('map.geo.clearLocate') }}</a-button>
             </a-space>
             <div class="dim" style="margin-top: 8px">
-              自动探测：出口 IP 反查（在线接口优先，GeoIP 兜底）。GeoLite2 对服务器 IP 常只有国家级精度（落到国家中心），手动指定可精确校准。
+              {{ t('map.geo.autoHint') }}
             </div>
           </div>
         </template>
       </a-popover>
-      <a-tag v-else-if="geoLoaded !== null" :color="geoLoaded ? 'green' : 'orange'">{{ geoLoaded ? 'GeoIP 已加载' : 'GeoIP 未加载' }}</a-tag>
-      <a-tag color="blue">实时 {{ rate }} req/s</a-tag>
+      <a-tag v-else-if="geoLoaded !== null" :color="geoLoaded ? 'green' : 'orange'">{{ geoLoaded ? t('map.geo.loaded') : t('map.geo.notLoaded') }}</a-tag>
+      <a-tag color="blue">{{ t('map.rate', { rate: fmtNumber(rate) }) }}</a-tag>
       <template v-if="!compact">
         <!-- 地区屏蔽/开放：按国家/矩形/多边形隐藏或放行某地区（只影响地图显示与统计口径，不拦截请求） -->
         <a-popover v-model:open="maskPopOpen" trigger="click" placement="bottomLeft">
           <a-button size="small" :type="maskMode === 'off' ? 'default' : 'primary'" :danger="maskMode === 'block'">
-            {{ maskMode === 'allow' ? '地区开放' : '地区屏蔽' }}<span v-if="maskActive" class="mask-count"> · {{ maskCount }}</span>
-            <span v-if="maskActive && maskEnforceWanted" class="mask-state" :class="{ warn: !maskEnforced }">{{ maskEnforced ? '拦截中' : '拦截未生效' }}</span>
+            {{ maskMode === 'allow' ? t('map.mask.allow') : t('map.mask.block') }}<span v-if="maskActive" class="mask-count"> · {{ fmtNumber(maskCount) }}</span>
+            <span v-if="maskActive && maskEnforceWanted" class="mask-state" :class="{ warn: !maskEnforced }">{{ maskEnforced ? t('map.mask.enforcing') : t('map.mask.notEnforced') }}</span>
           </a-button>
           <template #content>
             <div class="mask-pop">
               <!-- 模式切换：off=不使用（规则保留），block/allow 各存一套规则，切换不丢数据 -->
               <a-radio-group v-model:value="maskModeDraft" size="small" button-style="solid" class="mask-mode">
-                <a-radio-button value="off">不使用</a-radio-button>
-                <a-radio-button value="block">屏蔽模式</a-radio-button>
-                <a-radio-button value="allow">开放模式</a-radio-button>
+                <a-radio-button value="off">{{ t('map.mask.modeOff') }}</a-radio-button>
+                <a-radio-button value="block">{{ t('map.mask.modeBlock') }}</a-radio-button>
+                <a-radio-button value="allow">{{ t('map.mask.modeAllow') }}</a-radio-button>
               </a-radio-group>
               <div class="dim mask-mode-tip">
                 <template v-if="maskModeDraft === 'off'">
-                  当前不使用地区过滤，地图统计与实时流显示全部请求；已保存的两套规则会保留，切换模式即可恢复。
+                  {{ t('map.mask.tipOff') }}
                 </template>
                 <template v-else-if="maskModeDraft === 'block'">
-                  命中的请求不出现在地图统计里，实时流中以<span class="mask-red">红色</span>标出。勾选「同时真实拦截」后由 nginx 直接拒绝访问。
+                  {{ t('map.mask.tipBlockPrefix') }}<span class="mask-red">{{ t('map.mask.red') }}</span>{{ t('map.mask.tipBlockSuffix') }}
                 </template>
                 <template v-else>
-                  只显示命中规则（<span class="mask-green">绿色高亮</span>）的地区，其余地区不显示；白名单为空时不生效。两套规则独立保存，切换模式不会丢失。
+                  {{ t('map.mask.tipAllowPrefix') }}<span class="mask-green">{{ t('map.mask.green') }}</span>{{ t('map.mask.tipAllowSuffix') }}
                 </template>
               </div>
               <template v-if="maskModeDraft !== 'off'">
                 <div class="mask-section">
-                  <div class="mask-label">按国家</div>
+                  <div class="mask-label">{{ t('map.mask.byCountry') }}</div>
                   <a-select
                     v-model:value="maskCountries"
                     mode="multiple"
                     allow-clear
                     style="width: 100%"
-                    :placeholder="maskModeDraft === 'allow' ? '选择要放行的国家' : '选择要隐藏的国家'"
+                    :placeholder="maskModeDraft === 'allow' ? t('map.mask.allowPlaceholder') : t('map.mask.blockPlaceholder')"
                     :options="countryOptions"
                     :filter-option="filterCountry"
                   />
                   <!-- 地图点选：比在下拉里翻 200 个国家直观，点一下就加入当前模式的列表 -->
                   <a-button size="small" block :type="countryPick ? 'primary' : 'default'" style="margin-top: 6px" @click="toggleCountryPick">
-                    {{ countryPick ? '点选中…（在地图上点国家，Esc 退出）' : '+ 在地图上点选国家' }}
+                    {{ countryPick ? t('map.mask.pickActive') : t('map.mask.pickStart') }}
                   </a-button>
                 </div>
                 <div class="mask-section">
-                  <div class="mask-label">按地图区域（多点成形）</div>
+                  <div class="mask-label">{{ t('map.mask.byArea') }}</div>
                   <div v-for="(r, i) in maskRects" :key="'r' + i" class="mask-shape-row">
                     <span class="mask-shape-text">
-                      矩形 {{ i + 1 }} · {{ r.west ?? '?' }},{{ r.south ?? '?' }} → {{ r.east ?? '?' }},{{ r.north ?? '?' }}
+                      {{ t('map.mask.rectItem', { index: i + 1, west: r.west ?? '?', south: r.south ?? '?', east: r.east ?? '?', north: r.north ?? '?' }) }}
                     </span>
-                    <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">删除</a-button>
+                    <a-button type="text" size="small" danger @click="maskRects.splice(i, 1)">{{ t('common.delete') }}</a-button>
                   </div>
                   <div v-for="(p, i) in maskPolys" :key="'p' + i" class="mask-shape-row">
-                    <span class="mask-shape-text">多边形 {{ i + 1 }} · {{ p.points.length }} 个顶点</span>
-                    <a-button type="text" size="small" danger @click="maskPolys.splice(i, 1)">删除</a-button>
+                    <span class="mask-shape-text">{{ t('map.mask.polyItem', { index: i + 1, count: p.points.length }) }}</span>
+                    <a-button type="text" size="small" danger @click="maskPolys.splice(i, 1)">{{ t('common.delete') }}</a-button>
                   </div>
                   <a-button size="small" block type="dashed" @click="openDrawTool">
-                    {{ (maskRects.length + maskPolys.length) ? '+ 继续绘制地图区域' : '+ 绘制地图区域' }}
+                    {{ (maskRects.length + maskPolys.length) ? t('map.mask.continueDraw') : t('map.mask.startDraw') }}
                   </a-button>
                   <div class="dim" style="margin-top: 4px">
-                    在地图上直接框选矩形或多点成形，绘制完点「保存」即生效。
+                    {{ t('map.mask.drawHint') }}
                   </div>
                 </div>
               </template>
               <a-space style="margin-top: 10px" wrap>
-                <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">保存</a-button>
-                <a-button size="small" :disabled="!maskActive" @click="clearMask">清空当前模式</a-button>
+                <a-button size="small" type="primary" :loading="maskSaving" @click="saveMask">{{ t('common.save') }}</a-button>
+                <a-button size="small" :disabled="!maskActive" @click="clearMask">{{ t('map.mask.clearCurrent') }}</a-button>
               </a-space>
               <div v-if="maskModeDraft !== 'off'" class="mask-enforce">
-                <a-checkbox v-model:checked="maskEnforceDraft">同时真实拦截（nginx 直接返回 444/403）</a-checkbox>
+                <a-checkbox v-model:checked="maskEnforceDraft">{{ t('map.mask.enforce') }}</a-checkbox>
                 <div class="dim">
-                  勾选后由 nginx 按 GeoIP 国家下发拦截：按国家选择直接生效，画出的矩形/多边形会与国界求交，
-                  覆盖到的国家整体拦截（GeoIP 只有国家级精度）。不勾选则只影响地图显示与统计，不影响访问。
-                  <template v-if="maskModeDraft === 'allow'">开放模式会拒绝所有未放行国家，请确认放行列表完整。</template>
+                  {{ t('map.mask.enforceHint') }}
+                  <template v-if="maskModeDraft === 'allow'">{{ t('map.mask.allowWarn') }}</template>
                 </div>
               </div>
               <div class="dim mask-pop-note">
-                真实拦截复用「安全中心 → 安全态势」的 nginx geo 规则，白名单地址始终放行。
+                {{ t('map.mask.note') }}
               </div>
               <a-alert
                 v-if="maskWarn" type="warning" show-icon style="margin-top: 8px"
-                :message="'真实拦截未生效：' + maskWarn"
+                :message="t('map.mask.warnMessage', { msg: maskWarn })"
               />
             </div>
           </template>
         </a-popover>
-        <span class="dim">日志由 nginx access log 增量解析（SSE 逐条实时推送，一次请求一条流星）</span>
+        <span class="dim">{{ t('map.tools.logHint') }}</span>
       </template>
     </a-space>
 
@@ -167,39 +166,39 @@
         </svg>
       </div>
       <!-- 底图未就绪提示：只兜底 echarts/底图数据本身的加载窗口（摘要数据未到底图也会先画出来） -->
-      <div v-if="!mapReady && !geoFailed" class="map-hint"><a-spin size="small" /><span>地图加载中…</span></div>
-      <div v-else-if="geoFailed" class="map-hint"><span>地图底图加载失败，稍后自动重试</span></div>
+      <div v-if="!mapReady && !geoFailed" class="map-hint"><a-spin size="small" /><span>{{ t('map.tools.mapLoading') }}</span></div>
+      <div v-else-if="geoFailed" class="map-hint"><span>{{ t('map.tools.mapFailed') }}</span></div>
       <!-- 绘制工具条（仿截图工具）：左侧工具切换（矩形 / 多点成形），中间进度提示，右侧取消 + 保存 -->
       <div v-if="drawOpen" class="draw-bar">
         <a-radio-group v-model:value="drawTool" size="small" button-style="solid" class="draw-tools">
-          <a-radio-button value="rect">矩形</a-radio-button>
-          <a-radio-button value="poly">多点成形</a-radio-button>
+          <a-radio-button value="rect">{{ t('map.draw.rect') }}</a-radio-button>
+          <a-radio-button value="poly">{{ t('map.draw.poly') }}</a-radio-button>
         </a-radio-group>
         <span class="bsh-text">
           <template v-if="drawTool === 'rect'">
-            <template v-if="boxLive">西 {{ boxLive.west }} · 南 {{ boxLive.south }} · 东 {{ boxLive.east }} · 北 {{ boxLive.north }}</template>
-            <template v-else>按住鼠标拖出矩形，可连续框选多个</template>
+            <template v-if="boxLive">{{ t('map.draw.boxLive', { west: boxLive.west, south: boxLive.south, east: boxLive.east, north: boxLive.north }) }}</template>
+            <template v-else>{{ t('map.draw.boxHint') }}</template>
           </template>
           <template v-else>
-            已选 {{ polyScreenPts.length }} 点{{ polyScreenPts.length >= 3 ? '，双击或回车闭合' : '（至少 3 点）' }}
+            {{ t('map.draw.points', { count: fmtNumber(polyScreenPts.length) }) }}{{ polyScreenPts.length >= 3 ? t('map.draw.pointsClose') : t('map.draw.pointsNeed') }}
           </template>
-          <span v-if="drawDirty" class="bsh-added">· 已添加 {{ drawAddedRects + drawAddedPolys }} 个</span>
-          <span class="bsh-nav">{{ drawNavMode ? '导航中：拖动平移 / 滚轮缩放' : '按住 Ctrl 拖动平移、滚轮缩放' }}</span>
+          <span v-if="drawDirty" class="bsh-added">{{ t('map.draw.added', { count: fmtNumber(drawAddedRects + drawAddedPolys) }) }}</span>
+          <span class="bsh-nav">{{ drawNavMode ? t('map.draw.navOn') : t('map.draw.navOff') }}</span>
         </span>
         <span class="draw-actions">
-          <a-button type="link" size="small" @click="cancelDraw">取消（Esc）</a-button>
-          <a-button type="primary" size="small" :loading="maskSaving" :disabled="!drawDirty" @click="saveAndExitDraw">保存</a-button>
+          <a-button type="link" size="small" @click="cancelDraw">{{ t('map.draw.cancel') }}</a-button>
+          <a-button type="primary" size="small" :loading="maskSaving" :disabled="!drawDirty" @click="saveAndExitDraw">{{ t('common.save') }}</a-button>
         </span>
       </div>
 
       <!-- 地图点选国家工具条：点选期间弹层已收起，用这条浮条提示进度并可直接回到弹层保存 -->
       <div v-if="countryPick" class="draw-bar">
         <span class="bsh-text">
-          点击地图上的国家加入<span :class="maskModeDraft === 'allow' ? 'mask-green' : 'mask-red'">{{ maskModeDraft === 'allow' ? '放行' : '屏蔽' }}</span>列表
-          · 已选 {{ maskCountries.length }} 个
+          {{ t('map.draw.pickPrefix') }}<span :class="maskModeDraft === 'allow' ? 'mask-green' : 'mask-red'">{{ maskModeDraft === 'allow' ? t('map.mask.allowTag') : t('map.mask.blockTag') }}</span>{{ t('map.draw.pickSuffix') }}
+          {{ t('map.draw.pickCount', { count: fmtNumber(maskCountries.length) }) }}
         </span>
         <span class="draw-actions">
-          <a-button type="link" size="small" @click="exitCountryPick">完成（Esc）</a-button>
+          <a-button type="link" size="small" @click="exitCountryPick">{{ t('map.draw.done') }}</a-button>
         </span>
       </div>
 
@@ -209,15 +208,15 @@
           <div class="fi-title">
             <span class="fi-pulse"></span>
             <span class="fi-city">{{ inspectRoute.label }}</span>
-            <a-tag color="gold" class="fi-tag">流向已暂停</a-tag>
+            <a-tag color="gold" class="fi-tag">{{ t('map.inspect.paused') }}</a-tag>
           </div>
-          <a-button type="text" size="small" @click="closeInspect">继续流动</a-button>
+          <a-button type="text" size="small" @click="closeInspect">{{ t('map.inspect.resume') }}</a-button>
         </div>
         <div class="fi-meta">
-          站点 {{ inspectSiteCount }} · 路径 {{ inspectPathCount }} · 请求 {{ inspectEntries.length }}
-          <span v-if="inspectLiveTotal" class="fi-live">悬停后 +{{ inspectLiveTotal }}</span>
+          {{ t('map.inspect.meta', { sites: fmtNumber(inspectSiteCount), paths: fmtNumber(inspectPathCount), requests: fmtNumber(inspectEntries.length) }) }}
+          <span v-if="inspectLiveTotal" class="fi-live">{{ t('map.inspect.live', { count: fmtNumber(inspectLiveTotal) }) }}</span>
         </div>
-        <div class="fi-tip">仅本页内存缓冲（最近 {{ captureCap }} 条 SSE），不落库；新请求实时追加</div>
+        <div class="fi-tip">{{ t('map.inspect.tip', { cap: fmtNumber(captureCap) }) }}</div>
         <div class="fi-tree">
           <a-tree
             v-if="inspectTree.length"
@@ -228,7 +227,7 @@
             @expand="(keys: any) => (inspectExpanded = keys)"
             @select="onInspectSelect"
           />
-          <a-empty v-else description="等待该流向的请求…" :image-style="{ height: '40px' }" />
+          <a-empty v-else :description="t('map.inspect.waiting')" :image-style="{ height: '40px' }" />
         </div>
       </div>
     </div>
@@ -236,15 +235,15 @@
     <!-- 统计时间范围放在地图下方（与详细统计同区），避免误读为地图实时数据的过滤条件；compact 模式已并入上方工具条 -->
     <div v-if="!compact" class="stats-range">
       <a-select v-model:value="minutes" style="width: 140px" :options="minuteOpts" @change="load" />
-      <span class="dim">以下统计的时间范围</span>
+      <span class="dim">{{ t('map.stats.range') }}</span>
     </div>
 
     <!-- 站点请求树：各网站 → 请求路径 → 次数。固定最近 24 小时窗口（与地图统计窗口无关），独立 60s 轮询 -->
     <a-collapse v-if="!compact" v-model:activeKey="treeOpen" :bordered="false" class="details-collapse">
       <a-collapse-panel key="tree">
         <template #header>
-          <span class="details-title">站点请求树 · 各网站请求路径次数</span>
-          <span class="dim details-hint">最近 24 小时 · {{ treeTotal }} 次请求</span>
+          <span class="details-title">{{ t('map.stats.treeTitle') }}</span>
+          <span class="dim details-hint">{{ t('map.stats.treeHint', { total: fmtNumber(treeTotal) }) }}</span>
         </template>
         <a-tree
           v-if="treeData.length"
@@ -255,7 +254,7 @@
           :height="380"
           @expand="(keys: any) => (treeExpanded = keys)"
         />
-        <a-empty v-else description="最近 24 小时暂无请求" :image-style="{ height: '48px' }" />
+        <a-empty v-else :description="t('map.stats.treeEmpty')" :image-style="{ height: '48px' }" />
       </a-collapse-panel>
     </a-collapse>
 
@@ -263,17 +262,17 @@
     <a-collapse v-if="!compact" v-model:activeKey="detailsOpen" :bordered="false" class="details-collapse">
       <a-collapse-panel key="details">
         <template #header>
-          <span class="details-title">详细信息 · 城市分布 / 国家分布 / 站点分布 / 状态码</span>
-          <span class="dim details-hint">{{ detailsOpen.length ? '点击收起' : '点击展开' }}</span>
+          <span class="details-title">{{ t('map.stats.detailsTitle') }}</span>
+          <span class="dim details-hint">{{ detailsOpen.length ? t('map.stats.collapse') : t('map.stats.expand') }}</span>
         </template>
         <a-row :gutter="12" style="margin-bottom: 12px">
           <a-col :span="24">
-            <a-card title="城市分布" size="small">
+            <a-card :title="t('map.stats.cities')" size="small">
               <a-table :data-source="summary.cities" :columns="cityCols" size="small" :row-key="(r: any) => r.country + '|' + r.city + '|' + r.lat + ',' + r.lon" :pagination="false" :scroll="{ x: 520, y: 240 }">
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'city'">
                     <template v-if="record.city">{{ record.city }}</template>
-                    <span class="dim" v-else>（国家级：库中无城市记录）</span>
+                    <span class="dim" v-else>{{ t('map.stats.countryLevel') }}</span>
                   </template>
                   <template v-else-if="column.key === 'country'">{{ countryName(record.country) }} ({{ record.country }})</template>
                   <template v-else-if="column.key === 'bytes'">{{ fmtBytes(record.bytes) }}</template>
@@ -284,7 +283,7 @@
         </a-row>
         <a-row :gutter="12">
           <a-col :span="8">
-            <a-card title="国家分布" size="small">
+            <a-card :title="t('map.stats.countries')" size="small">
               <a-table :data-source="summary.countries" :columns="countryCols" size="small" row-key="country" :pagination="false" :scroll="{ x: 420, y: 240 }">
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'country'">{{ countryName(record.country) }} ({{ record.country }})</template>
@@ -294,7 +293,7 @@
             </a-card>
           </a-col>
           <a-col :span="8">
-            <a-card title="站点分布" size="small">
+            <a-card :title="t('map.stats.sites')" size="small">
               <a-table :data-source="summary.sites" :columns="siteCols" size="small" row-key="site" :pagination="false" :scroll="{ x: 360, y: 240 }">
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'bytes'">{{ fmtBytes(record.bytes) }}</template>
@@ -303,17 +302,17 @@
             </a-card>
           </a-col>
           <a-col :span="8">
-            <a-card title="状态码" size="small">
+            <a-card :title="t('map.stats.statuses')" size="small">
               <a-space wrap>
-                <a-tag v-for="(v, k) in summary.statuses" :key="k" :color="statusColor(k)">{{ k }}: {{ v }}</a-tag>
+                <a-tag v-for="(v, k) in summary.statuses" :key="k" :color="statusColor(k)">{{ k }}: {{ fmtNumber(v) }}</a-tag>
               </a-space>
               <a-descriptions v-if="summary.total != null" :column="1" size="small" style="margin-top: 12px">
-                <a-descriptions-item label="总请求">{{ summary.total }}</a-descriptions-item>
-                <a-descriptions-item label="错误(4xx/5xx)">{{ summary.errors }}</a-descriptions-item>
-                <a-descriptions-item label="总流量">{{ fmtBytes(summary.bytes) }}</a-descriptions-item>
-                <a-descriptions-item v-if="summary.maskedTotal" label="已屏蔽">
-                  <span class="mask-red">{{ summary.maskedTotal }}</span>
-                  <span class="dim"> · {{ fmtBytes(summary.maskedBytes) }}（不计入上方统计）</span>
+                <a-descriptions-item :label="t('map.stats.totalRequests')">{{ fmtNumber(summary.total) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('map.stats.errors')">{{ summary.errors == null ? '-' : fmtNumber(summary.errors) }}</a-descriptions-item>
+                <a-descriptions-item :label="t('map.stats.totalBytes')">{{ fmtBytes(summary.bytes) }}</a-descriptions-item>
+                <a-descriptions-item v-if="summary.maskedTotal" :label="t('map.stats.masked')">
+                  <span class="mask-red">{{ fmtNumber(summary.maskedTotal) }}</span>
+                  <span class="dim"> · {{ fmtBytes(summary.maskedBytes) }}{{ t('map.stats.maskedExcluded') }}</span>
                 </a-descriptions-item>
               </a-descriptions>
             </a-card>
@@ -323,36 +322,36 @@
     </a-collapse>
 
     <!-- 请求详情：字段全部来自 SSE 推送，不查库 -->
-    <a-drawer v-model:open="detailOpen" title="请求详情" placement="right" :width="460">
+    <a-drawer v-model:open="detailOpen" :title="t('map.detail.title')" placement="right" :width="460">
       <template v-if="detailEntry">
         <div class="det-line">
           <a-tag :color="statusColor(Math.floor(detailEntry.status / 100) + 'xx')">{{ detailEntry.status }}</a-tag>
           <span class="det-method">{{ detailEntry.method || '-' }}</span>
           <span class="det-path">{{ detailEntry.path || '-' }}</span>
-          <a-tag v-if="detailEntry.masked" color="red">屏蔽区域</a-tag>
+          <a-tag v-if="detailEntry.masked" color="red">{{ t('map.detail.maskedArea') }}</a-tag>
         </div>
         <a-descriptions :column="1" size="small" bordered class="det-desc">
-          <a-descriptions-item label="时间">{{ fmtTime(detailEntry.time) }}</a-descriptions-item>
-          <a-descriptions-item label="来源 IP">{{ detailEntry.ip || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="地区">{{ detailEntry.city ? detailEntry.city + ', ' : '' }}{{ countryName(detailEntry.country) }}</a-descriptions-item>
-          <a-descriptions-item label="站点">{{ detailEntry.site }}</a-descriptions-item>
-          <a-descriptions-item label="方法">{{ detailEntry.method || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="路径">
+          <a-descriptions-item :label="t('map.detail.time')">{{ fmtTime(detailEntry.time) }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.ip')">{{ detailEntry.ip || '-' }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.region')">{{ detailEntry.city ? detailEntry.city + ', ' : '' }}{{ countryName(detailEntry.country) }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.site')">{{ detailEntry.site }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.method')">{{ detailEntry.method || '-' }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.path')">
             <a-typography-text copyable class="det-path-full">{{ detailEntry.path || '-' }}</a-typography-text>
           </a-descriptions-item>
-          <a-descriptions-item label="状态码">{{ detailEntry.status }}</a-descriptions-item>
-          <a-descriptions-item label="响应大小">{{ fmtBytes(detailEntry.bytes) }}</a-descriptions-item>
-          <a-descriptions-item label="流向">{{ inspectRoute ? inspectRoute.label : '-' }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.status')">{{ detailEntry.status }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.bytes')">{{ fmtBytes(detailEntry.bytes) }}</a-descriptions-item>
+          <a-descriptions-item :label="t('map.detail.flow')">{{ inspectRoute ? inspectRoute.label : '-' }}</a-descriptions-item>
         </a-descriptions>
         <div class="det-block">
           <div class="det-label">Referer</div>
           <a-typography-text v-if="detailEntry.referer" copyable class="det-value">{{ detailEntry.referer }}</a-typography-text>
-          <span v-else class="dim">（日志未记录）</span>
+          <span v-else class="dim">{{ t('map.detail.notRecorded') }}</span>
         </div>
         <div class="det-block">
           <div class="det-label">User-Agent</div>
           <a-typography-text v-if="detailEntry.ua" copyable class="det-value">{{ detailEntry.ua }}</a-typography-text>
-          <span v-else class="dim">（日志未记录）</span>
+          <span v-else class="dim">{{ t('map.detail.notRecorded') }}</span>
         </div>
       </template>
     </a-drawer>
@@ -362,19 +361,23 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { get, post, sseTopic, fmtBytes, fmtTime, upload } from '../api'
+import { useI18n } from 'vue-i18n'
+import { get, post, sseTopic, upload } from '../api'
+import { fmtBytes, fmtNumber, fmtTime } from '../utils/format'
+import { intlLocale } from '../i18n'
 import { useTheme } from '../store/theme'
-import { countryZh, mapNameOf, COUNTRY_CENTROIDS, COUNTRY_ZH, isoOfMapName } from '../utils/countries'
+import { countryName, mapNameOf, COUNTRY_CENTROIDS, COUNTRY_ZH, isoOfMapName } from '../utils/countries'
 import { countriesInMask } from '../utils/maskEnforce'
 
 /** 请求地图（地图 + 流向 + 详细统计）。仪表盘与「请求地图」页共用，避免两套逻辑。 */
 const props = withDefaults(defineProps<{ compact?: boolean; height?: number; fill?: boolean }>(), { compact: false, height: 480 })
 
+const { t } = useI18n()
 const ui = useTheme()
-const minuteOpts = [
-  { label: '最近 10 分钟', value: 10 }, { label: '最近 60 分钟', value: 60 },
-  { label: '最近 6 小时', value: 360 }, { label: '最近 24 小时', value: 1440 },
-]
+const minuteOpts = computed(() => [
+  { label: t('map.stats.minutes10'), value: 10 }, { label: t('map.stats.minutes60'), value: 60 },
+  { label: t('map.stats.hours6'), value: 360 }, { label: t('map.stats.hours24'), value: 1440 },
+])
 const statusColor = (k: string | number) => (String(k) === '2xx' ? 'green' : String(k) === '5xx' ? 'red' : String(k) === '4xx' ? 'orange' : 'blue')
 
 const minutes = ref(60)
@@ -389,11 +392,11 @@ const treeTotal = computed(() => treeSummary.value?.total ?? 0)
 const treeData = computed(() =>
   (treeSummary.value?.sites || []).map((s: any) => ({
     key: 'site:' + s.site,
-    title: `${s.site} · ${s.count} 次`,
+    title: t('map.stats.treeSite', { site: s.site, count: fmtNumber(s.count) }),
     selectable: false,
     children: (s.paths || []).map((p: any) => ({
       key: `path:${s.site}:${p.path}`,
-      title: `${p.path} · ${p.count} 次`,
+      title: t('map.stats.treePath', { path: p.path, count: fmtNumber(p.count) }),
       selectable: false,
       isLeaf: true,
     })),
@@ -424,27 +427,26 @@ let resizeObserver: ResizeObserver | null = null
 let lastPaused: boolean | null = null
 let lastGeoKey = ''
 
-const countryCols = [
-  { title: '国家', key: 'country' },
-  { title: '请求数', dataIndex: 'count', key: 'count', width: 80 },
-  { title: '占比', dataIndex: 'percent', key: 'percent', width: 70, customRender: (o: any) => o.value?.toFixed(1) + '%' },
-  { title: '流量', key: 'bytes', width: 90 },
-]
-const cityCols = [
-  { title: '城市', key: 'city' },
-  { title: '国家', key: 'country', width: 150 },
-  { title: '请求数', dataIndex: 'count', key: 'count', width: 80 },
-  { title: '流量', key: 'bytes', width: 100 },
-]
-const siteCols = [
-  { title: '站点', dataIndex: 'site', key: 'site' },
-  { title: '请求数', dataIndex: 'count', key: 'count', width: 80 },
-  { title: '流量', key: 'bytes', width: 100 },
-]
+const countryCols = computed(() => [
+  { title: t('map.cols.country'), key: 'country' },
+  { title: t('map.cols.count'), dataIndex: 'count', key: 'count', width: 80 },
+  { title: t('map.cols.percent'), dataIndex: 'percent', key: 'percent', width: 70, customRender: (o: any) => o.value == null ? '-' : fmtNumber(o.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%' },
+  { title: t('map.cols.bytes'), key: 'bytes', width: 90 },
+])
+const cityCols = computed(() => [
+  { title: t('map.cols.city'), key: 'city' },
+  { title: t('map.cols.country'), key: 'country', width: 150 },
+  { title: t('map.cols.count'), dataIndex: 'count', key: 'count', width: 80 },
+  { title: t('map.cols.bytes'), key: 'bytes', width: 100 },
+])
+const siteCols = computed(() => [
+  { title: t('map.cols.site'), dataIndex: 'site', key: 'site' },
+  { title: t('map.cols.count'), dataIndex: 'count', key: 'count', width: 80 },
+  { title: t('map.cols.bytes'), key: 'bytes', width: 100 },
+])
 
-// 国家中文名与地图地区名统一走 utils/countries（242 个国家/地区，与后端 Centroids 对齐）；
-// 以前这里只有十几国，其余国家在表格/下拉里显示原始 ISO 码，且地图着色拿不到地区名。
-const countryName = (c: string) => countryZh(c)
+// 国家/地区展示名与地图地区名统一走 utils/countries（242 个国家/地区，与后端 Centroids 对齐）；
+// 展示名由 ICU 按当前界面语言本地化，地图着色仍按 world.json 的英文地区名匹配。
 const mapName = (c: string) => mapNameOf(c)
 
 // 国家质心：与后端同一份数据（utils/countries），GeoIP 缺坐标时回退
@@ -492,15 +494,16 @@ const maskWarn = computed(() => String(summary.value?.maskWarning || ''))
 const maskEnforceWanted = computed(() => !!activeMaskCfg.value.enforce && maskMode.value !== 'off')
 const maskEnforced = computed(() => maskEnforceWanted.value && !maskWarn.value)
 const maskCount = computed(() => (maskMode.value === 'off' ? 0 : maskRuleCount(activeMask.value)))
-// 国家下拉选项：全部国家（与 GeoIP/质心表同一集合）+ 当前统计里出现过的国家，去重后按中文名排序。
+// 国家下拉选项：全部国家（与 GeoIP/质心表同一集合）+ 当前统计里出现过的国家，去重后按本地化名称排序。
 // 以前只列内置十几个国家，其它国家的请求明明在统计里，下拉却选不到——只能靠画区域。
 const countryOptions = computed(() => {
   const set = new Set<string>(Object.keys(COUNTRY_ZH).filter((c) => c !== 'unknown'))
   for (const c of summary.value.countries || []) if (c.country && c.country !== 'unknown') set.add(c.country)
   for (const c of activeMask.value.countries || []) set.add(c)
+  const locale = intlLocale()
   return [...set]
     .map((code) => ({ value: code, label: `${countryName(code)} (${code})` }))
-    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+    .sort((a, b) => a.label.localeCompare(b.label, locale))
 })
 const filterCountry = (input: string, option: any) => {
   const q = (input || '').toLowerCase()
@@ -547,7 +550,7 @@ const saveMask = async () => {
       enforceCountries = countriesInMask(geo, { countries: maskCountries.value, rects, polygons })
       if (!enforceCountries.length) {
         // 图形没有与任何国家相交（或底图数据没加载到）：提前拦下，避免「保存成功但实际不拦截」。
-        message.warning('当前图形未与任何国家相交，真实拦截需要至少覆盖一个国家；已改为仅影响地图显示')
+        message.warning(t('map.mask.noCountry'))
         maskEnforceDraft.value = false
       }
     }
@@ -562,7 +565,7 @@ const saveMask = async () => {
           allow: maskModeDraft.value === 'allow' ? rule : (activeMaskCfg.value.allow || empty),
         }
     await post('/api/logmap/mask', cfg)
-    message.success(off ? '已关闭地区过滤' : maskModeDraft.value === 'allow' ? '已保存开放规则' : '已保存屏蔽规则')
+    message.success(t(off ? 'map.mask.savedOff' : maskModeDraft.value === 'allow' ? 'map.mask.savedAllow' : 'map.mask.savedBlock'))
     await load()
     return true
   } catch { /* 拦截器提示 */ return false } finally {
@@ -598,7 +601,7 @@ const toggleCountryPick = () => {
   if (countryPick.value) {
     closeMaskPopoverSoon() // 收起弹层，露出地图（延后一帧，避免被 antd 内部的 open=true 覆盖）
     renderMap(true) // 进入草稿态：按表单规则渲染，点选结果立即着色
-    message.info('在地图上点击国家即可加入规则；按 Esc 退出点选')
+    message.info(t('map.mask.pickInfo'))
   } else {
     renderMap(true)
   }
@@ -666,7 +669,7 @@ const clearMask = async () => {
       allow: maskModeDraft.value === 'allow' ? empty : (activeMaskCfg.value.allow || empty),
     }
     await post('/api/logmap/mask', cfg)
-    message.success('已清空当前模式规则')
+    message.success(t('map.mask.cleared'))
     maskCountries.value = []
     maskRects.value = []
     maskPolys.value = []
@@ -858,7 +861,7 @@ const closePolygon = () => {
     if (Math.abs(a.lon - b.lon) < 0.01 && Math.abs(a.lat - b.lat) < 0.01) pts.pop()
   }
   if (pts.length < 3) {
-    message.warning('至少需要 3 个顶点')
+    message.warning(t('map.draw.minPoints'))
     return
   }
   maskPolys.value.push({ points: pts.slice() })
@@ -879,10 +882,10 @@ const serverLocKnown = ref<boolean>(!!cachedServerLoc)
 const serverLocSource = ref<string>('')
 const serverLocCity = ref<string>('')
 const serverLabel = computed(() => {
-  if (serverLocCity.value) return `服务器 · ${serverLocCity.value}`
-  if (serverLocSource.value === 'manual') return '服务器（手动指定）'
-  if (serverLocSource.value === 'geoip') return '服务器（GeoIP 仅国家级精度，可在「服务器位置」中校准）'
-  return '服务器'
+  if (serverLocCity.value) return t('map.server.labelCity', { city: serverLocCity.value })
+  if (serverLocSource.value === 'manual') return t('map.server.manual')
+  if (serverLocSource.value === 'geoip') return t('map.server.geoip')
+  return t('map.server.label')
 })
 
 /**
@@ -941,9 +944,9 @@ const pointOf = (e: any): [number, number] | null => (e.lat || e.lon) ? [e.lon, 
 const routeKeyOf = (e: any, pt: [number, number] | null) =>
   pt ? `${e.country || 'unknown'}|${e.city || ''}|${pt[0].toFixed(2)},${pt[1].toFixed(2)}` : ''
 const labelOf = (e: any) => e.city ? `${e.city}, ${countryName(e.country)}` : countryName(e.country)
-const clockOf = (t: string) => {
-  const d = new Date(t)
-  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleTimeString('zh-CN', { hour12: false })
+const clockOf = (v: string) => {
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleTimeString(intlLocale(), { hour12: false })
 }
 // live=true：实时 SSE 条目，ts 用接收时刻驱动流星寿命；false：摘要回填，ts 用日志时间。
 const normalizeEntry = (raw: any, live: boolean): LiveEntry => {
@@ -1046,7 +1049,7 @@ const inspectTree = computed<InspectNode[]>(() => {
     })
     .map(([site, s]) => ({
       key: 'site:' + site,
-      title: `${site} · ${s.count} 次`,
+      title: t('map.stats.treeSite', { site, count: fmtNumber(s.count) }),
       selectable: false,
       children: [...s.paths.values()]
         // 悬停请求所在路径置顶，保证首屏直接看到悬停那一刻的请求
@@ -1061,7 +1064,7 @@ const inspectTree = computed<InspectNode[]>(() => {
         })
         .map((p) => ({
           key: `path:${site}:${p.method}:${p.path}`,
-          title: `${p.method} ${p.path} · ${p.count} 次`,
+          title: t('map.inspect.pathLine', { method: p.method, path: p.path, count: fmtNumber(p.count) }),
           selectable: false,
           children: (() => {
             const pathReqs = [...p.reqs].reverse()
@@ -1074,7 +1077,9 @@ const inspectTree = computed<InspectNode[]>(() => {
             }
             return shown.map((e) => ({
               key: 'req:' + e.id,
-              title: `${clockOf(e.time)} · ${e.status} · ${e.ip}${e.id === inspectFocusId.value ? ' · 悬停请求' : ''}`,
+              title: t(e.id === inspectFocusId.value ? 'map.inspect.reqLineFocus' : 'map.inspect.reqLine', {
+                time: clockOf(e.time), status: e.status, ip: e.ip,
+              }),
               isLeaf: true,
               selectable: true,
               reqId: e.id,
@@ -1339,10 +1344,10 @@ const renderMap = async (force = false, reset = false) => {
     show: true,
     formatter: (p: any) => {
       if (p.data?.cityLabel !== undefined) {
-        return `${p.data.cityLabel}<br/>${p.data.count} 次请求 · ${fmtBytes(p.data.bytes)}`
+        return `${p.data.cityLabel}<br/>${t('map.tooltip.city', { count: fmtNumber(p.data.count), bytes: fmtBytes(p.data.bytes) })}`
       }
       if (p.data?.flowCount != null) {
-        return `${p.name}<br/>${p.data.flowCount} 条实时流向`
+        return `${p.name}<br/>${t('map.tooltip.flow', { count: fmtNumber(p.data.flowCount) })}`
       }
       return p.name || ''
     },
@@ -1599,10 +1604,10 @@ const load = async () => {
   renderMap()
 }
 const downloadGeo = async () => {
-  try { await post('/api/logmap/geoip/download', {}); message.success('已下载并加载'); load() } catch { /* 拦截器提示 */ }
+  try { await post('/api/logmap/geoip/download', {}); message.success(t('map.geo.downloadDone')); load() } catch { /* 拦截器提示 */ }
 }
 const uploadGeo = async (opt: any) => {
-  try { await upload('/api/logmap/geoip/upload', opt.file); message.success('已上传并加载'); load() } catch { /* ignore */ }
+  try { await upload('/api/logmap/geoip/upload', opt.file); message.success(t('map.geo.uploadDone')); load() } catch { /* ignore */ }
 }
 
 // 地图点选国家：geo 的 click 事件给出 world.json 地区名（如 "United States"），换回 ISO 后加入规则。
@@ -1611,15 +1616,15 @@ const onGeoClick = (p: any) => {
   if (!countryPick.value) return
   if (p?.componentType !== 'geo') return // 只认底图区域，忽略点在线/点上的点击
   const iso = isoOfMapName(p.name || '')
-  if (!iso) { message.warning(`未识别的地区：${p.name || '未知'}`); return }
+  if (!iso) { message.warning(t('map.pick.unknownRegion', { name: p.name || t('common.unknown') })); return }
   const list = maskCountries.value
   const idx = list.indexOf(iso)
   if (idx >= 0) {
     list.splice(idx, 1)
-    message.info(`已从规则移除 ${countryName(iso)}（${iso}）`)
+    message.info(t('map.pick.removed', { name: countryName(iso), code: iso }))
   } else {
     list.push(iso)
-    message.success(`已加入规则 ${countryName(iso)}（${iso}）`)
+    message.success(t('map.pick.added', { name: countryName(iso), code: iso }))
   }
   renderMap(true) // 立即重绘：规则国家变红/绿，点选结果当场可见
 }
@@ -1628,17 +1633,20 @@ const onGeoClick = (p: any) => {
 const hasManual = ref(false)
 const manualLon = ref<number | null>(null)
 const manualLat = ref<number | null>(null)
-const serverLocText = ref('探测中…')
-const SOURCE_TEXT: Record<string, string> = { manual: '手动指定', online: '在线反查', geoip: 'GeoIP 反查' }
+const serverLocText = ref(t('map.geo.probing'))
+const sourceText = (s: string) =>
+  s === 'manual' ? t('map.geo.source.manual') : s === 'online' ? t('map.geo.source.online') : s === 'geoip' ? t('map.geo.source.geoip') : (s || '-')
 const loadServerLocInfo = async () => {
   try {
     const info = await get('/api/logmap/serverloc')
     hasManual.value = !!info.manual
     if (info.manual) { manualLon.value = info.manual.lon; manualLat.value = info.manual.lat }
     if (info.loc) {
-      serverLocText.value = `(${info.loc.lat.toFixed(3)}, ${info.loc.lon.toFixed(3)}) · ${SOURCE_TEXT[info.source] || info.source}${info.city ? ' · ' + info.city : ''}`
+      const lat = fmtNumber(info.loc.lat, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+      const lon = fmtNumber(info.loc.lon, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+      serverLocText.value = t('map.geo.locValue', { lat, lon, source: sourceText(info.source) }) + (info.city ? ' · ' + info.city : '')
     } else {
-      serverLocText.value = '未探测到'
+      serverLocText.value = t('map.geo.notDetected')
     }
   } catch { /* 拦截器提示 */ }
 }
@@ -1652,13 +1660,13 @@ const saveServerLoc = async () => {
   if (manualLon.value == null || manualLat.value == null) return
   try {
     await post('/api/logmap/serverloc', { lon: manualLon.value, lat: manualLat.value })
-    message.success('已保存服务器位置'); hasManual.value = true; load()
+    message.success(t('map.geo.saved')); hasManual.value = true; load()
   } catch { /* 拦截器提示 */ }
 }
 const clearServerLoc = async () => {
   try {
     await post('/api/logmap/serverloc', { clear: true })
-    message.success('已清除，恢复自动探测'); hasManual.value = false; load()
+    message.success(t('map.geo.cleared')); hasManual.value = false; load()
   } catch { /* 拦截器提示 */ }
 }
 watch(() => ui.isDark, () => renderMap())

@@ -14,7 +14,7 @@
       ref="inputRef"
       v-model="text"
       class="tag-input"
-      :placeholder="modelValue.length ? '' : placeholder"
+      :placeholder="modelValue.length ? '' : placeholderText"
       @keydown="onKeydown"
       @blur="commit"
       @paste="onPaste"
@@ -29,12 +29,14 @@
 //   · 输入框为空时按 Backspace 删除最右侧 tag，连续按从右到左逐个删除
 //   · 点单个 tag 的 × 只删除该 tag，不影响其它 tag
 //   · 自建实现，规避 a-select mode="tags" 的输入框残留问题
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
-const props = withDefaults(defineProps<{ modelValue: string[]; placeholder?: string }>(), {
-  placeholder: '输入域名后回车（支持逗号/空格分隔）',
-})
+const props = defineProps<{ modelValue: string[]; placeholder?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string[]): void }>()
+const { t } = useI18n()
+
+const placeholderText = computed(() => props.placeholder || t('certs.site.domainInput.placeholder'))
 
 const text = ref('')
 const inputRef = ref<HTMLInputElement | null>(null)

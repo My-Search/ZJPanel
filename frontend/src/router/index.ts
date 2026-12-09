@@ -1,26 +1,28 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '../store/auth'
+import { usePluginMenu } from '../store/pluginMenu'
+import { t } from '../i18n'
 
 // 安全入口 base：后端在启用隐秘入口时于 index.html 注入 window.__ZJPANEL_BASE__；
 // 未启用时为空串，等价于根路径部署。vue-router 内部路由仍以 /dashboard 等为准，base 仅影响浏览器 URL 前缀。
 export const ENTRY_BASE: string = (window as any).__ZJPANEL_BASE__ || ''
 
-// 路由 → 页面标题映射：浏览器标签栏显示当前页面名称，多标签时一眼区分
+// 路由 → i18n 标题键：浏览器标签栏显示当前页面名称，多标签时一眼区分
 const TITLE_MAP: Record<string, string> = {
-  '/dashboard': '仪表盘',
-  '/apps': '应用',
-  '/nginx': 'Nginx',
-  '/terminal': '终端',
-  '/hosts': '主机',
-  '/certs': '证书',
-  '/map': '请求地图',
-  '/monitor': '监控',
-  '/security': 'WAF',
-  '/waf': 'WAF',
-  '/mcp': 'MCP',
-  '/plugins': '插件',
-  '/settings': '设置',
-  '/login': '登录',
+  '/dashboard': 'layout.menu.dashboard',
+  '/apps': 'layout.menu.apps',
+  '/nginx': 'layout.menu.nginx',
+  '/terminal': 'layout.routeTitle.terminal',
+  '/hosts': 'layout.menu.hosts',
+  '/certs': 'layout.menu.certs',
+  '/map': 'layout.routeTitle.map',
+  '/monitor': 'layout.menu.monitor',
+  '/security': 'layout.menu.waf',
+  '/waf': 'layout.menu.waf',
+  '/mcp': 'layout.menu.mcp',
+  '/plugins': 'layout.menu.plugins',
+  '/settings': 'layout.menu.settings',
+  '/login': 'layout.routeTitle.login',
 }
 
 // 页面 chunk 加载器集中定义：路由表与菜单预热共用同一份 import。
@@ -91,10 +93,16 @@ const router = createRouter({
 router.afterEach((to) => {
   const base = 'ZJPanel'
   const matched = Object.entries(TITLE_MAP).find(([prefix]) => to.path.startsWith(prefix))
-  // 插件页：标题取路由参数 id
-  const title = to.path.startsWith('/plugin/')
-    ? `插件 · ${to.params.id}`
-    : matched?.[1]
+  let title: string | undefined
+  if (to.path.startsWith('/plugin/')) {
+    // 插件页标题用后端本地化后的显示名，不再显示内部 ID（菜单未加载时回落 ID）
+    const id = String(to.params.id || '')
+    const menus = usePluginMenu()
+    const name = menus.items.find(i => i.pluginId === id)?.title || id
+    title = t('layout.pluginTab', { name })
+  } else if (matched) {
+    title = t(matched[1])
+  }
   document.title = title ? `${title} - ${base}` : base
 })
 

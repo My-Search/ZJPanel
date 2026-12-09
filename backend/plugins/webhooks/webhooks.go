@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -222,11 +223,11 @@ func (p *Plugin) apiSave(w http.ResponseWriter, r *http.Request) {
 	}
 	h.ID = strings.TrimSpace(strings.ToLower(h.ID))
 	if h.ID == "" || !validID(h.ID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ID 只能含小写字母/数字/短横线"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.webhooks.error.hook_id_invalid", nil)})
 		return
 	}
 	if h.ProjectPath == "" || h.DeployCmd == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "项目路径与部署命令必填"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": i18n.T(localeOf(r), "plugin.webhooks.error.project_path_deploy_required", nil)})
 		return
 	}
 	p.mu.Lock()
@@ -312,7 +313,7 @@ func (p *Plugin) apiRunGet(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 	if found == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "执行记录不存在或已过期"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(localeOf(r), "plugin.webhooks.error.run_record_not_found", nil)})
 		return
 	}
 	writeJSON(w, http.StatusOK, *found)
@@ -331,7 +332,7 @@ func (p *Plugin) apiRunStop(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) apiRunStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "当前连接不支持流式输出"})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.T(localeOf(r), "plugin.webhooks.error.stream_unsupported", nil)})
 		return
 	}
 	runID := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(pluginPath(r), "/runs/"), "/"), "/stream")
@@ -339,7 +340,7 @@ func (p *Plugin) apiRunStream(w http.ResponseWriter, r *http.Request) {
 	run, ok := p.runs[runID]
 	if !ok {
 		p.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "执行记录不存在或已过期"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": i18n.T(localeOf(r), "plugin.webhooks.error.run_record_not_found", nil)})
 		return
 	}
 	ch := make(chan struct{}, 1)
@@ -519,18 +520,26 @@ func pluginPath(r *http.Request) string {
 	return r.URL.Path
 }
 
+func localeOf(r *http.Request) i18n.Locale {
+	return i18n.Negotiate(r.Header.Get("X-ZJPanel-Locale"), r.Header.Get("Accept-Language"))
+}
+
+func webhookErr(key string, params map[string]any) error {
+	return errors.New(i18n.T(i18n.LastSeen(), key, params))
+}
+
 func (p *Plugin) apiReceive(w http.ResponseWriter, r *http.Request) {
 	id := strings.Trim(strings.TrimPrefix(pluginPath(r), "/hook/"), "/")
 	p.mu.Lock()
 	h, ok := p.hooks[id]
 	p.mu.Unlock()
 	if !ok || !h.Enabled {
-		http.Error(w, "hook 不存在或未启用", http.StatusNotFound)
+		http.Error(w, i18n.T(localeOf(r), "plugin.webhooks.error.hook_not_found_or_disabled", nil), http.StatusNotFound)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
 	if err != nil {
-		http.Error(w, "读取 body 失败", http.StatusBadRequest)
+		http.Error(w, i18n.T(localeOf(r), "plugin.webhooks.error.body_read_failed", nil), http.StatusBadRequest)
 		return
 	}
 	// GitHub 风格签名：X-Hub-Signature = sha1=<hex(hmac-sha1(secret, body))>；同时兼容 sha256=
@@ -612,7 +621,7 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	h, ok := p.hooks[id]
 	if !ok {
 		p.mu.Unlock()
-		return nil, fmt.Errorf("hook 不存在: %s", id)
+		return nil, webhookErr("plugin.webhooks.error.hook_not_found", map[string]any{"id": id})
 	}
 	hc := *h
 	now := time.Now()
@@ -724,19 +733,21 @@ func (p *Plugin) execute(ctx context.Context, cancel context.CancelFunc, h Hook,
 	if err != nil && exitCode <= 0 {
 		switch {
 		case stopped:
-			p.appendOut(run, []byte("[面板] 已被手动停止\n"))
+			p.appendOut(run, []byte(i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.stopped_by_user", nil)+"\n"))
 		case status == "timeout":
-			p.appendOut(run, []byte("[面板] 执行超时，已中断: "+err.Error()+"\n"))
+			p.appendOut(run, []byte(i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.timeout", map[string]any{"detail": err.Error()})+"\n"))
 		default:
-			p.appendOut(run, []byte("[面板] 执行失败: "+err.Error()+"\n"))
+			p.appendOut(run, []byte(i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.exec_failed", map[string]any{"detail": err.Error()})+"\n"))
 		}
 	}
 	rl := p.finishRun(run, status, exitCode)
 	p.ctx.Logf("hook %s 执行完成 run=%s status=%s exit=%d", run.HookID, run.RunID, status, exitCode)
 	if status == "success" {
-		p.notify(&h, fmt.Sprintf("Webhook 成功: %s", run.HookID), rl)
+		p.notify(&h, i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_success", map[string]any{"hookId": run.HookID}), rl)
 	} else if status != "stopped" { // 手动停止不告警
-		p.notify(&h, fmt.Sprintf("Webhook 失败: %s (%s, exit %d)", run.HookID, status, exitCode), rl)
+		p.notify(&h, i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_failure", map[string]any{
+			"hookId": run.HookID, "status": status, "exitCode": exitCode,
+		}), rl)
 	}
 }
 
@@ -809,7 +820,7 @@ func (p *Plugin) runHook(id string) (string, error) {
 	if rl.Status == "success" {
 		return rl.Output, nil
 	}
-	return rl.Output, fmt.Errorf("执行失败（%s，exit %d）", rl.Status, rl.ExitCode)
+	return rl.Output, webhookErr("plugin.webhooks.error.run_failed", map[string]any{"status": rl.Status, "exitCode": rl.ExitCode})
 }
 
 func shellQuote(s string) string {
@@ -821,8 +832,10 @@ func (p *Plugin) notify(h *Hook, subject string, rl RunLog) {
 	if h.NotifyMail == "" || p.smtp.server == "" || p.smtp.user == "" || p.smtp.pass == "" {
 		return
 	}
-	body := fmt.Sprintf("Hook: %s\n时间: %s\n执行目标: %s\n退出码: %d\n\n--- 输出 ---\n%s",
-		h.ID, rl.StartAt, orLocal(rl.Target), rl.ExitCode, rl.Output)
+	body := i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.mail_body", map[string]any{
+		"hookId": rl.HookID, "startAt": rl.StartAt, "target": orLocal(rl.Target),
+		"exitCode": rl.ExitCode, "output": rl.Output,
+	})
 	if err := sendHookMail(p.smtp.server, p.smtp.user, p.smtp.pass, p.smtp.from, h.NotifyMail, subject, body); err != nil {
 		p.ctx.Logf("邮件通知失败: %v", err)
 	}
@@ -835,7 +848,7 @@ func stripCRLF(s string) string {
 // orLocal 日志/邮件里展示执行目标（空=面板本机）。
 func orLocal(target string) string {
 	if target == "" {
-		return "本机"
+		return i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.local_machine", nil)
 	}
 	return target
 }

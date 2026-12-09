@@ -4,10 +4,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // 站点失血事件必须落到具体域名，不能只报「全站」；取 5xx 次数最多的站点。
 func TestBleedingEventNamesWorstSite(t *testing.T) {
+	// 事件详情按最近浏览器语言生成；本用例断言中文文案中的站点计数。
+	i18n.SetLastSeen(i18n.ZH)
+	t.Cleanup(func() { i18n.SetLastSeen(i18n.EN) })
 	s := &Service{lastEmit: map[string]time.Time{}}
 	w := &win{
 		total: 100,

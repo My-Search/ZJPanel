@@ -19,6 +19,7 @@ import (
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/cert/dns"
 	"zjpanel/backend/internal/cert/targets"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
@@ -145,7 +146,7 @@ func (m *Manager) Enable(id string) error {
 		meta := p.Meta()
 		mf = &Manifest{
 			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
-			MCPToolsSummary: meta.MCPToolsSummary, Permissions: meta.Permissions,
+			MCPToolsSummary: meta.MCPToolsSummary, Permissions: meta.Permissions, I18n: meta.I18n,
 		}
 		// 内置插件菜单贡献：sdk.Meta.Menu 转为 Manifest.Menu（外部插件由 plugin.yaml 提供）
 		for _, mn := range meta.Menu {
@@ -290,8 +291,13 @@ type PluginInfo struct {
 	Settings        []sdk.SettingDef `json:"settings,omitempty"`
 }
 
-// List 插件清单（DB 记录 ∪ 内置 ∪ 目录）。
-func (m *Manager) List() []PluginInfo {
+// List 插件清单（默认中文；内部管理场景兼容旧调用）。
+func (m *Manager) List() []PluginInfo { return m.list("") }
+
+// ListLocalized 按界面语言返回插件清单（名称/描述/菜单/设置项均已本地化）。
+func (m *Manager) ListLocalized(loc i18n.Locale) []PluginInfo { return m.list(loc) }
+
+func (m *Manager) list(loc i18n.Locale) []PluginInfo {
 	m.mu.RLock()
 	running := map[string]*runtime{}
 	for k, v := range m.running {
@@ -306,6 +312,9 @@ func (m *Manager) List() []PluginInfo {
 			return
 		}
 		seen[meta.ID] = true
+		if loc != "" {
+			meta = localizeMeta(meta, loc)
+		}
 		out = append(out, PluginInfo{
 			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
 			MCPToolsSummary: meta.MCPToolsSummary,
@@ -337,7 +346,7 @@ func (m *Manager) List() []PluginInfo {
 		var enabled bool
 		m.db.Model(&model.PluginRecord{}).Select("enabled").Where("plugin_id = ?", e.Name()).Scan(&enabled)
 		_, isRunning := running[e.Name()]
-		add(sdk.Meta{ID: mf.ID, Name: mf.Name, Version: mf.Version, Description: mf.Description}, false, enabled, isRunning)
+		add(sdk.Meta{ID: mf.ID, Name: mf.Name, Version: mf.Version, Description: mf.Description, I18n: mf.I18n}, false, enabled, isRunning)
 	}
 	return out
 }
@@ -480,8 +489,8 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, id, path st
 	http.Error(w, "插件页面不存在（dist/index.html 缺失）", http.StatusNotFound)
 }
 
-// MenuItems 已启用插件的菜单贡献（前端侧边栏渲染）。
-func (m *Manager) MenuItems() []map[string]any {
+// MenuItems 已启用插件的菜单贡献（前端侧边栏渲染），标题按界面语言覆盖。
+func (m *Manager) MenuItems(loc i18n.Locale) []map[string]any {
 	out := []map[string]any{}
 	m.mu.RLock()
 	ids := make([]string, 0, len(m.running))
@@ -501,7 +510,8 @@ func (m *Manager) MenuItems() []map[string]any {
 		}
 		for _, mi := range rt.manifest.Menu {
 			out = append(out, map[string]any{
-				"pluginId": id, "title": mi.Title, "icon": mi.Icon, "path": mi.Path,
+				"pluginId": id, "title": localizeMenuTitle(id, mi.Title, mi.Path, rt.manifest.I18n, loc),
+				"icon": mi.Icon, "path": mi.Path,
 			})
 		}
 	}
@@ -542,6 +552,8 @@ func sdkExports() interp.Exports {
 		"zjpanel/backend/sdk/plugin": map[string]reflect.Value{
 			"Plugin":      reflect.ValueOf((*sdk.Plugin)(nil)),
 			"Meta":        reflect.ValueOf((*sdk.Meta)(nil)),
+			"MetaI18n":    reflect.ValueOf((*sdk.MetaI18n)(nil)),
+			"SettingI18n": reflect.ValueOf((*sdk.SettingI18n)(nil)),
 			"Menu":        reflect.ValueOf((*sdk.Menu)(nil)),
 			"SettingDef":  reflect.ValueOf((*sdk.SettingDef)(nil)),
 			"FieldDef":    reflect.ValueOf((*sdk.FieldDef)(nil)),

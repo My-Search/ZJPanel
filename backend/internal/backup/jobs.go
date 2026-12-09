@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // 备份任务：把创建/上传/下载/恢复等分钟级操作移出 HTTP 请求生命周期，
@@ -84,6 +86,12 @@ func (j *BackupJob) View(since int) *JobView {
 	return v
 }
 
+func (j *BackupJob) errText() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.errStr
+}
+
 func (j *BackupJob) running() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -99,7 +107,12 @@ func (j *BackupJob) finish(err error) {
 	}
 	if err != nil {
 		j.status = "error"
-		j.errStr = err.Error()
+		loc := i18n.LastSeen()
+		if _, ok := i18n.Coded(err); ok {
+			j.errStr = i18n.LocalizeDetail(loc, err)
+		} else {
+			j.errStr = i18n.LocalizeDetail(loc, i18n.Wrap(err, "job.backup.failed", nil))
+		}
 	} else {
 		j.status = "success"
 	}
@@ -154,7 +167,7 @@ func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) e
 	s.activeMu.Lock()
 	if s.active {
 		s.activeMu.Unlock()
-		return nil, errors.New("已有备份任务在执行中，请等待完成后再操作")
+		return nil, errors.New(i18n.L("job.backup.busy", nil))
 	}
 	s.active = true
 	s.activeMu.Unlock()
@@ -177,7 +190,7 @@ func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) e
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				job.finish(fmt.Errorf("内部错误: %v", r))
+				job.finish(i18n.E("job.backup.internal", map[string]any{"error": fmt.Sprint(r)}))
 			}
 			s.jobDone(job)
 			s.activeMu.Lock()
@@ -187,7 +200,7 @@ func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) e
 		err := fn(job)
 		job.finish(err)
 		if err != nil {
-			job.push(s, "任务失败: "+err.Error())
+			job.push(s, job.errText())
 		}
 	}()
 	return job, nil
@@ -221,7 +234,7 @@ func (s *Service) StartBuild(items []string, trigger string) (*BackupJob, error)
 		if err != nil {
 			return err
 		}
-		j.push(s, fmt.Sprintf("备份完成：%s（%s）", rec.Name, humanBytes(rec.Size)))
+		j.push(s, i18n.L("job.backup.finished", map[string]any{"name": rec.Name, "size": humanBytes(rec.Size)}))
 		return s.afterBuild(j, rec, trigger)
 	})
 }
@@ -235,9 +248,9 @@ func (s *Service) StartUpload(name string, trigger string) (*BackupJob, error) {
 		if err := s.UploadToRemote(name, j.step(s)); err != nil {
 			return err
 		}
-		j.push(s, "上传完成")
+		j.push(s, i18n.L("job.backup.uploaded", nil))
 		if n := s.pruneRemote(); n > 0 {
-			j.push(s, fmt.Sprintf("云端保留 %d 份：已清理 %d 个远程备份", s.RemoteKeep(), n))
+			j.push(s, i18n.L("job.backup.remote_pruned", map[string]any{"keep": s.RemoteKeep(), "n": n}))
 		}
 		return nil
 	})
@@ -259,15 +272,17 @@ func (s *Service) StartRestore(tempPath string, items []string) (*BackupJob, err
 	items = NormalizeItems(items)
 	return s.startJob(JobRestore, strings.Join(items, ","), TriggerManual, func(j *BackupJob) error {
 		defer s.RemoveTemp(tempPath)
-		j.push(s, "开始恢复：将覆盖现有数据库/配置/应用目录，完成后建议重启面板并重载 nginx")
+		j.push(s, i18n.L("job.backup.restore_start", nil))
 		res, err := s.Restore(tempPath, items, j.step(s))
 		if err != nil {
 			return err
 		}
 		for _, e := range res.Errors {
-			j.push(s, "恢复出错: "+e)
+			j.push(s, i18n.L("job.backup.restore_error", map[string]any{"error": e}))
 		}
-		j.push(s, fmt.Sprintf("恢复结束：写回 %d 个文件，跳过 %d 项，失败 %d 处", len(res.Restored), len(res.Skipped), len(res.Errors)))
+		j.push(s, i18n.L("job.backup.restore_done", map[string]any{
+			"restored": len(res.Restored), "skipped": len(res.Skipped), "errors": len(res.Errors),
+		}))
 		if s.onRestoreComplete != nil {
 			s.onRestoreComplete()
 		}

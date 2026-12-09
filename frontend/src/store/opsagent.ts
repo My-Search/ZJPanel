@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { get, post, put, del, upload } from '../api'
+import { t } from '../i18n'
 
 export interface OpsSession {
   id: number
@@ -23,9 +24,9 @@ export interface OpsContextUsage { tokens: number; limit: number }
 // 防御模式是会话级授权级别（工作台创建/切换；巡检任务各自指定；事件会话用全局默认）。
 export type OpsMode = 'observe' | 'confirm' | 'auto'
 export const OPS_MODE_OPTIONS: { value: OpsMode; label: string; hint: string }[] = [
-  { value: 'observe', label: '仅观察', hint: '分析 + 通知 + 建议' },
-  { value: 'confirm', label: '执行前确认', hint: '处置需人工放行' },
-  { value: 'auto', label: '自动处置', hint: '直接执行（全程审计）' },
+  { value: 'observe', label: t('opsagent.mode.observe'), hint: t('opsagent.mode.observeHint') },
+  { value: 'confirm', label: t('opsagent.mode.confirm'), hint: t('opsagent.mode.confirmHint') },
+  { value: 'auto', label: t('opsagent.mode.auto'), hint: t('opsagent.mode.autoHint') },
 ]
 export const opsModeLabel = (m?: string) => OPS_MODE_OPTIONS.find(o => o.value === m)?.label || ''
 
@@ -39,21 +40,24 @@ export const EFFORT_MODEL_DEFAULT = 'default'
 // 首次安装/未配置时的默认档位（与后端 defaultReasoningEffort 一致）。
 export const DEFAULT_REASONING_EFFORT = EFFORT_MODEL_DEFAULT
 const EFFORT_LABELS: Record<string, string> = {
-  default: '模型默认', none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
+  default: t('opsagent.effort.levels.default'), none: t('opsagent.effort.levels.none'),
+  minimal: t('opsagent.effort.levels.minimal'), low: t('opsagent.effort.levels.low'),
+  medium: t('opsagent.effort.levels.medium'), high: t('opsagent.effort.levels.high'),
+  xhigh: t('opsagent.effort.levels.xhigh'), max: t('opsagent.effort.levels.max'),
 }
 // 各档位的定位/适用场景/成本特征（设置页说明表；自定义档位不展示说明）。
 export interface EffortDoc { key: string; name: string; desc: string }
 export const EFFORT_DOCS: EffortDoc[] = [
-  { key: 'default', name: '模型默认', desc: '不发送 reasoning_effort，由模型/网关自身的默认思考强度决定；面板不额外干预' },
-  { key: 'none', name: '不额外思考', desc: '语音交互、快速检索、简单分类、低延迟任务；延迟最低，不产生推理 Token' },
-  { key: 'minimal', name: '极简思考', desc: '轻量常规请求（部分新代模型不支持或有限制）；极快响应，开销极低' },
-  { key: 'low', name: '浅层思考', desc: '简单问答、常规工具调用、子任务、高频低延迟场景；响应快、成本低' },
-  { key: 'medium', name: '均衡思考', desc: '一般规划、中等复杂度逻辑与代码任务；质量与速度/成本折中' },
-  { key: 'high', name: '深度思考', desc: '复杂调试、多步推理、架构/方案设计、高价值任务；耗时更长、推理 Token 更多' },
-  { key: 'xhigh', name: '超高强度', desc: '深度研究、长链路自主 Agent、高难度综合分析；延迟与成本明显上升，简单任务可能过度思考' },
-  { key: 'max', name: '最高上限', desc: '极高复杂度难题；建议先与 xhigh 对比评估再启用' },
+  { key: 'default', name: t('opsagent.effort.docs.default.name'), desc: t('opsagent.effort.docs.default.desc') },
+  { key: 'none', name: t('opsagent.effort.docs.none.name'), desc: t('opsagent.effort.docs.none.desc') },
+  { key: 'minimal', name: t('opsagent.effort.docs.minimal.name'), desc: t('opsagent.effort.docs.minimal.desc') },
+  { key: 'low', name: t('opsagent.effort.docs.low.name'), desc: t('opsagent.effort.docs.low.desc') },
+  { key: 'medium', name: t('opsagent.effort.docs.medium.name'), desc: t('opsagent.effort.docs.medium.desc') },
+  { key: 'high', name: t('opsagent.effort.docs.high.name'), desc: t('opsagent.effort.docs.high.desc') },
+  { key: 'xhigh', name: t('opsagent.effort.docs.xhigh.name'), desc: t('opsagent.effort.docs.xhigh.desc') },
+  { key: 'max', name: t('opsagent.effort.docs.max.name'), desc: t('opsagent.effort.docs.max.desc') },
 ]
-/** 强度展示名：预设给中文，自定义值原样展示。 */
+/** 强度展示名：预设给本地化名称，自定义值原样展示。 */
 export const effortLabel = (v?: string): string => EFFORT_LABELS[v || ''] || v || ''
 export function effortRank(name: string, list: string[]): number {
   if (name in EFFORT_PRESET_RANK) return EFFORT_PRESET_RANK[name]
@@ -471,8 +475,8 @@ export const api: OpsAgentAPI = reactive({
    */
   async markAllViewed() {
     const r = await post<any>('/api/opsagent/read-all', {})
-    const t = r.viewedAt || new Date().toISOString()
-    for (const s of api.sessions) s.viewedAt = t
+    const viewedAt = r.viewedAt || new Date().toISOString()
+    for (const s of api.sessions) s.viewedAt = viewedAt
     scheduleSessionsRefresh()
   },
   async fetchMessages(id: number, afterId = 0) {
@@ -562,7 +566,7 @@ export const api: OpsAgentAPI = reactive({
   },
   async uploadAttachment(file: File): Promise<OpsAttachment> {
     const r = await upload('/api/opsagent/attachments', file, 'file', { timeout: 0, silent: true })
-    if (!r?.attachment) throw new Error('上传响应异常')
+    if (!r?.attachment) throw new Error(t('opsagent.attach.badResponse'))
     return r.attachment
   },
   async newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string, references?: OpsRef[]) {

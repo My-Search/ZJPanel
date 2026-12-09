@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -422,7 +423,7 @@ func splitSemver(v string) [4]int {
 // Apply 一键更新：下载新二进制 → 校验 → 原子替换自身 → 延迟重启进程。
 func (s *Service) Apply() (string, error) {
 	if !s.mu.TryLock() {
-		return "", fmt.Errorf("更新已在进行中，请勿重复点击")
+		return "", fmt.Errorf("%s", i18n.L("update.apply_in_progress", nil))
 	}
 	defer s.mu.Unlock()
 
@@ -445,17 +446,17 @@ func (s *Service) Apply() (string, error) {
 	var repo string
 	if url == "" {
 		if info.Tag == "" {
-			return "", fmt.Errorf("版本清单未提供下载地址，无法自更新；请在宿主机执行 ./update.sh")
+			return "", fmt.Errorf("%s", i18n.L("update.apply_no_download_url", nil))
 		}
 		repo = githubRepo(s.cfg.UpdateURL)
 		if repo == "" {
-			return "", fmt.Errorf("无法从更新清单 URL 识别 GitHub 仓库（%s）", s.cfg.UpdateURL)
+			return "", fmt.Errorf("%s", i18n.L("update.apply_repo_unrecognized", map[string]any{"url": s.cfg.UpdateURL}))
 		}
 		url = fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, info.Tag, assetName())
 	}
 	data, err := download(url)
 	if err != nil {
-		return "", fmt.Errorf("下载失败: %w", err)
+		return "", fmt.Errorf("%s", i18n.L("update.apply_download_failed", map[string]any{"error": err}))
 	}
 	if err := validateBinary(data); err != nil {
 		return "", err
@@ -470,7 +471,9 @@ func (s *Service) Apply() (string, error) {
 	if expectedHash != "" {
 		gotHash := strings.ToLower(pkg.SHA256Hex(string(data)))
 		if gotHash != expectedHash {
-			return "", fmt.Errorf("二进制 SHA-256 校验失败（期望 %s，实际 %s），已拒绝更新以防篡改", expectedHash, gotHash)
+			return "", fmt.Errorf("%s", i18n.L("update.apply_hash_failed", map[string]any{
+				"expected": expectedHash, "actual": gotHash,
+			}))
 		}
 	}
 	execPath, err := replaceSelf(data)
@@ -479,8 +482,9 @@ func (s *Service) Apply() (string, error) {
 	}
 	slog.Info("面板更新：新二进制已就位，准备重启", "version", info.Tag, "size", len(data))
 	go restartAfter(execPath, 2*time.Second)
-	return fmt.Sprintf("新版本 %s（%.1f MB）已下载并替换，面板正在重启，页面将在数秒后自动恢复。",
-		info.Tag, float64(len(data))/(1<<20)), nil
+	return i18n.L("update.apply_binary_ready", map[string]any{
+		"tag": info.Tag, "size": fmt.Sprintf("%.1f", float64(len(data))/(1<<20)),
+	}), nil
 }
 
 // assetName 当前平台对应的 Release 资产名（release.yml 产物命名一致）。

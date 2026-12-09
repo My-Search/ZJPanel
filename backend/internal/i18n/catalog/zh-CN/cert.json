@@ -1,0 +1,19 @@
+{
+  "logmap.mask_set_failed": "保存屏蔽规则失败",
+  "logmap.mask_clear_failed": "清除屏蔽规则失败",
+  "logmap.serverloc_clear_failed": "清除服务器位置失败",
+  "logmap.latlon_required": "缺少 lat/lon",
+  "logmap.serverloc_set_failed": "设置服务器位置失败",
+  "logmap.geoip_download_failed": "GeoIP 数据库下载失败",
+  "logmap.geoip_upload_missing": "缺少文件或文件过大（上限 128MB）",
+  "logmap.geoip_upload_open_failed": "打开上传文件失败",
+  "logmap.geoip_upload_too_large": "读取文件失败或超出 128MB 限制",
+  "logmap.geoip_upload_failed": "保存 GeoIP 数据库失败",
+  "cert.account_save_failed": "保存 ACME 账户失败",
+  "cert.credential_save_failed": "保存 DNS 凭证失败",
+  "cert.task_not_found": "任务不存在",
+  "cert.task_save_failed": "保存证书任务失败",
+  "cert.task_run_failed": "启动证书任务失败",
+  "cert.record_not_found": "记录不存在",
+  "cert.content_failed": "读取证书内容失败"
+}

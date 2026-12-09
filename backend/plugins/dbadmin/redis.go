@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 const redisScanCount = 200
@@ -288,7 +290,7 @@ func splitCommand(line string) []string {
 func redisExec(ctx context.Context, cli *redis.Client, line string) (cols []string, rows [][]any, err error) {
 	args := splitCommand(line)
 	if len(args) == 0 {
-		return nil, nil, fmt.Errorf("命令为空")
+		return nil, nil, i18n.E("plugin.dbadmin.error.command_empty", nil)
 	}
 	v, err := cli.Do(ctx, strsToAny(args)...).Result()
 	if err != nil {

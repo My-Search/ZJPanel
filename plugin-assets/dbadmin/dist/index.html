@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>数据库管理</title>
+<script src="/plugin-shared/zjp-i18n.js" data-catalog="./i18n"></script>
+<title data-i18n="db.title">数据库管理</title>
 <script>
 // 与面板主题联动（iframe 同源）：首帧前同步，MutationObserver 监听父页面切换，轮询兜底。
 try {
@@ -35,32 +36,32 @@ try {
 <body>
 <div id="app">
   <div class="titlebar">
-    <button class="tb-menu" id="btnTree" title="连接列表"><span data-ic="list"></span></button>
+    <button class="tb-menu" id="btnTree" data-i18n-title="db.titlebar.connList" title="连接列表"><span data-ic="list"></span></button>
     <span class="tb-ic" id="tbIcon"></span>
-    <span class="tb-text" id="tbText">数据库管理</span>
-    <span class="tb-right">ZJPanel · 数据库管理</span>
+    <span class="tb-text" id="tbText" data-i18n="db.title">数据库管理</span>
+    <span class="tb-right" data-i18n="db.brand">ZJPanel · 数据库管理</span>
   </div>
   <div class="maintoolbar" id="maintoolbar">
-    <button class="tb-btn" data-action="newconn"><span data-ic="plug"></span>新建连接</button>
+    <button class="tb-btn" data-action="newconn"><span data-ic="plug"></span><span data-i18n="db.toolbar.newConn">新建连接</span></button>
     <span class="tb-sep"></span>
-    <button class="tb-btn" data-action="opentable" id="btnOpenTable"><span data-ic="table"></span>打开表</button>
-    <button class="tb-btn" data-action="newquery" id="btnNewQuery"><span data-ic="query"></span>新建查询</button>
-    <button class="tb-btn" data-action="newdb" id="btnNewDb"><span data-ic="db-plus"></span>新建数据库</button>
-    <button class="tb-btn" data-action="open-sqlfile" id="btnSqlFile"><span data-ic="doc"></span>SQL 文件</button>
+    <button class="tb-btn" data-action="opentable" id="btnOpenTable"><span data-ic="table"></span><span data-i18n="db.toolbar.openTable">打开表</span></button>
+    <button class="tb-btn" data-action="newquery" id="btnNewQuery"><span data-ic="query"></span><span data-i18n="db.toolbar.newQuery">新建查询</span></button>
+    <button class="tb-btn" data-action="newdb" id="btnNewDb"><span data-ic="db-plus"></span><span data-i18n="db.toolbar.newDb">新建数据库</span></button>
+    <button class="tb-btn" data-action="open-sqlfile" id="btnSqlFile"><span data-ic="doc"></span><span data-i18n="db.toolbar.sqlFile">SQL 文件</span></button>
     <span class="tb-sep"></span>
-    <button class="tb-btn" data-action="refresh" id="btnRefresh"><span data-ic="refresh"></span>刷新</button>
-    <button class="tb-btn danger" data-action="delnode" id="btnDelete"><span data-ic="trash"></span>删除</button>
+    <button class="tb-btn" data-action="refresh" id="btnRefresh"><span data-ic="refresh"></span><span data-i18n="db.common.refresh">刷新</span></button>
+    <button class="tb-btn danger" data-action="delnode" id="btnDelete"><span data-ic="trash"></span><span data-i18n="db.common.delete">删除</span></button>
   </div>
   <div class="main">
     <div class="sidebar" id="sidebar">
       <div class="tree" id="tree"></div>
     </div>
-    <div class="vresizer" id="vresizer" title="拖拽调整宽度"></div>
+    <div class="vresizer" id="vresizer" data-i18n-title="db.titlebar.resize" title="拖拽调整宽度"></div>
     <div class="content">
       <div class="tabbar">
         <div style="display:flex;gap:2px;align-items:stretch" id="tabs"></div>
         <div class="tabbar-right">
-          <button class="mini-btn" data-action="toggle-info" id="btnInfo" title="字段信息面板"></button>
+          <button class="mini-btn" data-action="toggle-info" id="btnInfo" data-i18n-title="db.titlebar.fieldPanel" title="字段信息面板"></button>
         </div>
       </div>
       <div class="tabbody" id="tabBody"></div>
@@ -75,54 +76,54 @@ try {
 <!-- 新建/编辑连接 -->
 <div class="modal-mask" id="connMask">
   <div class="modal">
-    <h3 id="connTitle">新建连接</h3>
+    <h3 id="connTitle" data-i18n="db.toolbar.newConn">新建连接</h3>
     <div class="form-grid">
       <div class="fld">
-        <label>数据库类型</label>
+        <label data-i18n="db.conn.type">数据库类型</label>
         <select id="c_type"></select>
       </div>
       <div class="fld">
-        <label>标识（小写字母/数字/短横线）</label>
+        <label data-i18n="db.conn.id">标识（小写字母/数字/短横线）</label>
         <input id="c_id" type="text" placeholder="local-mysql">
       </div>
       <div class="fld" id="fldName">
-        <label>名称</label>
-        <input id="c_name" type="text" placeholder="本机数据库">
+        <label data-i18n="db.conn.name">名称</label>
+        <input id="c_name" type="text" data-i18n-placeholder="db.conn.namePh" placeholder="本机数据库">
       </div>
       <div class="fld" id="fldDb">
-        <label id="lbDb">默认数据库（可选）</label>
+        <label id="lbDb" data-i18n="db.conn.dbDefault">默认数据库（可选）</label>
         <input id="c_database" type="text">
       </div>
       <div class="fld" id="fldHost">
-        <label>主机</label>
+        <label data-i18n="db.conn.host">主机</label>
         <input id="c_host" type="text" placeholder="127.0.0.1">
       </div>
       <div class="fld" id="fldPort">
-        <label>端口</label>
+        <label data-i18n="db.conn.port">端口</label>
         <input id="c_port" type="text" placeholder="3306">
       </div>
       <div class="fld" id="fldUser">
-        <label>用户名</label>
+        <label data-i18n="db.conn.user">用户名</label>
         <input id="c_user" type="text" placeholder="root">
       </div>
       <div class="fld" id="fldPass">
-        <label>密码（编辑留空沿用旧密码）</label>
+        <label data-i18n="db.conn.pass">密码（编辑留空沿用旧密码）</label>
         <input id="c_pass" type="password">
       </div>
       <div class="fld" id="fldPath" style="grid-column:1/-1;display:none">
-        <label>SQLite 文件路径（绝对路径）</label>
+        <label data-i18n="db.conn.path">SQLite 文件路径（绝对路径）</label>
         <input id="c_path" type="text" placeholder="D:\data\app.db">
       </div>
       <div class="fld" style="grid-column:1/-1">
-        <label>备注（可选）</label>
+        <label data-i18n="db.conn.comment">备注（可选）</label>
         <input id="c_comment" type="text">
       </div>
     </div>
     <div class="modal-foot">
       <span id="testResult" style="font-size:12px;margin-right:auto"></span>
-      <button class="btn" data-action="testconn">测试连接</button>
-      <button class="btn" data-action="close-modal" data-modal="connMask">取消</button>
-      <button class="btn primary" data-action="saveconn">保存</button>
+      <button class="btn" data-action="testconn" data-i18n="db.conn.test">测试连接</button>
+      <button class="btn" data-action="close-modal" data-modal="connMask" data-i18n="db.common.cancel">取消</button>
+      <button class="btn primary" data-action="saveconn" data-i18n="db.common.save">保存</button>
     </div>
   </div>
 </div>
@@ -130,24 +131,24 @@ try {
 <!-- 新建数据库 -->
 <div class="modal-mask" id="dbMask">
   <div class="modal sm">
-    <h3>新建数据库</h3>
+    <h3 data-i18n="db.newDb.title">新建数据库</h3>
     <div class="form-grid one">
       <div class="fld">
-        <label>库名</label>
+        <label data-i18n="db.newDb.name">库名</label>
         <input id="db_name" type="text" placeholder="my_database">
       </div>
       <div class="fld" id="dbCharsetWrap">
-        <label>字符集</label>
+        <label data-i18n="db.newDb.charset">字符集</label>
         <select id="db_charset">
-          <option value="utf8mb4">utf8mb4（推荐）</option>
+          <option value="utf8mb4" data-i18n="db.newDb.charsetRecommended">utf8mb4（推荐）</option>
           <option value="utf8">utf8</option>
           <option value="latin1">latin1</option>
         </select>
       </div>
     </div>
     <div class="modal-foot">
-      <button class="btn" data-action="close-modal" data-modal="dbMask">取消</button>
-      <button class="btn primary" data-action="createdb">创建</button>
+      <button class="btn" data-action="close-modal" data-modal="dbMask" data-i18n="db.common.cancel">取消</button>
+      <button class="btn primary" data-action="createdb" data-i18n="db.common.create">创建</button>
     </div>
   </div>
 </div>
@@ -155,11 +156,11 @@ try {
 <!-- 新增行（关系型） -->
 <div class="modal-mask" id="rowMask">
   <div class="modal">
-    <h3 id="rowTitle">新增行</h3>
+    <h3 id="rowTitle" data-i18n="db.rb.addRow">新增行</h3>
     <div id="rowFields"></div>
     <div class="modal-foot">
-      <button class="btn" data-action="close-modal" data-modal="rowMask">取消</button>
-      <button class="btn primary" data-action="insertrow">插入</button>
+      <button class="btn" data-action="close-modal" data-modal="rowMask" data-i18n="db.common.cancel">取消</button>
+      <button class="btn primary" data-action="insertrow" data-i18n="db.common.insert">插入</button>
     </div>
   </div>
 </div>
@@ -167,14 +168,14 @@ try {
 <!-- 新增/编辑文档（MongoDB） -->
 <div class="modal-mask" id="jsonMask">
   <div class="modal">
-    <h3 id="jsonTitle">新增文档</h3>
+    <h3 id="jsonTitle" data-i18n="db.doc.add">新增文档</h3>
     <div class="json-editor">
       <textarea id="jsonText" spellcheck="false" placeholder='{ "name": "Alice", "age": 30 }'></textarea>
     </div>
-    <div class="json-hint">支持 MongoDB Extended JSON（如 {"$oid":"..."} / {"$date":"..."}）。编辑时按 _id 替换整篇文档。</div>
+    <div class="json-hint" data-i18n="db.doc.hint">支持 MongoDB Extended JSON（如 {"$oid":"..."} / {"$date":"..."}）。编辑时按 _id 替换整篇文档。</div>
     <div class="modal-foot">
-      <button class="btn" data-action="close-modal" data-modal="jsonMask">取消</button>
-      <button class="btn primary" data-action="save-doc">保存</button>
+      <button class="btn" data-action="close-modal" data-modal="jsonMask" data-i18n="db.common.cancel">取消</button>
+      <button class="btn primary" data-action="save-doc" data-i18n="db.common.save">保存</button>
     </div>
   </div>
 </div>
@@ -182,11 +183,11 @@ try {
 <!-- 通用确认 -->
 <div class="modal-mask" id="confirmMask">
   <div class="modal sm">
-    <h3 id="cfTitle">确认</h3>
+    <h3 id="cfTitle" data-i18n="db.confirm.title">确认</h3>
     <div id="cfBody" style="font-size:13px;color:var(--dim);line-height:1.7"></div>
     <div class="modal-foot">
-      <button class="btn" data-action="close-modal" data-modal="confirmMask">取消</button>
-      <button class="btn primary" id="cfOk" style="background:var(--red);border-color:var(--red)">确定</button>
+      <button class="btn" data-action="close-modal" data-modal="confirmMask" data-i18n="db.common.cancel">取消</button>
+      <button class="btn primary" id="cfOk" style="background:var(--red);border-color:var(--red)" data-i18n="db.common.confirm">确定</button>
     </div>
   </div>
 </div>
@@ -197,30 +198,30 @@ try {
 <!-- 运行 SQL 文件 -->
 <div class="modal-mask" id="sqlFileMask">
   <div class="modal">
-    <h3 id="sfTitle">运行 SQL 文件</h3>
+    <h3 id="sfTitle" data-i18n="db.sqlFile.title">运行 SQL 文件</h3>
     <div class="form-grid one">
       <div>
-        <label class="sf-file" id="sfDrop">点击选择 SQL 文件（支持 .sql / .txt / .gz 压缩）<input id="sf_file" type="file" accept=".sql,.txt,.gz"></label>
+        <label class="sf-file" id="sfDrop"><span data-i18n="db.sqlFile.pick">点击选择 SQL 文件（支持 .sql / .txt / .gz 压缩）</span><input id="sf_file" type="file" accept=".sql,.txt,.gz"></label>
         <div id="sfFileInfo" class="muted" style="font-size:12px;margin-top:4px"></div>
       </div>
       <div class="fld">
-        <label>目标数据库（留空 = 由文件内 USE 语句决定）</label>
+        <label data-i18n="db.sqlFile.dbLabel">目标数据库（留空 = 由文件内 USE 语句决定）</label>
         <select id="sf_db"></select>
       </div>
       <div class="fld">
-        <label>文件编码</label>
+        <label data-i18n="db.sqlFile.encoding">文件编码</label>
         <select id="sf_enc">
           <option value="utf-8">UTF-8</option>
           <option value="gbk">GBK</option>
         </select>
       </div>
-      <label class="ckline"><input type="checkbox" id="sf_cont"> 遇到错误继续执行后面的语句</label>
+      <label class="ckline"><input type="checkbox" id="sf_cont"><span data-i18n="db.sqlFile.contOnError">遇到错误继续执行后面的语句</span></label>
     </div>
     <div class="sf-res" id="sfResult" style="display:none"></div>
     <div class="modal-foot">
       <span id="sfMeta" class="muted" style="font-size:12px;margin-right:auto"></span>
-      <button class="btn" data-action="close-modal" data-modal="sqlFileMask">关闭</button>
-      <button class="btn primary" id="sfRun" data-action="run-sqlfile">开始执行</button>
+      <button class="btn" data-action="close-modal" data-modal="sqlFileMask" data-i18n="db.common.close">关闭</button>
+      <button class="btn primary" id="sfRun" data-action="run-sqlfile" data-i18n="db.sqlFile.run">开始执行</button>
     </div>
   </div>
 </div>
@@ -243,14 +244,6 @@ const SYS_DBS = new Set(['information_schema', 'performance_schema', 'sys', 'mys
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (s) => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtSize = (n) => {
-  n = +n || 0;
-  if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-  return (n / 1073741824).toFixed(2) + ' GB';
-};
-
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
@@ -266,7 +259,7 @@ async function api(p, opt) {
     try { return JSON.parse(text); }
     catch (e) { return { error: text.slice(0, 200) || ('HTTP ' + r.status) }; }
   } catch (e) {
-    return { error: '请求失败: ' + e.message };
+    return { error: ZJPI18n.t('db.api.requestFailed', { error: e.message }) };
   }
 }
 const JSON_HDR = { 'Content-Type': 'application/json' };
@@ -357,12 +350,12 @@ window.matchMedia('(max-width: 767px)').addEventListener('change', (e) => { if (
 function renderTitle() {
   const t = activeTab();
   const el = $('#tbText');
-  if (!t) { el.textContent = '数据库管理'; $('#tbIcon').innerHTML = I('db'); return; }
+  if (!t) { el.textContent = ZJPI18n.t('db.title'); $('#tbIcon').innerHTML = I('db'); return; }
   $('#tbIcon').innerHTML = I(tabIcon(t));
   if (t.kind === 'table') el.textContent = t.table + ' @' + t.db + ' (' + connName(t.conn) + ')';
-  else if (t.kind === 'doc') el.textContent = t.coll + ' @' + t.db + ' (' + connName(t.conn) + ') - 集合';
-  else if (t.kind === 'keys') el.textContent = t.db + ' · 键空间 (' + connName(t.conn) + ')';
-  else el.textContent = '查询-' + t.no + ' (' + connName(t.conn) + ')';
+  else if (t.kind === 'doc') el.textContent = t.coll + ' @' + t.db + ' (' + connName(t.conn) + ')' + ZJPI18n.t('db.titlebar.docSuffix');
+  else if (t.kind === 'keys') el.textContent = ZJPI18n.t('db.titlebar.keyspace', { db: t.db, conn: connName(t.conn) });
+  else el.textContent = ZJPI18n.t('db.titlebar.query', { no: t.no, conn: connName(t.conn) });
 }
 
 function selectionConn() {
@@ -396,16 +389,16 @@ function nodeActs(kind, conn, db, table) {
   const id = identOf(conn, db, table);
   if (kind === 'conn') {
     return '<span class="nacts">' +
-      '<button class="icon-btn" data-act="edit-conn" data-id="' + esc(conn) + '" title="编辑连接">' + I('pencil') + '</button>' +
-      '<button class="icon-btn danger" data-act="del-conn" data-id="' + esc(conn) + '" title="删除连接">' + I('trash') + '</button></span>';
+      '<button class="icon-btn" data-act="edit-conn" data-id="' + esc(conn) + '" title="' + esc(ZJPI18n.t('db.tree.editConn')) + '">' + I('pencil') + '</button>' +
+      '<button class="icon-btn danger" data-act="del-conn" data-id="' + esc(conn) + '" title="' + esc(ZJPI18n.t('db.tree.delConn')) + '">' + I('trash') + '</button></span>';
   }
   if (kind === 'table' || kind === 'doc') {
     return '<span class="nacts">' +
-      '<button class="icon-btn danger" data-act="truncate" data-id="' + esc(id) + '" title="清空">' + I('eraser') + '</button>' +
-      '<button class="icon-btn danger" data-act="drop-table" data-id="' + esc(id) + '" title="删除">' + I('trash') + '</button></span>';
+      '<button class="icon-btn danger" data-act="truncate" data-id="' + esc(id) + '" title="' + esc(ZJPI18n.t('db.tree.truncate')) + '">' + I('eraser') + '</button>' +
+      '<button class="icon-btn danger" data-act="drop-table" data-id="' + esc(id) + '" title="' + esc(ZJPI18n.t('db.common.delete')) + '">' + I('trash') + '</button></span>';
   }
   if (kind === 'db' && dbDeletable(conn)) {
-    return '<span class="nacts"><button class="icon-btn danger" data-act="drop-db" data-id="' + esc(id) + '" title="删除数据库">' + I('trash') + '</button></span>';
+    return '<span class="nacts"><button class="icon-btn danger" data-act="drop-db" data-id="' + esc(id) + '" title="' + esc(ZJPI18n.t('db.tree.dropDb')) + '">' + I('trash') + '</button></span>';
   }
   return '';
 }
@@ -413,7 +406,8 @@ function nodeActs(kind, conn, db, table) {
 function renderTree() {
   const el = $('#tree');
   if (!S.conns.length) {
-    el.innerHTML = '<div class="tree-empty">' + I('plug') + '<br><br>还没有连接<br><button class="btn small" data-action="newconn" style="margin-top:8px">新建连接</button></div>';
+    el.innerHTML = '<div class="tree-empty">' + I('plug') + '<br><br>' + esc(ZJPI18n.t('db.tree.empty')) + '<br>' +
+      '<button class="btn small" data-action="newconn" style="margin-top:8px">' + esc(ZJPI18n.t('db.toolbar.newConn')) + '</button></div>';
     return;
   }
   let h = '';
@@ -427,7 +421,7 @@ function renderTree() {
       '<span class="nname" title="' + esc(c.id) + '">' + esc(c.name || c.id) + '</span>' +
       typeBadge(kind) + nodeActs('conn', c.id) + '</div>';
     if (!st.expanded) continue;
-    if (st.loading) { h += '<div class="tree-msg">加载中…</div>'; continue; }
+    if (st.loading) { h += '<div class="tree-msg">' + esc(ZJPI18n.t('db.tree.loading')) + '</div>'; continue; }
     if (st.err) { h += '<div class="tree-msg" style="color:var(--red)">' + esc(st.err) + '</div>'; continue; }
     h += '<div class="nsub">';
     for (const d of (st.dbs || [])) {
@@ -446,14 +440,14 @@ function renderTree() {
         '<span class="nic">' + I('db') + '</span><span class="nname" title="' + esc(d.name) + '">' + esc(d.name) + '</span>' +
         nodeActs('db', c.id, d.name) + '</div>';
       if (!d.expanded) continue;
-      if (d.loading) { h += '<div class="tree-msg">加载中…</div>'; continue; }
+      if (d.loading) { h += '<div class="tree-msg">' + esc(ZJPI18n.t('db.tree.loading')) + '</div>'; continue; }
       if (d.err) { h += '<div class="tree-msg" style="color:var(--red)">' + esc(d.err) + '</div>'; continue; }
       h += '<div class="nsub">';
-      if (!(d.tables || []).length) h += '<div class="tree-msg">（空库）</div>';
+      if (!(d.tables || []).length) h += '<div class="tree-msg">' + esc(ZJPI18n.t('db.tree.emptyDb')) + '</div>';
       for (const tb of (d.tables || [])) {
         const isDoc = kind === 'mongodb';
         const selT = S.sel && ((S.sel.type === 'table' && !isDoc) || (S.sel.type === 'doc' && isDoc)) && S.sel.conn === c.id && S.sel.db === d.name && (S.sel.table || S.sel.coll) === tb.name ? ' sel' : '';
-        const sizeTxt = tb.sizeBytes ? fmtSize(tb.sizeBytes) : '';
+        const sizeTxt = tb.sizeBytes ? ZJPI18n.fmtBytes(tb.sizeBytes) : '';
         h += '<div class="tnode lv2' + selT + '" data-node="' + (isDoc ? 'doc' : 'table') + '" data-conn="' + esc(c.id) + '" data-db="' + esc(d.name) + '" data-table="' + esc(tb.name) + '" title="' + esc(tb.comment || tb.name) + (sizeTxt ? ' · ' + sizeTxt : '') + '">' +
           '<span class="caret leaf">' + I('caret') + '</span>' +
           '<span class="nic">' + I(isDoc ? 'doc' : 'table') + '</span><span class="nname">' + esc(tb.name) + '</span>' +
@@ -474,7 +468,7 @@ async function toggleConn(id, forceOpen) {
     st.loading = true; renderTree();
     const r = await api('/connections/' + encodeURIComponent(id) + '/databases');
     st.loading = false;
-    if (r.error) st.err = '连接失败: ' + r.error;
+    if (r.error) st.err = ZJPI18n.t('db.tree.connFailed', { error: r.error });
     else {
       st.err = '';
       st.dbs = sortDbs(r.databases || []).map(n => ({ name: n, expanded: false, tables: null, loading: false }));
@@ -508,7 +502,7 @@ async function refreshTree() {
     if (!st.expanded) continue;
     jobs.push((async () => {
       const r = await api('/connections/' + encodeURIComponent(id) + '/databases');
-      if (r.error) { st.err = '连接失败: ' + r.error; return; }
+      if (r.error) { st.err = ZJPI18n.t('db.tree.connFailed', { error: r.error }); return; }
       st.err = '';
       const old = st.dbs || [];
       st.dbs = sortDbs(r.databases || []).map(n => {
@@ -535,15 +529,15 @@ function tabIcon(t) {
 function tabTitle(t) {
   if (t.kind === 'table') return t.table + ' @' + t.db;
   if (t.kind === 'doc') return t.coll + ' @' + t.db;
-  if (t.kind === 'keys') return t.db + ' · 键';
-  return '查询-' + t.no;
+  if (t.kind === 'keys') return ZJPI18n.t('db.tab.keys', { db: t.db });
+  return ZJPI18n.t('db.tab.query', { no: t.no });
 }
 function renderTabs() {
   $('#tabs').innerHTML = S.tabs.map(t =>
     '<div class="tab ' + (t.id === S.active ? 'act' : '') + '" data-tabid="' + t.id + '">' +
     '<span class="tab-ic">' + I(tabIcon(t), 'sm') + '</span>' +
     '<span class="tab-tt" title="' + esc(tabTitle(t)) + '">' + esc(tabTitle(t)) + '</span>' +
-    '<span class="tab-x" data-close="' + t.id + '" title="关闭">' + I('x', 'sm') + '</span></div>'
+    '<span class="tab-x" data-close="' + t.id + '" title="' + esc(ZJPI18n.t('db.common.close')) + '">' + I('x', 'sm') + '</span></div>'
   ).join('');
 }
 function activateTab(id) {
@@ -726,20 +720,20 @@ function renderTab() {
 
 function welcomeHTML() {
   return '<div class="welcome">' + I('db') +
-    '<div style="font-size:14px;color:var(--text)">数据库管理</div>' +
+    '<div style="font-size:14px;color:var(--text)">' + esc(ZJPI18n.t('db.title')) + '</div>' +
     '<div>MySQL · PostgreSQL · SQLite · SQL Server · Oracle · Redis · MongoDB</div>' +
-    '<div class="w-actions"><button class="btn primary" data-action="newconn">新建连接</button>' +
-    '<button class="btn" data-action="newquery" ' + (S.conns.length ? '' : 'disabled') + '>新建查询</button></div></div>';
+    '<div class="w-actions"><button class="btn primary" data-action="newconn">' + esc(ZJPI18n.t('db.toolbar.newConn')) + '</button>' +
+    '<button class="btn" data-action="newquery" ' + (S.conns.length ? '' : 'disabled') + '>' + esc(ZJPI18n.t('db.toolbar.newQuery')) + '</button></div></div>';
 }
 
 /* ---------- 表 ---------- */
 function tableViewHTML(t) {
-  const segs = [['data', '数据'], ['schema', '结构'], ['ddl', 'DDL']];
+  const segs = [['data', ZJPI18n.t('db.view.data')], ['schema', ZJPI18n.t('db.view.schema')], ['ddl', 'DDL']];
   let h = '<div class="fill"><div class="viewbar">';
-  h += '<div class="seg">' + segs.map(([v, label]) => '<button class="seg-item ' + (t.view === v ? 'on' : '') + '" data-view="' + v + '">' + label + '</button>').join('') + '</div>';
+  h += '<div class="seg">' + segs.map(([v, label]) => '<button class="seg-item ' + (t.view === v ? 'on' : '') + '" data-view="' + v + '">' + esc(label) + '</button>').join('') + '</div>';
   if (t.view === 'data') {
-    h += '<div class="filter-box">' + I('filter') + '<input id="filterInput" value="' + esc(t.where) + '" placeholder="WHERE 条件（原始 SQL 片段，留空为全部）"></div>';
-    h += '<span class="spacer"></span><span class="muted" style="font-size:11.5px">共 ' + t.total + ' 行</span>';
+    h += '<div class="filter-box">' + I('filter') + '<input id="filterInput" value="' + esc(t.where) + '" placeholder="' + esc(ZJPI18n.t('db.table.filterPh')) + '"></div>';
+    h += '<span class="spacer"></span><span class="muted" style="font-size:11.5px">' + esc(ZJPI18n.t('db.table.rowCount', { n: ZJPI18n.fmtNumber(t.total) })) + '</span>';
   } else {
     h += '<span class="spacer"></span>';
   }
@@ -757,12 +751,16 @@ function tableViewHTML(t) {
 
 function schemaHTML(s, err, mongo) {
   if (err) return '<div class="grid-err">' + esc(err) + '</div>';
-  if (!s) return '<div class="grid-empty">结构加载中…</div>';
+  if (!s) return '<div class="grid-empty">' + esc(ZJPI18n.t('db.schema.loading')) + '</div>';
   const cols = s.columns || [];
   const idx = s.indexes || [];
   let h = '<div class="structwrap">';
-  h += '<h4>字段（' + cols.length + '）' + (mongo ? ' <span class="muted" style="font-weight:400;font-size:11.5px">按前 50 篇文档采样推断</span>' : '') + '</h4>';
-  h += '<table class="grid"><thead><tr><th>字段</th><th>类型</th><th>可空</th><th>键</th><th>默认</th><th>附加</th><th>注释</th></tr></thead><tbody>';
+  h += '<h4>' + esc(ZJPI18n.t('db.schema.cols', { n: ZJPI18n.fmtNumber(cols.length) })) +
+    (mongo ? ' <span class="muted" style="font-weight:400;font-size:11.5px">' + esc(ZJPI18n.t('db.schema.mongoSampled')) + '</span>' : '') + '</h4>';
+  h += '<table class="grid"><thead><tr><th>' + esc(ZJPI18n.t('db.schema.colName')) + '</th><th>' + esc(ZJPI18n.t('db.schema.colType')) +
+    '</th><th>' + esc(ZJPI18n.t('db.schema.colNullable')) + '</th><th>' + esc(ZJPI18n.t('db.schema.colKey')) +
+    '</th><th>' + esc(ZJPI18n.t('db.schema.colDefault')) + '</th><th>' + esc(ZJPI18n.t('db.schema.colExtra')) +
+    '</th><th>' + esc(ZJPI18n.t('db.schema.colComment')) + '</th></tr></thead><tbody>';
   for (const c of cols) {
     h += '<tr><td class="keycell" style="color:var(--text)">' + esc(c.name) + '</td><td>' + esc(c.type) + '</td>' +
       '<td>' + (c.nullable ? 'YES' : 'NO') + '</td><td>' + esc(c.key || '') + '</td>' +
@@ -770,10 +768,12 @@ function schemaHTML(s, err, mongo) {
       '<td>' + esc(c.extra || '') + '</td><td>' + esc(c.comment || '') + '</td></tr>';
   }
   h += '</tbody></table>';
-  h += '<h4>索引（' + idx.length + '）</h4>';
-  if (!idx.length) h += '<div class="muted" style="font-size:12px">（无索引）</div>';
+  h += '<h4>' + esc(ZJPI18n.t('db.schema.indexes', { n: ZJPI18n.fmtNumber(idx.length) })) + '</h4>';
+  if (!idx.length) h += '<div class="muted" style="font-size:12px">' + esc(ZJPI18n.t('db.schema.noIndex')) + '</div>';
   else {
-    h += '<table class="grid"><thead><tr><th>名称</th><th>列</th><th>唯一</th><th>类型</th><th>定义</th></tr></thead><tbody>';
+    h += '<table class="grid"><thead><tr><th>' + esc(ZJPI18n.t('db.schema.idxName')) + '</th><th>' + esc(ZJPI18n.t('db.schema.idxCols')) +
+      '</th><th>' + esc(ZJPI18n.t('db.schema.idxUnique')) + '</th><th>' + esc(ZJPI18n.t('db.schema.colType')) +
+      '</th><th>' + esc(ZJPI18n.t('db.schema.idxDef')) + '</th></tr></thead><tbody>';
     for (const x of idx) {
       h += '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.columns) + '</td><td>' + (x.unique ? 'YES' : 'NO') + '</td>' +
         '<td>' + esc(x.type || '') + '</td><td>' + esc(x.definition || '') + '</td></tr>';
@@ -786,20 +786,20 @@ function schemaHTML(s, err, mongo) {
 
 function ddlHTML(sql, err) {
   if (err) return '<div class="grid-err">' + esc(err) + '</div>';
-  if (!sql) return '<div class="grid-empty">暂无 DDL</div>';
+  if (!sql) return '<div class="grid-empty">' + esc(ZJPI18n.t('db.ddl.none')) + '</div>';
   return '<div class="structwrap"><div style="display:flex;justify-content:space-between;align-items:center"><h4>DDL</h4>' +
-    '<button class="btn small" data-action="copy-sql">' + I('copy', 'sm') + '复制</button></div>' +
+    '<button class="btn small" data-action="copy-sql">' + I('copy', 'sm') + esc(ZJPI18n.t('db.common.copy')) + '</button></div>' +
     '<pre class="ddl" id="ddlText">' + esc(sql) + '</pre></div>';
 }
 
 /* ---------- 文档（Mongo） ---------- */
 function docViewHTML(t) {
-  const segs = [['doc', '文档'], ['schema', '结构']];
+  const segs = [['doc', ZJPI18n.t('db.view.doc')], ['schema', ZJPI18n.t('db.view.schema')]];
   let h = '<div class="fill"><div class="viewbar"><div class="seg">' +
-    segs.map(([v, label]) => '<button class="seg-item ' + (t.view === v ? 'on' : '') + '" data-view="' + v + '">' + label + '</button>').join('') + '</div>';
+    segs.map(([v, label]) => '<button class="seg-item ' + (t.view === v ? 'on' : '') + '" data-view="' + v + '">' + esc(label) + '</button>').join('') + '</div>';
   if (t.view === 'doc') {
-    h += '<div class="filter-box">' + I('filter') + '<input id="docFilter" value="' + esc(t.filter) + '" placeholder=\'过滤条件 JSON，如 {"age":{"$gt":20}}\'></div>';
-    h += '<span class="spacer"></span><button class="btn small" data-action="add-doc">' + I('plus', 'sm') + '新增文档</button>';
+    h += '<div class="filter-box">' + I('filter') + '<input id="docFilter" value="' + esc(t.filter) + '" placeholder="' + esc(ZJPI18n.t('db.doc.filterPh')) + '"></div>';
+    h += '<span class="spacer"></span><button class="btn small" data-action="add-doc">' + I('plus', 'sm') + esc(ZJPI18n.t('db.doc.add')) + '</button>';
   }
   h += '</div>';
   if (t.view === 'doc') {
@@ -814,22 +814,24 @@ function docViewHTML(t) {
 /* ---------- Redis ---------- */
 function keysViewHTML(t) {
   let h = '<div class="fill"><div class="viewbar">' +
-    '<div class="filter-box">' + I('filter') + '<input id="redisPattern" value="' + esc(t.pattern || '*') + '" placeholder="匹配模式，如 user:*"></div>' +
-    '<button class="btn small" data-action="redis-search">' + I('refresh', 'sm') + '扫描</button>' +
-    '<span class="spacer"></span><span class="muted" style="font-size:11.5px">已载入 ' + (t.keys ? t.keys.length : 0) + ' 个键</span></div>';
+    '<div class="filter-box">' + I('filter') + '<input id="redisPattern" value="' + esc(t.pattern || '*') + '" placeholder="' + esc(ZJPI18n.t('db.keys.patternPh')) + '"></div>' +
+    '<button class="btn small" data-action="redis-search">' + I('refresh', 'sm') + esc(ZJPI18n.t('db.common.scan')) + '</button>' +
+    '<span class="spacer"></span><span class="muted" style="font-size:11.5px">' +
+    esc(ZJPI18n.t('db.keys.loaded', { n: ZJPI18n.fmtNumber(t.keys ? t.keys.length : 0) })) + '</span></div>';
   h += '<div class="gridwrap">';
   if (t.err) h += '<div class="grid-err">' + esc(t.err) + '</div>';
-  else if (t.loading && !(t.keys || []).length) h += '<div class="grid-empty">扫描中…</div>';
+  else if (t.loading && !(t.keys || []).length) h += '<div class="grid-empty">' + esc(ZJPI18n.t('db.keys.scanning')) + '</div>';
   else if (t.keys && t.keys.length) {
-    h += '<table class="grid"><thead><tr><th class="rownum-h"></th><th>键</th><th>类型</th><th>TTL</th><th>大小</th></tr></thead><tbody>';
+    h += '<table class="grid"><thead><tr><th class="rownum-h"></th><th>' + esc(ZJPI18n.t('db.keys.colKey')) +
+      '</th><th>' + esc(ZJPI18n.t('db.schema.colType')) + '</th><th>TTL</th><th>' + esc(ZJPI18n.t('db.keys.colSize')) + '</th></tr></thead><tbody>';
     t.keys.forEach((k, i) => {
-      const ttl = k.ttl === -1 ? '永久' : k.ttl === -2 ? '不存在' : ((k.ttl || 0) + 's');
+      const ttl = k.ttl === -1 ? ZJPI18n.t('db.keys.ttlForever') : k.ttl === -2 ? ZJPI18n.t('db.keys.ttlMissing') : ((k.ttl || 0) + 's');
       h += '<tr data-redis-key="' + esc(k.key) + '" class="' + (t.detail && t.detail.key === k.key ? 'row-sel' : '') + '">' +
         '<td class="rownum">' + (i + 1) + '</td><td class="keycell">' + esc(k.key) + '</td><td>' + esc(k.type) + '</td>' +
         '<td>' + esc(ttl) + '</td><td>' + esc(k.size === null || k.size === undefined ? '' : k.size) + '</td></tr>';
     });
     h += '</tbody></table>';
-  } else h += '<div class="grid-empty">没有匹配的键</div>';
+  } else h += '<div class="grid-empty">' + esc(ZJPI18n.t('db.keys.none')) + '</div>';
   h += '</div></div>';
   return h;
 }
@@ -840,13 +842,13 @@ function queryViewHTML(t) {
   let dbs = ((S.tree[t.conn] || {}).dbs || []).map(d => d.name);
   let opts = '';
   if (kind === 'redis') opts = dbs.map(d => '<option value="' + esc(d) + '"' + (t.qdb === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('');
-  else opts = '<option value="">（默认库）</option>' + dbs.map(d => '<option value="' + esc(d) + '"' + (t.qdb === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('');
-  const ph = kind === 'redis' ? '输入 Redis 命令，如 KEYS user:* 或 GET foo（Ctrl+Enter 执行）'
-    : kind === 'mongodb' ? '输入 JSON 命令，如 {"find":"users","filter":{},"limit":10}（Ctrl+Enter 执行）'
-      : '输入 SQL，如 SELECT * FROM users LIMIT 10;（Ctrl+Enter 执行）';
+  else opts = '<option value="">' + esc(ZJPI18n.t('db.query.defaultDb')) + '</option>' + dbs.map(d => '<option value="' + esc(d) + '"' + (t.qdb === d ? ' selected' : '') + '>' + esc(d) + '</option>').join('');
+  const ph = kind === 'redis' ? ZJPI18n.t('db.query.phRedis')
+    : kind === 'mongodb' ? ZJPI18n.t('db.query.phMongo')
+      : ZJPI18n.t('db.query.phSql');
   let h = '<div class="qwrap"><div class="qbar">';
   h += '<select id="qdb">' + opts + '</select>';
-  h += '<button class="btn primary" data-action="run-query">' + I('play', 'sm') + '运行</button>';
+  h += '<button class="btn primary" data-action="run-query">' + I('play', 'sm') + esc(ZJPI18n.t('db.common.run')) + '</button>';
   h += '<span class="kbd">Ctrl+Enter</span>';
   h += '</div><div class="qeditor"><textarea id="qtext" spellcheck="false" placeholder="' + esc(ph) + '">' + esc(t.sqlText) + '</textarea></div>';
   h += '<div class="qresult"><div class="qmeta" id="qmeta">' + queryMetaHTML(t) + '</div><div class="qgrid" id="qgrid">' + queryResultHTML(t) + '</div></div>';
@@ -856,23 +858,27 @@ function queryViewHTML(t) {
 }
 function queryMetaHTML(t) {
   const r = t.result;
-  if (t.running) return '<span class="muted">执行中…</span>';
-  if (!r) return '<span class="muted">就绪</span>';
+  if (t.running) return '<span class="muted">' + esc(ZJPI18n.t('db.query.running')) + '</span>';
+  if (!r) return '<span class="muted">' + esc(ZJPI18n.t('db.query.ready')) + '</span>';
   if (r.error) return '<span class="errm">✗ ' + esc(r.error) + '</span>';
-  if (r.columns) return '<span class="okm">✓ ' + (r.rows || []).length + ' 行返回</span><span>耗时 ' + esc(r.elapsed || '') + '</span>';
-  return '<span class="okm">✓ 影响 ' + (r.rowsAffected === null || r.rowsAffected === undefined ? 0 : r.rowsAffected) + ' 行</span><span>耗时 ' + esc(r.elapsed || '') + '</span>';
+  if (r.columns) return '<span class="okm">' + esc(ZJPI18n.t('db.query.rowsReturned', { n: ZJPI18n.fmtNumber((r.rows || []).length) })) +
+    '</span><span>' + esc(ZJPI18n.t('db.query.elapsed', { elapsed: r.elapsed || '' })) + '</span>';
+  const affected = r.rowsAffected === null || r.rowsAffected === undefined ? 0 : r.rowsAffected;
+  return '<span class="okm">' + esc(ZJPI18n.t('db.query.rowsAffected', { n: ZJPI18n.fmtNumber(affected) })) +
+    '</span><span>' + esc(ZJPI18n.t('db.query.elapsed', { elapsed: r.elapsed || '' })) + '</span>';
 }
 function queryResultHTML(t) {
   const r = t.result;
-  if (!r) return '<div class="grid-empty">输入语句后点击运行</div>';
+  if (!r) return '<div class="grid-empty">' + esc(ZJPI18n.t('db.query.hintRun')) + '</div>';
   if (r.error) return '<div class="grid-err">' + esc(r.error) + '</div>';
   if (r.columns && r.columns.length) return gridHTML(r.columns, r.rows, { rownum: true });
-  return '<div class="grid-empty">执行成功</div>';
+  return '<div class="grid-empty">' + esc(ZJPI18n.t('db.query.success')) + '</div>';
 }
 function historyHTML(t) {
   const list = t.history || [];
   if (!list.length) return '';
-  let h = '<div class="hhead" data-action="toggle-hist">' + I('clock', 'sm') + '执行历史（' + list.length + '）' + (t.histOpen ? ' ▾' : ' ▸') + '</div>';
+  let h = '<div class="hhead" data-action="toggle-hist">' + I('clock', 'sm') +
+    esc(ZJPI18n.t('db.query.history', { n: ZJPI18n.fmtNumber(list.length) })) + (t.histOpen ? ' ▾' : ' ▸') + '</div>';
   if (t.histOpen) {
     h += list.slice(0, 20).map(x => '<div class="item" data-hist-sql="' + esc(x.sql) + '">' +
       '<span class="st ' + (x.ok ? 'ok' : 'bad') + '">' + (x.ok ? '✓' : '✗') + '</span>' +
@@ -890,7 +896,7 @@ async function runQuery(t) {
   const ta = $('#qtext');
   if (!ta) return;
   const sql = ta.value.trim();
-  if (!sql) return toast('请输入要执行的语句');
+  if (!sql) return toast(ZJPI18n.t('db.query.noSql'));
   const db = $('#qdb') ? $('#qdb').value : '';
   t.sqlText = ta.value; t.qdb = db; t.running = true;
   renderTab();
@@ -909,8 +915,8 @@ function gridHTML(columns, rows, opts) {
   opts = opts || {};
   const t = opts.tab;
   if (opts.err) return '<div class="grid-err">' + esc(opts.err) + '</div>';
-  if (opts.loading && !(rows || []).length) return '<div class="grid-empty">加载中…</div>';
-  if (!columns || !columns.length) return '<div class="grid-empty">无数据</div>';
+  if (opts.loading && !(rows || []).length) return '<div class="grid-empty">' + esc(ZJPI18n.t('db.tree.loading')) + '</div>';
+  if (!columns || !columns.length) return '<div class="grid-empty">' + esc(ZJPI18n.t('db.grid.empty')) + '</div>';
   const pkSet = t && t.schema ? new Set(t.pkCols) : new Set();
   let h = '<table class="grid"><thead><tr><th class="rownum-h"></th>';
   h += columns.map(c => {
@@ -949,9 +955,10 @@ function renderRecordBar(t) {
   if (t.kind === 'query') { rb.style.display = 'none'; return; }
   if (t.kind === 'keys') {
     rb.style.display = 'flex';
-    rb.innerHTML = '<button class="rb-btn" data-action="load-more" title="继续 SCAN">' + I('plus') + '</button>' +
-      '<button class="rb-btn" data-action="redis-search" title="重新扫描">' + I('refresh') + '</button>' +
-      '<span class="rb-sep"></span><span class="rb-info">SCAN 游标 ' + esc(t.cursor || '0') + ' · 已载入 ' + (t.keys ? t.keys.length : 0) + ' 个键</span>';
+    rb.innerHTML = '<button class="rb-btn" data-action="load-more" title="' + esc(ZJPI18n.t('db.rb.continueScan')) + '">' + I('plus') + '</button>' +
+      '<button class="rb-btn" data-action="redis-search" title="' + esc(ZJPI18n.t('db.rb.rescan')) + '">' + I('refresh') + '</button>' +
+      '<span class="rb-sep"></span><span class="rb-info">' +
+      esc(ZJPI18n.t('db.rb.scanCursor', { cursor: t.cursor || '0', n: ZJPI18n.fmtNumber(t.keys ? t.keys.length : 0) })) + '</span>';
     return;
   }
   if (t.view === 'schema' || t.view === 'ddl') { rb.style.display = 'none'; return; }
@@ -959,19 +966,22 @@ function renderRecordBar(t) {
   const isDoc = t.kind === 'doc';
   const pages = Math.max(1, Math.ceil((t.total || 0) / t.size));
   let h = '';
-  h += '<button class="rb-btn add" data-action="add-row" title="' + (isDoc ? '新增文档' : '新增行') + '">' + I('plus') + '</button>';
-  h += '<button class="rb-btn del" data-action="del-row" title="' + (isDoc ? '删除文档' : '删除行') + '" ' + (t.selRow < 0 ? 'disabled' : '') + '>' + I('minus') + '</button>';
-  h += '<button class="rb-btn" data-action="reload-data" title="刷新">' + I('refresh') + '</button>';
+  h += '<button class="rb-btn add" data-action="add-row" title="' + esc(isDoc ? ZJPI18n.t('db.rb.addDoc') : ZJPI18n.t('db.rb.addRow')) + '">' + I('plus') + '</button>';
+  h += '<button class="rb-btn del" data-action="del-row" title="' + esc(isDoc ? ZJPI18n.t('db.rb.delDoc') : ZJPI18n.t('db.rb.delRow')) + '" ' + (t.selRow < 0 ? 'disabled' : '') + '>' + I('minus') + '</button>';
+  h += '<button class="rb-btn" data-action="reload-data" title="' + esc(ZJPI18n.t('db.common.refresh')) + '">' + I('refresh') + '</button>';
   h += '<span class="rb-sep"></span>';
   h += '<button class="rb-btn" data-page="first" ' + (t.page <= 1 ? 'disabled' : '') + '>' + I('first') + '</button>';
   h += '<button class="rb-btn" data-page="prev" ' + (t.page <= 1 ? 'disabled' : '') + '>' + I('prev') + '</button>';
   h += '<input class="rb-page" id="rbPage" value="' + t.page + '" inputmode="numeric">';
   h += '<button class="rb-btn" data-page="next" ' + (t.page >= pages ? 'disabled' : '') + '>' + I('next') + '</button>';
   h += '<button class="rb-btn" data-page="last" ' + (t.page >= pages ? 'disabled' : '') + '>' + I('last') + '</button>';
-  h += '<span class="rb-info">共 ' + (t.total || 0) + ' ' + (isDoc ? '篇' : '行') + ' / ' + pages + ' 页</span>';
-  h += isDoc ? '<span class="rb-ro">MongoDB 集合</span>' : (t.editable ? '' : '<span class="rb-ro">无主键 · 只读</span>');
+  h += '<span class="rb-info">' + esc(ZJPI18n.t(isDoc ? 'db.rb.pageInfoDocs' : 'db.rb.pageInfoRows',
+    { total: ZJPI18n.fmtNumber(t.total || 0), pages: ZJPI18n.fmtNumber(pages) })) + '</span>';
+  h += isDoc ? '<span class="rb-ro">' + esc(ZJPI18n.t('db.rb.readonlyMongo')) + '</span>'
+    : (t.editable ? '' : '<span class="rb-ro">' + esc(ZJPI18n.t('db.rb.readonlyNoPk')) + '</span>');
   h += '<span class="rb-right"><select class="rb-size" id="rbSize">' +
-    [20, 50, 100, 200].map(n => '<option value="' + n + '"' + (t.size === n ? ' selected' : '') + '>' + n + ' 条/页</option>').join('') +
+    [20, 50, 100, 200].map(n => '<option value="' + n + '"' + (t.size === n ? ' selected' : '') + '>' +
+      esc(ZJPI18n.t('db.rb.pageSize', { n: ZJPI18n.fmtNumber(n) })) + '</option>').join('') +
     '</select></span>';
   rb.innerHTML = h;
 }
@@ -982,7 +992,7 @@ function renderSqlBar(t) {
   sb.style.display = 'flex';
   sb.innerHTML = '<span class="sb-ic">' + I('code', 'sm') + '</span>' +
     '<span class="sb-text" title="' + esc(t.sqlPreview) + '">' + esc(t.sqlPreview) + '</span>' +
-    '<button class="sb-copy" data-action="copy-sql" title="复制">' + I('copy', 'sm') + '</button>';
+    '<button class="sb-copy" data-action="copy-sql" title="' + esc(ZJPI18n.t('db.common.copy')) + '">' + I('copy', 'sm') + '</button>';
 }
 
 /* ================= 信息面板 ================= */
@@ -995,18 +1005,18 @@ function renderInfoPanel() {
   const t = activeTab();
   if (t && t.kind === 'keys') { ip.innerHTML = redisDetailHTML(t); return; }
   if (t && (t.kind === 'table' || t.kind === 'doc') && t.schema) { ip.innerHTML = columnsPanelHTML(t); return; }
-  ip.innerHTML = '<div class="ip-hint">选中表或集合后查看字段信息。</div>';
+  ip.innerHTML = '<div class="ip-hint">' + esc(ZJPI18n.t('db.info.hint')) + '</div>';
 }
 
 function columnsPanelHTML(t) {
   const s = t.schema;
   const cols = s.columns || [];
   let h = '<div class="ip-title">' + I('table') + '<span>' + esc(t.kind === 'doc' ? t.coll : t.table) + '</span>' +
-    '<span class="ip-badge">' + cols.length + ' 字段</span></div>';
-  h += '<div class="ip-field"><div class="ip-label">数据库</div><div class="ip-val">' + esc(t.db) + '</div></div>';
-  h += '<div class="ip-field"><div class="ip-label">引擎 / 类型</div><div class="ip-val">' + esc(typeOf(t.conn).label) + '</div></div>';
-  if (t.kind === 'doc') h += '<div class="ip-field"><div class="ip-label">文档数</div><div class="ip-val">' + (t.total || 0) + '</div></div>';
-  h += '<div class="ip-cols"><div class="ip-label" style="margin-bottom:4px">字段</div>';
+    '<span class="ip-badge">' + esc(ZJPI18n.t('db.info.fields', { n: ZJPI18n.fmtNumber(cols.length) })) + '</span></div>';
+  h += '<div class="ip-field"><div class="ip-label">' + esc(ZJPI18n.t('db.info.db')) + '</div><div class="ip-val">' + esc(t.db) + '</div></div>';
+  h += '<div class="ip-field"><div class="ip-label">' + esc(ZJPI18n.t('db.info.engine')) + '</div><div class="ip-val">' + esc(typeOf(t.conn).label) + '</div></div>';
+  if (t.kind === 'doc') h += '<div class="ip-field"><div class="ip-label">' + esc(ZJPI18n.t('db.info.docCount')) + '</div><div class="ip-val">' + ZJPI18n.fmtNumber(t.total || 0) + '</div></div>';
+  h += '<div class="ip-cols"><div class="ip-label" style="margin-bottom:4px">' + esc(ZJPI18n.t('db.info.columns')) + '</div>';
   for (const c of cols) {
     h += '<div class="ip-col" title="' + esc(c.name + ' ' + (c.type || '')) + '">' +
       (c.key === 'PRI' ? I('key') : I('caret')) +
@@ -1018,26 +1028,27 @@ function columnsPanelHTML(t) {
 
 function redisDetailHTML(t) {
   const d = t.detail;
-  if (!d) return '<div class="ip-hint">点击左侧键名查看详情。<br><br>支持 string / hash / list / set / zset / stream 预览（最多 200 项）。</div>';
-  const ttl = d.ttl === -1 ? '永久' : d.ttl === -2 ? '不存在' : ((d.ttl || 0) + ' 秒');
+  if (!d) return '<div class="ip-hint">' + ZJPI18n.t('db.info.redisHint') + '</div>';
+  const ttl = d.ttl === -1 ? ZJPI18n.t('db.keys.ttlForever') : d.ttl === -2 ? ZJPI18n.t('db.keys.ttlMissing') : ZJPI18n.t('db.info.ttlSeconds', { n: d.ttl || 0 });
   let h = '<div class="ip-title">' + I('key') + '<span>' + esc(d.key) + '</span><span class="ip-badge">' + esc(d.type) + '</span></div>';
   h += '<div class="ip-field"><div class="ip-label">TTL</div><div class="ip-val">' + esc(ttl) + '</div></div>';
-  h += '<div class="ip-field"><div class="ip-label">大小</div><div class="ip-val">' + esc(d.size === null || d.size === undefined ? '' : d.size) + '</div></div>';
+  h += '<div class="ip-field"><div class="ip-label">' + esc(ZJPI18n.t('db.info.size')) + '</div><div class="ip-val">' + esc(d.size === null || d.size === undefined ? '' : d.size) + '</div></div>';
   if (d.type === 'string') {
-    h += '<div class="ip-field"><div class="ip-label">值（可编辑）</div><textarea class="redis-val" id="redisVal">' + esc(d.items && d.items[0] ? d.items[0].value : '') + '</textarea>' +
-      '<div class="ip-actions"><button class="btn small primary" data-action="save-rval">保存值</button></div></div>';
+    h += '<div class="ip-field"><div class="ip-label">' + esc(ZJPI18n.t('db.info.value')) + '</div><textarea class="redis-val" id="redisVal">' + esc(d.items && d.items[0] ? d.items[0].value : '') + '</textarea>' +
+      '<div class="ip-actions"><button class="btn small primary" data-action="save-rval">' + esc(ZJPI18n.t('db.info.saveValue')) + '</button></div></div>';
   }
-  if (d.truncated) h += '<div class="ip-hint" style="color:var(--orange)">数据量大，仅显示前若干项。</div>';
+  if (d.truncated) h += '<div class="ip-hint" style="color:var(--orange)">' + esc(ZJPI18n.t('db.info.truncated')) + '</div>';
   if (d.items && d.items.length) {
-    h += '<div class="ip-cols"><div class="ip-label" style="margin-bottom:4px">内容</div>' +
-      '<table class="grid" style="font-size:11.5px"><thead><tr><th>名称</th><th>值</th></tr></thead><tbody>' +
+    h += '<div class="ip-cols"><div class="ip-label" style="margin-bottom:4px">' + esc(ZJPI18n.t('db.info.content')) + '</div>' +
+      '<table class="grid" style="font-size:11.5px"><thead><tr><th>' + esc(ZJPI18n.t('db.info.name')) +
+      '</th><th>' + esc(ZJPI18n.t('db.info.colValue')) + '</th></tr></thead><tbody>' +
       d.items.map(x => '<tr><td>' + esc(x.name) + '</td><td style="max-width:150px;word-break:break-all;white-space:normal">' + esc(x.value) + '</td></tr>').join('') +
       '</tbody></table></div>';
   }
-  h += '<div class="ip-field" style="margin-top:10px"><div class="ip-label">设置 TTL（秒，0 = 永久）</div>' +
+  h += '<div class="ip-field" style="margin-top:10px"><div class="ip-label">' + esc(ZJPI18n.t('db.info.setTtl')) + '</div>' +
     '<div style="display:flex;gap:6px"><input id="redisTTL" type="text" style="flex:1;border:1px solid var(--border);background:var(--panel-2);color:var(--text);border-radius:6px;padding:5px 8px" value="' + (d.ttl > 0 ? d.ttl : 0) + '">' +
-    '<button class="btn small" data-action="save-ttl">应用</button></div></div>';
-  h += '<div class="ip-actions"><button class="btn small danger" data-action="del-key">' + I('trash', 'sm') + '删除键</button></div>';
+    '<button class="btn small" data-action="save-ttl">' + esc(ZJPI18n.t('db.common.apply')) + '</button></div></div>';
+  h += '<div class="ip-actions"><button class="btn small danger" data-action="del-key">' + I('trash', 'sm') + esc(ZJPI18n.t('db.info.delKey')) + '</button></div>';
   return h;
 }
 
@@ -1048,7 +1059,7 @@ function rowKeyOf(t, r) {
   return key;
 }
 function beginEdit(t, r, c) {
-  if (!t.editable) return toast('表无主键，不可编辑（仅浏览）');
+  if (!t.editable) return toast(ZJPI18n.t('db.msg.noPkNoEdit'));
   t.editing = { r, c };
   renderTab();
   const inp = document.querySelector('input.cell-edit');
@@ -1059,11 +1070,11 @@ async function commitEdit(t, r, c, val) {
   const oldV = t.rows[r][c];
   const norm = (oldV === null && val === '') ? null : val;
   if (norm === oldV) { t.editing = null; renderTab(); return; }
-  if (!t.pkCols.length) { toast('表无主键，不可编辑'); t.editing = null; renderTab(); return; }
+  if (!t.pkCols.length) { toast(ZJPI18n.t('db.msg.noPkNoEditShort')); t.editing = null; renderTab(); return; }
   const res = await API('/connections/' + encodeURIComponent(t.conn) + '/databases/' + encodeURIComponent(t.db) + '/tables/' + encodeURIComponent(t.table) + '/rows', 'PUT',
     { key: rowKeyOf(t, r), values: { [col]: norm } });
   if (res.error) {
-    toast('保存失败: ' + res.error);
+    toast(ZJPI18n.t('db.msg.saveFailed', { error: res.error }));
     const inp = document.querySelector('input.cell-edit');
     if (inp) { inp.focus(); inp.select(); }
     return;
@@ -1071,16 +1082,16 @@ async function commitEdit(t, r, c, val) {
   t.rows[r][c] = norm;
   t.editing = null;
   renderTab();
-  toast('已保存');
+  toast(ZJPI18n.t('db.msg.saved'));
 }
 
 function openAddRowModal() {
   const t = activeTab();
   if (!t || t.kind !== 'table' || t.view !== 'data') return;
-  if (!t.schema) return toast('表结构加载中，请稍候');
+  if (!t.schema) return toast(ZJPI18n.t('db.msg.schemaLoading'));
   const cols = t.schema.columns || [];
-  if (!cols.length) return toast('没有可插入的列');
-  $('#rowTitle').textContent = '新增行 · ' + t.table;
+  if (!cols.length) return toast(ZJPI18n.t('db.msg.noInsertableCols'));
+  $('#rowTitle').textContent = ZJPI18n.t('db.row.titleWithTable', { table: t.table });
   $('#rowFields').innerHTML = cols.map((c, i) => {
     const extra = (c.extra || '').toLowerCase();
     const isAuto = extra.includes('auto_increment') || extra.includes('identity');
@@ -1088,7 +1099,7 @@ function openAddRowModal() {
     return '<div class="rowfld" data-fld="' + esc(c.name) + '">' +
       '<label>' + esc(c.name) + (isPri ? ' <span class="ip-badge">PK</span>' : '') + '<span class="t">' + esc(c.type) + '</span></label>' +
       '<label class="nullck"><input type="checkbox" data-null="' + i + '"> NULL</label>' +
-      '<input type="text" data-val="' + i + '" placeholder="' + esc(isAuto ? '自动增长' : (c.default === null || c.default === undefined ? '' : c.default)) + '" ' + (isAuto ? 'disabled' : '') + '>' +
+      '<input type="text" data-val="' + i + '" placeholder="' + esc(isAuto ? ZJPI18n.t('db.row.autoIncrement') : (c.default === null || c.default === undefined ? '' : c.default)) + '" ' + (isAuto ? 'disabled' : '') + '>' +
       '</div>';
   }).join('');
   $('#rowFields')._meta = { t, cols };
@@ -1112,23 +1123,23 @@ async function insertRow() {
     }
     values[c.name] = raw;
   });
-  if (missingPk) return toast('主键列为必填（该列非自增）');
-  if (!Object.keys(values).length) return toast('请至少填写一列');
+  if (missingPk) return toast(ZJPI18n.t('db.msg.pkRequired'));
+  if (!Object.keys(values).length) return toast(ZJPI18n.t('db.msg.fillAtLeastOne'));
   const res = await API('/connections/' + encodeURIComponent(t.conn) + '/databases/' + encodeURIComponent(t.db) + '/tables/' + encodeURIComponent(t.table) + '/rows', 'POST', { values });
   if (res.error) return toast(res.error);
   closeModal('rowMask');
-  toast('已插入');
+  toast(ZJPI18n.t('db.msg.inserted'));
   loadRows(t);
 }
 async function deleteSelectedRow() {
   const t = activeTab();
   if (!t || t.kind !== 'table' || t.view !== 'data') return;
-  if (t.selRow < 0 || !t.rows[t.selRow]) return toast('请先点击行号选中一行');
-  if (!t.editable) return toast('表无主键，不可编辑');
-  confirmDialog('删除行', '确定删除选中的行？此操作立即生效且不可恢复。', async () => {
+  if (t.selRow < 0 || !t.rows[t.selRow]) return toast(ZJPI18n.t('db.msg.selectRowFirst'));
+  if (!t.editable) return toast(ZJPI18n.t('db.msg.noPkNoEditShort'));
+  confirmDialog(ZJPI18n.t('db.confirm.delRow'), ZJPI18n.t('db.confirm.delRowBody'), async () => {
     const res = await API('/connections/' + encodeURIComponent(t.conn) + '/databases/' + encodeURIComponent(t.db) + '/tables/' + encodeURIComponent(t.table) + '/rows', 'DELETE', { key: rowKeyOf(t, t.selRow) });
     if (res.error) return toast(res.error);
-    toast('已删除（影响 ' + (res.affected === null || res.affected === undefined ? '?' : res.affected) + ' 行）');
+    toast(ZJPI18n.t('db.msg.deletedRows', { n: res.affected === null || res.affected === undefined ? '?' : ZJPI18n.fmtNumber(res.affected) }));
     loadRows(t);
   });
 }
@@ -1137,11 +1148,11 @@ async function deleteSelectedRow() {
 function openDocEditor(t, r) {
   S.docCtx = { t, row: r };
   if (r === undefined || r < 0) {
-    $('#jsonTitle').textContent = '新增文档 · ' + t.coll;
+    $('#jsonTitle').textContent = ZJPI18n.t('db.doc.titleNewWithColl', { coll: t.coll });
     $('#jsonText').value = '{\n  \n}';
   } else {
-    if (!t.raw[r]) return toast('文档内容未加载');
-    $('#jsonTitle').textContent = '编辑文档 · ' + t.coll;
+    if (!t.raw[r]) return toast(ZJPI18n.t('db.msg.docNotLoaded'));
+    $('#jsonTitle').textContent = ZJPI18n.t('db.doc.titleEdit', { coll: t.coll });
     let text = t.raw[r];
     try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (e) { /* 保持原始 */ }
     $('#jsonText').value = text;
@@ -1153,19 +1164,19 @@ async function saveDoc() {
   if (!ctx) return;
   let doc;
   try { doc = JSON.parse($('#jsonText').value); }
-  catch (e) { return toast('JSON 解析失败: ' + e.message); }
-  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return toast('文档必须是 JSON 对象');
+  catch (e) { return toast(ZJPI18n.t('db.msg.jsonParseFailed', { error: e.message })); }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return toast(ZJPI18n.t('db.msg.docMustBeObject'));
   const t = ctx.t;
   const path = '/connections/' + encodeURIComponent(t.conn) + '/databases/' + encodeURIComponent(t.db) + '/tables/' + encodeURIComponent(t.coll) + '/rows';
   if (ctx.row < 0) {
     const res = await API(path, 'POST', { values: doc });
     if (res.error) return toast(res.error);
-    toast('已插入文档');
+    toast(ZJPI18n.t('db.msg.docInserted'));
   } else {
-    if (doc._id === undefined) return toast('文档缺少 _id，无法按 _id 替换');
+    if (doc._id === undefined) return toast(ZJPI18n.t('db.msg.docMissingId'));
     const res = await API(path, 'PUT', { key: { _id: doc._id }, values: doc });
     if (res.error) return toast(res.error);
-    toast('已保存文档');
+    toast(ZJPI18n.t('db.msg.docSaved'));
   }
   closeModal('jsonMask');
   loadDoc(t);
@@ -1173,14 +1184,14 @@ async function saveDoc() {
 function deleteDoc() {
   const t = activeTab();
   if (!t || t.kind !== 'doc') return;
-  if (t.selRow < 0 || !t.raw[t.selRow]) return toast('请先点击行号选中一篇文档');
+  if (t.selRow < 0 || !t.raw[t.selRow]) return toast(ZJPI18n.t('db.msg.selectDocFirst'));
   let doc;
-  try { doc = JSON.parse(t.raw[t.selRow]); } catch (e) { return toast('文档解析失败'); }
-  if (doc._id === undefined) return toast('文档缺少 _id');
-  confirmDialog('删除文档', '确定删除 _id = ' + JSON.stringify(doc._id) + ' 的文档？', async () => {
+  try { doc = JSON.parse(t.raw[t.selRow]); } catch (e) { return toast(ZJPI18n.t('db.msg.docParseFailed')); }
+  if (doc._id === undefined) return toast(ZJPI18n.t('db.msg.docMissingIdShort'));
+  confirmDialog(ZJPI18n.t('db.confirm.delDoc'), ZJPI18n.t('db.confirm.delDocBody', { id: JSON.stringify(doc._id) }), async () => {
     const res = await API('/connections/' + encodeURIComponent(t.conn) + '/databases/' + encodeURIComponent(t.db) + '/tables/' + encodeURIComponent(t.coll) + '/rows', 'DELETE', { key: { _id: doc._id } });
     if (res.error) return toast(res.error);
-    toast('已删除 ' + (res.affected || 0) + ' 篇');
+    toast(ZJPI18n.t('db.msg.docDeleted', { n: ZJPI18n.fmtNumber(res.affected || 0) }));
     loadDoc(t);
   });
 }
@@ -1188,39 +1199,41 @@ function deleteDoc() {
 /* ================= 表 / 库操作 ================= */
 async function truncateTable(conn, db, table) {
   const kind = connKind(conn);
-  confirmDialog(kind === 'mongodb' ? '清空集合' : '清空表', '确定清空 ' + db + '.' + table + ' 的全部数据？', async () => {
+  confirmDialog(ZJPI18n.t(kind === 'mongodb' ? 'db.confirm.truncateColl' : 'db.confirm.truncateTable'),
+    ZJPI18n.t('db.confirm.truncateBody', { db, table }), async () => {
     const res = await API('/connections/' + encodeURIComponent(conn) + '/databases/' + encodeURIComponent(db) + '/tables/' + encodeURIComponent(table) + '/truncate', 'POST', {});
     if (res.error) return toast(res.error);
-    toast('已清空');
+    toast(ZJPI18n.t('db.msg.truncated'));
     const t = S.tabs.find(x => (x.kind === 'table' || x.kind === 'doc') && x.conn === conn && x.db === db && (x.table || x.coll) === table);
     if (t) t.kind === 'table' ? loadRows(t) : loadDoc(t);
   });
 }
 async function dropTable(conn, db, table) {
   const kind = connKind(conn);
-  confirmDialog(kind === 'mongodb' ? '删除集合' : '删除表', '确定删除 ' + db + '.' + table + '？此操作不可恢复。', async () => {
+  confirmDialog(ZJPI18n.t(kind === 'mongodb' ? 'db.confirm.dropColl' : 'db.confirm.dropTable'),
+    ZJPI18n.t('db.confirm.dropTableBody', { db, table }), async () => {
     const res = await API('/connections/' + encodeURIComponent(conn) + '/databases/' + encodeURIComponent(db) + '/tables/' + encodeURIComponent(table) + '/drop', 'POST', {});
     if (res.error) return toast(res.error);
-    toast('已删除');
+    toast(ZJPI18n.t('db.msg.dropped'));
     for (const t of S.tabs.filter(x => (x.kind === 'table' || x.kind === 'doc') && x.conn === conn && x.db === db && (x.table || x.coll) === table).map(x => x.id)) closeTab(t);
     refreshTree();
   });
 }
 async function dropDatabase(conn, db) {
-  confirmDialog('删除数据库', '确定删除数据库 ' + db + '？其中的全部数据将不可恢复。', async () => {
+  confirmDialog(ZJPI18n.t('db.confirm.dropDb'), ZJPI18n.t('db.confirm.dropDbBody', { db }), async () => {
     const res = await API('/connections/' + encodeURIComponent(conn) + '/databases/' + encodeURIComponent(db), 'DELETE');
     if (res.error) return toast(res.error);
-    toast('已删除数据库');
+    toast(ZJPI18n.t('db.msg.dbDropped'));
     for (const t of S.tabs.filter(x => x.conn === conn && x.db === db).map(x => x.id)) closeTab(t);
     S.sel = { type: 'conn', conn };
     refreshTree();
   });
 }
 async function deleteConnection(id) {
-  confirmDialog('删除连接', '确定删除连接 ' + connName(id) + '？仅删除本面板的配置，不影响数据库本身。', async () => {
+  confirmDialog(ZJPI18n.t('db.confirm.delConn'), ZJPI18n.t('db.confirm.delConnBody', { name: connName(id) }), async () => {
     const res = await API('/connections/' + encodeURIComponent(id), 'DELETE');
     if (res.error) return toast(res.error);
-    toast('已删除连接');
+    toast(ZJPI18n.t('db.msg.connDeleted'));
     for (const t of S.tabs.filter(x => x.conn === id).map(x => x.id)) closeTab(t);
     delete S.tree[id];
     S.sel = null;
@@ -1243,28 +1256,28 @@ function syncConnForm(type) {
   $('#fldPass').style.display = sqlite ? 'none' : '';
   $('#fldPath').style.display = sqlite ? '' : 'none';
   $('#fldDb').style.display = sqlite ? 'none' : '';
-  $('#c_port').placeholder = t.port || '端口';
+  $('#c_port').placeholder = t.port || ZJPI18n.t('db.conn.port');
   if (!sqlite && $('#c_port').value === '' && t.port) $('#c_port').value = t.port;
   const labels = {
-    mysql: '默认数据库（可选，留空显示全部库）',
-    postgres: '默认数据库（可选，留空用连接默认）',
-    sqlserver: '默认数据库（可选）',
-    oracle: '服务名 / SID（必填）',
-    redis: '默认 DB 序号（如 0）',
-    mongodb: '认证库 authSource（默认 admin）',
+    mysql: ZJPI18n.t('db.form.defaultDbMysql'),
+    postgres: ZJPI18n.t('db.form.defaultDbPostgres'),
+    sqlserver: ZJPI18n.t('db.form.defaultDbSqlserver'),
+    oracle: ZJPI18n.t('db.form.serviceName'),
+    redis: ZJPI18n.t('db.form.redisDb'),
+    mongodb: ZJPI18n.t('db.form.authSource'),
   };
-  $('#lbDb').textContent = labels[type] || '默认数据库（可选）';
+  $('#lbDb').textContent = labels[type] || ZJPI18n.t('db.conn.dbDefault');
   const ph = {
-    mysql: '可选',
-    postgres: '可选',
-    sqlserver: '可选',
+    mysql: ZJPI18n.t('db.form.optional'),
+    postgres: ZJPI18n.t('db.form.optional'),
+    sqlserver: ZJPI18n.t('db.form.optional'),
     oracle: 'ORCLPDB1',
     redis: '0',
     mongodb: 'admin',
   };
   $('#c_database').placeholder = ph[type] || '';
   $('#c_host').placeholder = type === 'sqlite' ? '' : '127.0.0.1';
-  $('#c_user').placeholder = kvOrDoc ? '（可选）' : 'root';
+  $('#c_user').placeholder = kvOrDoc ? ZJPI18n.t('db.form.userOptional') : 'root';
 }
 
 function openConnModal(c) {
@@ -1273,7 +1286,7 @@ function openConnModal(c) {
   const type = c ? (c.type || 'mysql') : 'mysql';
   $('#c_type').value = type;
   $('#c_type').disabled = !!c;
-  $('#connTitle').textContent = c ? '编辑连接 · ' + (c.name || c.id) : '新建连接';
+  $('#connTitle').textContent = c ? ZJPI18n.t('db.form.titleEdit', { name: c.name || c.id }) : ZJPI18n.t('db.toolbar.newConn');
   $('#c_id').value = c ? c.id : '';
   $('#c_id').disabled = !!c;
   $('#c_name').value = c ? (c.name || '') : '';
@@ -1308,25 +1321,25 @@ function formConn() {
 async function testConn() {
   const c = formConn();
   const out = $('#testResult');
-  out.textContent = '测试中…'; out.style.color = 'var(--dim)';
+  out.textContent = ZJPI18n.t('db.msg.testing'); out.style.color = 'var(--dim)';
   let res;
   if (S.editingConn && !c.password) res = await API('/connections/' + encodeURIComponent(S.editingConn) + '/test', 'POST');
   else res = await API('/connections/test', 'POST', c);
-  if (res && res.ok) { out.textContent = '连接成功'; out.style.color = 'var(--green)'; }
-  else { out.textContent = '失败: ' + ((res && res.error) || '未知错误'); out.style.color = 'var(--red)'; }
+  if (res && res.ok) { out.textContent = ZJPI18n.t('db.msg.testOk'); out.style.color = 'var(--green)'; }
+  else { out.textContent = ZJPI18n.t('db.msg.testFail', { error: (res && res.error) || ZJPI18n.t('db.msg.unknownError') }); out.style.color = 'var(--red)'; }
 }
 
 async function saveConn() {
   const c = formConn();
-  if (!c.id || !/^[a-z0-9][a-z0-9_-]*$/.test(c.id)) return toast('标识须为小写字母/数字/短横线下划线');
+  if (!c.id || !/^[a-z0-9][a-z0-9_-]*$/.test(c.id)) return toast(ZJPI18n.t('db.msg.connIdInvalid'));
   if (!c.name) c.name = c.id;
   if (c.type === 'sqlite') {
-    if (!c.path) return toast('请填写 SQLite 文件路径');
-  } else if (!c.host) return toast('请填写主机地址');
+    if (!c.path) return toast(ZJPI18n.t('db.msg.sqlitePathRequired'));
+  } else if (!c.host) return toast(ZJPI18n.t('db.msg.hostRequired'));
   const res = await API('/connections', 'POST', c);
   if (res.error) return toast(res.error);
   closeModal('connMask');
-  toast('已保存连接');
+  toast(ZJPI18n.t('db.msg.connSaved'));
   await loadConns();
   const st = S.tree[c.id] || (S.tree[c.id] = { expanded: false });
   st.dbs = null; st.err = '';
@@ -1336,8 +1349,8 @@ async function saveConn() {
 /* ================= 建库 ================= */
 function openCreateDb() {
   const cid = selectionConn();
-  if (!cid) return toast('请先选择连接');
-  if (!canCreateDb(cid)) return toast(typeOf(cid).label + ' 不支持在面板内建库');
+  if (!cid) return toast(ZJPI18n.t('db.msg.selectConnFirst'));
+  if (!canCreateDb(cid)) return toast(ZJPI18n.t('db.msg.typeNoCreateDb', { type: typeOf(cid).label }));
   $('#db_name').value = '';
   $('#dbCharsetWrap').style.display = connKind(cid) === 'mysql' ? '' : 'none';
   openModal('dbMask');
@@ -1346,11 +1359,11 @@ async function createDb() {
   const cid = selectionConn();
   if (!cid) return;
   const name = $('#db_name').value.trim();
-  if (!name) return toast('请填写库名');
+  if (!name) return toast(ZJPI18n.t('db.msg.dbNameRequired'));
   const res = await API('/connections/' + encodeURIComponent(cid) + '/databases', 'POST', { name, charset: $('#db_charset').value });
   if (res.error) return toast(res.error);
   closeModal('dbMask');
-  toast('已创建数据库');
+  toast(ZJPI18n.t('db.msg.dbCreated'));
   const st = S.tree[cid];
   if (st) { st.dbs = null; st.expanded = true; toggleConn(cid, true); }
 }
@@ -1358,17 +1371,17 @@ async function createDb() {
 /* ================= SQL 文件 ================= */
 function openSqlFileModal() {
   const cid = selectionConn() || (activeTab() && activeTab().conn);
-  if (!cid) return toast('请先选择连接');
-  if (!typeOf(cid).sqlFile) return toast(typeOf(cid).label + ' 不支持 SQL 文件导入');
+  if (!cid) return toast(ZJPI18n.t('db.msg.selectConnFirst'));
+  if (!typeOf(cid).sqlFile) return toast(ZJPI18n.t('db.msg.noSqlFileSupport', { type: typeOf(cid).label }));
   $('#sqlFileMask').dataset.conn = cid;
-  $('#sfTitle').textContent = '运行 SQL 文件 · ' + connName(cid);
+  $('#sfTitle').textContent = ZJPI18n.t('db.sqlFile.titleWithConn', { conn: connName(cid) });
   $('#sfFileInfo').textContent = '';
   $('#sfResult').style.display = 'none';
   $('#sfMeta').textContent = '';
   $('#sf_file').value = '';
   $('#sfDrop').classList.remove('has');
   const dbs = ((S.tree[cid] || {}).dbs || []).map(d => d.name);
-  $('#sf_db').innerHTML = '<option value="">（不指定）</option>' + dbs.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
+  $('#sf_db').innerHTML = '<option value="">' + esc(ZJPI18n.t('db.sqlFile.dbNone')) + '</option>' + dbs.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
   openModal('sqlFileMask');
 }
 
@@ -1383,32 +1396,34 @@ async function readTextFile(file, enc) {
 async function runSqlFile() {
   const cid = $('#sqlFileMask').dataset.conn || selectionConn() || (activeTab() && activeTab().conn);
   const file = $('#sf_file').files[0];
-  if (!cid) return toast('请先选择连接');
-  if (!file) return toast('请选择 SQL 文件');
+  if (!cid) return toast(ZJPI18n.t('db.msg.selectConnFirst'));
+  if (!file) return toast(ZJPI18n.t('db.msg.selectSqlFile'));
   const meta = $('#sfMeta');
-  meta.textContent = '读取文件…';
+  meta.textContent = ZJPI18n.t('db.sqlFile.reading');
   const text = await readTextFile(file, $('#sf_enc').value);
   const db = $('#sf_db').value;
   const cont = $('#sf_cont').checked ? 1 : 0;
-  meta.textContent = '执行中，共 ' + text.length + ' 字符…';
+  meta.textContent = ZJPI18n.t('db.sqlFile.executing', { n: ZJPI18n.fmtNumber(text.length) });
   let res;
   try {
     const r = await fetch(BASE + '/connections/' + encodeURIComponent(cid) + '/sqlfile?db=' + encodeURIComponent(db) + '&cont=' + cont, {
       method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text,
     });
     res = await r.json();
-  } catch (e) { meta.textContent = ''; return toast('上传失败: ' + e.message); }
+  } catch (e) { meta.textContent = ''; return toast(ZJPI18n.t('db.sqlFile.uploadFailed', { error: e.message })); }
   meta.textContent = '';
   if (res.error) { $('#sfResult').style.display = 'block'; $('#sfResult').innerHTML = '<div class="eerr">' + esc(res.error) + '</div>'; return; }
   $('#sfResult').style.display = 'block';
-  let h = '<div class="sum"><span>共 ' + res.total + ' 条</span><span style="color:var(--green)">成功 ' + res.executed + '</span>' +
-    '<span style="color:' + (res.failed ? 'var(--red)' : 'var(--dim)') + '">失败 ' + res.failed + '</span><span>耗时 ' + esc(res.elapsed || '') + '</span></div>';
-  if (res.stoppedEarly) h += '<div class="muted">已在首个错误处停止（可勾选「遇到错误继续执行」）</div>';
+  let h = '<div class="sum"><span>' + esc(ZJPI18n.t('db.sqlFile.sumTotal', { n: ZJPI18n.fmtNumber(res.total) })) + '</span>' +
+    '<span style="color:var(--green)">' + esc(ZJPI18n.t('db.sqlFile.sumOk', { n: ZJPI18n.fmtNumber(res.executed) })) + '</span>' +
+    '<span style="color:' + (res.failed ? 'var(--red)' : 'var(--dim)') + '">' + esc(ZJPI18n.t('db.sqlFile.sumFail', { n: ZJPI18n.fmtNumber(res.failed) })) + '</span>' +
+    '<span>' + esc(ZJPI18n.t('db.query.elapsed', { elapsed: res.elapsed || '' })) + '</span></div>';
+  if (res.stoppedEarly) h += '<div class="muted">' + esc(ZJPI18n.t('db.sqlFile.stoppedEarly')) + '</div>';
   for (const e of (res.errors || [])) {
     h += '<div class="eitem"><div class="estmt">#' + e.index + ' ' + esc(e.stmt) + '</div><div class="eerr">' + esc(e.error) + '</div></div>';
   }
   $('#sfResult').innerHTML = h;
-  toast(res.failed ? ('执行完成，失败 ' + res.failed + ' 条') : 'SQL 文件执行完成');
+  toast(res.failed ? ZJPI18n.t('db.sqlFile.doneFail', { n: ZJPI18n.fmtNumber(res.failed) }) : ZJPI18n.t('db.sqlFile.doneOk'));
   refreshTree();
 }
 
@@ -1437,7 +1452,7 @@ async function handleAction(el) {
     case 'newconn': return openConnModal(null);
     case 'edit-conn': {
       const c = connOf(el.dataset.id);
-      return c ? openConnModal(c) : toast('连接不存在');
+      return c ? openConnModal(c) : toast(ZJPI18n.t('db.msg.connMissing'));
     }
     case 'del-conn': return deleteConnection(el.dataset.id);
     case 'testconn': return testConn();
@@ -1463,11 +1478,11 @@ async function handleAction(el) {
       const s = S.sel;
       if (s && s.type === 'table') return openTableTab(s.conn, s.db, s.table);
       if (s && s.type === 'doc') return openDocTab(s.conn, s.db, s.coll);
-      return toast('请先在左侧选择表或集合');
+      return toast(ZJPI18n.t('db.msg.selectTableFirst'));
     }
     case 'newquery': {
       const cid = selectionConn() || (activeTab() && activeTab().conn);
-      if (!cid) return toast('请先选择连接');
+      if (!cid) return toast(ZJPI18n.t('db.msg.selectConnFirst'));
       const db = (S.sel && (S.sel.db || '')) || '';
       return openQueryTab(cid, db);
     }
@@ -1504,26 +1519,26 @@ async function handleAction(el) {
       const t = activeTab(); if (!t || t.kind !== 'keys' || !t.detail) return;
       const res = await API('/redis/key', 'POST', { conn: t.conn, db: t.db, key: t.detail.key, value: $('#redisVal').value });
       if (res.error) return toast(res.error);
-      toast('已保存'); openKey(t, t.detail.key);
+      toast(ZJPI18n.t('db.msg.saved')); openKey(t, t.detail.key);
       return;
     }
     case 'save-ttl': {
       const t = activeTab(); if (!t || t.kind !== 'keys' || !t.detail) return;
       const ttl = parseInt($('#redisTTL').value, 10);
-      if (isNaN(ttl) || ttl < 0) return toast('TTL 须为非负整数');
+      if (isNaN(ttl) || ttl < 0) return toast(ZJPI18n.t('db.msg.ttlInvalid'));
       const res = await API('/redis/key/ttl', 'POST', { conn: t.conn, db: t.db, key: t.detail.key, ttl });
       if (res.error) return toast(res.error);
-      toast(ttl === 0 ? '已设为永久' : ('已设置 TTL ' + ttl + ' 秒'));
+      toast(ttl === 0 ? ZJPI18n.t('db.msg.ttlSetForever') : ZJPI18n.t('db.msg.ttlSet', { n: ZJPI18n.fmtNumber(ttl) }));
       openKey(t, t.detail.key);
       return;
     }
     case 'del-key': {
       const t = activeTab(); if (!t || t.kind !== 'keys' || !t.detail) return;
       const key = t.detail.key;
-      confirmDialog('删除键', '确定删除键 <b>' + esc(key) + '</b>？', async () => {
+      confirmDialog(ZJPI18n.t('db.confirm.delKey'), ZJPI18n.t('db.confirm.delKeyBody', { key: esc(key) }), async () => {
         const res = await API('/redis/key', 'DELETE', { conn: t.conn, db: t.db, key });
         if (res.error) return toast(res.error);
-        toast('已删除'); t.detail = null;
+        toast(ZJPI18n.t('db.msg.deleted')); t.detail = null;
         loadKeys(t, false);
       });
       return;
@@ -1541,8 +1556,8 @@ async function handleAction(el) {
       const t = activeTab();
       const text = (t && t.kind === 'query') ? t.sqlText : (t && t.sqlPreview) ? t.sqlPreview : ($('#ddlText') ? $('#ddlText').textContent : '');
       if (!text) return;
-      try { await navigator.clipboard.writeText(text); toast('已复制'); }
-      catch (e) { toast('复制失败'); }
+      try { await navigator.clipboard.writeText(text); toast(ZJPI18n.t('db.msg.copied')); }
+      catch (e) { toast(ZJPI18n.t('db.msg.copyFailed')); }
       return;
     }
   }
@@ -1558,12 +1573,12 @@ async function refreshCurrent() {
 
 function deleteSelection() {
   const s = S.sel;
-  if (!s) return toast('请先选择对象');
+  if (!s) return toast(ZJPI18n.t('db.msg.selectObjectFirst'));
   if (s.type === 'conn') return deleteConnection(s.conn);
-  if (s.type === 'db') { if (!dbDeletable(s.conn)) return toast('该数据库类型不支持在面板内删库'); return dropDatabase(s.conn, s.db); }
+  if (s.type === 'db') { if (!dbDeletable(s.conn)) return toast(ZJPI18n.t('db.msg.noDropDb')); return dropDatabase(s.conn, s.db); }
   if (s.type === 'table') return dropTable(s.conn, s.db, s.table);
   if (s.type === 'doc') return dropTable(s.conn, s.db, s.coll);
-  return toast('该对象不可删除');
+  return toast(ZJPI18n.t('db.msg.notDeletable'));
 }
 
 document.addEventListener('click', async (e) => {
@@ -1703,7 +1718,7 @@ document.addEventListener('change', (e) => {
     const f = e.target.files[0];
     if (f) {
       $('#sfDrop').classList.add('has');
-      $('#sfFileInfo').textContent = f.name + ' · ' + fmtSize(f.size);
+      $('#sfFileInfo').textContent = f.name + ' · ' + ZJPI18n.fmtBytes(f.size);
     }
   }
 });
@@ -1801,19 +1816,19 @@ document.addEventListener('contextmenu', (e) => {
   const k = node.dataset.node, conn = node.dataset.conn, db = node.dataset.db, table = node.dataset.table;
   let items = '';
   if (k === 'conn') {
-    items = '<div class="ci" data-act="conn-query" data-id="' + esc(conn) + '">' + I('query', 'sm') + '新建查询</div>' +
-      '<div class="csep"></div><div class="ci" data-act="edit-conn" data-id="' + esc(conn) + '">' + I('pencil', 'sm') + '编辑连接</div>' +
-      '<div class="ci danger" data-act="del-conn" data-id="' + esc(conn) + '">' + I('trash', 'sm') + '删除连接</div>';
+    items = '<div class="ci" data-act="conn-query" data-id="' + esc(conn) + '">' + I('query', 'sm') + esc(ZJPI18n.t('db.toolbar.newQuery')) + '</div>' +
+      '<div class="csep"></div><div class="ci" data-act="edit-conn" data-id="' + esc(conn) + '">' + I('pencil', 'sm') + esc(ZJPI18n.t('db.tree.editConn')) + '</div>' +
+      '<div class="ci danger" data-act="del-conn" data-id="' + esc(conn) + '">' + I('trash', 'sm') + esc(ZJPI18n.t('db.tree.delConn')) + '</div>';
   } else if (k === 'db') {
-    items = '<div class="ci" data-act="db-query" data-id="' + esc(conn + '|' + db) + '">' + I('query', 'sm') + '新建查询</div>' +
-      '<div class="ci" data-act="open-db" data-id="' + esc(conn + '|' + db) + '">' + I('refresh', 'sm') + '刷新表清单</div>' +
-      (dbDeletable(conn) ? '<div class="csep"></div><div class="ci danger" data-act="drop-db" data-id="' + esc(conn + '|' + db) + '">' + I('trash', 'sm') + '删除数据库</div>' : '');
+    items = '<div class="ci" data-act="db-query" data-id="' + esc(conn + '|' + db) + '">' + I('query', 'sm') + esc(ZJPI18n.t('db.toolbar.newQuery')) + '</div>' +
+      '<div class="ci" data-act="open-db" data-id="' + esc(conn + '|' + db) + '">' + I('refresh', 'sm') + esc(ZJPI18n.t('db.ctx.refreshTables')) + '</div>' +
+      (dbDeletable(conn) ? '<div class="csep"></div><div class="ci danger" data-act="drop-db" data-id="' + esc(conn + '|' + db) + '">' + I('trash', 'sm') + esc(ZJPI18n.t('db.tree.dropDb')) + '</div>' : '');
   } else if (k === 'table' || k === 'doc') {
-    items = '<div class="ci" data-act="open-table" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('table', 'sm') + '打开</div>' +
-      '<div class="ci danger" data-act="truncate" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('eraser', 'sm') + '清空</div>' +
-      '<div class="ci danger" data-act="drop-table" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('trash', 'sm') + '删除</div>';
+    items = '<div class="ci" data-act="open-table" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('table', 'sm') + esc(ZJPI18n.t('db.common.open')) + '</div>' +
+      '<div class="ci danger" data-act="truncate" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('eraser', 'sm') + esc(ZJPI18n.t('db.tree.truncate')) + '</div>' +
+      '<div class="ci danger" data-act="drop-table" data-id="' + esc(conn + '|' + db + '|' + table) + '">' + I('trash', 'sm') + esc(ZJPI18n.t('db.common.delete')) + '</div>';
   } else if (k === 'redisdb') {
-    items = '<div class="ci" data-act="open-keys" data-id="' + esc(conn + '|' + db) + '">' + I('key', 'sm') + '打开键空间</div>';
+    items = '<div class="ci" data-act="open-keys" data-id="' + esc(conn + '|' + db) + '">' + I('key', 'sm') + esc(ZJPI18n.t('db.ctx.openKeys')) + '</div>';
   } else return;
   menu.innerHTML = items;
   menu.classList.add('open');
@@ -1853,7 +1868,7 @@ async function boot() {
   renderTree();
   renderTab();
 }
-boot();
+ZJPI18n.ready.then(boot);
 
 </script>
 </body>

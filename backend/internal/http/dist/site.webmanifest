@@ -1,7 +1,7 @@
 {
   "name": "ZJPanel",
   "short_name": "ZJPanel",
-  "description": "一体化站点 · 应用 · 证书运维面板",
+  "description": "ZJPanel — self-hosted infrastructure panel",
   "icons": [
     { "src": "/android-chrome-192x192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/android-chrome-512x512.png", "sizes": "512x512", "type": "image/png" }

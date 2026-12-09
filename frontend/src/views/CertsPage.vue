@@ -2,17 +2,17 @@
   <a-card size="small">
     <a-tabs v-model:activeKey="tab">
       <!-- ===== 证书任务（certd 式管线列表，默认页） ===== -->
-      <a-tab-pane key="tasks" tab="证书任务">
+      <a-tab-pane key="tasks" :tab="t('certs.tab.tasks')">
         <div class="toolbar">
           <a-button type="primary" size="large" @click="openWizard()">
-            <PlusOutlined /> 申请证书
+            <PlusOutlined /> {{ t('certs.task.apply') }}
           </a-button>
           <span class="dim">
-            三步完成：申请信息 → 验证方式（HTTP-01 / DNS-01 通配符）→ 部署配置（签发后自动部署、按 cron 自动续期）
+            {{ t('certs.task.toolbarHint') }}
           </span>
         </div>
-        <a-empty v-if="!tasks.length" description="还没有证书任务" style="margin: 48px 0">
-          <a-button type="primary" @click="openWizard()">立即申请第一张证书</a-button>
+        <a-empty v-if="!tasks.length" :description="t('certs.task.empty')" style="margin: 48px 0">
+          <a-button type="primary" @click="openWizard()">{{ t('certs.task.applyFirst') }}</a-button>
         </a-empty>
         <a-table v-else :data-source="tasks" :columns="taskCols" size="small" row-key="id" :pagination="false" :scroll="narrow ? { x: 1260 } : undefined">
           <template #bodyCell="{ column, record }">
@@ -23,17 +23,17 @@
               <a-tag :color="record.challenge === 'dns' ? 'purple' : 'cyan'">{{ record.challenge === 'dns' ? 'DNS-01' : 'HTTP-01' }}</a-tag>
             </template>
             <template v-else-if="column.key === 'cert'">
-              <a-tag v-if="!record.cert" color="default">未签发</a-tag>
-              <a-tag v-else-if="record.cert.daysLeft <= 10" color="red">即将到期 · 剩 {{ record.cert.daysLeft }} 天</a-tag>
-              <a-tag v-else-if="record.cert.daysLeft <= 30" color="orange">剩 {{ record.cert.daysLeft }} 天</a-tag>
-              <a-tag v-else color="green">有效 · 剩 {{ record.cert.daysLeft }} 天</a-tag>
+              <a-tag v-if="!record.cert" color="default">{{ t('certs.task.cert.none') }}</a-tag>
+              <a-tag v-else-if="record.cert.daysLeft <= 10" color="red">{{ t('certs.task.cert.expiring', { days: record.cert.daysLeft }) }}</a-tag>
+              <a-tag v-else-if="record.cert.daysLeft <= 30" color="orange">{{ t('certs.task.cert.daysLeft', { days: record.cert.daysLeft }) }}</a-tag>
+              <a-tag v-else color="green">{{ t('certs.task.cert.valid', { days: record.cert.daysLeft }) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'targets'">
               <a-tag v-for="(dt, i) in record.deployTargets" :key="i" color="geekblue">{{ targetTitle(dt.type) }}</a-tag>
-              <span v-if="!record.deployTargets?.length" class="dim">仅保存仓库</span>
+              <span v-if="!record.deployTargets?.length" class="dim">{{ t('certs.task.repoOnly') }}</span>
             </template>
             <template v-else-if="column.key === 'enabled'">
-              <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '自动续期' : '已停用' }}</a-tag>
+              <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? t('certs.task.autoRenew') : t('certs.task.disabled') }}</a-tag>
             </template>
             <template v-else-if="column.key === 'nextRunAt'">
               <span v-if="record.nextRunAt">{{ fmtTime(record.nextRunAt) }}</span>
@@ -41,11 +41,11 @@
             </template>
             <template v-else-if="column.key === 'action'">
               <a-space>
-                <a-button size="small" type="primary" ghost @click="runTask(record)">立即执行</a-button>
-                <a-button size="small" @click="openRuns(record)">日志</a-button>
-                <a-button size="small" @click="openWizard(record)">编辑</a-button>
-                <a-popconfirm title="删除该任务？（已签发证书保留在仓库）" @confirm="delTask(record)">
-                  <a-button size="small" danger>删除</a-button>
+                <a-button size="small" type="primary" ghost @click="runTask(record)">{{ t('certs.task.run') }}</a-button>
+                <a-button size="small" @click="openRuns(record)">{{ t('certs.task.logs') }}</a-button>
+                <a-button size="small" @click="openWizard(record)">{{ t('common.edit') }}</a-button>
+                <a-popconfirm :title="t('certs.task.deleteConfirm')" @confirm="delTask(record)">
+                  <a-button size="small" danger>{{ t('common.delete') }}</a-button>
                 </a-popconfirm>
               </a-space>
             </template>
@@ -54,31 +54,31 @@
       </a-tab-pane>
 
       <!-- ===== 证书仓库 ===== -->
-      <a-tab-pane key="infos" tab="证书仓库">
+      <a-tab-pane key="infos" :tab="t('certs.tab.infos')">
         <a-table :data-source="infos" :columns="infoCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1000 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'domains'">
               <a-tag v-for="d in parseDomains(record.domains)" :key="d">{{ d }}</a-tag>
             </template>
             <template v-else-if="column.key === 'daysLeft'">
-              <a-tag :color="daysLeft(record) <= 10 ? 'red' : daysLeft(record) <= 30 ? 'orange' : 'green'">剩 {{ daysLeft(record) }} 天</a-tag>
+              <a-tag :color="daysLeft(record) <= 10 ? 'red' : daysLeft(record) <= 30 ? 'orange' : 'green'">{{ t('certs.info.daysLeft', { days: daysLeft(record) }) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'status'">
-              <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ record.status }}</a-tag>
+              <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ infoStatusText(record.status) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'certPath'">
               <a-tooltip placement="topLeft">
                 <template #title>
-                  <div>证书：{{ record.certPath }}</div>
-                  <div style="margin-top: 4px">私钥：{{ record.keyPath }}</div>
+                  <div>{{ t('certs.info.certPath', { path: record.certPath }) }}</div>
+                  <div style="margin-top: 4px">{{ t('certs.info.keyPath', { path: record.keyPath }) }}</div>
                 </template>
                 <span class="path-cell" @click="copyPath(record.certPath)">{{ record.certPath || '-' }}</span>
               </a-tooltip>
             </template>
             <template v-else-if="column.key === 'action'">
               <a-space>
-                <a-button size="small" @click="viewCert(record, 'cert')">证书</a-button>
-                <a-button size="small" @click="viewCert(record, 'key')">私钥</a-button>
+                <a-button size="small" @click="viewCert(record, 'cert')">{{ t('certs.info.viewCert') }}</a-button>
+                <a-button size="small" @click="viewCert(record, 'key')">{{ t('certs.info.viewKey') }}</a-button>
               </a-space>
             </template>
           </template>
@@ -86,38 +86,38 @@
       </a-tab-pane>
 
       <!-- ===== 运行历史 ===== -->
-      <a-tab-pane key="runs" tab="运行历史">
+      <a-tab-pane key="runs" :tab="t('certs.tab.runs')">
         <a-table :data-source="runs" :columns="runCols" size="small" row-key="id" :pagination="{ pageSize: 10 }" :scroll="{ x: 640 }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">
-              <a-tag :color="runColor(record.status)">{{ record.status }}</a-tag>
+              <a-tag :color="runColor(record.status)">{{ runStatusText(record.status) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'action'">
-              <a-button size="small" @click="viewRun(record)">日志</a-button>
+              <a-button size="small" @click="viewRun(record)">{{ t('certs.task.logs') }}</a-button>
             </template>
           </template>
         </a-table>
       </a-tab-pane>
 
       <!-- ===== 账户与凭证 ===== -->
-      <a-tab-pane key="accounts" tab="账户与凭证">
+      <a-tab-pane key="accounts" :tab="t('certs.tab.accounts')">
         <a-space direction="vertical" style="width: 100%">
-          <a-card title="ACME 账户" size="small">
-            <template #extra><a-button size="small" type="primary" @click="editAcct = { type: 'staging' }; acctOpen = true">添加账户</a-button></template>
+          <a-card :title="t('certs.accounts.acme')" size="small">
+            <template #extra><a-button size="small" type="primary" @click="editAcct = { type: 'staging' }; acctOpen = true">{{ t('certs.accounts.addAcme') }}</a-button></template>
             <a-table :data-source="accounts" :columns="acctCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 420 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'action'">
-                  <a-popconfirm title="删除该账户？" @confirm="delAcct(record)"><a-button size="small" danger>删除</a-button></a-popconfirm>
+                  <a-popconfirm :title="t('certs.accounts.deleteAcme')" @confirm="delAcct(record)"><a-button size="small" danger>{{ t('common.delete') }}</a-button></a-popconfirm>
                 </template>
               </template>
             </a-table>
           </a-card>
-          <a-card title="DNS 提供商凭证" size="small">
-            <template #extra><a-button size="small" type="primary" @click="openCred()">添加凭证</a-button></template>
+          <a-card :title="t('certs.accounts.dnsProviders')" size="small">
+            <template #extra><a-button size="small" type="primary" @click="openCred()">{{ t('certs.accounts.addCred') }}</a-button></template>
             <a-table :data-source="credentials" :columns="credCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 380 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'action'">
-                  <a-popconfirm title="删除该凭证？" @confirm="delCred(record)"><a-button size="small" danger>删除</a-button></a-popconfirm>
+                  <a-popconfirm :title="t('certs.accounts.deleteCred')" @confirm="delCred(record)"><a-button size="small" danger>{{ t('common.delete') }}</a-button></a-popconfirm>
                 </template>
               </template>
             </a-table>
@@ -127,43 +127,43 @@
     </a-tabs>
 
     <!-- ============ 申请证书向导（certd 式三步） ============ -->
-    <a-modal v-model:open="wizOpen" title="申请证书" :width="800" :mask-closable="false" :footer="null">
+    <a-modal v-model:open="wizOpen" :title="t('certs.wizard.title')" :width="800" :mask-closable="false" :footer="null">
       <a-steps :current="step" size="small" :responsive="false" style="margin: 8px 0 20px"
-        :items="[{ title: '申请信息' }, { title: '验证方式' }, { title: '部署配置' }]" />
+        :items="stepItems" />
       <a-form layout="vertical" style="max-height: 52vh; overflow: auto; padding: 0 4px">
         <!-- Step 1 申请信息 -->
         <div v-show="step === 0">
-          <a-form-item label="任务名称" required>
-            <a-input v-model:value="wiz.name" placeholder="如：主站证书" />
+          <a-form-item :label="t('certs.wizard.taskName')" required>
+            <a-input v-model:value="wiz.name" :placeholder="t('certs.wizard.taskNamePlaceholder')" />
           </a-form-item>
-          <a-form-item label="域名（回车添加，支持通配符 *.example.com）" required>
-            <DomainInput v-model="wiz.domains" placeholder="example.com（回车添加，支持逗号/空格分隔多段）" />
+          <a-form-item :label="t('certs.wizard.domains')" required>
+            <DomainInput v-model="wiz.domains" :placeholder="t('certs.wizard.domainsPlaceholder')" />
           </a-form-item>
           <a-row :gutter="8">
             <a-col :span="12">
-              <a-form-item label="ACME 账户" required>
-                <a-select v-model:value="wiz.acmeAccountId" :options="acctOpts" placeholder="选择账户" />
+              <a-form-item :label="t('certs.wizard.acmeAccount')" required>
+                <a-select v-model:value="wiz.acmeAccountId" :options="acctOpts" :placeholder="t('certs.wizard.acmePlaceholder')" />
               </a-form-item>
               <a-button size="small" style="margin-top: -18px" @click="quickAcct = { type: 'staging' }; quickAcctOpen = true">
-                没有账户？快速创建
+                {{ t('certs.wizard.noAccount') }}
               </a-button>
             </a-col>
             <a-col :span="12">
-              <a-form-item label="续期提前天数">
+              <a-form-item :label="t('certs.wizard.renewDays')">
                 <a-input-number v-model:value="wiz.renewDays" :min="1" style="width: 100%" />
               </a-form-item>
             </a-col>
           </a-row>
           <a-row :gutter="8">
             <a-col :span="12">
-              <a-form-item label="检查 Cron（每日自动检查到期并续期）">
+              <a-form-item :label="t('certs.wizard.cron')">
                 <a-input v-model:value="wiz.cronSpec" placeholder="0 3 * * *" />
               </a-form-item>
             </a-col>
             <a-col :span="12">
-              <a-form-item label="自动续期">
+              <a-form-item :label="t('certs.wizard.autoRenew')">
                 <a-switch v-model:checked="wiz.enabled" />
-                <span class="dim" style="margin-left: 10px">未到期自动跳过（certd SkipWhenSucceed 策略）</span>
+                <span class="dim" style="margin-left: 10px">{{ t('certs.wizard.autoRenewHint') }}</span>
               </a-form-item>
             </a-col>
           </a-row>
@@ -171,27 +171,27 @@
 
         <!-- Step 2 验证方式 -->
         <div v-show="step === 1">
-          <a-form-item label="验证方式" required>
+          <a-form-item :label="t('certs.wizard.challenge')" required>
             <div class="mode-cards">
               <div class="mode-card" :class="{ active: wiz.challenge === 'http' }" @click="wiz.challenge = 'http'">
                 <div class="mode-title">HTTP-01</div>
-                <div class="mode-desc">nginx 已将 /.well-known/acme-challenge 转发到面板挑战端口，无需额外配置；不支持通配符</div>
+                <div class="mode-desc">{{ t('certs.wizard.httpDesc') }}</div>
               </div>
               <div class="mode-card" :class="{ active: wiz.challenge === 'dns' }" @click="wiz.challenge = 'dns'">
                 <div class="mode-title">DNS-01</div>
-                <div class="mode-desc">通过 DNS 提供商 API 添加 TXT 记录验证；支持通配符证书</div>
+                <div class="mode-desc">{{ t('certs.wizard.dnsDesc') }}</div>
               </div>
             </div>
           </a-form-item>
           <template v-if="wiz.challenge === 'dns'">
-            <a-form-item label="DNS 凭证（提供商 + API 密钥）" required>
-              <a-select v-model:value="wiz.dnsCredentialId" :options="credOpts" placeholder="选择凭证" />
+            <a-form-item :label="t('certs.wizard.dnsCred')" required>
+              <a-select v-model:value="wiz.dnsCredentialId" :options="credOpts" :placeholder="t('certs.wizard.dnsCredPlaceholder')" />
             </a-form-item>
-            <a-button size="small" @click="openCred()">没有凭证？添加 DNS 凭证</a-button>
+            <a-button size="small" @click="openCred()">{{ t('certs.wizard.noCred') }}</a-button>
           </template>
           <template v-else>
             <a-alert type="info" show-icon
-              message="HTTP-01 由 nginx 自动转发挑战请求，站点 conf 已内置转发规则，无需手动配置。"
+              :message="t('certs.wizard.httpAlert')"
               style="margin-top: 8px" />
           </template>
         </div>
@@ -200,13 +200,13 @@
         <div v-show="step === 2">
           <a-alert type="info" show-icon style="margin-bottom: 12px">
             <template #message>
-              签发成功后并行执行以下部署目标（可多个）；不添加则证书仅保存到仓库（<code>{{ dataDir }}/certs/&lt;任务ID&gt;/&lt;运行ID&gt;/fullchain.pem、privkey.pem</code>）。
+              {{ t('certs.wizard.deployAlert') }}<code>{{ deployRepoPath }}</code>{{ t('certs.wizard.deployAlertSuffix') }}
             </template>
           </a-alert>
           <div v-for="(dt, i) in wiz.deployTargets" :key="i" class="target-card">
             <div class="target-head">
               <a-select v-model:value="dt.type" style="width: 280px" :options="targetOpts" @change="dt.config = defaultTargetConfig(dt.type)" />
-              <a-button size="small" danger @click="wiz.deployTargets.splice(i, 1)">移除</a-button>
+              <a-button size="small" danger @click="wiz.deployTargets.splice(i, 1)">{{ t('certs.wizard.targetRemove') }}</a-button>
             </div>
             <a-form v-if="targetDef(dt.type)" layout="vertical" style="margin: 0">
               <a-form-item v-for="f in targetDef(dt.type).fields" :key="f.key" :label="f.title" style="margin-bottom: 8px" :help="f.help">
@@ -225,31 +225,31 @@
                 />
                 <a-input-group v-else-if="f.type === 'path'" compact class="path-input-group">
                   <a-input v-model:value="dt.config[f.key]" :placeholder="f.default" />
-                  <a-button @click="openPicker(dt, f.key)">浏览</a-button>
+                  <a-button @click="openPicker(dt, f.key)">{{ t('certs.wizard.browse') }}</a-button>
                 </a-input-group>
                 <a-input v-else v-model:value="dt.config[f.key]" :placeholder="f.default" />
                 <div v-if="f.optionsSource === 'hosts' && !sshHosts.length" class="host-empty">
-                  <span>{{ hostsError || '暂无可用的 SSH 主机：请先到「主机」页添加主机，且必须已配置 SSH 密码或私钥。内置「本机」不在此列，本机部署请选择上方「部署到本机 Nginx 站点」。' }}</span>
-                  <a-button size="small" type="link" :loading="hostsLoading" @click="refreshHosts">刷新</a-button>
-                  <a-button size="small" type="link" @click="goHosts">去添加主机</a-button>
+                  <span>{{ hostsError || t('certs.wizard.hostsEmpty') }}</span>
+                  <a-button size="small" type="link" :loading="hostsLoading" @click="refreshHosts">{{ t('common.refresh') }}</a-button>
+                  <a-button size="small" type="link" @click="goHosts">{{ t('certs.wizard.goHosts') }}</a-button>
                 </div>
               </a-form-item>
             </a-form>
             <!-- 本机 Nginx 站点：显示签发后的实际落地路径，方便在应用/站点配置里直接引用 -->
             <div v-if="dt.type === 'nginx_site'" class="ssl-paths">
-              <div class="ssl-paths-title">签发后写入本机路径（应用/站点配置可直接引用）：</div>
-              <div><code>{{ nginxPrefix }}/ssl/{{ targetDomain(dt) }}/fullchain.pem</code>（证书，对应 ssl_certificate）</div>
-              <div><code>{{ nginxPrefix }}/ssl/{{ targetDomain(dt) }}/privkey.pem</code>（私钥，对应 ssl_certificate_key）</div>
+              <div class="ssl-paths-title">{{ t('certs.wizard.sslPathsTitle') }}</div>
+              <div><code>{{ nginxPrefix }}/ssl/{{ targetDomain(dt) }}/fullchain.pem</code>{{ t('certs.wizard.sslCertLabel') }}</div>
+              <div><code>{{ nginxPrefix }}/ssl/{{ targetDomain(dt) }}/privkey.pem</code>{{ t('certs.wizard.sslKeyLabel') }}</div>
             </div>
           </div>
           <a-dropdown>
             <a-button style="width: 100%; border-style: dashed">
-              <PlusOutlined /> 添加部署目标
+              <PlusOutlined /> {{ t('certs.wizard.addTarget') }}
             </a-button>
             <template #overlay>
               <a-menu>
-                <a-menu-item v-for="t in targets" :key="t.type" @click="wiz.deployTargets.push(newTarget(t.type))">
-                  {{ t.title }}
+                <a-menu-item v-for="tgt in targets" :key="tgt.type" @click="wiz.deployTargets.push(newTarget(tgt.type))">
+                  {{ tgt.title }}
                 </a-menu-item>
               </a-menu>
             </template>
@@ -259,29 +259,29 @@
 
       <div style="margin-top: 16px; text-align: right">
         <a-space>
-          <a-button v-if="step > 0" @click="step--">上一步</a-button>
-          <a-button v-if="step < 2" type="primary" @click="nextStep">下一步</a-button>
-          <a-button v-else type="primary" :loading="saving" @click="saveWizard">提交任务</a-button>
+          <a-button v-if="step > 0" @click="step--">{{ t('certs.wizard.prev') }}</a-button>
+          <a-button v-if="step < 2" type="primary" @click="nextStep">{{ t('certs.wizard.next') }}</a-button>
+          <a-button v-else type="primary" :loading="saving" @click="saveWizard">{{ t('certs.wizard.submit') }}</a-button>
         </a-space>
       </div>
     </a-modal>
 
     <!-- 快速创建 ACME 账户 -->
-    <a-modal v-model:open="quickAcctOpen" title="快速创建 ACME 账户" :width="520" @ok="saveAcctThenUse">
+    <a-modal v-model:open="quickAcctOpen" :title="t('certs.acct.quickTitle')" :width="520" @ok="saveAcctThenUse">
       <a-form layout="vertical">
-        <a-form-item label="邮箱" required><a-input v-model:value="quickAcct.email" placeholder="you@example.com" /></a-form-item>
-        <a-form-item label="类型">
-          <a-select v-model:value="quickAcct.type" :options="[{ label: 'Let\'s Encrypt 测试（staging，推荐先测试）', value: 'staging' }, { label: 'Let\'s Encrypt 生产', value: 'prod' }, { label: '自定义 ACME 目录', value: 'custom' }]" />
+        <a-form-item :label="t('certs.acct.email')" required><a-input v-model:value="quickAcct.email" placeholder="you@example.com" /></a-form-item>
+        <a-form-item :label="t('certs.acct.type')">
+          <a-select v-model:value="quickAcct.type" :options="acctTypeOptions" />
         </a-form-item>
-        <a-form-item v-if="quickAcct.type === 'custom'" label="目录 URL"><a-input v-model:value="quickAcct.dirUrl" /></a-form-item>
+        <a-form-item v-if="quickAcct.type === 'custom'" :label="t('certs.acct.dirUrl')"><a-input v-model:value="quickAcct.dirUrl" /></a-form-item>
       </a-form>
     </a-modal>
 
     <!-- DNS 凭证 -->
-    <a-modal v-model:open="credOpen" title="添加 DNS 凭证" :width="560" @ok="saveCred">
+    <a-modal v-model:open="credOpen" :title="t('certs.cred.title')" :width="560" @ok="saveCred">
       <a-form layout="vertical">
-        <a-form-item label="凭证名称" required><a-input v-model:value="credForm.name" placeholder="我的 Cloudflare" /></a-form-item>
-        <a-form-item label="DNS 提供商" required>
+        <a-form-item :label="t('certs.cred.name')" required><a-input v-model:value="credForm.name" :placeholder="t('certs.cred.namePlaceholder')" /></a-form-item>
+        <a-form-item :label="t('certs.cred.provider')" required>
           <div class="provider-grid">
             <div v-for="p in providers" :key="p.name" class="provider-card" :class="{ active: credForm.provider === p.name }" @click="credForm.provider = p.name; credForm.config = {}">
               <div class="provider-title">{{ p.title }}</div>
@@ -297,39 +297,39 @@
     </a-modal>
 
     <!-- ACME 账户（账户与凭证 tab 用） -->
-    <a-modal v-model:open="acctOpen" title="ACME 账户" @ok="saveAcct">
+    <a-modal v-model:open="acctOpen" :title="t('certs.acct.title')" @ok="saveAcct">
       <a-form layout="vertical">
-        <a-form-item label="邮箱"><a-input v-model:value="editAcct.email" placeholder="you@example.com" /></a-form-item>
-        <a-form-item label="类型">
-          <a-select v-model:value="editAcct.type" :options="[{ label: 'Let\'s Encrypt 测试（staging）', value: 'staging' }, { label: 'Let\'s Encrypt 生产', value: 'prod' }, { label: '自定义 ACME 目录', value: 'custom' }]" />
+        <a-form-item :label="t('certs.acct.email')"><a-input v-model:value="editAcct.email" placeholder="you@example.com" /></a-form-item>
+        <a-form-item :label="t('certs.acct.type')">
+          <a-select v-model:value="editAcct.type" :options="acctTypeOptionsEdit" />
         </a-form-item>
-        <a-form-item v-if="editAcct.type === 'custom'" label="目录 URL"><a-input v-model:value="editAcct.dirUrl" /></a-form-item>
-        <a-form-item label="私钥 PEM（留空自动生成）"><a-textarea v-model:value="editAcct.keyPem" :rows="4" /></a-form-item>
+        <a-form-item v-if="editAcct.type === 'custom'" :label="t('certs.acct.dirUrl')"><a-input v-model:value="editAcct.dirUrl" /></a-form-item>
+        <a-form-item :label="t('certs.acct.keyPem')"><a-textarea v-model:value="editAcct.keyPem" :rows="4" /></a-form-item>
       </a-form>
     </a-modal>
 
     <!-- 证书内容查看 -->
-    <a-modal v-model:open="certViewOpen" :title="certViewKind === 'key' ? '私钥（PEM）' : '证书（PEM）'" :footer="null" :width="760">
+    <a-modal v-model:open="certViewOpen" :title="certViewKind === 'key' ? t('certs.view.keyTitle') : t('certs.view.certTitle')" :footer="null" :width="760">
       <pre class="code-block" style="max-height: 420px">{{ certViewText }}</pre>
     </a-modal>
 
     <!-- 部署目标路径选择（本机文件浏览） -->
-    <FileBrowserModal v-model:open="pickerOpen" mode="file" title="选择证书 / 私钥文件" @picked="onPickedPath" />
+    <FileBrowserModal v-model:open="pickerOpen" mode="file" :title="t('certs.picker.title')" @picked="onPickedPath" />
 
     <!-- 任务运行日志（certd 式抽屉：历史 + 节点日志） -->
-    <a-drawer v-model:open="runsOpen" :title="'执行记录 · ' + (runsTask?.name || '')" :width="760">
+    <a-drawer v-model:open="runsOpen" :title="t('certs.runs.drawerTitle', { name: runsTask?.name || '' })" :width="760">
       <a-table :data-source="taskRuns" :columns="drawerRunCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 480 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <a-tag :color="runColor(record.status)">{{ record.status }}</a-tag>
+            <a-tag :color="runColor(record.status)">{{ runStatusText(record.status) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-button size="small" @click="viewRun(record)">查看日志</a-button>
+            <a-button size="small" @click="viewRun(record)">{{ t('certs.runs.viewLog') }}</a-button>
           </template>
         </template>
       </a-table>
       <div v-if="runLog" style="margin-top: 12px">
-        <a-divider style="margin: 8px 0">节点日志 #{{ viewRunId }}</a-divider>
+        <a-divider style="margin: 8px 0">{{ t('certs.runs.nodeLog', { id: viewRunId }) }}</a-divider>
         <pre ref="logBox" class="runlog">{{ runLog }}</pre>
       </div>
     </a-drawer>
@@ -340,12 +340,17 @@
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
-import { get, getQuiet, post, del, wsTopic, fmtTime } from '../api'
+import { useI18n } from 'vue-i18n'
+import { get, getQuiet, post, del, wsTopic } from '../api'
+import { fmtDateTime } from '../utils/format'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import DomainInput from '../components/DomainInput.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
 
 const router = useRouter()
+const { t } = useI18n()
+
+const fmtTime = (v: any) => (v ? fmtDateTime(v) : '-')
 
 // 窄屏：宽表锁定最小宽度触发横向滚动，避免列被压扁换行；桌面保持自适应
 const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
@@ -388,57 +393,78 @@ const certViewOpen = ref(false)
 const certViewText = ref('')
 const certViewKind = ref('cert')
 
-const taskCols: any[] = [
-  { title: '任务', dataIndex: 'name', key: 'name', width: 130 },
-  { title: '域名', key: 'domains' },
-  { title: '验证', key: 'challenge', width: 90 },
-  { title: '证书状态', key: 'cert', width: 150 },
-  { title: '部署目标', key: 'targets', width: 220 },
-  { title: '续期', key: 'enabled', width: 90 },
-  { title: '下次执行', key: 'nextRunAt', width: 150 },
-  { title: '操作', key: 'action', width: 250 },
-]
-const infoCols = [
-  { title: '域名', key: 'domains' },
-  { title: '到期', dataIndex: 'notAfter', key: 'notAfter', width: 110, customRender: (o: any) => String(o.value).slice(0, 10) },
-  { title: '剩余', key: 'daysLeft', width: 100 },
-  { title: '状态', key: 'status', width: 80 },
-  { title: '存储路径（点击复制）', key: 'certPath', width: 280 },
-  { title: '签发时间', dataIndex: 'issuedAt', key: 'issuedAt', width: 160, customRender: (o: any) => fmtTime(o.value) },
-  { title: '操作', key: 'action', width: 140 },
-]
-const runCols = [
-  { title: 'ID', dataIndex: 'id', key: 'id', width: 70 },
-  { title: '任务', dataIndex: 'taskId', key: 'taskId', width: 70 },
-  { title: '状态', key: 'status', width: 90 },
-  { title: '开始', dataIndex: 'startedAt', key: 'startedAt', width: 160, customRender: (o: any) => fmtTime(o.value) },
-  { title: '结束', dataIndex: 'finishedAt', key: 'finishedAt', width: 160, customRender: (o: any) => o.value ? fmtTime(o.value) : '-' },
-  { title: '操作', key: 'action', width: 80 },
-]
-const drawerRunCols: any[] = [
-  { title: 'ID', dataIndex: 'id', key: 'id', width: 60 },
-  { title: '状态', key: 'status', width: 90 },
-  { title: '开始', dataIndex: 'startedAt', key: 'startedAt', customRender: (o: any) => fmtTime(o.value) },
-  { title: '操作', key: 'action', width: 100 },
-]
-const acctCols = [
-  { title: '邮箱', dataIndex: 'email', key: 'email' },
-  { title: '类型', dataIndex: 'type', key: 'type', width: 120 },
-  { title: '操作', key: 'action', width: 100 },
-]
-const credCols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 180 },
-  { title: '提供商', dataIndex: 'provider', key: 'provider' },
-  { title: '操作', key: 'action', width: 100 },
-]
+const taskCols = computed(() => [
+  { title: t('certs.column.task'), dataIndex: 'name', key: 'name', width: 130 },
+  { title: t('certs.column.domains'), key: 'domains' },
+  { title: t('certs.column.challenge'), key: 'challenge', width: 90 },
+  { title: t('certs.column.certStatus'), key: 'cert', width: 150 },
+  { title: t('certs.column.targets'), key: 'targets', width: 220 },
+  { title: t('certs.column.renew'), key: 'enabled', width: 90 },
+  { title: t('certs.column.nextRun'), key: 'nextRunAt', width: 150 },
+  { title: t('certs.column.actions'), key: 'action', width: 250 },
+])
+const infoCols = computed(() => [
+  { title: t('certs.column.domains'), key: 'domains' },
+  { title: t('certs.column.expiry'), dataIndex: 'notAfter', key: 'notAfter', width: 110, customRender: (o: any) => String(o.value).slice(0, 10) },
+  { title: t('certs.column.daysLeft'), key: 'daysLeft', width: 100 },
+  { title: t('certs.column.status'), key: 'status', width: 80 },
+  { title: t('certs.column.path'), key: 'certPath', width: 280 },
+  { title: t('certs.column.issuedAt'), dataIndex: 'issuedAt', key: 'issuedAt', width: 160, customRender: (o: any) => fmtTime(o.value) },
+  { title: t('certs.column.actions'), key: 'action', width: 140 },
+])
+const runCols = computed(() => [
+  { title: t('certs.column.id'), dataIndex: 'id', key: 'id', width: 70 },
+  { title: t('certs.column.task'), dataIndex: 'taskId', key: 'taskId', width: 70 },
+  { title: t('certs.column.status'), key: 'status', width: 90 },
+  { title: t('certs.column.startedAt'), dataIndex: 'startedAt', key: 'startedAt', width: 160, customRender: (o: any) => fmtTime(o.value) },
+  { title: t('certs.column.finishedAt'), dataIndex: 'finishedAt', key: 'finishedAt', width: 160, customRender: (o: any) => o.value ? fmtTime(o.value) : '-' },
+  { title: t('certs.column.actions'), key: 'action', width: 80 },
+])
+const drawerRunCols = computed(() => [
+  { title: t('certs.column.id'), dataIndex: 'id', key: 'id', width: 60 },
+  { title: t('certs.column.status'), key: 'status', width: 90 },
+  { title: t('certs.column.startedAt'), dataIndex: 'startedAt', key: 'startedAt', customRender: (o: any) => fmtTime(o.value) },
+  { title: t('certs.column.actions'), key: 'action', width: 100 },
+])
+const acctCols = computed(() => [
+  { title: t('certs.column.email'), dataIndex: 'email', key: 'email' },
+  { title: t('certs.column.type'), dataIndex: 'type', key: 'type', width: 120 },
+  { title: t('certs.column.actions'), key: 'action', width: 100 },
+])
+const credCols = computed(() => [
+  { title: t('certs.column.name'), dataIndex: 'name', key: 'name', width: 180 },
+  { title: t('certs.column.provider'), dataIndex: 'provider', key: 'provider' },
+  { title: t('certs.column.actions'), key: 'action', width: 100 },
+])
+const stepItems = computed(() => [
+  { title: t('certs.wizard.step.info') },
+  { title: t('certs.wizard.step.challenge') },
+  { title: t('certs.wizard.step.deploy') },
+])
 
-const acctOpts = computed(() => accounts.value.map(a => ({ label: `${a.email}（${a.type}）`, value: a.id })))
-const credOpts = computed(() => credentials.value.map(c => ({ label: `${c.name}（${c.provider}）`, value: c.id })))
-const targetOpts = computed(() => targets.value.map(t => ({ label: t.title, value: t.type })))
-
+const acctOpts = computed(() => accounts.value.map(a => ({ label: t('certs.option.account', { email: a.email, type: a.type }), value: a.id })))
+const credOpts = computed(() => credentials.value.map(c => ({ label: t('certs.option.credential', { name: c.name, provider: c.provider }), value: c.id })))
+const targetOpts = computed(() => targets.value.map(tgt => ({ label: tgt.title, value: tgt.type })))
+const acctTypeOptions = computed(() => [
+  { label: t('certs.acct.leStagingQuick'), value: 'staging' },
+  { label: t('certs.acct.leProd'), value: 'prod' },
+  { label: t('certs.acct.customDir'), value: 'custom' },
+])
+const acctTypeOptionsEdit = computed(() => [
+  { label: t('certs.acct.leStaging'), value: 'staging' },
+  { label: t('certs.acct.leProd'), value: 'prod' },
+  { label: t('certs.acct.customDir'), value: 'custom' },
+])
 const providerDef = (name: string) => providers.value.find(p => p.name === name)
-const targetDef = (type: string) => targets.value.find(t => t.type === type)
-const targetTitle = (type: string) => targets.value.find(t => t.type === type)?.title || type
+const targetDef = (type: string) => targets.value.find(tgt => tgt.type === type)
+const targetTitle = (type: string) => targets.value.find(tgt => tgt.type === type)?.title || type
+
+const infoStatusText = (s: string) => s === 'active' ? t('certs.info.status.active') : s === 'expired' ? t('certs.info.status.expired') : s === 'revoked' ? t('certs.info.status.revoked') : s
+const runStatusText = (s: string) => s === 'success' ? t('certs.runStatus.success') : s === 'error' ? t('certs.runStatus.error') : s === 'skip' ? t('certs.runStatus.skip') : s === 'running' ? t('certs.runStatus.running') : s
+
+// 证书仓库路径模板：任务ID/运行ID 为目录命名口径，随语言说明
+const deployRepoPath = computed(() =>
+  `${dataDir.value}/certs/<${t('certs.wizard.taskId')}>/<${t('certs.wizard.runId')}>/fullchain.pem${t('certs.wizard.fileSeparator')}privkey.pem`)
 
 // 证书主域名：优先第一个非通配符域名，用于远程证书路径默认值
 const primaryDomain = computed(() => {
@@ -467,7 +493,7 @@ const defaultTargetConfig = (type: string) => {
 const newTarget = (type: string) => ({ type, config: defaultTargetConfig(type) })
 
 // nginx_site 目标卡片显示的落地路径域名：优先目标卡里填的域名，默认取证书主域名
-const targetDomain = (dt: any) => dt.config?.domain || primaryDomain.value || '证书主域名'
+const targetDomain = (dt: any) => dt.config?.domain || primaryDomain.value || t('certs.wizard.domainFallback')
 
 // ---- 部署目标路径选择器（本机文件浏览） ----
 const pickerOpen = ref(false)
@@ -483,8 +509,8 @@ const copyPath = async (p: string) => {
   if (!p) return
   try {
     await navigator.clipboard.writeText(p)
-    message.success('路径已复制')
-  } catch { message.error('复制失败，请手动选择复制') }
+    message.success(t('certs.toast.pathCopied'))
+  } catch { message.error(t('certs.toast.copyFailed')) }
 }
 
 // 修改申请域名后，同步仍停留在旧域名默认值上的远程证书路径（手动改过的不动）
@@ -510,7 +536,7 @@ watch(primaryDomain, (newDomain, oldDomain) => {
 const fieldOptions = (f: any) => {
   if (f?.optionsSource === 'hosts') {
     return sshHosts.value.map((h: any) => ({
-      label: `${h.name || h.host}（${h.host}${h.port ? ':' + h.port : ''}${h.username ? ' · ' + h.username : ''}）`,
+      label: t('certs.option.host', { name: h.name || h.host, endpoint: `${h.host}${h.port ? ':' + h.port : ''}${h.username ? ' · ' + h.username : ''}` }),
       value: String(h.id),
     }))
   }
@@ -518,9 +544,9 @@ const fieldOptions = (f: any) => {
 }
 const fieldPlaceholder = (f: any) => {
   if (f?.optionsSource === 'hosts' && !sshHosts.value.length) {
-    return hostsError.value ? '主机列表加载失败' : '暂无可用的 SSH 主机'
+    return hostsError.value ? t('certs.hosts.loadFailed') : t('certs.hosts.none')
   }
-  return f?.default || ('请选择' + f.title)
+  return f?.default || t('certs.field.select', { title: f.title })
 }
 
 const refreshHosts = async () => {
@@ -530,7 +556,7 @@ const refreshHosts = async () => {
     sshHosts.value = Array.isArray(list) ? list : []
     hostsError.value = ''
   } catch {
-    hostsError.value = 'SSH 主机列表加载失败，点击刷新重试'
+    hostsError.value = t('certs.toast.hostsLoadFailed')
   } finally {
     hostsLoading.value = false
   }
@@ -587,16 +613,16 @@ const loadAll = async () => {
     sshHosts.value = hostsR.value || []
     hostsError.value = ''
   } else if (!sshHosts.value.length) {
-    hostsError.value = 'SSH 主机列表加载失败，点击刷新重试'
+    hostsError.value = t('certs.toast.hostsLoadFailed')
   }
   const failed = [infosR, tasksR, runsR, acctsR, credsR, provR, targetsR].filter(r => r.status === 'rejected').length
-  if (failed) message.error(`证书数据 ${failed} 项加载失败，请稍后重试`)
+  if (failed) message.error(t('certs.toast.dataLoadFailed', { failed }))
 }
 
 // ---- 向导 ----
-const openWizard = (t?: any) => {
-  if (t) {
-    wiz.value = { ...t, deployTargets: JSON.parse(JSON.stringify(t.deployTargets || [])) }
+const openWizard = (task?: any) => {
+  if (task) {
+    wiz.value = { ...task, deployTargets: JSON.parse(JSON.stringify(task.deployTargets || [])) }
   } else {
     wiz.value = {
       name: '', domains: [], challenge: 'http',
@@ -615,11 +641,11 @@ const openWizard = (t?: any) => {
 
 const nextStep = async () => {
   if (step.value === 0) {
-    if (!wiz.value.name || !wiz.value.domains?.length) { message.warning('请填写任务名称与域名'); return }
-    if (!wiz.value.acmeAccountId) { message.warning('请选择或快速创建 ACME 账户'); return }
+    if (!wiz.value.name || !wiz.value.domains?.length) { message.warning(t('certs.toast.nameRequired')); return }
+    if (!wiz.value.acmeAccountId) { message.warning(t('certs.toast.accountRequired')); return }
   }
   if (step.value === 1 && wiz.value.challenge === 'dns' && !wiz.value.dnsCredentialId) {
-    message.warning('DNS-01 需要选择 DNS 凭证'); return
+    message.warning(t('certs.toast.credRequired')); return
   }
   step.value++
   if (step.value === 2) {
@@ -637,7 +663,7 @@ const saveWizard = async () => {
       if (!f.required) continue
       const v = dt.config?.[f.key]
       if (v === undefined || v === null || String(v).trim() === '') {
-        message.warning(`请完善部署目标「${def.title}」的「${f.title}」`)
+        message.warning(t('certs.toast.targetFieldRequired', { target: def.title, field: f.title }))
         return
       }
     }
@@ -645,48 +671,48 @@ const saveWizard = async () => {
   saving.value = true
   try {
     await post('/api/cert/tasks', wiz.value)
-    message.success('任务已保存，可点击「立即执行」签发，或等待 cron 自动续期')
+    message.success(t('certs.toast.taskSaved'))
     wizOpen.value = false
     loadAll()
   } finally { saving.value = false }
 }
 
 // ---- 任务操作 ----
-const runTask = async (t: any) => {
-  const r = await post(`/api/cert/tasks/${t.id}/run`, { force: false })
-  if (r.error) { message.error(`执行失败：${r.error}`); return }
-  message.success('已开始执行，正在实时输出日志…')
+const runTask = async (task: any) => {
+  const r = await post(`/api/cert/tasks/${task.id}/run`, { force: false })
+  if (r.error) { message.error(t('certs.toast.runFailed', { error: r.error })); return }
+  message.success(t('certs.toast.runStarted'))
   // 后端异步执行：立即拿到 runId，先拉一次已有日志（覆盖提交瞬间的输出），随后由 WS 追加
-  await openRuns(t)
+  await openRuns(task)
   viewRunId.value = r.runId
   try {
     const d = await get(`/api/cert/runs/${r.runId}`)
     runLog.value = d.log || ''
   } catch { /* 运行记录可能尚未可见，忽略 */ }
-  watchRun(r.runId, t)
+  watchRun(r.runId, task)
 }
-const delTask = async (t: any) => { await del(`/api/cert/tasks/${t.id}`); loadAll() }
+const delTask = async (task: any) => { await del(`/api/cert/tasks/${task.id}`); loadAll() }
 
 // ---- 运行日志抽屉 ----
-const openRuns = async (t: any) => {
-  runsTask.value = t
+const openRuns = async (task: any) => {
+  runsTask.value = task
   runsOpen.value = true
   runLog.value = ''
-  await loadTaskRuns(t)
+  await loadTaskRuns(task)
 }
-const loadTaskRuns = async (t: any) => {
-  taskRuns.value = await get('/api/cert/runs', { taskId: t.id })
+const loadTaskRuns = async (task: any) => {
+  taskRuns.value = await get('/api/cert/runs', { taskId: task.id })
 }
 const viewRun = async (r: any) => {
   viewRunId.value = r.id
   const d = await get(`/api/cert/runs/${r.id}`)
-  runLog.value = d.log || '(暂无日志)'
+  runLog.value = d.log || t('certs.runs.noLog')
 }
 
 // 运行中轮询兜底：WS 断线/丢帧时按 runId 补齐日志；结束后停止轮询并刷新列表
 let runPollTimer: any = null
 const stopRunPoll = () => { if (runPollTimer) { clearInterval(runPollTimer); runPollTimer = null } }
-const watchRun = (runId: number, t: any) => {
+const watchRun = (runId: number, task: any) => {
   stopRunPoll()
   runPollTimer = setInterval(async () => {
     try {
@@ -695,7 +721,7 @@ const watchRun = (runId: number, t: any) => {
       if (d?.status && d.status !== 'running') {
         stopRunPoll()
         loadAll()
-        if (runsOpen.value && runsTask.value?.id === t.id) loadTaskRuns(t)
+        if (runsOpen.value && runsTask.value?.id === task.id) loadTaskRuns(task)
       }
     } catch { stopRunPoll() }
   }, 2000)
@@ -704,7 +730,7 @@ const watchRun = (runId: number, t: any) => {
 // ---- 账户 / 凭证 ----
 const saveAcct = async (payload?: any) => {
   const r = await post('/api/cert/accounts', payload ?? editAcct.value)
-  message.success('账户已保存')
+  message.success(t('certs.toast.accountSaved'))
   acctOpen.value = false
   loadAll()
   return r
@@ -721,7 +747,7 @@ const openCred = () => {
 }
 const saveCred = async () => {
   const r = await post('/api/cert/credentials', credForm.value)
-  message.success('凭证已保存')
+  message.success(t('certs.toast.credSaved'))
   credOpen.value = false
   loadAll()
   if (r?.id && wizOpen.value) wiz.value.dnsCredentialId = r.id

@@ -3,7 +3,6 @@ package browser
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -192,12 +192,12 @@ func (s *Service) ensureStartedLocked() error {
 	}
 	path, err := findExecutable(s.cfg.Executable)
 	if err != nil {
-		s.lastErr = err.Error()
+		s.lastErr = i18n.LocalizeDetail(i18n.LastSeen(), err)
 		return err
 	}
 	profile := filepath.Join(s.ctx.DataDir(), "profile")
 	if err := os.MkdirAll(profile, 0o755); err != nil {
-		return fmt.Errorf("创建浏览器配置目录失败: %w", err)
+		return i18n.Wrap(err, "plugin.browser.error.create_profile_dir", nil)
 	}
 
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
@@ -242,14 +242,14 @@ func (s *Service) ensureStartedLocked() error {
 		if err != nil {
 			browserCancel()
 			allocCancel()
-			s.lastErr = "启动浏览器失败: " + err.Error()
-			return errors.New(s.lastErr)
+			s.lastErr = i18n.L("plugin.browser.error.launch_failed", nil) + ": " + err.Error()
+			return i18n.Wrap(err, "plugin.browser.error.launch_failed", nil)
 		}
 	case <-time.After(browserStartTimeout):
 		browserCancel()
 		allocCancel()
-		s.lastErr = "启动浏览器超时"
-		return errors.New(s.lastErr)
+		s.lastErr = i18n.L("plugin.browser.error.launch_timeout", nil)
+		return i18n.E("plugin.browser.error.launch_timeout", nil)
 	}
 
 	now := time.Now()
@@ -270,7 +270,7 @@ func (s *Service) ensureStartedLocked() error {
 	s.tabs = map[string]*Tab{}
 	s.order = nil
 	s.activeID = ""
-	slog.Info("内置浏览器已启动", "executable", path)
+	slog.Info("Agent浏览器已启动", "executable", path)
 	return nil
 }
 
@@ -313,7 +313,7 @@ func (s *Service) stop(reason string) {
 	if allocCancel != nil {
 		allocCancel()
 	}
-	slog.Info("内置浏览器已停止", "reason", reason)
+	slog.Info("Agent浏览器已停止", "reason", reason)
 }
 
 // Shutdown 插件停用/面板退出时调用。
@@ -342,11 +342,11 @@ func (s *Service) Reap() {
 		return err
 	}
 	if err := probe(8 * time.Second); err != nil && probe(8*time.Second) != nil {
-		s.stop("浏览器进程已退出: " + err.Error())
+		s.stop(i18n.L("plugin.browser.status.process_exited", map[string]any{"detail": err.Error()}))
 		return
 	}
 	if idle > 0 && time.Since(lastUsed) > idle {
-		s.stop("空闲超时自动关闭")
+		s.stop(i18n.L("plugin.browser.status.idle_timeout", nil))
 	}
 }
 
@@ -370,7 +370,7 @@ func (s *Service) OpenTab(rawURL string) (TabView, error) {
 	if len(s.tabs) >= s.cfg.MaxTabs {
 		maxTabs := s.cfg.MaxTabs
 		s.mu.Unlock()
-		return TabView{}, fmt.Errorf("标签页已达上限 %d，请先关闭旧标签页", maxTabs)
+		return TabView{}, i18n.E("plugin.browser.error.too_many_tabs", map[string]any{"maxTabs": maxTabs})
 	}
 	bctx := s.browserCtx
 	s.seq++
@@ -381,7 +381,7 @@ func (s *Service) OpenTab(rawURL string) (TabView, error) {
 	if _, err := chromedp.Run(tabCtx, chromedp.Title()); err != nil {
 		tabCancel()
 		s.mu.Unlock()
-		return TabView{}, fmt.Errorf("新建标签页失败: %w", err)
+		return TabView{}, i18n.Wrap(err, "plugin.browser.error.new_tab_failed", nil)
 	}
 	info := chromedp.FromContext(tabCtx)
 	targetID := ""
@@ -450,7 +450,7 @@ func (s *Service) tab(id string) (*Tab, error) {
 	}
 	t := s.tabs[id]
 	if t == nil {
-		return nil, fmt.Errorf("标签页不存在（先用 action=open 新建，或 action=tabs 查看）")
+		return nil, i18n.E("plugin.browser.error.tab_not_found", nil)
 	}
 	s.activeID = id
 	return t, nil

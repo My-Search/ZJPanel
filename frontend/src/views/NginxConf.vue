@@ -5,13 +5,13 @@
         <template #prefix><FolderOpenOutlined /></template>
       </a-select>
       <a-button @click="testNginx"><SafetyCertificateOutlined />nginx -t</a-button>
-      <a-button type="primary" ghost @click="reloadNginx"><ReloadOutlined />重载 nginx</a-button>
+      <a-button type="primary" ghost @click="reloadNginx"><ReloadOutlined />{{ t('apps.nginx.reload') }}</a-button>
       <span v-if="currentPath" class="dim nginx-path">{{ root }}/{{ currentPath }}</span>
-      <a-button type="primary" :disabled="!currentPath" @click="saveFile"><SaveOutlined />保存</a-button>
+      <a-button type="primary" :disabled="!currentPath" @click="saveFile"><SaveOutlined />{{ t('common.save') }}</a-button>
       <a-tag class="nginx-status" :color="running ? 'green' : 'red'">
         <CheckCircleFilled v-if="running" />
         <CloseCircleFilled v-else />
-        {{ running ? 'nginx 运行中' : 'nginx 未运行' }}
+        {{ running ? t('apps.nginx.running') : t('apps.nginx.stopped') }}
       </a-tag>
     </div>
 
@@ -22,19 +22,20 @@
       <a-col :span="17" class="editor-col">
         <div class="editor-wrap">
           <AceEditor v-if="currentPath" v-model="content" :mode="mode" />
-          <a-empty v-else description="从左侧目录选择一个文件查看 / 编辑" class="editor-empty" />
+          <a-empty v-else :description="t('apps.nginx.selectFile')" class="editor-empty" />
         </div>
       </a-col>
     </a-row>
 
-    <a-modal v-model:open="outOpen" title="输出" :footer="null">
+    <a-modal v-model:open="outOpen" :title="t('apps.nginx.output')" :footer="null">
       <pre style="max-height: 300px; overflow: auto">{{ outContent }}</pre>
     </a-modal>
   </a-card>
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, ref } from 'vue'
+import { onActivated, onMounted, computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   SafetyCertificateOutlined, ReloadOutlined, SaveOutlined, CheckCircleFilled, CloseCircleFilled, FolderOpenOutlined,
@@ -42,12 +43,13 @@ import {
 import { get, put, post } from '../api'
 import AceEditor from '../components/AceEditor.vue'
 
+const { t } = useI18n()
 const root = ref('nginx')
-const rootOpts = [
-  { label: 'nginx 配置目录', value: 'nginx' },
-  { label: '站点默认页 (html)', value: 'html' },
-  { label: '日志目录（只读）', value: 'logs' },
-]
+const rootOpts = computed(() => [
+  { label: t('apps.nginx.rootNginx'), value: 'nginx' },
+  { label: t('apps.nginx.rootHtml'), value: 'html' },
+  { label: t('apps.nginx.rootLogs'), value: 'logs' },
+])
 const tree = ref<any[]>([])
 const content = ref('')
 const currentPath = ref('')
@@ -126,20 +128,20 @@ const onSelect = async (_keys: any[], e: any) => {
 const saveFile = async () => {
   const res = await put('/api/nginx/file', { root: root.value, path: currentPath.value, content: content.value })
   if (res.error) { message.error(res.error); outContent.value = res.output || ''; outOpen.value = true; return }
-  message.success(res.output || '已保存')
+  message.success(res.output || t('apps.saved'))
 }
 
 const testNginx = async () => {
   const r = await post('/api/nginx/test')
   outContent.value = r.output || ''
   outOpen.value = true
-  if (!r.ok) message.error('配置测试未通过')
-  else message.success('配置测试通过')
+  if (!r.ok) message.error(t('apps.nginx.testFailed'))
+  else message.success(t('apps.nginx.testPassed'))
 }
 const reloadNginx = async () => {
   const r = await post('/api/nginx/reload')
-  if (!r.ok) { message.error(r.error || 'reload 失败'); outContent.value = r.output || ''; outOpen.value = true }
-  else message.success(r.output || '已重载')
+  if (!r.ok) { message.error(r.error || t('apps.nginx.reloadFailed')); outContent.value = r.output || ''; outOpen.value = true }
+  else message.success(r.output || t('apps.nginx.reloaded'))
 }
 
 onMounted(loadPage)

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "i18n:check": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
@@ -21,6 +22,7 @@
     "markdown-it": "^15.0.3",
     "pinia": "^4.1.0",
     "vue": "^3.5.44",
+    "vue-i18n": "^11.4.27",
     "vue-router": "^5.4.0",
     "vue3-ace-editor": "^2.2.4"
   },

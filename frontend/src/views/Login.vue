@@ -1,5 +1,5 @@
 <template>
-  <a-config-provider :theme="loginTheme" :locale="zhCN">
+  <a-config-provider :theme="loginTheme" :locale="uiLocale">
     <div class="login-page">
       <!-- 左侧品牌区：与表单共用同一块深色画布，不再单独铺底色 -->
       <aside class="brand-panel">
@@ -8,13 +8,13 @@
             <span class="brand-badge"><img src="/favicon.svg" alt="ZJPanel" /></span>
             <span class="brand-word">
               <span class="brand-name">ZJPanel</span>
-              <span class="brand-sub">自托管运维控制台</span>
+              <span class="brand-sub">{{ t('login.brand.subtitle') }}</span>
             </span>
           </div>
 
           <div class="brand-copy">
-            <h1>把服务器运维<br />收进一个控制台</h1>
-            <p>站点、证书、容器与主机，一个面板完成日常运维。</p>
+            <h1>{{ t('login.brand.titleLine1') }}<br />{{ t('login.brand.titleLine2') }}</h1>
+            <p>{{ t('login.brand.intro') }}</p>
           </div>
 
           <ul class="brand-features">
@@ -29,7 +29,7 @@
 
           <div class="brand-foot">
             <SafetyCertificateOutlined />
-            <span>私有部署 · 数据与凭据只留在你的服务器</span>
+            <span>{{ t('login.brand.foot') }}</span>
           </div>
         </div>
       </aside>
@@ -44,34 +44,34 @@
           </div>
 
           <header class="form-head">
-            <h2>{{ initialized ? '登录控制台' : '初始化控制台' }}</h2>
-            <p>{{ initialized ? '使用管理员账号继续访问面板' : '首次使用，请创建管理员账号' }}</p>
+            <h2>{{ initialized ? t('login.head.login') : t('login.head.init') }}</h2>
+            <p>{{ initialized ? t('login.subhead.login') : t('login.subhead.init') }}</p>
           </header>
 
           <a-alert
             v-if="!initialized"
             type="info"
             show-icon
-            message="密码至少 8 位，创建后即可登录"
+            :message="t('login.alert.minPassword')"
             style="margin: 20px 0 4px"
           />
 
           <a-form class="login-form" layout="vertical" @submit.prevent="submit">
-            <a-form-item label="用户名">
+            <a-form-item :label="t('login.form.username')">
               <a-input
                 v-model:value="username"
                 size="large"
-                placeholder="请输入用户名"
+                :placeholder="t('login.placeholder.username')"
                 autocomplete="username"
               >
                 <template #prefix><UserOutlined /></template>
               </a-input>
             </a-form-item>
-            <a-form-item label="密码">
+            <a-form-item :label="t('login.form.password')">
               <a-input-password
                 v-model:value="password"
                 size="large"
-                placeholder="请输入密码"
+                :placeholder="t('login.placeholder.password')"
                 autocomplete="current-password"
                 @pressEnter="submit"
               >
@@ -80,11 +80,11 @@
             </a-form-item>
             <a-button type="primary" html-type="submit" size="large" block :loading="loading" class="submit-btn">
               <template #icon><LoginOutlined /></template>
-              {{ initialized ? '登录' : '创建并登录' }}
+              {{ initialized ? t('login.button.login') : t('login.button.init') }}
             </a-button>
           </a-form>
 
-          <p class="form-note"><SafetyOutlined />凭据仅在本机校验，登录失败会被限流</p>
+          <p class="form-note"><SafetyOutlined />{{ t('login.note') }}</p>
 
           <footer class="form-foot">ZJPanel · Self-hosted Infrastructure Panel</footer>
         </section>
@@ -94,10 +94,11 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { message, theme as antdTheme } from 'ant-design-vue'
-import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { useI18n } from 'vue-i18n'
+import { antdLocale } from '../i18n'
 import {
   AppstoreOutlined, CloudServerOutlined, GlobalOutlined, LockOutlined, LoginOutlined,
   SafetyCertificateOutlined, SafetyOutlined, UserOutlined,
@@ -106,6 +107,8 @@ import { useAuth } from '../store/auth'
 
 const router = useRouter()
 const auth = useAuth()
+const { t } = useI18n()
+const uiLocale = antdLocale()
 const initialized = ref(true)
 const username = ref('')
 const password = ref('')
@@ -132,13 +135,13 @@ const loginTheme = {
   },
 }
 
-// 左侧能力清单：对应面板的四大模块，纯静态文案（非响应式，图标组件无需 markRaw）
-const features = [
-  { icon: GlobalOutlined, title: '站点与 Nginx', desc: '站点配置、配置校验与一键重载' },
-  { icon: SafetyCertificateOutlined, title: '证书自动化', desc: 'ACME 签发、自动续期与多目标部署' },
-  { icon: AppstoreOutlined, title: '应用与容器', desc: 'Compose 应用启停、日志与升级' },
-  { icon: CloudServerOutlined, title: '主机与防御', desc: 'SSH 终端、Agent 监控与 CC 防护' },
-]
+// 左侧能力清单：可翻译的功能卖点，图标组件无需 markRaw
+const features = computed(() => [
+  { icon: GlobalOutlined, title: t('login.feature.site.title'), desc: t('login.feature.site.desc') },
+  { icon: SafetyCertificateOutlined, title: t('login.feature.cert.title'), desc: t('login.feature.cert.desc') },
+  { icon: AppstoreOutlined, title: t('login.feature.app.title'), desc: t('login.feature.app.desc') },
+  { icon: CloudServerOutlined, title: t('login.feature.host.title'), desc: t('login.feature.host.desc') },
+])
 
 onMounted(async () => {
   try {
@@ -149,12 +152,12 @@ onMounted(async () => {
 })
 
 const submit = async () => {
-  if (!username.value || !password.value) { message.warning('请填写用户名与密码'); return }
+  if (!username.value || !password.value) { message.warning(t('login.toast.credentialsRequired')); return }
   loading.value = true
   try {
     if (initialized.value) await auth.login(username.value, password.value)
     else {
-      if (password.value.length < 8) { message.warning('密码至少 8 位'); loading.value = false; return }
+      if (password.value.length < 8) { message.warning(t('login.toast.passwordTooShort')); loading.value = false; return }
       await auth.init(username.value, password.value)
     }
     router.replace('/')

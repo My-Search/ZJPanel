@@ -6,10 +6,11 @@ package notifywebhook
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -86,7 +87,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 
 func (p *Plugin) send(body map[string]any) (string, error) {
 	if p.url == "" {
-		return "", fmt.Errorf("未配置 hook_url（请在插件设置中填写）")
+		return "", errors.New(i18n.T(i18n.LastSeen(), "plugin.notifywebhook.error.hook_url_missing", nil))
 	}
 	body["timestamp"] = time.Now().Format(time.RFC3339)
 	if t, ok := body["payload"].(map[string]any); ok {
@@ -114,7 +115,7 @@ func (p *Plugin) send(body map[string]any) (string, error) {
 	}
 	defer resp.Body.Close()
 	p.ctx.Logf("已推送 %s → HTTP %d", body["event"], resp.StatusCode)
-	return fmt.Sprintf("已推送到 Webhook（HTTP %d）", resp.StatusCode), nil
+	return i18n.T(i18n.LastSeen(), "plugin.notifywebhook.notify.push_success", map[string]any{"code": resp.StatusCode}), nil
 }
 
 func (p *Plugin) OnShutdown() {}

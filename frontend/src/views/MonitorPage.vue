@@ -10,14 +10,14 @@
       <a-col :span="12" :xs="24" :md="12"><div ref="loadBox" class="chart-box"></div></a-col>
     </a-row>
 
-    <a-card title="磁盘" size="small" style="margin-top: 12px">
+    <a-card :title="t('monitor.disk.title')" size="small" style="margin-top: 12px">
       <a-descriptions v-if="(snap.disks || []).length" :column="narrow ? 1 : 2" size="small">
         <a-descriptions-item v-for="d in snap.disks || []" :key="d.mount" :label="d.mount">
           {{ fmtBytes(d.used) }} / {{ fmtBytes(d.total) }}（{{ d.usedPct?.toFixed(1) }}%）
           <a-progress :percent="d.usedPct" size="small" :show-info="false" style="width: 160px" :stroke-color="d.usedPct > 90 ? '#ef4444' : '#10b981'" />
         </a-descriptions-item>
       </a-descriptions>
-      <a-empty v-else :image-style="{ height: '48px' }" description="暂无磁盘数据" style="padding: 12px 0" />
+      <a-empty v-else :image-style="{ height: '48px' }" :description="t('monitor.disk.empty')" style="padding: 12px 0" />
     </a-card>
   </a-card>
   </a-spin>
@@ -25,7 +25,11 @@
 
 <script setup lang="ts">
 import { onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { intlLocale } from '../i18n'
 import { get, wsTopic, fmtBytes } from '../api'
+
+const { t } = useI18n()
 
 const snap = ref<any>({})
 const loading = ref(true)
@@ -41,7 +45,7 @@ const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 const mkOption = (title: string, data: any[], formatter?: (v: any) => string, max?: number) => ({
   title: { text: title, textStyle: { fontSize: 13 } },
   grid: { left: 55, right: 20, top: 35, bottom: 25 },
-  xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString('zh-CN', { hour12: false }) } },
+  xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) } },
   yAxis: { type: 'value', max, axisLabel: { formatter: (v: number) => (formatter ? formatter(v) : String(v)) } },
   series: [{ type: 'line', data, showSymbol: false, smooth: true, areaStyle: { opacity: 0.15 } }],
   tooltip: { trigger: 'axis' },
@@ -57,10 +61,10 @@ const update = (m: any) => {
   push(series.load, [new Date(m.time).getTime(), +(m.load1 || 0).toFixed(2)])
   snap.value = m
   if (charts.length === 4) {
-    charts[0].setOption(mkOption('CPU %', series.cpu, undefined, 100))
-    charts[1].setOption(mkOption('内存 %', series.mem, undefined, 100))
-    charts[2].setOption(mkOption('网络 KB/s（上行）', series.net, undefined))
-    charts[3].setOption(mkOption('负载 Load1', series.load, undefined))
+    charts[0].setOption(mkOption(t('monitor.chart.cpu'), series.cpu, undefined, 100))
+    charts[1].setOption(mkOption(t('monitor.chart.memory'), series.mem, undefined, 100))
+    charts[2].setOption(mkOption(t('monitor.chart.network'), series.net, undefined))
+    charts[3].setOption(mkOption(t('monitor.chart.load'), series.load, undefined))
   }
 }
 

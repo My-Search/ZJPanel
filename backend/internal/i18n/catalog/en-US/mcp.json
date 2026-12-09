@@ -1,0 +1,16 @@
+{
+  "mcp.error.too_many_attempts": "Too many attempts. Please try again later",
+  "mcp.error.api_key_required": "API Key is required (X-Api-Key or Authorization: Bearer)",
+  "mcp.error.api_key_invalid": "API Key is invalid",
+  "mcp.error.post_only": "Only POST is supported (streamable HTTP)",
+  "mcp.error.name_required": "Name is required",
+  "mcp.error.scope_invalid": "scope must be read, write or admin",
+  "mcp.error.key_create_failed": "Failed to create the API Key",
+  "mcp.key.save_now_note": "Save it now; the plaintext will not be shown again",
+  "mcp.prompt.heading": "## Plugin tools (collapsed by default)\n",
+  "mcp.prompt.intro": "MCP tools from enabled plugins are collapsed and do not appear in the tool list. To use a plugin tool:\n",
+  "mcp.prompt.step_expand": "1. Call expand_tools({ group: \"plugin:<plugin ID>\" }) to get the plugin's tool names, descriptions and input schemas (one group at a time; all is not supported).\n",
+  "mcp.prompt.step_call": "2. Call call_tool({ name: \"<plugin ID>_<tool name>\", arguments: {...} }).\n",
+  "mcp.prompt.groups": "Current groups:\n",
+  "mcp.prompt.group_line": "- {key}: {label} — {summary} ({count} tools)\n"
+}

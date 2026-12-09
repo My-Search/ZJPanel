@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // runCopyEntry 以声明大小 size 把文件内容写成一个 tar 条目，返回 changed 标记与完整包字节流。
@@ -141,6 +143,9 @@ func TestBuildAbortsOnLowDisk(t *testing.T) {
 
 // TestBuildReportsFreeSpace 打包日志展示磁盘剩余空间（起始行与进度行都带）。
 func TestBuildReportsFreeSpace(t *testing.T) {
+	// 任务日志按最近浏览器语言生成；本用例断言中文进度行。
+	i18n.SetLastSeen(i18n.ZH)
+	t.Cleanup(func() { i18n.SetLastSeen(i18n.EN) })
 	data := t.TempDir()
 	s := New(testConfig(data), nil, nil, nil, nil)
 	writeTestCerts(t, data)

@@ -1,0 +1,11 @@
+{
+  "plugin.admin.error.install_zip_required": "Missing zip file or the file exceeds 32MB",
+  "plugin.admin.error.install_zip_read": "Failed to read the zip file or the file exceeds 32MB",
+  "plugin.admin.error.github_url_required": "Enter a GitHub repository URL",
+  "plugin.admin.error.install_failed": "Failed to install the plugin",
+  "plugin.admin.error.enable_failed": "Failed to enable the plugin",
+  "plugin.admin.error.disable_failed": "Failed to disable the plugin",
+  "plugin.admin.error.uninstall_failed": "Failed to uninstall the plugin",
+  "plugin.admin.error.settings_read_failed": "Failed to load plugin settings",
+  "plugin.admin.error.settings_save_failed": "Failed to save plugin settings"
+}

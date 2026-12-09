@@ -1,0 +1,26 @@
+{
+  "plugins": {
+    "alert": "插件机制：内置插件与外部插件（plugin.yaml + main.go，经面板内嵌解释器加载）走同一 SDK。插件可挂菜单/路由/定时任务/MCP 工具（聚合到 /mcp）/证书 DNS 提供商与部署目标。",
+    "installZip": "安装插件（zip）",
+    "installGithub": "从 GitHub 安装",
+    "running": "运行中",
+    "pendingRestart": "待重启",
+    "stopped": "已停用",
+    "noDescription": "无描述",
+    "builtin": "内置",
+    "external": "外部",
+    "settings": "设置",
+    "uninstallConfirm": "卸载并删除插件目录？",
+    "uninstall": "卸载",
+    "githubTitle": "从 GitHub 安装插件",
+    "downloadInstall": "下载并安装",
+    "githubAlert": "插件文件需在仓库根目录（plugin.yaml + main.go）；默认分支会打包成 zip 下载，仓库需公开。",
+    "githubHint": "也支持 Release 附件或归档 zip 的直链；私有仓库暂不支持，请先公开仓库或直接上传 zip。",
+    "settingsTitle": "设置 · {name}",
+    "githubRequired": "请填写 GitHub 仓库地址",
+    "installedToast": "已安装 {id}，点击启用运行",
+    "uninstalledToast": "已卸载",
+    "settingsSavedToast": "已保存并重启插件",
+    "githubPlaceholder": "owner/repo 或 https://github.com/owner/repo"
+  }
+}

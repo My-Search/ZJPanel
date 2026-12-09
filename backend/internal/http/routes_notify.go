@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // registerNotifyRoutes 统一通知：站内信列表/已读 + 通知设置（SMTP / 类型订阅）+ 测试发送。
@@ -15,8 +17,12 @@ func (s *Server) registerNotifyRoutes() {
 		limit := intParam(c.DefaultQuery("limit", "50"))
 		scope := c.DefaultQuery("scope", "all")
 		// unread=1 / read=1 为兼容简写，优先于 scope
-		if c.Query("unread") == "1" { scope = "unread" }
-		if c.Query("read") == "1" { scope = "read" }
+		if c.Query("unread") == "1" {
+			scope = "unread"
+		}
+		if c.Query("read") == "1" {
+			scope = "read"
+		}
 		c.JSON(http.StatusOK, gin.H{"list": s.Notify.List(limit, scope), "unread": s.Notify.Unread()})
 	})
 
@@ -31,7 +37,7 @@ func (s *Server) registerNotifyRoutes() {
 			All bool   `json:"all"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		s.Notify.MarkRead(req.IDs, req.All)
@@ -55,22 +61,22 @@ func (s *Server) registerNotifyRoutes() {
 			Subs          map[string]bool `json:"subs"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		if err := s.Notify.SaveSettings(req.SMTPHost, req.SMTPPort, req.SMTPUser, req.SMTPPass,
 			req.SMTPFrom, req.SMTPFromAlias, req.Rcpt, req.Subs); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "notify.settings_save_failed", err)
 			return
 		}
-		s.audit(c, "notify.settings", "更新通知设置")
+		s.audit(c, "notify.settings", i18n.L("audit.notify_settings", nil))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
 	// 发送测试邮件（验证 SMTP 配置）
 	g.POST("/test", func(c *gin.Context) {
-		if err := s.Notify.SendTest(); err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
+		if err := s.Notify.SendTest(localeOf(c)); err != nil {
+			failErrWith(c, http.StatusOK, "notify.test_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})

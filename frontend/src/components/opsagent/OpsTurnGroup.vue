@@ -37,12 +37,12 @@
         </div>
       </div>
       <div class="om-turn-acts">
-        <a-tooltip title="复制这条消息">
+        <a-tooltip :title="t('opsagentui.turnGroup.copyMessage')">
           <button type="button" class="om-turn-act" @click="copyText(turn.input.content)">
             <CopyOutlined />
           </button>
         </a-tooltip>
-        <a-tooltip :title="busy ? '会话运行中，停止后才能分叉' : '以此处为切点复制历史到新会话'">
+        <a-tooltip :title="busy ? t('opsagentui.turnGroup.forkBusy') : t('opsagentui.turnGroup.forkHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.input!)">
               <BranchesOutlined />
@@ -50,7 +50,7 @@
           </span>
         </a-tooltip>
         <!-- 编辑：回退到这条消息之前（这条消息本身也移出会话），内容填回输入框重新编辑 -->
-        <a-tooltip :title="busy ? '会话运行中，停止后才能编辑' : '回退到这条消息之前，并把内容放回输入框'">
+        <a-tooltip :title="busy ? t('opsagentui.turnGroup.editBusy') : t('opsagentui.turnGroup.editHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act" :disabled="busy" @click="emit('edit', turn.input!)">
               <EditOutlined />
@@ -72,9 +72,9 @@
     <div v-if="turn.work.length" class="om-turn-work">
       <button type="button" class="om-turn-work-head" @click="toggleWork">
         <CaretRightFilled class="om-turn-caret" :class="{ open: workOpen }" />
-        <span v-if="turn.running" class="om-shimmer">正在处理{{ elapsedSuffix }}</span>
+        <span v-if="turn.running" class="om-shimmer">{{ processingLabel }}</span>
         <span v-else class="om-turn-work-title">
-          已工作{{ doneDuration }}<span v-if="turn.failed" class="om-turn-fail"> · 出现错误</span>
+          {{ workedLabel }}<span v-if="turn.failed" class="om-turn-fail"> · {{ t('opsagentui.turnGroup.errorOccurred') }}</span>
         </span>
       </button>
       <div v-if="workOpen" class="om-turn-work-body">
@@ -111,19 +111,19 @@
       <StreamMarkdown :text="turn.final.content" :streaming="isStreaming(turn.final)" />
       <!-- 回答操作：复制 / 分叉 / 回退（流式输出中隐藏，避免对半截内容操作） -->
       <div v-if="!isStreaming(turn.final)" class="om-turn-acts final">
-        <a-tooltip title="复制这条回答">
+        <a-tooltip :title="t('opsagentui.turnGroup.copyAnswer')">
           <button type="button" class="om-turn-act" @click="copyText(turn.final.content)">
             <CopyOutlined />
           </button>
         </a-tooltip>
-        <a-tooltip :title="busy ? '会话运行中，停止后才能分叉' : '以此处为切点复制历史到新会话'">
+        <a-tooltip :title="busy ? t('opsagentui.turnGroup.forkBusy') : t('opsagentui.turnGroup.forkHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.final!)">
               <BranchesOutlined />
             </button>
           </span>
         </a-tooltip>
-        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? '会话运行中，停止后才能回退' : '回退到此处（保留这条回答），并生成文件还原清单'">
+        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? t('opsagentui.turnGroup.rewindBusy') : t('opsagentui.turnGroup.rewindHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.final!)">
               <RollbackOutlined />
@@ -143,6 +143,7 @@ export default { name: 'OpsTurnGroup' }
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined, EditOutlined, FileOutlined, AppstoreOutlined, GlobalOutlined, CloudServerOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import type { OpsMessage, OpsAttachment, OpsRef, OpsRefKind } from '../../store/opsagent'
@@ -150,6 +151,7 @@ import { attachmentUrl, isImageAttachment } from '../../store/opsagent'
 import type { OpsTurn } from '../../composables/useConversationTurns'
 import { turnWorkDefaultOpen } from '../../composables/useConversationTurns'
 import { askOf, isBackgroundNotice, isCommandNotice, isErrText, isPending, isStreaming, subAgentOf } from './meta'
+import { fmtDuration } from '../../utils/format'
 import StreamMarkdown from '../StreamMarkdown.vue'
 import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
@@ -157,6 +159,7 @@ import OpsBackgroundNotice from './OpsBackgroundNotice.vue'
 import OpsSubAgentCard from './OpsSubAgentCard.vue'
 import OpsAskSummary from './OpsAskSummary.vue'
 
+const { t } = useI18n()
 const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean }>()
 // 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
 const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage] }>()
@@ -169,7 +172,7 @@ async function copyText(text: string) {
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
-    message.success('已复制')
+    message.success(t('common.copied'))
     return
   } catch { /* 走降级 */ }
   const ta = document.createElement('textarea')
@@ -180,7 +183,7 @@ async function copyText(text: string) {
   ta.select()
   const ok = document.execCommand('copy')
   document.body.removeChild(ta)
-  ok ? message.success('已复制') : message.warning('复制失败，请手动选择文本')
+  ok ? message.success(t('common.copied')) : message.warning(t('opsagentui.turnGroup.copyFailedToast'))
 }
 
 function preview(a: OpsAttachment) {
@@ -198,9 +201,9 @@ function refIcon(kind: OpsRefKind) {
   return CloudServerOutlined
 }
 function refTitle(r: OpsRef) {
-  if (r.kind === 'dir') return `主机目录：${r.label}`
-  if (r.kind === 'file') return `主机文件：${r.label}`
-  return `引用：${r.label}`
+  if (r.kind === 'dir') return t('opsagentui.turnGroup.refTitleDir', { label: r.label })
+  if (r.kind === 'file') return t('opsagentui.turnGroup.refTitleFile', { label: r.label })
+  return t('opsagentui.turnGroup.refTitleRef', { label: r.label })
 }
 
 const workOpen = ref(props.defaultOpen ? true : (workOpenMap.get(props.turn.key) ?? turnWorkDefaultOpen(props.turn)))
@@ -235,19 +238,22 @@ watch(() => props.turn.running, r => {
 }, { immediate: true })
 onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
 
-const elapsedSuffix = computed(() => {
+const elapsedText = computed(() => {
   const start = props.turn.work.length
     ? ts(props.turn.work[0])
     : (props.turn.input ? ts(props.turn.input) : now.value)
   const s = Math.max(0, Math.round((now.value - start) / 1000))
-  return s > 0 ? ` ${s} 秒` : ''
+  return s > 0 ? fmtDuration(s) : ''
 })
 
-const doneDuration = computed(() => {
+const processingLabel = computed(() => elapsedText.value
+  ? t('opsagentui.turnGroup.processingFor', { duration: elapsedText.value })
+  : t('opsagentui.turnGroup.processing'))
+
+const workedLabel = computed(() => {
   const ms = props.turn.durationMs
-  if (ms <= 0) return ''
-  const s = Math.round(ms / 100) / 10
-  return s >= 60 ? ` ${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒` : ` ${s} 秒`
+  if (ms <= 0) return t('opsagentui.turnGroup.worked')
+  return t('opsagentui.turnGroup.workedFor', { duration: fmtDuration(Math.round(ms / 1000)) })
 })
 
 // 思考卡流式判定：行仍在流式且正文尚未开始（正文一旦出现，思考视为结束）

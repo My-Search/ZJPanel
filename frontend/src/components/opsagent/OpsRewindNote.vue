@@ -7,14 +7,14 @@
   <div class="om-rewind">
     <div class="om-rewind-head">
       <RollbackOutlined class="om-rewind-icon" />
-      <span class="om-rewind-title">已回退到此处</span>
-      <span class="om-rewind-meta">{{ filesCount ? `之后有 ${filesCount} 次文件改动` : '之后没有文件改动' }}</span>
+      <span class="om-rewind-title">{{ t('opsagentui.rewind.title') }}</span>
+      <span class="om-rewind-meta">{{ filesCount ? t('opsagentui.rewind.filesChanged', { count: filesCount }) : t('opsagentui.rewind.noChanges') }}</span>
       <button type="button" class="om-rewind-copy" @click="copyDoc">
-        <CopyOutlined /> {{ copied ? '已复制' : '复制给 AI 还原' }}
+        <CopyOutlined /> {{ copied ? t('common.copied') : t('opsagentui.rewind.copyForRestore') }}
       </button>
       <button type="button" class="om-rewind-toggle" @click="toggle">
         <CaretRightFilled class="om-rewind-caret" :class="{ open }" />
-        {{ open ? '收起清单' : '展开清单' }}
+        {{ open ? t('opsagentui.rewind.collapseList') : t('opsagentui.rewind.expandList') }}
       </button>
     </div>
     <div v-if="open" class="om-rewind-body">
@@ -31,11 +31,13 @@ export default { name: 'OpsRewindNote' }
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { CaretRightFilled, CopyOutlined, RollbackOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import type { OpsMessage } from '../../store/opsagent'
 import { metaObj } from './meta'
 
+const { t } = useI18n()
 const props = defineProps<{ msg: OpsMessage }>()
 
 // 清单默认收起：内容可能有几十 KB，展开会打乱时间线阅读节奏
@@ -50,13 +52,13 @@ async function copyDoc() {
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true
-    message.success('回退清单已复制，粘贴给 AI 即可还原文件')
+    message.success(t('opsagentui.rewind.copiedToast'))
     setTimeout(() => { copied.value = false }, 2000)
   } catch {
     // 非 HTTPS / 无剪贴板权限时降级为手动选择：直接展开并提示
     open.value = true
     noteOpenMap.set(props.msg.id, true)
-    message.warning('浏览器不允许自动复制，已展开清单，请手动全选复制')
+    message.warning(t('opsagentui.rewind.copyDeniedToast'))
   }
 }
 </script>

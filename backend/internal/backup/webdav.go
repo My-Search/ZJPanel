@@ -90,7 +90,7 @@ func (w *webDAV) Upload(localPath, remoteName string, step func(string)) error {
 	}
 	w.auth(req)
 	if st, err := f.Stat(); err == nil {
-		emitStep(step, "WebDAV 整包上传 %s…", humanBytes(st.Size()))
+		emitStep(step, "job.backup.webdav_upload", map[string]any{"size": humanBytes(st.Size())})
 	}
 	resp, err := w.http.Do(req)
 	if err != nil {
@@ -101,7 +101,7 @@ func (w *webDAV) Upload(localPath, remoteName string, step func(string)) error {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("上传失败，状态 %d：%s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	emitStep(step, "WebDAV 上传完成")
+	emitStep(step, "job.backup.webdav_upload_done", nil)
 	return nil
 }
 
@@ -130,7 +130,7 @@ func (w *webDAV) Download(remoteName, localPath string, step func(string)) error
 	if err != nil {
 		return err
 	}
-	emitStep(step, "WebDAV 下载完成 %s", humanBytes(n))
+	emitStep(step, "job.backup.webdav_download", map[string]any{"size": humanBytes(n)})
 	return nil
 }
 

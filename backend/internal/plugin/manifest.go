@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
+
+	sdk "zjpanel/backend/sdk/plugin"
 )
 
 // Manifest plugin.yaml 结构。
@@ -22,6 +24,8 @@ type Manifest struct {
 		Icon  string `yaml:"icon" json:"icon"`
 		Path  string `yaml:"path" json:"path"`
 	} `yaml:"menu" json:"menu"`
+	// I18n 与 sdk.Meta.I18n 同构；旧面板忽略未知字段，旧插件不填则回落默认中文。
+	I18n map[string]sdk.MetaI18n `yaml:"i18n" json:"i18n,omitempty"`
 }
 
 func parseManifestBytes(b []byte) (*Manifest, error) {

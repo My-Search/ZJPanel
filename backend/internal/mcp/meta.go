@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // 统一元工具：插件工具按组收纳后，模型只通过这两个工具发现并调用。
@@ -110,29 +112,31 @@ func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, e
 
 // expandToolsHandler 处理 expand_tools：无 group 返回组清单，有 group 返回工具定义。
 func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
+	loc := i18n.LastSeen()
 	group, _ := args["group"].(string)
 	group = strings.TrimSpace(group)
 	if group == "" {
 		return jsonText(map[string]any{
 			"ok":     true,
-			"groups": reg.Groups(),
-			"hint":   "用 expand_tools({group:\"plugin:<插件ID>\"}) 取得组内工具定义，再用 call_tool 调用。",
+			"groups": reg.GroupsLocalized(loc),
+			// 这些提示词发给模型，不随用户界面语言抖动；MCP 协议面统一英文最稳。
+			"hint": "Use expand_tools({group:\"plugin:<plugin ID>\"}) to get the tools in a group, then call_tool.",
 		}), nil
 	}
-	tools := reg.GroupTools(group)
+	tools := reg.GroupToolsLocalized(group, loc)
 	if len(tools) == 0 {
 		return jsonText(map[string]any{
 			"ok":     false,
-			"error":  "未知工具组: " + group,
-			"groups": reg.Groups(),
-			"hint":   "group 必须逐字取自 groups 里的 key；插件停用或未安装时组不存在。",
+			"error":  "Unknown tool group: " + group,
+			"groups": reg.GroupsLocalized(loc),
+			"hint":   "group must be copied verbatim from the groups keys; a group disappears when its plugin is disabled or uninstalled.",
 		}), nil
 	}
 	manifests := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		manifests = append(manifests, toolManifest(t))
 	}
-	label, summary := groupMeta(reg, group)
+	label, summary := groupMeta(reg, group, loc)
 	return jsonText(map[string]any{
 		"ok":        true,
 		"group":     group,
@@ -140,12 +144,12 @@ func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 		"summary":   summary,
 		"toolCount": len(manifests),
 		"tools":     manifests,
-		"hint":      "工具定义已返回；下一步用 call_tool({name:\"<工具名>\",arguments:{...}}) 调用。",
+		"hint":      "Tool definitions returned. Next, call call_tool({name:\"<tool name>\",arguments:{...}}).",
 	}), nil
 }
 
-func groupMeta(reg *Registry, group string) (string, string) {
-	for _, g := range reg.Groups() {
+func groupMeta(reg *Registry, group string, loc i18n.Locale) (string, string) {
+	for _, g := range reg.GroupsLocalized(loc) {
 		if g.Key == group {
 			return g.Label, g.Summary
 		}

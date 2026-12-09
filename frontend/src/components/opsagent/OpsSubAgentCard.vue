@@ -17,13 +17,13 @@
             <MinusCircleFilled v-else />
             {{ statusLabel }}
           </span>
-          <span v-if="info.toolUses" class="osa-meta">工具 {{ info.toolUses }}</span>
+          <span v-if="info.toolUses" class="osa-meta">{{ t('opsagentui.subAgent.toolUses', { count: info.toolUses }) }}</span>
           <span v-if="info.tokens" class="osa-meta">{{ fmtTokens(info.tokens) }}</span>
-          <span v-if="info.durationMs" class="osa-meta">{{ fmtDuration(info.durationMs) }}</span>
+          <span v-if="info.durationMs" class="osa-meta">{{ fmtDurationText(info.durationMs) }}</span>
           <span v-if="info.error" class="osa-err" :title="info.error">{{ info.error }}</span>
         </span>
       </span>
-      <span class="osa-view">查看详情 <RightOutlined /></span>
+      <span class="osa-view">{{ t('opsagentui.subAgent.viewDetail') }} <RightOutlined /></span>
     </button>
 
     <OpsSubAgentModal
@@ -36,29 +36,37 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   RightOutlined, LoadingOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleFilled,
 } from '@ant-design/icons-vue'
 import type { OpsMessage, OpsSubAgentInfo } from '../../store/opsagent'
 import { subAgentOf } from './meta'
+import { fmtDuration } from '../../utils/format'
 import OpsSubAgentGlyph from './OpsSubAgentGlyph.vue'
 import OpsSubAgentModal from './OpsSubAgentModal.vue'
 
+const { t } = useI18n()
 const props = defineProps<{ msg: OpsMessage }>()
 const info = computed<OpsSubAgentInfo>(() => subAgentOf(props.msg) as OpsSubAgentInfo)
 const detailOpen = ref(false)
 
-const typeLabel = computed(() => (info.value.type === 'Explore' ? '探索子代理' : '运维分析子代理'))
-const statusLabel = computed(() => ({
-  running: '运行中', completed: '已完成', failed: '失败', interrupted: '已中断',
-}[info.value.status] || info.value.status))
+const typeLabel = computed(() => (info.value.type === 'Explore'
+  ? t('opsagentui.subAgent.typeExplore')
+  : t('opsagentui.subAgent.typeOps')))
+const statusMap = computed<Record<string, string>>(() => ({
+  running: t('opsagentui.status.running'),
+  completed: t('opsagentui.status.completed'),
+  failed: t('opsagentui.status.failed'),
+  interrupted: t('opsagentui.status.interrupted'),
+}))
+const statusLabel = computed(() => statusMap.value[info.value.status] || info.value.status)
 
 function fmtTokens(n: number) {
   return n >= 10000 ? `${(n / 1000).toFixed(1)}k tokens` : `${n} tokens`
 }
-function fmtDuration(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000))
-  return s >= 60 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${s} 秒`
+function fmtDurationText(ms: number) {
+  return fmtDuration(Math.round(ms / 1000))
 }
 </script>
 

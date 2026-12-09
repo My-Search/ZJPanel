@@ -8,8 +8,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"strings"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 // TableInfo 统一表/集合信息（前端树与列表复用）。
@@ -93,7 +94,7 @@ func sqlDialectFor(kind string) (sqlDialect, error) {
 	case "oracle":
 		return oracleDialect{}, nil
 	}
-	return nil, fmt.Errorf("不支持的数据库类型: %s", kind)
+	return nil, i18n.E("plugin.dbadmin.error.db_type_unsupported", map[string]any{"type": kind})
 }
 
 func isSQLKind(kind string) bool {

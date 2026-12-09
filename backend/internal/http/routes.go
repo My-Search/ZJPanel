@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/compose"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
@@ -55,7 +56,7 @@ func (s *Server) registerNginxRoutes() {
 	g.GET("/files", func(c *gin.Context) {
 		nodes, err := s.Nginx.ListTree(c.Query("root"), c.Query("path"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "nginx.list_tree_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, nodes)
@@ -63,7 +64,7 @@ func (s *Server) registerNginxRoutes() {
 	g.GET("/file", func(c *gin.Context) {
 		content, err := s.Nginx.ReadFile(c.Query("root"), c.Query("path"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "nginx.read_file_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"content": content})
@@ -71,7 +72,7 @@ func (s *Server) registerNginxRoutes() {
 	g.PUT("/file", func(c *gin.Context) {
 		var req struct{ Root, Path, Content string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		var out string
@@ -82,7 +83,7 @@ func (s *Server) registerNginxRoutes() {
 			err = s.Nginx.WriteFile(req.Root, req.Path, req.Content) // html 等静态文件直接写
 		}
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "output": out})
+			failErrWith(c, http.StatusBadRequest, "nginx.file_save_failed", nil, gin.H{"output": out}, err)
 			return
 		}
 		s.audit(c, "nginx.file.save", req.Root+":"+req.Path)
@@ -92,7 +93,7 @@ func (s *Server) registerNginxRoutes() {
 		out, err := s.Nginx.TestConfig()
 		resp := gin.H{"ok": err == nil, "output": out}
 		if err != nil {
-			resp["error"] = err.Error()
+			resp["error"] = i18n.LocalizeDetail(localeOf(c), i18n.Wrap(err, "nginx.test_failed", nil))
 		}
 		c.JSON(http.StatusOK, resp)
 	})
@@ -100,7 +101,7 @@ func (s *Server) registerNginxRoutes() {
 		out, err := s.Nginx.Reload()
 		resp := gin.H{"ok": err == nil, "output": out}
 		if err != nil {
-			resp["error"] = err.Error()
+			resp["error"] = i18n.LocalizeDetail(localeOf(c), i18n.Wrap(err, "nginx.reload_failed", nil))
 		}
 		s.audit(c, "nginx.reload", "")
 		c.JSON(http.StatusOK, resp)
@@ -109,7 +110,7 @@ func (s *Server) registerNginxRoutes() {
 		out, err := s.Nginx.Restart()
 		resp := gin.H{"ok": err == nil, "output": out}
 		if err != nil {
-			resp["error"] = err.Error()
+			resp["error"] = i18n.LocalizeDetail(localeOf(c), i18n.Wrap(err, "nginx.restart_failed", nil))
 		}
 		c.JSON(http.StatusOK, resp)
 	})
@@ -125,7 +126,7 @@ func (s *Server) registerSiteRoutes() {
 	g.GET("", func(c *gin.Context) {
 		list, err := s.Sites.List()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "sites.list_failed", err)
 			return
 		}
 		states := map[string]nginx.SiteFileState{}
@@ -174,12 +175,12 @@ func (s *Server) registerSiteRoutes() {
 	g.POST("", func(c *gin.Context) {
 		var req site.SaveReq
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		siteRec, err := s.Sites.Create(req)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.create_failed", err)
 			return
 		}
 		s.audit(c, "site.create", req.Domain)
@@ -188,12 +189,12 @@ func (s *Server) registerSiteRoutes() {
 	g.PUT("/:id", func(c *gin.Context) {
 		var req site.SaveReq
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		siteRec, err := s.Sites.Update(idParam(c), req)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.update_failed", err)
 			return
 		}
 		s.audit(c, "site.update", req.Domain)
@@ -201,7 +202,7 @@ func (s *Server) registerSiteRoutes() {
 	})
 	g.DELETE("/:id", func(c *gin.Context) {
 		if err := s.Sites.Delete(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.delete_failed", err)
 			return
 		}
 		s.audit(c, "site.delete", c.Param("id"))
@@ -210,11 +211,11 @@ func (s *Server) registerSiteRoutes() {
 	g.POST("/:id/state", func(c *gin.Context) {
 		var req struct{ State string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := s.Sites.SetState(idParam(c), req.State); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.set_state_failed", err)
 			return
 		}
 		s.audit(c, "site.state", c.Param("id")+"→"+req.State)
@@ -223,7 +224,7 @@ func (s *Server) registerSiteRoutes() {
 	g.GET("/:id/conf", func(c *gin.Context) {
 		content, err := s.Sites.GetConf(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.get_conf_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"content": content})
@@ -231,11 +232,11 @@ func (s *Server) registerSiteRoutes() {
 	g.PUT("/:id/conf", func(c *gin.Context) {
 		var req struct{ Content string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := s.Sites.SaveConf(idParam(c), req.Content); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.save_conf_failed", err)
 			return
 		}
 		s.audit(c, "site.conf.save", c.Param("id"))
@@ -244,11 +245,11 @@ func (s *Server) registerSiteRoutes() {
 	g.POST("/:id/advanced", func(c *gin.Context) {
 		var req struct{ Advanced bool }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := s.Sites.SetAdvanced(idParam(c), req.Advanced); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "sites.set_advanced_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -257,7 +258,7 @@ func (s *Server) registerSiteRoutes() {
 	g.GET("/maintenance-template", func(c *gin.Context) {
 		tpl, err := site.GlobalMaintenanceTemplate(s.cfg)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "sites.maintenance_template_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"content": tpl})
@@ -265,11 +266,11 @@ func (s *Server) registerSiteRoutes() {
 	g.PUT("/maintenance-template", func(c *gin.Context) {
 		var req struct{ Content string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := site.SaveGlobalMaintenanceTemplate(s.cfg, req.Content); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "sites.save_maintenance_template_failed", err)
 			return
 		}
 		s.audit(c, "maintenance.template.save", "")
@@ -285,7 +286,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/browse", func(c *gin.Context) {
 		res, err := s.Compose.BrowseDir(c.Query("path"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.browse_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
@@ -295,7 +296,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/parse", func(c *gin.Context) {
 		files, name, decl, err := s.Compose.ParseDirWithDecl(c.Query("dir"))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.parse_failed", err)
 			return
 		}
 		services := []compose.ServiceInfo{}
@@ -311,7 +312,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/scan", func(c *gin.Context) {
 		list, err := s.Compose.SyncDB()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "compose.scan_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, list)
@@ -319,7 +320,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/projects", func(c *gin.Context) {
 		list, err := s.Compose.ListProjects()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "compose.list_projects_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, list)
@@ -330,12 +331,12 @@ func (s *Server) registerComposeRoutes() {
 			SSL                              bool
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		siteRec, err := s.Compose.Import(req.Dir, req.File, req.Service, req.Port, req.Domain, req.SSL)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.import_failed", err)
 			return
 		}
 		target := req.Dir
@@ -349,18 +350,22 @@ func (s *Server) registerComposeRoutes() {
 	g.POST("/import-decl", func(c *gin.Context) {
 		var req struct{ Dir string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		created, updated, err := s.Compose.ImportDecl(req.Dir)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.import_decl_failed", err)
 			return
 		}
-		s.audit(c, "compose.import-decl", fmt.Sprintf("%s 新建 %d 更新 %d", req.Dir, created, updated))
+		s.audit(c, "compose.import-decl", i18n.L("audit.compose_import", map[string]any{
+			"dir": req.Dir, "created": created, "updated": updated,
+		}))
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "created": created, "updated": updated,
-			"message": fmt.Sprintf("已按 zjpanel.json 恢复：新建 %d 个站点，更新 %d 个", created, updated),
+			"message": i18n.T(localeOf(c), "compose.import_decl_done", map[string]any{
+				"created": created, "updated": updated,
+			}),
 		})
 	})
 	// 关联已有网站：列出面板中尚无 compose 归属的站点，按端口/静态目录判定疑似并置顶。
@@ -368,7 +373,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/:id/adoptable", func(c *gin.Context) {
 		list, err := s.Compose.AdoptCandidates(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.adoptable_failed", err)
 			return
 		}
 		// 附带本项目端口建议（哪些发布端口还没有网站），新建网站时可直接点选
@@ -385,18 +390,20 @@ func (s *Server) registerComposeRoutes() {
 			File    string `json:"file"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		adopted, skipped, err := s.Compose.Adopt(idParam(c), req.SiteIDs, req.File)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "adopted": adopted, "skipped": skipped})
+			failErrWith(c, http.StatusBadRequest, "compose.adopt_failed", nil, gin.H{"adopted": adopted, "skipped": skipped}, err)
 			return
 		}
-		s.audit(c, "compose.adopt", fmt.Sprintf("%s 关联 %d 个网站", c.Param("id"), adopted))
+		s.audit(c, "compose.adopt", i18n.L("audit.compose_adopt", map[string]any{
+			"id": c.Param("id"), "n": adopted,
+		}))
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "adopted": adopted, "skipped": skipped,
-			"message": fmt.Sprintf("已关联 %d 个网站（zjpanel.json 已写出）", adopted),
+			"message": i18n.T(localeOf(c), "compose.adopt_done", map[string]any{"n": adopted}),
 		})
 	})
 	// 取消关联：站点保留（nginx 配置与运行状态不动），仅清空 compose 归属并回写 zjpanel.json。
@@ -405,29 +412,31 @@ func (s *Server) registerComposeRoutes() {
 			SiteIDs []uint `json:"siteIds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		unlinked, skipped, err := s.Compose.Unlink(idParam(c), req.SiteIDs)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "unlinked": unlinked, "skipped": skipped})
+			failErrWith(c, http.StatusBadRequest, "compose.unlink_failed", nil, gin.H{"unlinked": unlinked, "skipped": skipped}, err)
 			return
 		}
-		s.audit(c, "compose.unlink", fmt.Sprintf("%s 取消关联 %d 个网站", c.Param("id"), unlinked))
+		s.audit(c, "compose.unlink", i18n.L("audit.compose_unlink", map[string]any{
+			"id": c.Param("id"), "n": unlinked,
+		}))
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "unlinked": unlinked, "skipped": skipped,
-			"message": fmt.Sprintf("已取消 %d 个网站的关联（站点保留，zjpanel.json 已更新）", unlinked),
+			"message": i18n.T(localeOf(c), "compose.unlink_done", map[string]any{"n": unlinked}),
 		})
 	})
 	// 应用运维状态：正常/停用。停用是声明（不碰容器），其站点掉线不告警、不计入安全中心。
 	g.POST("/:id/disabled", func(c *gin.Context) {
 		var req struct{ Value bool }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := s.Compose.SetDisabled(idParam(c), req.Value); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.set_disabled_failed", err)
 			return
 		}
 		s.audit(c, "compose.disabled", fmt.Sprintf("%s=%v", c.Param("id"), req.Value))
@@ -439,7 +448,7 @@ func (s *Server) registerComposeRoutes() {
 	g.POST("/all-good", func(c *gin.Context) {
 		infos, err := s.Check.ProbeAllNow()
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.probe_failed", err)
 			return
 		}
 		statuses := make(map[string]string, len(infos))
@@ -450,7 +459,7 @@ func (s *Server) registerComposeRoutes() {
 		}
 		res, err := s.Compose.ReconcileAllGood(statuses)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "compose.reconcile_failed", err)
 			return
 		}
 		res.CheckedSites = len(infos)
@@ -458,16 +467,20 @@ func (s *Server) registerComposeRoutes() {
 		if unchanged < 0 {
 			unchanged = 0
 		}
-		msg := fmt.Sprintf("已探测 %d 个站点，%d 个应用状态未变化", res.CheckedSites, unchanged)
+		msg := i18n.T(localeOf(c), "compose.allgood_unchanged", map[string]any{
+			"sites": res.CheckedSites, "unchanged": unchanged,
+		})
 		if len(res.Changes) > 0 {
-			msg = fmt.Sprintf("已探测 %d 个站点：%d 个应用状态变更（正常→停用 %d，停用→正常 %d）",
-				res.CheckedSites, len(res.Changes), res.NormalToDisabled, res.DisabledToNormal)
+			msg = i18n.T(localeOf(c), "compose.allgood_changed", map[string]any{
+				"sites": res.CheckedSites, "changed": len(res.Changes),
+				"n2d": res.NormalToDisabled, "d2n": res.DisabledToNormal,
+			})
 		}
 		if res.SkippedNoSites > 0 {
-			msg += fmt.Sprintf("；跳过 %d 个无网站应用", res.SkippedNoSites)
+			msg += i18n.T(localeOf(c), "compose.allgood_skipped_no_sites", map[string]any{"n": res.SkippedNoSites})
 		}
 		if res.SkippedUnknown > 0 {
-			msg += fmt.Sprintf("；%d 个应用探测数据不全未改动", res.SkippedUnknown)
+			msg += i18n.T(localeOf(c), "compose.allgood_skipped_unknown", map[string]any{"n": res.SkippedUnknown})
 		}
 		s.audit(c, "compose.all-good", fmt.Sprintf("sites=%d changes=%d", res.CheckedSites, len(res.Changes)))
 		c.JSON(http.StatusOK, gin.H{
@@ -480,13 +493,13 @@ func (s *Server) registerComposeRoutes() {
 	g.POST("/:id/action", func(c *gin.Context) {
 		var req struct{ Action, File string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		// 异步启动：立即返回 jobId，实时输出走 WS 主题 compose-act-<id>-<file>，快照走 GET /:id/job?file=
 		job, err := s.Compose.StartAction(idParam(c), req.File, req.Action)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.start_action_failed", err)
 			return
 		}
 		target := c.Param("id")
@@ -509,7 +522,7 @@ func (s *Server) registerComposeRoutes() {
 		msg, err := s.Compose.Refresh(idParam(c))
 		resp := gin.H{"ok": err == nil, "message": msg}
 		if err != nil {
-			resp["error"] = err.Error()
+			resp["error"] = i18n.LocalizeDetail(localeOf(c), i18n.Wrap(err, "compose.refresh_failed", nil))
 		}
 		c.JSON(http.StatusOK, resp)
 	})
@@ -517,7 +530,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/:id/decl", func(c *gin.Context) {
 		content, err := s.Compose.DeclJSON(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.decl_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"content": content})
@@ -526,19 +539,23 @@ func (s *Server) registerComposeRoutes() {
 	g.POST("/:id/sync-decl", func(c *gin.Context) {
 		created, updated, orphans, err := s.Compose.SyncDecl(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.sync_decl_failed", err)
 			return
 		}
-		s.audit(c, "compose.sync-decl", fmt.Sprintf("新建 %d 更新 %d", created, updated))
+		s.audit(c, "compose.sync-decl", i18n.L("audit.compose_sync", map[string]any{
+			"created": created, "updated": updated,
+		}))
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "created": created, "updated": updated, "orphans": orphans,
-			"message": fmt.Sprintf("声明同步完成：新建 %d 个站点，更新 %d 个", created, updated),
+			"message": i18n.T(localeOf(c), "compose.sync_decl_done", map[string]any{
+				"created": created, "updated": updated,
+			}),
 		})
 	})
 	// 立即写出声明文件
 	g.POST("/:id/write-decl", func(c *gin.Context) {
 		if err := s.Compose.WriteDecl(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.write_decl_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -547,7 +564,7 @@ func (s *Server) registerComposeRoutes() {
 	g.GET("/hidden", func(c *gin.Context) {
 		list, err := s.Compose.HiddenProjects()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "compose.list_hidden_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, list)
@@ -555,7 +572,7 @@ func (s *Server) registerComposeRoutes() {
 	// 恢复已删除的项目（仅回到列表，不重建站点）
 	g.POST("/:id/restore", func(c *gin.Context) {
 		if err := s.Compose.Restore(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "compose.restore_failed", err)
 			return
 		}
 		s.audit(c, "compose.restore", c.Param("id"))
@@ -565,13 +582,13 @@ func (s *Server) registerComposeRoutes() {
 	g.DELETE("/:id", func(c *gin.Context) {
 		removed, err := s.Compose.Remove(idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "removed": removed})
+			failErrWith(c, http.StatusBadRequest, "compose.remove_failed", nil, gin.H{"removed": removed}, err)
 			return
 		}
-		s.audit(c, "compose.remove", fmt.Sprintf("删除站点 %d 个", len(removed)))
+		s.audit(c, "compose.remove", i18n.L("audit.compose_remove", map[string]any{"n": len(removed)}))
 		c.JSON(http.StatusOK, gin.H{
 			"ok": true, "removed": removed,
-			"message": fmt.Sprintf("已删除 %d 个关联网站，项目已从列表移除（容器照常运行，zjpanel.json 已保留）", len(removed)),
+			"message": i18n.T(localeOf(c), "compose.remove_done", map[string]any{"n": len(removed)}),
 		})
 	})
 }
@@ -608,7 +625,7 @@ func (s *Server) registerSshRoutes() {
 			Passphrase string `json:"passphrase"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Host == "" || req.Username == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "host/username 必填"})
+			fail(c, http.StatusBadRequest, "ssh.host_required", nil)
 			return
 		}
 		if req.Port <= 0 {
@@ -618,17 +635,17 @@ func (s *Server) registerSshRoutes() {
 			req.AuthType = "password"
 		}
 		if req.AuthType == "password" && req.Password == "" && req.ID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "密码必填"})
+			fail(c, http.StatusBadRequest, "ssh.password_required", nil)
 			return
 		}
 		if req.AuthType == "key" && req.PrivateKey == "" && req.ID == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "私钥必填"})
+			fail(c, http.StatusBadRequest, "ssh.private_key_required", nil)
 			return
 		}
 		h := model.SshHost{ID: req.ID, Name: req.Name, Host: req.Host, Port: req.Port, Username: req.Username, AuthType: req.AuthType}
 		if req.ID > 0 {
 			if err := s.db.First(&h, req.ID).Error; err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "主机不存在"})
+				fail(c, http.StatusBadRequest, "ssh.host_not_found", nil)
 				return
 			}
 		}
@@ -642,7 +659,7 @@ func (s *Server) registerSshRoutes() {
 			h.PassphraseEnc = s.box.SealCtx(pkg.CtxSSHPassphrase, req.Passphrase)
 		}
 		if err := s.db.Save(&h).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "ssh.save_failed", err)
 			return
 		}
 		s.audit(c, "ssh.host.save", h.Host)
@@ -651,7 +668,7 @@ func (s *Server) registerSshRoutes() {
 	g.DELETE("/hosts/:id", func(c *gin.Context) {
 		var h model.SshHost
 		if err := s.db.First(&h, idParam(c)).Error; err == nil && h.Local {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内置本机不可删除"})
+			fail(c, http.StatusBadRequest, "ssh.builtin_undeletable", nil)
 			return
 		}
 		s.db.Delete(&model.SshHost{}, idParam(c))
@@ -662,7 +679,7 @@ func (s *Server) registerSshRoutes() {
 	g.POST("/hosts/:id/test", func(c *gin.Context) {
 		client, err := terminal.DialHostByID(s.db, s.box, idParam(c))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": err.Error()})
+			failErrWith(c, http.StatusBadRequest, "ssh.test_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		_ = client.Close()
@@ -771,7 +788,7 @@ func (s *Server) registerSettingsRoutes() {
 	g.GET("/audit", func(c *gin.Context) {
 		var logs []model.AuditLog
 		if err := s.db.Limit(200).Order("id DESC").Find(&logs).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "settings.audit_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, logs)
@@ -789,17 +806,17 @@ func (s *Server) registerSettingsRoutes() {
 			EntryPath string `json:"entryPath"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		entry, err := NormalizeEntryPath(req.EntryPath)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "settings.entry_path_invalid", err)
 			return
 		}
 		rec := model.Setting{Key: entryPathSettingKey, Value: entry}
 		if err := s.db.Save(&rec).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "settings.save_failed", err)
 			return
 		}
 		s.audit(c, "settings.entry", entry)

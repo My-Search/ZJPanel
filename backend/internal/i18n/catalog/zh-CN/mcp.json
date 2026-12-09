@@ -1,0 +1,16 @@
+{
+  "mcp.error.too_many_attempts": "尝试过于频繁，请稍后再试",
+  "mcp.error.api_key_required": "缺少 API Key（X-Api-Key 或 Authorization: Bearer）",
+  "mcp.error.api_key_invalid": "API Key 无效",
+  "mcp.error.post_only": "仅支持 POST（streamable http）",
+  "mcp.error.name_required": "名称必填",
+  "mcp.error.scope_invalid": "scope 只能是 read | write | admin",
+  "mcp.error.key_create_failed": "创建 API Key 失败",
+  "mcp.key.save_now_note": "请立即保存，明文不再展示",
+  "mcp.prompt.heading": "## 插件工具（默认收纳）\n",
+  "mcp.prompt.intro": "已启用插件的 MCP 工具默认收起，不出现在工具列表中。需要某插件的工具时：\n",
+  "mcp.prompt.step_expand": "1. 先调用 expand_tools({ group: \"plugin:<插件ID>\" }) 取得该插件全部工具的名称、说明与参数 schema（每次只能展开一个组，不支持 all）；\n",
+  "mcp.prompt.step_call": "2. 再用 call_tool({ name: \"<插件ID>_<工具名>\", arguments: {...} }) 调用。\n",
+  "mcp.prompt.groups": "当前收纳组：\n",
+  "mcp.prompt.group_line": "- {key}：{label} —— {summary}（{count} 个工具）\n"
+}

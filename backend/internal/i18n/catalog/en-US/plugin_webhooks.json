@@ -1,0 +1,17 @@
+{
+  "plugin.webhooks.error.hook_id_invalid": "ID can only contain lowercase letters, digits and hyphens",
+  "plugin.webhooks.error.project_path_deploy_required": "Project path and deploy command are required",
+  "plugin.webhooks.error.run_record_not_found": "Execution record does not exist or has expired",
+  "plugin.webhooks.error.stream_unsupported": "Streaming is not supported for this connection",
+  "plugin.webhooks.error.hook_not_found_or_disabled": "Hook does not exist or is not enabled",
+  "plugin.webhooks.error.body_read_failed": "Failed to read request body",
+  "plugin.webhooks.error.hook_not_found": "Hook does not exist: {id}",
+  "plugin.webhooks.error.run_failed": "Execution failed ({status}, exit {exitCode})",
+  "plugin.webhooks.notify.hook_success": "Webhook succeeded: {hookId}",
+  "plugin.webhooks.notify.hook_failure": "Webhook failed: {hookId} ({status}, exit {exitCode})",
+  "plugin.webhooks.notify.local_machine": "Local machine",
+  "plugin.webhooks.notify.stopped_by_user": "[Panel] Stopped manually",
+  "plugin.webhooks.notify.timeout": "[Panel] Execution timed out and was interrupted: {detail}",
+  "plugin.webhooks.notify.exec_failed": "[Panel] Execution failed: {detail}",
+  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\nTime: {startAt}\nTarget: {target}\nExit code: {exitCode}\n\n--- Output ---\n{output}"
+}

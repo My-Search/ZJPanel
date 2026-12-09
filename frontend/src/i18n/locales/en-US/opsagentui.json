@@ -1,0 +1,144 @@
+{
+  "opsagentui": {
+    "status": {
+      "running": "Running",
+      "runningBackground": "Running in background",
+      "completed": "Completed",
+      "failed": "Failed",
+      "cancelled": "Terminated",
+      "interrupted": "Interrupted"
+    },
+    "askCard": {
+      "title": "Agent needs your input",
+      "questionFallback": "Question {index}",
+      "multiSelectHint": "Select one or more options, or add details under Other",
+      "otherPlaceholder": "Other answer (custom input)",
+      "keyboardTip": "Enter for next · Ctrl/Cmd+Enter to submit · Esc to go back or skip",
+      "skip": "Skip",
+      "prev": "Previous",
+      "next": "Next",
+      "submit": "Submit answer"
+    },
+    "askSummary": {
+      "title": "Asked the user",
+      "questionCount": "Questions: {count}",
+      "skipped": "Skipped by user",
+      "unanswered": "Unanswered"
+    },
+    "backgroundJobs": {
+      "title": "Background commands · {count} running",
+      "tip": "Moved to background after timeout; the command keeps running",
+      "terminate": "Terminate this background command",
+      "noOutput": "(No output yet)",
+      "foot": "When the Agent needs to wait for the result on the command line it calls await; otherwise it calls cancel to terminate. You can also click the power button on the right to terminate directly.",
+      "viewRunning": "View commands currently running in background",
+      "label": "Background commands {count}"
+    },
+    "backgroundNotice": {
+      "commandTitle": "Background command #{id} {status}",
+      "systemReminder": "Automatic system notice",
+      "sysTerminated": "Background task terminated automatically",
+      "sysWaiting": "Background task is waiting automatically",
+      "sysUnfinished": "Background task has not finished"
+    },
+    "reasoning": {
+      "thinking": "Thinking…",
+      "thought": "Thought",
+      "thoughtFor": "Thought for {duration}"
+    },
+    "refPicker": {
+      "title": "Reference resources",
+      "subtitle": "Apps / Sites / Hosts / Files",
+      "groupApps": "Apps",
+      "groupSites": "Sites",
+      "groupHosts": "Hosts",
+      "browseHostFiles": "Browse files/directories on this host",
+      "searching": "Searching…",
+      "noMatches": "No matching resources; keep typing {'@'} to search",
+      "backToSearch": "Back to resource search",
+      "selectHostTitle": "Host files/directories · Select a host",
+      "hostFilterPlaceholder": "Filter host name / address…",
+      "noHosts": "No matching hosts",
+      "reselectHost": "Select a host again",
+      "browseTitle": "Host files/directories",
+      "parentDir": "Parent directory",
+      "refCurrentDir": "Reference current directory",
+      "refThisFile": "Reference this file",
+      "uncheck": "Uncheck",
+      "check": "Select for reference",
+      "folder": "Folder",
+      "enterFolder": "Enter folder",
+      "loadingDir": "Loading directory…",
+      "emptyDir": "Directory is empty; keep typing a path above",
+      "note": "Tick the checkbox on the left to select files/folders (multi-select across directories), then click Confirm reference to send them with the message; click a folder or › to enter it. A directory reference lets the model see the directory contents; a file reference can be read directly with read_file.",
+      "selectedCount": "{count} selected",
+      "clear": "Clear",
+      "limitReached": "Selection limit reached",
+      "confirm": "Confirm reference",
+      "pathPlaceholder": "{example} → open or complete the path; a full file path can be referenced directly",
+      "readDirFailed": "Failed to read directory"
+    },
+    "rewind": {
+      "title": "Rewound to here",
+      "filesChanged": "File changes after this point: {count}",
+      "noChanges": "No file changes after this point",
+      "copyForRestore": "Copy for AI to restore",
+      "expandList": "Show list",
+      "collapseList": "Hide list",
+      "copiedToast": "Rewind list copied; paste it to the AI to restore files",
+      "copyDeniedToast": "The browser denied automatic copying. The list is expanded; select and copy it manually"
+    },
+    "subAgent": {
+      "typeExplore": "Explore subagent",
+      "typeOps": "Ops analysis subagent",
+      "toolUses": "Tools: {count}",
+      "viewDetail": "View details",
+      "status": {
+        "viewDetail": "View subagent details: {description}",
+        "running": "Subagent running",
+        "doneListTitle": "Subagents finished this turn · {count}",
+        "viewDone": "View subagents finished this turn",
+        "doneCount": "{count} completed"
+      },
+      "modal": {
+        "defaultDescription": "Subagent task",
+        "childSession": "Child session #{id}",
+        "taskFromParent": "Task from the parent Agent",
+        "empty": "The subagent has not produced any content yet",
+        "contextSummary": "Early context summary: {content}",
+        "working": "Subagent is working; details refresh automatically…",
+        "foot": "This is the independent session transcript of the subagent; the parent Agent will verify and relay the key conclusions in its final answer.",
+        "loadFailed": "Failed to load subagent details",
+        "elapsed": "Running for {duration}"
+      }
+    },
+    "toolCall": {
+      "toolFallback": "Tool",
+      "args": "Arguments",
+      "output": "Output",
+      "images": "Images",
+      "noArgs": "(No arguments)",
+      "jobTitleRunning": "Host #{id} \"{name}\" is still running in background",
+      "jobTitleEnded": "Host #{id} \"{name}\" has ended"
+    },
+    "turnGroup": {
+      "copyMessage": "Copy this message",
+      "forkBusy": "The session is running; stop it before forking",
+      "forkHint": "Copy the history up to this point into a new session",
+      "editBusy": "The session is running; stop it before editing",
+      "editHint": "Rewind to before this message and put its content back into the input box",
+      "processing": "Processing",
+      "processingFor": "Processing for {duration}",
+      "worked": "Worked",
+      "workedFor": "Worked for {duration}",
+      "errorOccurred": "An error occurred",
+      "copyAnswer": "Copy this answer",
+      "rewindBusy": "The session is running; stop it before rewinding",
+      "rewindHint": "Rewind to here (keeping this answer) and generate a file restore list",
+      "copyFailedToast": "Copy failed; select the text manually",
+      "refTitleDir": "Host directory: {label}",
+      "refTitleFile": "Host file: {label}",
+      "refTitleRef": "Reference: {label}"
+    }
+  }
+}

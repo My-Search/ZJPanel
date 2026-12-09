@@ -1,0 +1,246 @@
+{
+  "waf": {
+    "banner": {
+      "highRisk": "This site is at high risk: health score {health}/100, {active} critical events in the last 60 seconds",
+      "highRiskDesc": "Start with Security Posture to locate the sources, then decide whether to block IPs or regions. Run a dry run before blocking.",
+      "warn": "Abnormal traffic detected: health score {health}/100",
+      "blockReason": "Protection is not fully active: {reason}",
+      "blockReasonDesc": "Matched rules are still logged, but bans are not pushed to nginx. Check the detection and enforcement switches under Policy & Rules.",
+      "adjustPolicy": "Adjust policy"
+    },
+    "stat": {
+      "health": "Health score",
+      "rps": "Live RPS",
+      "baseline": "Baseline {rps} req/s",
+      "httpErrors": "4xx / 5xx (60s)",
+      "errRate": "Error rate {rate}%",
+      "hits": "WAF hits (1 hour)",
+      "hitsUnit": "hits",
+      "rulesMeta": "Rules {enabled}/{total} · Mode {mode}"
+    },
+    "level": {
+      "critical": "High risk",
+      "warn": "Abnormal",
+      "normal": "Normal"
+    },
+    "tab": {
+      "overview": "Security posture",
+      "policy": "Policy & rules",
+      "hits": "Attack log ({n})"
+    },
+    "overview": {
+      "rpsChart": "Live request rate (last 2 minutes)",
+      "kernel": "Kernel-level metrics",
+      "inBandwidth": "Inbound bandwidth",
+      "acceptOverflow": "Accept queue overflows",
+      "kernelHint": "Logs only see the HTTP layer; anomalies such as SYN floods and connection pile-ups are caught at this layer.",
+      "events": "Security events (live)",
+      "eventsEmpty": "No events. All clear.",
+      "countries": "Top source regions (60s)",
+      "geoMissing": "GeoIP database not loaded: region stats are empty and country blocking is unavailable. Upload GeoLite2-Country.mmdb on the Request Map page."
+    },
+    "manual": {
+      "title": "Manual action",
+      "ipPlaceholder": "IP or CIDR, e.g. 1.2.3.4 / 1.2.3.0/24",
+      "hint": "A 5-minute dry run runs before blocking to show this source's share of normal requests and avoid collateral damage."
+    },
+    "duration": {
+      "minutes": "{n} minutes",
+      "hours": "{n} hours",
+      "days": "{n} days",
+      "permanent": "Permanent"
+    },
+    "blocked": {
+      "title": "Current bans",
+      "empty": "No active bans",
+      "country": "Region",
+      "unblock": "Unblock"
+    },
+    "pipeline": {
+      "title": "Active chain",
+      "hint": "If any stage is in Observe / Off, hits are only logged and not blocked.",
+      "detect": "Rule detection",
+      "autoBan": "Auto ban",
+      "enforce": "nginx enforcement",
+      "on": "On",
+      "off": "Off"
+    },
+    "mode": {
+      "observe": "Observe",
+      "block": "Block",
+      "closed": "Off",
+      "detecting": "Detecting"
+    },
+    "settings": {
+      "title": "Detection policy (WAF rule engine)",
+      "enabled": "WAF master switch",
+      "hitMode": "Hit handling",
+      "observeHint": "Observe only logs, never bans",
+      "banResetHours": "Offence counter reset (hours)",
+      "banResetHoursHint": "The auto-ban switch is configured under Ban enforcement below",
+      "banLadder": "Ban ladder (minutes)",
+      "banLadderHint": "1st/2nd/3rd… hits take successive ladder steps; beyond the last step the last value repeats",
+      "exempt": "Rule exemption addresses (one IP / CIDR per line)",
+      "save": "Save detection policy",
+      "exemptHint": "Exempt addresses are neither checked nor logged when rules match. Built-in: 127.0.0.1 / ::1."
+    },
+    "enforce": {
+      "title": "Ban enforcement (Security Center)",
+      "enable": "Enable ban enforcement",
+      "enableHint": "When off, only observe without changing nginx",
+      "observe": "Observe mode",
+      "observeHint": "Decisions as usual; enforcement only logs",
+      "autoBan": "Auto ban (WAF / scanners)",
+      "autoBanHint": "Master switch; when off all detection only logs",
+      "cc": "CC rate limit",
+      "ccHint": "nginx limit_req",
+      "ccRate": "Rate r/s",
+      "ccBurst": "Burst",
+      "whitelist": "Trusted source whitelist (one IP / CIDR per line)",
+      "save": "Save and enforce",
+      "saveHint": "Auto/manual/region bans and real IP restoration share this policy. Saving writes nginx and reloads; failures roll back automatically."
+    },
+    "realIp": {
+      "title": "Real IP restoration (sites behind CDN / reverse proxy)",
+      "unsupported": "nginx unavailable or realip module missing",
+      "supported": "Log and ban by real client IP",
+      "probing": "Detecting nginx capabilities…",
+      "unsupportedMsg": "This nginx is not installed or was not built with http_realip_module; this configuration will not be applied",
+      "unsupportedDesc": "Logs, geo bans and CC rate limits still use the direct connection address (sites behind CF see the node IP). Switch to an nginx build with the realip module, or use Cloudflare-side WAF.",
+      "enable": "Enable restoration",
+      "enableHint": "Only trust the ranges below",
+      "header": "Real IP request header",
+      "headerHint": "Cloudflare uses CF-Connecting-IP; self-hosted proxies commonly use X-Forwarded-For",
+      "cidrs": "Trusted CDN / proxy ranges (one CIDR per line)",
+      "cidrsHint": "Cloudflare ranges are built in by default; these ranges are also protected, so auto bans will never write into them"
+    },
+    "rules": {
+      "title": "Rule list ({n})",
+      "test": "Rule test",
+      "add": "Add custom rule",
+      "builtin": "Built-in"
+    },
+    "category": {
+      "sqli": "SQL injection",
+      "xss": "XSS",
+      "rce": "Command execution",
+      "lfi": "Path traversal",
+      "webshell": "Webshell",
+      "scanner": "Scanner",
+      "sensitive": "Sensitive path",
+      "custom": "Custom"
+    },
+    "scope": {
+      "url": "Path",
+      "query": "Query string",
+      "ua": "UA",
+      "referer": "Referer",
+      "any": "All"
+    },
+    "ruleSeverity": {
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low"
+    },
+    "eventSeverity": {
+      "critical": "Critical",
+      "warn": "Warning",
+      "info": "Info"
+    },
+    "column": {
+      "time": "Time",
+      "severity": "Severity",
+      "kind": "Type",
+      "source": "Source",
+      "detail": "Details",
+      "country": "Region",
+      "count": "Requests",
+      "value": "Value",
+      "until": "Until",
+      "rule": "Rule",
+      "category": "Category",
+      "action": "Action",
+      "enabled": "Enabled",
+      "hitRule": "Matched rule",
+      "request": "Request / evidence",
+      "disposal": "Handling"
+    },
+    "hits": {
+      "categoryAll": "All categories",
+      "ipFilter": "Filter by IP",
+      "query": "Search",
+      "hint": "Hit evidence contains decoded attack payload snippets and can be used for tracing; logs are written to data/waf/hits.jsonl",
+      "capHint": "{total} hit records in total; the table shows the latest {limit} in reverse chronological order. Use category / IP filters to see earlier records",
+      "empty": "No hits. All clear."
+    },
+    "test": {
+      "title": "Rule test",
+      "hint": "Build a request to see which rules it hits without banning; encoding matches the access log.",
+      "method": "Method",
+      "path": "Path + query string",
+      "run": "Test",
+      "sampleSqli": "SQLi sample",
+      "sampleXss": "XSS sample",
+      "sampleLfi": "Traversal sample",
+      "sampleScanner": "Scanner sample",
+      "hitCount": "Matched {n} rules",
+      "noHit": "No rules matched"
+    },
+    "add": {
+      "title": "Add custom rule",
+      "name": "Rule name",
+      "namePlaceholder": "e.g. Block external access to internal debug endpoints",
+      "pattern": "Regex (case-insensitive by default, applied to decoded content)",
+      "patternPlaceholder": "e.g. /internal/debug\\?token=",
+      "scope": "Scope",
+      "action": "Action",
+      "severity": "Severity",
+      "hint": "The regex engine validates the pattern before saving; invalid patterns are rejected and never written to the config."
+    },
+    "toast": {
+      "ipRequired": "Enter an IP or CIDR first",
+      "dryrunFailed": "Dry run failed",
+      "blocked": "Blocked and enforced",
+      "blockedAppliedNginx": "Blocked and enforced to nginx",
+      "blockedCountry": "Blocked {code}; automatically unblocked after 60 minutes",
+      "unblocked": "Unblocked",
+      "policyApplied": "Ban policy pushed to nginx",
+      "applyFailed": "Failed to enforce",
+      "settingsSaved": "Detection policy saved and hot-reloaded",
+      "ruleAdded": "Rule added and active",
+      "deleted": "Deleted",
+      "nameRequired": "Rule name and regex are both required",
+      "scopeRequired": "Select at least one scope",
+      "pathRequired": "Enter a path"
+    },
+    "modal": {
+      "blockIpTitle": "Block {ip}?",
+      "blockCountryTitle": "Block region {code}?",
+      "confirmBlock": "Confirm block",
+      "dryrunWarning": "{warning}.",
+      "blockIpContent": "Duration {duration}. You can unblock it from Current bans on the Security posture tab.",
+      "blockCountryContent": "{requests} requests in the last 5 minutes with {okPct}% normal requests, matching {cidrs} CIDR entries. {warning}",
+      "deleteRuleTitle": "Delete rule \"{name}\"?",
+      "block24h": "Blocked for 24 hours. You can unblock it from Current bans on the Security posture tab (managed centrally by the Security Center)."
+    },
+    "blockReason": {
+      "enforceOff": "Ban enforcement is off in the Security Center",
+      "observe": "The Security Center is in observe mode",
+      "autoBanOff": "The auto-ban master switch is off",
+      "wafOff": "The WAF master switch is off",
+      "modeObserve": "WAF hit handling is set to observe mode"
+    },
+    "chart": {
+      "rps": "RPS",
+      "baseline": "Baseline"
+    },
+    "reason": {
+      "manual": "Manual",
+      "manualCountry": "Manual region block",
+      "wafManual": "WAF manual block"
+    },
+    "action": {
+      "block": "Block"
+    }
+  }
+}

@@ -17,10 +17,10 @@
     <a-alert v-if="error" type="warning" show-icon :message="error" style="margin-bottom: 10px" />
     <a-spin :spinning="loading">
       <div class="fb-list">
-        <div v-if="!entries.length && !loading && !error" class="dim" style="padding: 16px; text-align: center">空目录</div>
+        <div v-if="!entries.length && !loading && !error" class="dim" style="padding: 16px; text-align: center">{{ t('components.fileBrowser.empty') }}</div>
         <div v-if="upTarget" class="fb-item" @click="browse(upTarget)">
           <ArrowUpOutlined />
-          <span style="margin-left: 8px">..（上级目录）</span>
+          <span style="margin-left: 8px">{{ t('components.fileBrowser.parent') }}</span>
         </div>
         <div
           v-for="e in entries"
@@ -32,27 +32,27 @@
           <FolderOutlined v-if="e.isDir" style="color: var(--color-corporate-blue)" />
           <FileOutlined v-else />
           <span style="margin-left: 8px">{{ e.name }}</span>
-          <span v-if="e.isDir" class="dim fb-hint">进入</span>
+          <span v-if="e.isDir" class="dim fb-hint">{{ t('components.fileBrowser.enter') }}</span>
           <span v-else class="dim fb-meta">{{ fmtBytes(e.size) }} · {{ e.modTime }}</span>
         </div>
         <div v-if="truncated" class="dim" style="padding: 10px 12px; text-align: center">
-          条目过多，仅显示前 {{ entries.length }} 项，请直接输入路径定位
+          {{ t('components.fileBrowser.truncated', { n: entries.length }) }}
         </div>
       </div>
     </a-spin>
     <div style="margin-top: 12px; display: flex; gap: 8px">
       <a-input v-model:value="manualPath" :placeholder="manualPlaceholder" size="small" @press-enter="browse(manualPath)" />
-      <a-button size="small" @click="browse(manualPath)">前往</a-button>
+      <a-button size="small" @click="browse(manualPath)">{{ t('components.fileBrowser.go') }}</a-button>
       <!-- 输入的是文件路径时「前往」只会报「无法读取目录」；直接回传输入值更符合预期 -->
       <a-button
         v-if="mode === 'any'" size="small" :disabled="!manualPath.trim()"
-        title="不进入目录，直接把输入框里的路径作为选择结果" @click="useManualPath"
-      >用此路径</a-button>
+        :title="t('components.fileBrowser.useManualTip')" @click="useManualPath"
+      >{{ t('components.fileBrowser.useManual') }}</a-button>
     </div>
     <div class="fb-foot">
-      <span class="dim fb-current">当前：{{ currentPath }}</span>
+      <span class="dim fb-current">{{ t('components.fileBrowser.current', { path: currentPath }) }}</span>
       <a-space>
-        <a-button @click="close">取消</a-button>
+        <a-button @click="close">{{ t('common.cancel') }}</a-button>
         <!-- antd 的禁用按钮不派发鼠标事件，tooltip 需要外层 span 才能触发 -->
         <a-tooltip :title="confirmDisabledTip">
           <span style="display: inline-block">
@@ -73,8 +73,11 @@
 //   file —— 只能选文件，未选中时「确定」禁用（避免点了没反应）；
 //   any  —— 选中文件回传文件完整路径，未选文件时回传当前目录（目录传输/目标目录都用它）。
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getQuiet, fmtBytes } from '../api'
 import { FolderOutlined, FileOutlined, ArrowUpOutlined } from '@ant-design/icons-vue'
+
+const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -109,9 +112,9 @@ const rootLabel = computed(() => {
   return hit.sort((a, b) => b.length - a.length)[0] || firstRoot.value
 })
 const manualPlaceholder = computed(() =>
-  props.hostId ? '或直接输入主机上的绝对路径' : '或直接输入路径（面板所在主机/容器内路径）'
+  props.hostId ? t('components.fileBrowser.placeholderHost') : t('components.fileBrowser.placeholderLocal')
 )
-const defaultTitle = computed(() => (props.mode === 'file' ? '选择文件' : '选择文件或目录'))
+const defaultTitle = computed(() => (props.mode === 'file' ? t('components.fileBrowser.titleFile') : t('components.fileBrowser.titleAny')))
 
 // 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示，
 // 否则点上去只会得到一个「目录不在允许范围内」的错误。
@@ -167,7 +170,7 @@ const browse = async (p?: string) => {
     selected.value = ''
     manualPath.value = currentPath.value
   } catch (e: any) {
-    error.value = String(e?.response?.data?.error || e?.message || '目录读取失败')
+    error.value = String(e?.response?.data?.error || e?.message || t('components.fileBrowser.readFailed'))
   } finally {
     loading.value = false
   }
@@ -182,15 +185,15 @@ const onEntryClick = (e: any) => {
 }
 
 const confirmLabel = computed(() => {
-  if (props.mode === 'file') return '确定'
+  if (props.mode === 'file') return t('common.ok')
   // 目录/文件皆可：选中了文件就用文件完整路径
-  return selected.value ? '用选中文件' : '选择此目录'
+  return selected.value ? t('components.fileBrowser.pickFile') : t('components.fileBrowser.pickDir')
 })
 
 // 未选文件时给按钮加禁用与提示，而不是静默 return（用户会以为点了没反应）
 const confirmDisabledTip = computed(() => {
   if (props.mode !== 'file' || selected.value) return ''
-  return '请先点击选择一个文件（点文件夹是进入目录）'
+  return t('components.fileBrowser.needFile')
 })
 
 const confirmPick = () => {

@@ -1,0 +1,10 @@
+{
+  "docker.info_failed": "Failed to load Docker info",
+  "docker.containers_failed": "Failed to load containers",
+  "docker.stats_failed": "Failed to load container stats",
+  "docker.container_action_failed": "Container action failed",
+  "docker.images_failed": "Failed to load images",
+  "docker.image_remove_failed": "Failed to remove the image",
+  "docker.networks_failed": "Failed to load networks",
+  "docker.volumes_failed": "Failed to load volumes"
+}

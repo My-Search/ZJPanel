@@ -10,7 +10,7 @@
           <div v-if="dragOver" class="fm-drop-overlay">
             <div class="fm-drop-hint">
               <UploadOutlined style="font-size: 36px" />
-              <span>松开上传到 {{ path }}</span>
+              <span>{{ t('terminal.file.uploadRelease', { path }) }}</span>
             </div>
           </div>
         </Transition>
@@ -21,8 +21,8 @@
             <template v-if="!pathEditing">
               <a-breadcrumb class="fm-crumb" separator="/">
                 <a-breadcrumb-item>
-                  <a class="fm-crumb-link fm-crumb-root" title="根目录" @click="nav('/')">
-                    <HomeOutlined /> 根目录
+                  <a class="fm-crumb-link fm-crumb-root" :title="t('terminal.file.root')" @click="nav('/')">
+                    <HomeOutlined /> {{ t('terminal.file.root') }}
                   </a>
                 </a-breadcrumb-item>
                 <a-breadcrumb-item v-for="seg in pathSegs" :key="seg.path">
@@ -30,52 +30,52 @@
                     @click="nav(seg.path)">{{ seg.name }}</a>
                 </a-breadcrumb-item>
               </a-breadcrumb>
-              <button type="button" class="fm-path-edit" title="输入路径跳转" aria-label="输入路径跳转"
+              <button type="button" class="fm-path-edit" :title="t('terminal.file.pathEdit')" :aria-label="t('terminal.file.pathEdit')"
                 @click="startPathEdit">
                 <FormOutlined />
               </button>
             </template>
             <a-input v-else ref="pathInputRef" v-model:value="pathInput" class="fm-path-input" size="small"
               placeholder="/etc/nginx/nginx.conf" @press-enter="nav(pathInput)" @blur="pathEditing = false">
-              <template #suffix><span class="fm-dim">回车跳转</span></template>
+              <template #suffix><span class="fm-dim">{{ t('terminal.file.pathEnter') }}</span></template>
             </a-input>
           </div>
 
           <!-- 工具栏：导航组 | 新建组，右侧补当前条目数 -->
           <div class="fm-bar">
             <div class="fm-tools">
-              <button type="button" class="fm-tool" :disabled="path === '/'" title="上一级" aria-label="上一级"
+              <button type="button" class="fm-tool" :disabled="path === '/'" :title="t('terminal.file.up')" :aria-label="t('terminal.file.up')"
                 @click="nav(parentPath(path))">
                 <ArrowUpOutlined />
               </button>
-              <button type="button" class="fm-tool" :class="{ 'is-busy': loading }" title="刷新" aria-label="刷新"
+              <button type="button" class="fm-tool" :class="{ 'is-busy': loading }" :title="t('common.refresh')" :aria-label="t('common.refresh')"
                 @click="load">
                 <ReloadOutlined />
               </button>
               <button type="button" class="fm-tool" :class="{ 'is-on': showHidden }"
-                :title="showHidden ? '不显示隐藏文件' : '显示隐藏文件'"
-                :aria-label="showHidden ? '不显示隐藏文件' : '显示隐藏文件'" @click="showHidden = !showHidden">
+                :title="showHidden ? t('terminal.file.hideHidden') : t('terminal.file.showHidden')"
+                :aria-label="showHidden ? t('terminal.file.hideHidden') : t('terminal.file.showHidden')" @click="showHidden = !showHidden">
                 <EyeInvisibleOutlined v-if="showHidden" /><EyeOutlined v-else />
               </button>
             </div>
             <span class="fm-rule"></span>
             <div class="fm-tools">
-              <button type="button" class="fm-tool" title="新建文件" aria-label="新建文件" @click="promptNew('file')">
+              <button type="button" class="fm-tool" :title="t('terminal.file.newFile')" :aria-label="t('terminal.file.newFile')" @click="promptNew('file')">
                 <FileAddOutlined />
               </button>
-              <button type="button" class="fm-tool" title="新建文件夹" aria-label="新建文件夹" @click="promptNew('dir')">
+              <button type="button" class="fm-tool" :title="t('terminal.file.newDir')" :aria-label="t('terminal.file.newDir')" @click="promptNew('dir')">
                 <FolderAddOutlined />
               </button>
               <!-- 原 a-upload 会在触发器外再套一层 role="button"，形成按钮套按钮；
                    改为隐藏 file input + 自有按钮触发，避免嵌套交互元素 -->
               <input ref="fileInputRef" type="file" multiple class="fm-file-input" @change="onPickFiles" />
-              <button type="button" class="fm-tool" title="上传到当前目录" aria-label="上传到当前目录"
+              <button type="button" class="fm-tool" :title="t('terminal.file.uploadHere')" :aria-label="t('terminal.file.uploadHere')"
                 @click="pickFiles">
                 <UploadOutlined />
               </button>
             </div>
             <span class="fm-grow"></span>
-            <span class="fm-count">{{ visibleEntries.length }} 项</span>
+            <span class="fm-count">{{ t('terminal.file.count', { n: visibleEntries.length }) }}</span>
           </div>
         </header>
 
@@ -92,26 +92,26 @@
               </template>
               <template v-else-if="column.key === 'size'">
                 <span v-if="record.isDir" class="fm-dim">—</span>
-                <template v-else>{{ fmtSize(record.size) }}</template>
+                <template v-else>{{ fmtBytes(record.size) }}</template>
               </template>
               <template v-else-if="column.key === 'modTime'">
-                {{ fmtTime(record.modTime) }}
+                {{ fmtModTime(record.modTime) }}
               </template>
               <template v-else-if="column.key === 'act'">
                 <a-dropdown :trigger="['click']">
-                  <a-button size="small" type="text" aria-label="更多操作" title="更多操作">
+                  <a-button size="small" type="text" :aria-label="t('terminal.file.more')" :title="t('terminal.file.more')">
                     <MoreOutlined />
                   </a-button>
                   <template #overlay>
                     <a-menu @click="({ key }: any) => rowAction(key as string, record)">
-                      <a-menu-item v-if="!record.isDir" key="download">下载</a-menu-item>
-                      <a-menu-item v-if="!record.isDir" key="edit">编辑</a-menu-item>
-                      <a-menu-item key="rename">重命名</a-menu-item>
-                      <a-menu-item key="chmod">修改权限</a-menu-item>
-                      <a-menu-item key="zip">压缩为 zip</a-menu-item>
-                      <a-menu-item key="targz">压缩为 tar.gz</a-menu-item>
-                      <a-menu-item v-if="isArchive(record.name)" key="decompress">解压到当前目录</a-menu-item>
-                      <a-menu-item key="delete" danger>删除{{ record.isDir ? '（含子目录）' : '' }}</a-menu-item>
+                      <a-menu-item v-if="!record.isDir" key="download">{{ t('terminal.file.download') }}</a-menu-item>
+                      <a-menu-item v-if="!record.isDir" key="edit">{{ t('common.edit') }}</a-menu-item>
+                      <a-menu-item key="rename">{{ t('terminal.file.rename') }}</a-menu-item>
+                      <a-menu-item key="chmod">{{ t('terminal.file.chmod') }}</a-menu-item>
+                      <a-menu-item key="zip">{{ t('terminal.file.zip') }}</a-menu-item>
+                      <a-menu-item key="targz">{{ t('terminal.file.targz') }}</a-menu-item>
+                      <a-menu-item v-if="isArchive(record.name)" key="decompress">{{ t('terminal.file.decompress') }}</a-menu-item>
+                      <a-menu-item key="delete" danger>{{ record.isDir ? t('terminal.file.deleteWithChildren') : t('common.delete') }}</a-menu-item>
                     </a-menu>
                   </template>
                 </a-dropdown>
@@ -126,11 +126,11 @@
         <div class="fm-bar fm-editor-bar">
           <a-button size="small" @click="closeEditor"><ArrowLeftOutlined /></a-button>
           <span class="fm-editor-name" :title="editing.path">{{ editing.path }}</span>
-          <span v-if="editing.binary" class="fm-warn">二进制文件，不可编辑</span>
-          <span v-else-if="editing.truncated" class="fm-warn">文件过大，仅显示前 2MB，保存将覆盖全文！</span>
-          <a-tag v-else-if="dirty" color="orange">未保存</a-tag>
+          <span v-if="editing.binary" class="fm-warn">{{ t('terminal.file.binaryWarn') }}</span>
+          <span v-else-if="editing.truncated" class="fm-warn">{{ t('terminal.file.truncatedWarn') }}</span>
+          <a-tag v-else-if="dirty" color="orange">{{ t('terminal.file.unsaved') }}</a-tag>
           <span class="fm-grow"></span>
-          <a-button size="small" type="primary" :disabled="editing.binary || !dirty" @click="save">{{ editing.binary ? '不可编辑' : '保存' }}</a-button>
+          <a-button size="small" type="primary" :disabled="editing.binary || !dirty" @click="save">{{ editing.binary ? t('terminal.file.notEditable') : t('common.save') }}</a-button>
         </div>
         <div class="fm-editor-box">
           <AceEditor v-model="editing.content" :mode="editMode" :readonly="editing.binary || editing.truncated" />
@@ -138,7 +138,7 @@
       </div>
     </template>
     <div v-else class="fm-empty">
-      <a-empty description="选中左侧 SSH 标签后即可浏览远程文件" />
+      <a-empty :description="t('terminal.file.empty')" />
     </div>
 
     <!-- 输入弹窗（新建/重命名/权限） -->
@@ -148,21 +148,21 @@
     </a-modal>
 
     <!-- 确认弹窗（删除等） -->
-    <a-modal v-model:open="confirm.open" :title="confirm.title" ok-text="确认" ok-type="danger" @ok="confirm.onOk" :width="420">
+    <a-modal v-model:open="confirm.open" :title="confirm.title" :ok-text="t('common.confirm')" ok-type="danger" @ok="confirm.onOk" :width="420">
       <div class="fm-hint">{{ confirm.body }}</div>
     </a-modal>
 
     <!-- 上传进度弹窗 -->
-    <a-modal v-model:open="uploadProgress.open" title="上传中…" :closable="false" :maskClosable="false"
+    <a-modal v-model:open="uploadProgress.open" :title="t('terminal.file.uploading')" :closable="false" :maskClosable="false"
       :footer="null" :width="420">
       <div class="fm-upload-progress">
         <a-progress :percent="uploadProgress.percent" :status="uploadProgress.failed ? 'exception' : 'active'" size="small" />
         <div class="fm-upload-detail">
-          <span>{{ uploadProgress.current }} / {{ uploadProgress.total }} 个文件</span>
+          <span>{{ t('terminal.file.uploadCount', { current: uploadProgress.current, total: uploadProgress.total }) }}</span>
           <span v-if="uploadProgress.currentName" class="fm-dim fm-upload-name">{{ uploadProgress.currentName }}</span>
         </div>
         <div v-if="uploadProgress.failed" class="fm-upload-fail">
-          {{ uploadProgress.failCount }} 个文件上传失败
+          {{ t('terminal.file.uploadFailed', { n: uploadProgress.failCount }) }}
         </div>
       </div>
     </a-modal>
@@ -171,8 +171,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, post, upload } from '../api'
+import { fmtBytes, fmtDateTime } from '../utils/format'
 import {
   ArrowUpOutlined, ReloadOutlined, EyeOutlined, EyeInvisibleOutlined, FileAddOutlined,
   FolderAddOutlined, UploadOutlined, FolderOutlined, FileOutlined, MoreOutlined,
@@ -183,6 +185,7 @@ import AceEditor from './AceEditor.vue'
 interface FEntry { name: string; size: number; perm: string; mode: string; modTime: string; isDir: boolean }
 
 const props = defineProps<{ hostId: number | null }>()
+const { t } = useI18n()
 
 const path = ref('/')
 const entries = ref<FEntry[]>([])
@@ -222,12 +225,12 @@ const startPathEdit = async () => { pathInput.value = path.value; pathEditing.va
 // ---- 列表 ----
 // 目录恒排前，其次按所点列排序
 const cmpDir = (a: FEntry, b: FEntry) => (b.isDir ? 1 : 0) - (a.isDir ? 1 : 0)
-const cols = [
-  { title: '名称', key: 'name', sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.name.localeCompare(b.name) },
-  { title: '大小', key: 'size', width: 88, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.size - b.size },
-  { title: '修改时间', key: 'modTime', width: 122, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.modTime.localeCompare(b.modTime) },
+const cols = computed(() => [
+  { title: t('common.name'), key: 'name', sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.name.localeCompare(b.name) },
+  { title: t('terminal.file.size'), key: 'size', width: 88, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.size - b.size },
+  { title: t('terminal.file.modified'), key: 'modTime', width: 122, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.modTime.localeCompare(b.modTime) },
   { key: 'act', width: 48 },
-]
+])
 
 const visibleEntries = computed(() =>
   showHidden.value ? entries.value : entries.value.filter(e => !e.name.startsWith('.')))
@@ -265,7 +268,7 @@ const openEditor = async (rec: FEntry) => {
       original: rd.binary ? '' : rd.content,
       binary: rd.binary, truncated: rd.truncated,
     }
-    if (rd.binary) message.warning('二进制文件不支持编辑，可下载后本地处理')
+    if (rd.binary) message.warning(t('terminal.file.binaryEditTip'))
   } catch { /* toast 由拦截器处理 */ }
 }
 const dirty = computed(() => !!editing.value && editing.value.content !== editing.value.original)
@@ -286,7 +289,7 @@ const save = async () => {
   try {
     await post(api('/write'), { path: editing.value.path, content: editing.value.content })
     editing.value.original = editing.value.content
-    message.success('已保存到远程服务器')
+    message.success(t('terminal.file.savedRemote'))
   } catch { /* toast 由拦截器处理 */ }
 }
 const closeEditor = () => { editing.value = null }
@@ -305,7 +308,7 @@ const rowAction = (key: string, rec: FEntry) => {
     case 'edit': openEditor(rec); break
     case 'rename':
       prompt.value = {
-        open: true, title: '重命名', placeholder: rec.name, hint: full, value: rec.name,
+        open: true, title: t('terminal.file.rename'), placeholder: rec.name, hint: full, value: rec.name,
         onOk: async () => {
           const np = joinPath(path.value, prompt.value.value)
           if (np === full) return
@@ -317,7 +320,7 @@ const rowAction = (key: string, rec: FEntry) => {
       break
     case 'chmod':
       prompt.value = {
-        open: true, title: '修改权限', placeholder: rec.perm, hint: full + '（八进制，如 0644）', value: rec.perm,
+        open: true, title: t('terminal.file.chmod'), placeholder: rec.perm, hint: t('terminal.file.chmodHint', { path: full }), value: rec.perm,
         onOk: async () => {
           await post(api('/chmod'), { path: full, mode: prompt.value.value })
           prompt.value.open = false
@@ -328,22 +331,22 @@ const rowAction = (key: string, rec: FEntry) => {
     case 'zip':
     case 'targz': {
       const dest = key === 'zip' ? full + '.zip' : full + '.tar.gz'
-      message.loading({ content: '压缩中…', key: 'cmprs' })
+      message.loading({ content: t('terminal.file.compressing'), key: 'cmprs' })
       post(api('/compress'), { paths: [full], format: key, dest })
-        .then(() => { message.success({ content: '已生成 ' + path2Base(dest), key: 'cmprs' }); load() })
-        .catch(() => message.error({ content: '压缩失败', key: 'cmprs' }))
+        .then(() => { message.success({ content: t('terminal.file.compressDone', { name: path2Base(dest) }), key: 'cmprs' }); load() })
+        .catch(() => message.error({ content: t('terminal.file.compressFailed'), key: 'cmprs' }))
       break
     }
     case 'decompress':
-      message.loading({ content: '解压中…', key: 'cmprs' })
+      message.loading({ content: t('terminal.file.decompressing'), key: 'cmprs' })
       post(api('/decompress'), { path: full, destDir: path.value })
-        .then(() => { message.success({ content: '解压完成', key: 'cmprs' }); load() })
-        .catch(() => message.error({ content: '解压失败', key: 'cmprs' }))
+        .then(() => { message.success({ content: t('terminal.file.decompressDone'), key: 'cmprs' }); load() })
+        .catch(() => message.error({ content: t('terminal.file.decompressFailed'), key: 'cmprs' }))
       break
     case 'delete':
       confirm.value = {
-        open: true, title: '删除确认',
-        body: `确认删除「${rec.name}」？${rec.isDir ? '目录及全部子内容将被递归删除，' : ''}此操作不可恢复。`,
+        open: true, title: t('terminal.file.deleteTitle'),
+        body: t('terminal.file.deleteBody', { name: rec.name, dirHint: rec.isDir ? t('terminal.file.deleteDirHint') : '' }),
         onOk: async () => {
           await post(api('/delete'), { paths: [full] })
           confirm.value.open = false
@@ -359,8 +362,9 @@ const isArchive = (n: string) => /\.(zip|tar\.gz|tgz)$/i.test(n)
 // ---- 新建 ----
 const promptNew = (kind: 'file' | 'dir') => {
   prompt.value = {
-    open: true, title: kind === 'file' ? '新建文件' : '新建文件夹', placeholder: kind === 'file' ? '例如 app.conf' : '例如 logs',
-    hint: '位置：' + path.value, value: '',
+    open: true, title: kind === 'file' ? t('terminal.file.newFile') : t('terminal.file.newDir'),
+    placeholder: kind === 'file' ? t('terminal.file.namePh') : t('terminal.file.dirNamePh'),
+    hint: t('terminal.file.newLocation', { path: path.value }), value: '',
     onOk: async () => {
       const name = prompt.value.value.trim()
       if (!name) return
@@ -423,9 +427,9 @@ const uploadFiles = async (items: { file: File; relativePath: string }[]) => {
   // 短暂停留后关闭弹窗
   setTimeout(() => { prog.open = false }, prog.failed ? 1500 : 500)
   if (!prog.failed) {
-    message.success(`已上传 ${prog.total} 个文件`)
+    message.success(t('terminal.file.uploadOk', { n: prog.total }))
   } else {
-    message.warning(`${prog.total - prog.failCount} 个文件上传成功，${prog.failCount} 个失败`)
+    message.warning(t('terminal.file.uploadPartial', { ok: prog.total - prog.failCount, fail: prog.failCount }))
   }
   load()
 }
@@ -507,22 +511,8 @@ const readAllEntries = (reader: FileSystemDirectoryReader): Promise<FileSystemEn
 }
 
 // ---- 格式化 ----
-const fmtSize = (n: number) => {
-  if (n < 1024) return n + ' B'
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let v = n
-  let i = -1
-  do { v /= 1024; i++ } while (v >= 1024 && i < units.length - 1)
-  return v.toFixed(v >= 100 ? 0 : 1) + ' ' + units[i]
-}
-const fmtTime = (s: string) => {
-  const d = new Date(s)
-  if (isNaN(d.getTime())) return s
-  const now = new Date()
-  const pad = (x: number) => String(x).padStart(2, '0')
-  const hm = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  return d.getFullYear() === now.getFullYear() ? hm : `${d.getFullYear()}-${hm}`
-}
+// 远端 modTime 理论上可解析；异常字符串原样返回，避免显示 Invalid Date
+const fmtModTime = (s: string) => (isNaN(new Date(s).getTime()) ? s : fmtDateTime(s))
 // 供内嵌终端工具栏直接触发上传：打开当前目录的文件选择器
 defineExpose({ pickFiles })
 </script>

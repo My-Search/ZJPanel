@@ -8,56 +8,57 @@
           <div>
             <div class="ov-name">zj-mesh-net</div>
             <div class="ov-desc">
-              跨主机端口转发的逻辑覆盖网：两端 Agent 都出站连面板，经面板中继互通，不需要公网入站。
+              {{ t('mesh.page.ovDesc') }}
               <template v-if="tunnelUpCount">
-                已启用三层隧道的主机可直接 <b>ping 通</b> 组网地址（如 {{ firstTunnelIP }}）。
+                {{ t('mesh.page.ovTunnelOnPrefix') }}
+                <b>{{ t('mesh.page.pingThrough') }}</b>
+                {{ t('mesh.page.ovTunnelOnSuffix', { ip: firstTunnelIP }) }}
               </template>
               <template v-else>
-                开启某台主机的「隧道」后，Agent 会建 TUN 网卡并注入 10.10.0.0/24 路由，
-                之后即可 ping 通组网地址；未开启时虚拟 IP 只是转发规则的目标标识。
+                {{ t('mesh.page.ovTunnelOff') }}
               </template>
             </div>
           </div>
         </div>
         <a-space wrap>
-          <a-button size="small" :loading="loading" @click="load">刷新</a-button>
-          <a-button size="small" :loading="syncing" @click="resync">重新同步</a-button>
+          <a-button size="small" :loading="loading" @click="load">{{ t('common.refresh') }}</a-button>
+          <a-button size="small" :loading="syncing" @click="resync">{{ t('mesh.page.resync') }}</a-button>
           <a-button size="small" type="primary" @click="openCreate">
-            <PlusOutlined /> 新建跨主机转发
+            <PlusOutlined /> {{ t('mesh.page.createRule') }}
           </a-button>
         </a-space>
       </div>
 
       <div class="stats">
         <div class="stat">
-          <div class="k">组网网段</div>
+          <div class="k">{{ t('mesh.page.statCidr') }}</div>
           <div class="v mono">{{ view.cidr || '10.10.0.0/24' }}</div>
         </div>
         <div class="stat">
-          <div class="k">在线节点</div>
+          <div class="k">{{ t('mesh.page.statOnline') }}</div>
           <div class="v">{{ view.stats?.onlineNodes ?? 0 }} / {{ view.stats?.totalNodes ?? 0 }}</div>
         </div>
         <div class="stat">
-          <div class="k">隧道就绪</div>
+          <div class="k">{{ t('mesh.page.statTunnelReady') }}</div>
           <div class="v">
             {{ tunnelUpCount }} / {{ tunnelWantCount }}
             <span v-if="tunnelWantCount" class="stat-sub-inline">
-              {{ tunnelUpCount === tunnelWantCount ? '全部连通' : '部分异常' }}
+              {{ tunnelUpCount === tunnelWantCount ? t('mesh.page.tunnelAllConnected') : t('mesh.page.tunnelPartial') }}
             </span>
           </div>
         </div>
         <div class="stat">
-          <div class="k">隧道流量</div>
+          <div class="k">{{ t('mesh.page.statTunnelTraffic') }}</div>
           <div class="v mono" :title="`↓ ${fmtBytes(view.stats?.tunnelRx || 0)} · ↑ ${fmtBytes(view.stats?.tunnelTx || 0)}`">
             ↓{{ fmtBytes(view.stats?.tunnelRx || 0) }} ↑{{ fmtBytes(view.stats?.tunnelTx || 0) }}
           </div>
         </div>
         <div class="stat">
-          <div class="k">活跃转发</div>
+          <div class="k">{{ t('mesh.page.statActiveRules') }}</div>
           <div class="v">{{ view.stats?.activeRules ?? 0 }} / {{ view.stats?.totalRules ?? 0 }}</div>
         </div>
         <div class="stat">
-          <div class="k">转发流量</div>
+          <div class="k">{{ t('mesh.page.statForwardTraffic') }}</div>
           <div class="v mono" :title="`↓ ${fmtBytes(view.stats?.bytesIn || 0)} · ↑ ${fmtBytes(view.stats?.bytesOut || 0)}`">
             ↓{{ fmtBytes(view.stats?.bytesIn || 0) }} ↑{{ fmtBytes(view.stats?.bytesOut || 0) }}
           </div>
@@ -68,12 +69,12 @@
     <!-- 拓扑：隧道开关就在节点卡片上，转发规则可以直接拖线新建 -->
     <a-card size="small" class="topo-card">
       <template #title>
-        <span class="card-title"><ShareAltOutlined /> 可视化组网拓扑</span>
+        <span class="card-title"><ShareAltOutlined /> {{ t('mesh.page.topoTitle') }}</span>
         <span class="legend">
-          <span class="lg"><i class="line tunnel up" />加密隧道已连通</span>
-          <span class="lg"><i class="line forward" />跨主机转发（箭头为流向）</span>
-          <span class="lg"><i class="line forward off" />已停用</span>
-          <span class="lg hint">拖动节点右缘圆点到另一台 = 新建转发 · 画布可平移缩放</span>
+          <span class="lg"><i class="line tunnel up" />{{ t('mesh.page.legendTunnel') }}</span>
+          <span class="lg"><i class="line forward" />{{ t('mesh.page.legendForward') }}</span>
+          <span class="lg"><i class="line forward off" />{{ t('mesh.page.legendStopped') }}</span>
+          <span class="lg hint">{{ t('mesh.page.legendHint') }}</span>
         </span>
       </template>
       <MeshTopology
@@ -89,8 +90,8 @@
     <!-- 规则表 -->
     <a-card size="small" class="rules-card">
       <template #title>
-        <span class="card-title"><SwapOutlined /> 跨主机转发规则</span>
-        <a-tag v-if="view.rules?.length" color="green">已启用 {{ view.stats?.activeRules ?? 0 }}</a-tag>
+        <span class="card-title"><SwapOutlined /> {{ t('mesh.page.rulesTitle') }}</span>
+        <a-tag v-if="view.rules?.length" color="green">{{ t('mesh.page.rulesEnabled', { n: view.stats?.activeRules ?? 0 }) }}</a-tag>
       </template>
 
       <a-table
@@ -102,8 +103,8 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div class="name-cell">
-              <span class="rname">{{ record.name || `规则 #${record.id}` }}</span>
-              <a-tag v-if="!record.enabled" color="default">已停用</a-tag>
+              <span class="rname">{{ record.name || t('mesh.page.ruleFallback', { id: record.id }) }}</span>
+              <a-tag v-if="!record.enabled" color="default">{{ t('mesh.status.disabled') }}</a-tag>
             </div>
           </template>
           <template v-else-if="column.key === 'src'">
@@ -128,25 +129,25 @@
             <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
           </template>
           <template v-else-if="column.key === 'latency'">
-            <span class="mono rtt" :title="'入口主机 RTT + 目标主机 RTT（经面板中继的往返估算）'">
+            <span class="mono rtt" :title="t('mesh.page.rttHint')">
               {{ record.latencyUs ? '≈ ' + fmtRtt(record.latencyUs) : '—' }}
             </span>
           </template>
           <template v-else-if="column.key === 'traffic'">
-            <div class="mono">{{ record.activeConns || 0 }} 连接</div>
+            <div class="mono">{{ t('mesh.page.connCount', { n: record.activeConns || 0 }) }}</div>
             <div class="sub">↓ {{ fmtBytes(record.bytesIn || 0) }} · ↑ {{ fmtBytes(record.bytesOut || 0) }}</div>
           </template>
           <template v-else-if="column.key === 'actions'">
             <a-space size="small" wrap>
-              <a-button size="small" type="link" @click="openEdit(record)">编辑</a-button>
+              <a-button size="small" type="link" @click="openEdit(record)">{{ t('common.edit') }}</a-button>
               <a-popconfirm
-                :title="record.enabled ? '停用后入口监听立即断开，确认？' : '启用后立即开始监听，确认？'"
-                ok-text="确认" cancel-text="取消" @confirm="toggle(record)"
+                :title="record.enabled ? t('mesh.confirm.stop') : t('mesh.confirm.start')"
+                :ok-text="t('common.confirm')" :cancel-text="t('common.cancel')" @confirm="toggle(record)"
               >
-                <a-button size="small" type="link">{{ record.enabled ? '停用' : '启用' }}</a-button>
+                <a-button size="small" type="link">{{ record.enabled ? t('mesh.action.stop') : t('common.enable') }}</a-button>
               </a-popconfirm>
-              <a-popconfirm title="删除后不可恢复，确认？" ok-text="删除" cancel-text="取消" @confirm="remove(record)">
-                <a-button size="small" type="link" danger>删除</a-button>
+              <a-popconfirm :title="t('mesh.confirm.delete')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="remove(record)">
+                <a-button size="small" type="link" danger>{{ t('common.delete') }}</a-button>
               </a-popconfirm>
             </a-space>
           </template>
@@ -157,7 +158,7 @@
       <div v-else class="rule-cards">
         <div v-for="r in view.rules || []" :key="r.id" class="rule-card" :class="{ hot: hotRuleId === r.id }">
           <div class="rc-head">
-            <span class="rname">{{ r.name || `规则 #${r.id}` }}</span>
+            <span class="rname">{{ r.name || t('mesh.page.ruleFallback', { id: r.id }) }}</span>
             <a-tag :color="statusColor(r.status)">{{ statusLabel(r.status) }}</a-tag>
           </div>
           <div class="rc-line">
@@ -167,18 +168,18 @@
           </div>
           <div class="rc-meta">
             <a-tag>{{ (r.protocol || 'tcp').toUpperCase() }}</a-tag>
-            <span v-if="r.latencyUs" class="sub">中继 RTT ≈ {{ fmtRtt(r.latencyUs) }}</span>
-            <span class="sub">{{ r.activeConns || 0 }} 连接 · ↓ {{ fmtBytes(r.bytesIn || 0) }} · ↑ {{ fmtBytes(r.bytesOut || 0) }}</span>
+            <span v-if="r.latencyUs" class="sub">{{ t('mesh.page.relayRtt', { rtt: fmtRtt(r.latencyUs) }) }}</span>
+            <span class="sub">{{ t('mesh.page.connCount', { n: r.activeConns || 0 }) }} · ↓ {{ fmtBytes(r.bytesIn || 0) }} · ↑ {{ fmtBytes(r.bytesOut || 0) }}</span>
           </div>
           <div class="rc-actions">
-            <a-button size="small" @click="openEdit(r)">编辑</a-button>
-            <a-button size="small" @click="toggle(r)">{{ r.enabled ? '停用' : '启用' }}</a-button>
-            <a-popconfirm title="删除后不可恢复，确认？" ok-text="删除" cancel-text="取消" @confirm="remove(r)">
-              <a-button size="small" danger>删除</a-button>
+            <a-button size="small" @click="openEdit(r)">{{ t('common.edit') }}</a-button>
+            <a-button size="small" @click="toggle(r)">{{ r.enabled ? t('mesh.action.stop') : t('common.enable') }}</a-button>
+            <a-popconfirm :title="t('mesh.confirm.delete')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="remove(r)">
+              <a-button size="small" danger>{{ t('common.delete') }}</a-button>
             </a-popconfirm>
           </div>
         </div>
-        <a-empty v-if="!view.rules?.length" description="暂无跨主机转发规则" />
+        <a-empty v-if="!view.rules?.length" :description="t('mesh.page.emptyRules')" />
       </div>
     </a-card>
 
@@ -192,6 +193,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
   ApartmentOutlined, PlusOutlined, ShareAltOutlined, SwapOutlined,
@@ -202,6 +204,7 @@ import { del, fmtBytes, getQuiet, post, wsTopic } from '../api'
 import { fmtRtt } from '../utils/rtt'
 
 const props = defineProps<{ active?: boolean; embedded?: boolean }>()
+const { t } = useI18n()
 
 const view = ref<any>({ nodes: [], rules: [], stats: {} })
 const hosts = ref<any[]>([])
@@ -227,15 +230,15 @@ const measureNarrow = () => {
 const columns = computed(() => {
   const compact = props.embedded
   return [
-    { title: '规则名称', key: 'name', width: compact ? 150 : 190 },
-    { title: '入口主机与监听端口', key: 'src', width: compact ? 150 : 190 },
-    { title: '虚拟 IP 路由', key: 'path', width: compact ? 140 : 190 },
-    { title: '目标主机与本地端口', key: 'dst', width: compact ? 160 : 200 },
-    { title: '协议', key: 'protocol', width: 70 },
-    { title: '状态', key: 'status', width: 90 },
-    { title: '中继 RTT', key: 'latency', width: compact ? 88 : 100 },
-    { title: '连接 / 流量', key: 'traffic', width: compact ? 120 : 150 },
-    { title: '操作', key: 'actions', width: compact ? 150 : 170, ...(compact ? {} : { fixed: 'right' as const }) },
+    { title: t('mesh.page.colName'), key: 'name', width: compact ? 150 : 190 },
+    { title: t('mesh.page.colSrc'), key: 'src', width: compact ? 150 : 190 },
+    { title: t('mesh.page.colPath'), key: 'path', width: compact ? 140 : 190 },
+    { title: t('mesh.page.colDst'), key: 'dst', width: compact ? 160 : 200 },
+    { title: t('mesh.page.colProtocol'), key: 'protocol', width: 70 },
+    { title: t('common.status'), key: 'status', width: 90 },
+    { title: t('mesh.page.colLatency'), key: 'latency', width: compact ? 88 : 100 },
+    { title: t('mesh.page.colTraffic'), key: 'traffic', width: compact ? 120 : 150 },
+    { title: t('common.actions'), key: 'actions', width: compact ? 150 : 170, ...(compact ? {} : { fixed: 'right' as const }) },
   ]
 })
 
@@ -244,10 +247,17 @@ const statusColor = (s: string) => ({
   agent_offline: 'default', agent_too_old: 'orange', pending: 'blue', sync_required: 'orange',
 } as Record<string, string>)[s] || 'default'
 
-const statusLabel = (s: string) => ({
-  active: '运行中', partial: '部分生效', failed: '失败', disabled: '已停用',
-  agent_offline: '目标离线', agent_too_old: 'Agent 过旧', pending: '待生效', sync_required: '待同步',
-} as Record<string, string>)[s] || s || '未知'
+const STATUS_LABELS = computed<Record<string, string>>(() => ({
+  active: t('mesh.status.active'),
+  partial: t('mesh.status.partial'),
+  failed: t('common.failed'),
+  disabled: t('mesh.status.disabled'),
+  agent_offline: t('mesh.status.agentOffline'),
+  agent_too_old: t('mesh.status.agentTooOld'),
+  pending: t('mesh.status.pending'),
+  sync_required: t('mesh.status.syncRequired'),
+}))
+const statusLabel = (s: string) => STATUS_LABELS.value[s] || s || t('common.unknown')
 
 // ===== 三层隧道 =====
 const tunnelBusy = ref<number | null>(null)
@@ -263,12 +273,12 @@ const toggleTunnelById = async (id: number, enabled: boolean) => {
   tunnelBusy.value = id
   try {
     await post(`/api/mesh/tunnel/${id}/${enabled ? 'enable' : 'disable'}`)
-    message.success(enabled ? '已下发开启隧道，Agent 正在建立 TUN' : '已下发关闭隧道')
+    message.success(enabled ? t('mesh.page.msgTunnelOn') : t('mesh.page.msgTunnelOff'))
     // Agent 建链/拆链需要几秒，稍后再拉一次状态。
     setTimeout(load, 2500)
     setTimeout(load, 6000)
   } catch (e: any) {
-    message.error(e?.response?.data?.error || (enabled ? '开启失败' : '关闭失败'))
+    message.error(e?.response?.data?.error || (enabled ? t('mesh.page.msgTunnelOnFailed') : t('mesh.page.msgTunnelOffFailed')))
   } finally {
     tunnelBusy.value = null
   }
@@ -294,7 +304,7 @@ const resync = async () => {
   syncing.value = true
   try {
     await post('/api/mesh/sync')
-    message.success('已让所有主机重新对账组网规则')
+    message.success(t('mesh.page.msgResynced'))
     await load()
   } catch { /* 拦截器已提示 */ } finally {
     syncing.value = false
@@ -313,7 +323,7 @@ const openEditById = (id: number) => {
 const connectNodes = (srcId: number, dstId: number) => {
   const exists = (view.value.rules || []).find((r: any) => r.srcHostId === srcId && r.dstHostId === dstId)
   if (exists) {
-    message.info('这两台主机之间已有转发规则，已打开编辑')
+    message.info(t('mesh.page.msgRuleExists'))
     openEdit(exists)
     return
   }
@@ -326,7 +336,7 @@ const connectNodes = (srcId: number, dstId: number) => {
 const toggle = async (r: any) => {
   try {
     await post(`/api/mesh/rules/${r.id}/toggle?srcHostId=${r.srcHostId}`)
-    message.success(r.enabled ? '已停用' : '已启用')
+    message.success(r.enabled ? t('mesh.page.msgStopped') : t('mesh.page.msgStarted'))
     await load()
   } catch { /* 拦截器已提示 */ }
 }
@@ -340,7 +350,7 @@ const toggleRuleById = (id: number) => {
 const remove = async (r: any) => {
   try {
     await del(`/api/mesh/rules/${r.id}?srcHostId=${r.srcHostId}`)
-    message.success('已删除规则')
+    message.success(t('mesh.page.msgDeleted'))
     await load()
   } catch { /* 拦截器已提示 */ }
 }

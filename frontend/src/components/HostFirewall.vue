@@ -2,63 +2,62 @@
   <div class="fw-pane">
     <a-alert
       v-if="local && agent.nftAvailable === false" type="error" show-icon
-      message="本机防火墙不可用：容器缺少 nftables 或 NET_ADMIN 权限。请使用带 nftables 的镜像并配置 cap_add: [NET_ADMIN]。"
+      :message="t('hosts.firewall.localUnavailable')"
     />
     <a-alert
       v-else-if="!online" type="warning" show-icon
-      :message="`Agent 离线，当前展示面板保存的配置；应用/确认/接管需要 Agent 在线。`"
+      :message="t('hosts.firewall.offline')"
     />
 
     <template v-if="!local || agent.nftAvailable !== false">
       <div class="fw-head">
         <div>
           <div class="fw-title">
-            <span>前置云防火墙</span>
+            <span>{{ t('hosts.firewall.title') }}</span>
             <a-switch
               :checked="policy.enabled" :loading="applying" :disabled="!canEdit"
-              checked-children="开" un-checked-children="关" @change="onToggleEnabled"
+              :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" @change="onToggleEnabled"
             />
             <a-tooltip :title="statusTip">
               <a-tag :color="statusColor" class="status-pill">{{ statusLabel }}</a-tag>
             </a-tooltip>
-            <a-tag v-if="drift" color="red">规则漂移</a-tag>
-            <a-tag v-if="policy.dirty" color="orange">有未应用更改</a-tag>
+            <a-tag v-if="drift" color="red">{{ t('hosts.firewall.drift') }}</a-tag>
+            <a-tag v-if="policy.dirty" color="orange">{{ t('hosts.firewall.dirty') }}</a-tag>
           </div>
           <div class="hint">
-            开启后公网入站默认拒绝，仅白名单端口可达；内网 / Docker / 回环 / 出网回包结构性天然放行。
-            独立表 <span class="mono">inet zjpanel</span>，改规则即自动下发并探活确认。
+            {{ t('hosts.firewall.hintBefore') }}<span class="mono">inet zjpanel</span>{{ t('hosts.firewall.hintAfter') }}
           </div>
         </div>
         <a-space wrap>
-          <a-button size="small" :loading="loading" @click="load">刷新</a-button>
+          <a-button size="small" :loading="loading" @click="load">{{ t('common.refresh') }}</a-button>
         </a-space>
       </div>
 
       <!-- 待确认倒计时（刷新页面/接管后遗留的 pending） -->
       <a-alert
         v-if="pending" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`新规则已下发，正在等待连通性确认（剩余 ${pendingLeft} 秒），超时自动回滚到上一版。`"
+        :message="t('hosts.firewall.pendingConfirm', { seconds: pendingLeft })"
       >
         <template #action>
           <a-space>
-            <a-button size="small" type="primary" :loading="confirming" @click="confirmApply">确认生效</a-button>
-            <a-button size="small" danger :loading="rolling" @click="rollback">立即回滚</a-button>
+            <a-button size="small" type="primary" :loading="confirming" @click="confirmApply">{{ t('hosts.firewall.confirmApply') }}</a-button>
+            <a-button size="small" danger :loading="rolling" @click="rollback">{{ t('hosts.firewall.rollbackNow') }}</a-button>
           </a-space>
         </template>
       </a-alert>
 
       <a-alert
         v-if="agent.conflict" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`系统防火墙仍会拦截面板放行：${agent.conflictDetail || '检测到系统级默认拒绝'}。请先接管（停用 ufw/firewalld），或勾选强制继续。`"
+        :message="t('hosts.firewall.conflict', { detail: agent.conflictDetail || t('hosts.firewall.conflictDefault') })"
       >
         <template #action>
-          <a-checkbox v-model:checked="allowConflict" class="conflict-check">知晓风险继续</a-checkbox>
+          <a-checkbox v-model:checked="allowConflict" class="conflict-check">{{ t('hosts.firewall.allowConflict') }}</a-checkbox>
         </template>
       </a-alert>
 
       <a-alert
         v-if="drift" type="error" show-icon style="margin-bottom: 12px"
-        message="当前 nftables 表与最近一次应用的规则不一致（可能有人手工修改或被其他工具重置）。重新应用一次即可恢复。"
+        :message="t('hosts.firewall.driftAlert')"
       />
 
       <a-alert
@@ -68,43 +67,43 @@
 
       <a-alert
         v-if="agent.outdated" type="warning" show-icon style="margin-bottom: 12px"
-        :message="`Agent 版本 ${agent.version} 低于前置云防火墙所需的 v${agent.minVersion}，应用会被拦住。请先在主机概览升级 Agent。`"
+        :message="t('hosts.firewall.outdated', { version: agent.version, min: agent.minVersion })"
       />
 
       <a-alert
         v-if="needsApply" type="warning" show-icon style="margin-bottom: 12px"
-        message="执行器本地还没有面板下发的规则状态（可能刚重装、升级，或旧版状态已废弃）。当前内核可能仍保留旧规则，请点右上角开关或修改规则触发一次下发。"
+        :message="t('hosts.firewall.needsApply')"
       />
 
       <a-row :gutter="[12, 12]">
         <a-col :xs="24" :lg="9">
-          <a-card size="small" title="天然放行基线（只读）">
+          <a-card size="small" :title="t('hosts.firewall.baseline')">
             <a-descriptions :column="1" size="small" class="base-desc">
-              <a-descriptions-item label="自动保护端口">
+              <a-descriptions-item :label="t('hosts.firewall.protectedPorts')">
                 <a-space wrap size="[4, 4]">
                   <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
-                  <span class="hint">（SSH 始终保底 22；本机面板端口自动识别，不可删除）</span>
+                  <span class="hint">{{ t('hosts.firewall.protectedPortsHint') }}</span>
                 </a-space>
               </a-descriptions-item>
-              <a-descriptions-item label="内部网络直通">
-                <span class="hint">127.0.0.1/8 回环、Docker 容器网段（docker0 / br-* / veth*）、私网（RFC1918 / CGNAT / IPv6 ULA）</span>
+              <a-descriptions-item :label="t('hosts.firewall.internalNetworks')">
+                <span class="hint">{{ t('hosts.firewall.internalNetworksHint') }}</span>
               </a-descriptions-item>
-              <a-descriptions-item label="连接追踪">
-                <span class="hint">已建立连接与容器主动出网回包（Established / Related）</span>
+              <a-descriptions-item :label="t('hosts.firewall.conntrack')">
+                <span class="hint">{{ t('hosts.firewall.conntrackHint') }}</span>
               </a-descriptions-item>
-              <a-descriptions-item label="公网防欺骗">
+              <a-descriptions-item :label="t('hosts.firewall.antiSpoof')">
                 <a-tag :color="antiColor">{{ antiLabel }}</a-tag>
               </a-descriptions-item>
-              <a-descriptions-item label="确认超时">
-                <span class="hint">{{ policy.confirmTimeoutSec || 180 }} 秒未确认自动回滚</span>
+              <a-descriptions-item :label="t('hosts.firewall.confirmTimeout')">
+                <span class="hint">{{ t('hosts.firewall.confirmTimeoutHint', { seconds: policy.confirmTimeoutSec || 180 }) }}</span>
               </a-descriptions-item>
-              <a-descriptions-item label="规则哈希">
+              <a-descriptions-item :label="t('hosts.firewall.ruleHash')">
                 <span class="mono hash">{{ managed.hash ? managed.hash.slice(0, 16) : '-' }}</span>
               </a-descriptions-item>
             </a-descriptions>
 
             <a-collapse v-if="systemRules.length" ghost size="small" class="sys-rules">
-              <a-collapse-panel key="1" :header="`系统防火墙检测（${agent.backend || '未检测到'}，${systemRules.length} 行）`">
+              <a-collapse-panel key="1" :header="t('hosts.firewall.systemRulesHeader', { backend: agent.backend || t('hosts.firewall.notDetected'), count: systemRules.length })">
                 <pre class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
               </a-collapse-panel>
             </a-collapse>
@@ -112,37 +111,37 @@
             <div class="sys-actions">
               <a-popconfirm
                 v-if="!local"
-                title="将停用并禁用 ufw/firewalld（原状态备份到 Agent 本地），确认接管？"
-                ok-text="接管" cancel-text="取消" @confirm="doTakeover"
+                :title="t('hosts.firewall.takeoverConfirm')"
+                :ok-text="t('hosts.firewall.takeover')" :cancel-text="t('common.cancel')" @confirm="doTakeover"
               >
-                <a-button size="small" danger :loading="takingOver" :disabled="!online">接管系统防火墙</a-button>
+                <a-button size="small" danger :loading="takingOver" :disabled="!online">{{ t('hosts.firewall.takeoverButton') }}</a-button>
               </a-popconfirm>
               <a-popconfirm
-                title="应急停用会清空 inet zjpanel 并停止托管，主机会回到无面板防火墙状态。确认？"
-                ok-text="停用" cancel-text="取消" @confirm="doPanic"
+                :title="t('hosts.firewall.panicConfirm')"
+                :ok-text="t('hosts.common.stop')" :cancel-text="t('common.cancel')" @confirm="doPanic"
               >
-                <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">应急停用</a-button>
+                <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">{{ t('hosts.firewall.panicButton') }}</a-button>
               </a-popconfirm>
             </div>
           </a-card>
 
-          <a-card size="small" title="运行状态" style="margin-top: 12px">
+          <a-card size="small" :title="t('hosts.firewall.runtime')" style="margin-top: 12px">
             <a-descriptions :column="1" size="small">
-              <a-descriptions-item label="系统后端">{{ backendLabel }}</a-descriptions-item>
-              <a-descriptions-item label="规则条数">{{ agent.rules ?? '-' }}</a-descriptions-item>
-              <a-descriptions-item label="面板策略">
-                {{ statusLabel }}<span v-if="managed.revision"> · 版本 #{{ managed.revision }}</span>
+              <a-descriptions-item :label="t('hosts.firewall.backend')">{{ backendLabel }}</a-descriptions-item>
+              <a-descriptions-item :label="t('hosts.firewall.ruleCount')">{{ agent.rules ?? '-' }}</a-descriptions-item>
+              <a-descriptions-item :label="t('hosts.firewall.panelPolicy')">
+                {{ statusLabel }}<span v-if="managed.revision">{{ t('hosts.firewall.revisionHash', { n: managed.revision }) }}</span>
               </a-descriptions-item>
-              <a-descriptions-item label="已确认版本">
+              <a-descriptions-item :label="t('hosts.firewall.appliedRevision')">
                 {{ managed.appliedRevision ? '#' + managed.appliedRevision : '-' }}
               </a-descriptions-item>
-              <a-descriptions-item label="DNAT 匹配">
+              <a-descriptions-item :label="t('hosts.firewall.dnatMatch')">
                 <a-tag :color="managed.degradedDnat ? 'orange' : 'green'">
-                  {{ managed.degradedDnat ? '已降级 tcp dport（旧内核）' : 'ct original proto-dst' }}
+                  {{ managed.degradedDnat ? t('hosts.firewall.dnatDegraded') : 'ct original proto-dst' }}
                 </a-tag>
               </a-descriptions-item>
-              <a-descriptions-item label="动态封禁">
-                <span class="hint">{{ bans.length }} 个 IP 正在封禁中</span>
+              <a-descriptions-item :label="t('hosts.firewall.dynamicBan')">
+                <span class="hint">{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
               </a-descriptions-item>
             </a-descriptions>
           </a-card>
@@ -151,16 +150,16 @@
         <a-col :xs="24" :lg="15">
           <a-card size="small">
             <template #title>
-              公网入站白名单
-              <a-tag v-if="policy.enabled" color="green" class="mini-tag">默认拒绝</a-tag>
-              <a-tag v-else color="default" class="mini-tag">未启用</a-tag>
+              {{ t('hosts.firewall.whitelist') }}
+              <a-tag v-if="policy.enabled" color="green" class="mini-tag">{{ t('hosts.firewall.defaultDeny') }}</a-tag>
+              <a-tag v-else color="default" class="mini-tag">{{ t('hosts.firewall.notEnabled') }}</a-tag>
             </template>
             <template #extra>
               <a-space wrap>
                 <a-button size="small" type="primary" :disabled="!canEdit" :loading="applying" @click="openAdd">
-                  添加端口
+                  {{ t('hosts.firewall.addPort') }}
                 </a-button>
-                <a-button size="small" :loading="applying" :disabled="!canEdit" @click="applyAll()">立即应用</a-button>
+                <a-button size="small" :loading="applying" :disabled="!canEdit" @click="applyAll()">{{ t('hosts.firewall.applyNow') }}</a-button>
               </a-space>
             </template>
             <!-- 手机端：规则改成卡片，开关与操作不再藏在横向滚动之后 -->
@@ -169,42 +168,42 @@
                 <div class="rule-card-top">
                   <div class="rule-card-title">
                     <a-tag>{{ protoLabel(r.protocol) }}</a-tag>
-                    <span class="mono rule-port">{{ r.portSpec || '全部端口' }}</span>
+                    <span class="mono rule-port">{{ r.portSpec || t('hosts.firewall.allPorts') }}</span>
                   </div>
                   <a-switch size="small" :checked="r.enabled" :disabled="!canEdit" @change="(v: any) => toggleRule(r, v)" />
                 </div>
                 <div class="rule-card-meta">
-                  <span class="hint">来源</span>
-                  <span class="mono">{{ r.sourceCidr ? splitSources(r.sourceCidr).join(', ') : '所有公网' }}</span>
+                  <span class="hint">{{ t('hosts.firewall.source') }}</span>
+                  <span class="mono">{{ r.sourceCidr ? splitSources(r.sourceCidr).join(', ') : t('hosts.firewall.allPublic') }}</span>
                 </div>
                 <div v-if="r.comment" class="rule-card-meta">
-                  <span class="hint">备注</span>
+                  <span class="hint">{{ t('hosts.firewall.comment') }}</span>
                   <span>{{ r.comment }}</span>
                 </div>
                 <div class="rule-card-actions">
-                  <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(r)">编辑</a-button>
-                  <a-popconfirm title="删除这条规则并立即生效？" ok-text="删除" cancel-text="取消" @confirm="removeRule(r)">
-                    <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
+                  <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(r)">{{ t('common.edit') }}</a-button>
+                  <a-popconfirm :title="t('hosts.firewall.deleteConfirm')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="removeRule(r)">
+                    <a-button size="small" type="link" danger :disabled="!canEdit">{{ t('common.delete') }}</a-button>
                   </a-popconfirm>
                 </div>
               </div>
-              <a-empty v-if="!rules.length" description="还没有开放端口；公网默认拒绝，仅 SSH / 面板 / 内网可达" />
+              <a-empty v-if="!rules.length" :description="t('hosts.firewall.noRules')" />
             </div>
             <a-table
               v-else
               :data-source="rules" :columns="ruleCols" row-key="id" size="small"
               :pagination="false"
-              :locale="{ emptyText: '还没有开放端口；公网默认拒绝，仅 SSH / 面板 / 内网可达' }"
+              :locale="{ emptyText: t('hosts.firewall.noRules') }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'protocol'">
                   <a-tag>{{ protoLabel(record.protocol) }}</a-tag>
                 </template>
                 <template v-else-if="column.key === 'port'">
-                  <span class="mono">{{ record.portSpec || '全部端口' }}</span>
+                  <span class="mono">{{ record.portSpec || t('hosts.firewall.allPorts') }}</span>
                 </template>
                 <template v-else-if="column.key === 'source'">
-                  <span v-if="!record.sourceCidr" class="source-empty">所有公网</span>
+                  <span v-if="!record.sourceCidr" class="source-empty">{{ t('hosts.firewall.allPublic') }}</span>
                   <a-tooltip v-else placement="topLeft" :overlay-style="{ maxWidth: '420px' }">
                     <template #title>
                       <div class="source-tip mono">
@@ -212,7 +211,7 @@
                       </div>
                     </template>
                     <a-tag v-if="splitSources(record.sourceCidr).length > 1" class="source-count">
-                      {{ splitSources(record.sourceCidr).length }} 个来源
+                      {{ t('hosts.firewall.sourceCount', { n: splitSources(record.sourceCidr).length }) }}
                     </a-tag>
                     <span v-else class="source-cell mono">{{ splitSources(record.sourceCidr)[0] }}</span>
                   </a-tooltip>
@@ -222,9 +221,9 @@
                 </template>
                 <template v-else-if="column.key === 'ops'">
                   <a-space>
-                    <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(record)">编辑</a-button>
-                    <a-popconfirm title="删除这条规则并立即生效？" ok-text="删除" cancel-text="取消" @confirm="removeRule(record)">
-                      <a-button size="small" type="link" danger :disabled="!canEdit">删除</a-button>
+                    <a-button size="small" type="link" :disabled="!canEdit" @click="openEdit(record)">{{ t('common.edit') }}</a-button>
+                    <a-popconfirm :title="t('hosts.firewall.deleteConfirm')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="removeRule(record)">
+                      <a-button size="small" type="link" danger :disabled="!canEdit">{{ t('common.delete') }}</a-button>
                     </a-popconfirm>
                   </a-space>
                 </template>
@@ -234,19 +233,17 @@
               </template>
             </a-table>
             <div class="hint" style="margin-top: 8px">
-              保存即应用：增删改或切换规则后自动下发，并在 1.5 秒后自动探活确认；
-              断网或规则误封面板时，{{ policy.confirmTimeoutSec || 180 }} 秒后自动回滚。
-              容器发布端口走 DNAT，白名单按映射前的公网端口匹配；内网 / Docker 访问不受影响。
+              {{ t('hosts.firewall.applyHint', { seconds: policy.confirmTimeoutSec || 180 }) }}
             </div>
           </a-card>
 
-          <a-card size="small" title="应用历史" style="margin-top: 12px">
+          <a-card size="small" :title="t('hosts.firewall.history')" style="margin-top: 12px">
             <a-table
               :data-source="revisions" :columns="revCols" row-key="id" size="small"
-              :pagination="false" :scroll="{ x: 560 }" :locale="{ emptyText: '还没有应用记录' }"
+              :pagination="false" :scroll="{ x: 560 }" :locale="{ emptyText: t('hosts.firewall.noHistory') }"
             >
               <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'time'">{{ fmtTime(record.createdAt) }}</template>
+                <template v-if="column.key === 'time'">{{ fmtDateTime(record.createdAt) }}</template>
                 <template v-else-if="column.key === 'status'">
                   <a-tag :color="revColor(record.status)">{{ revLabel(record.status) }}</a-tag>
                 </template>
@@ -261,39 +258,38 @@
     </template>
 
     <a-modal
-      v-model:open="ruleOpen" :title="editingId ? '编辑端口规则' : '开放端口'"
-      :confirm-loading="applying" :width="narrow ? '94vw' : 560" @ok="saveRule" ok-text="保存并生效"
+      v-model:open="ruleOpen" :title="editingId ? t('hosts.firewall.editRule') : t('hosts.firewall.addRule')"
+      :confirm-loading="applying" :width="narrow ? '94vw' : 560" @ok="saveRule" :ok-text="t('hosts.firewall.saveAndApply')"
     >
       <a-form layout="vertical">
         <a-row :gutter="12">
           <a-col :xs="24" :sm="12">
-            <a-form-item label="协议">
+            <a-form-item :label="t('hosts.firewall.protocol')">
               <a-select v-model:value="ruleForm.protocol" :options="protoOptions" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="12">
-            <a-form-item label="端口（单个或范围）">
-              <a-input v-model:value="ruleForm.portSpec" placeholder="如 80、443、8000-8010" allow-clear />
+            <a-form-item :label="t('hosts.firewall.portLabel')">
+              <a-input v-model:value="ruleForm.portSpec" :placeholder="t('hosts.firewall.portPlaceholder')" allow-clear />
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item label="来源（IPv4 / IPv6 的 IP 或 CIDR，多个用逗号/换行分隔，留空 = 所有公网）">
+        <a-form-item :label="t('hosts.firewall.sourceLabel')">
           <a-textarea
             v-model:value="ruleForm.sourceCidr" :rows="2" allow-clear
-            placeholder="如 104.16.0.0/13, 172.64.0.0/13, 2400:cb00::/32"
+            :placeholder="t('hosts.firewall.sourcePlaceholder')"
           />
         </a-form-item>
-        <a-form-item label="备注">
-          <a-input v-model:value="ruleForm.comment" placeholder="如：站点 HTTPS / 仅办公网访问数据库" allow-clear />
+        <a-form-item :label="t('hosts.firewall.comment')">
+          <a-input v-model:value="ruleForm.comment" :placeholder="t('hosts.firewall.commentPlaceholder')" allow-clear />
         </a-form-item>
-        <a-checkbox v-model:checked="ruleForm.enabled">启用这条规则</a-checkbox>
+        <a-checkbox v-model:checked="ruleForm.enabled">{{ t('hosts.firewall.enableRule') }}</a-checkbox>
         <a-alert
           v-if="proxyHint" type="info" show-icon class="proxy-hint"
           :message="proxyHint"
         />
         <div class="hint" style="margin-top: 8px">
-          多个来源用逗号或换行分隔，支持 IPv4/IPv6；可直接粘贴 Nginx allow 列表（allow/分号会被忽略）。
-          留空端口表示该来源可访问所有端口（必须填写来源）。放开全部端口到所有公网会被拒绝。
+          {{ t('hosts.firewall.sourceHint') }}
         </div>
       </a-form>
     </a-modal>
@@ -303,7 +299,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { get, getQuiet, post, fmtTime } from '../api'
+import { useI18n } from 'vue-i18n'
+import { get, getQuiet, post } from '../api'
+import { fmtDateTime } from '../utils/format'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   hostId: number | null
@@ -361,10 +361,10 @@ const protectedPorts = computed<number[]>(() => {
 })
 const antiLabel = computed(() => {
   const a = agent.value?.antiSpoof
-  if (!a) return '探测中'
-  if (a.mode === 'vpc') return 'VPC 共存模式'
-  if (a.mode === 'filter' && a.enabled) return `已启用（${a.interface}）`
-  return '未探测到独占公网网卡'
+  if (!a) return t('hosts.firewall.antiProbing')
+  if (a.mode === 'vpc') return t('hosts.firewall.antiVpc')
+  if (a.mode === 'filter' && a.enabled) return t('hosts.firewall.antiEnabled', { iface: a.interface })
+  return t('hosts.firewall.antiNone')
 })
 const antiColor = computed(() => {
   const a = agent.value?.antiSpoof
@@ -374,15 +374,15 @@ const antiColor = computed(() => {
 })
 
 const statusLabel = computed(() => {
-  if (!props.online) return 'Agent 离线'
+  if (!props.online) return t('hosts.firewall.agentOffline')
   switch (managed.value.status) {
-    case 'pending_confirm': return pending.value ? `正在验证连通性… ${pendingLeft.value}s` : '正在验证连通性…'
-    case 'active': return `已生效 · 版本 #${managed.value.appliedRevision || managed.value.revision || 1}`
-    case 'disabled': return '已停用（仅动态封禁生效）'
-    case 'rolled_back': return '已回滚（待重新应用）'
-    case 'failed': return '应用失败'
-    case 'unknown': return 'Agent 离线'
-    default: return '未应用'
+    case 'pending_confirm': return pending.value ? t('hosts.firewall.verifyingSeconds', { seconds: pendingLeft.value }) : t('hosts.firewall.verifying')
+    case 'active': return t('hosts.firewall.activeRevision', { n: managed.value.appliedRevision || managed.value.revision || 1 })
+    case 'disabled': return t('hosts.firewall.disabledState')
+    case 'rolled_back': return t('hosts.firewall.rolledBackState')
+    case 'failed': return t('hosts.firewall.failedState')
+    case 'unknown': return t('hosts.firewall.agentOffline')
+    default: return t('hosts.firewall.notApplied')
   }
 })
 const statusColor = computed(() => {
@@ -396,10 +396,13 @@ const statusColor = computed(() => {
 })
 const statusTip = computed(() => {
   if (managed.value.status === 'active') {
-    return `规则哈希 ${managed.value.hash || '-'}；已确认版本 #${managed.value.appliedRevision || managed.value.revision}`
+    return t('hosts.firewall.tipActive', {
+      hash: managed.value.hash || '-',
+      n: managed.value.appliedRevision || managed.value.revision,
+    })
   }
-  if (managed.value.status === 'disabled') return '总开关关闭：不设置端口门禁，仅保留 ban_v4/ban_v6 动态封禁'
-  if (managed.value.status === 'pending_confirm') return '正在等待连通性确认，超时自动回滚'
+  if (managed.value.status === 'disabled') return t('hosts.firewall.tipDisabled')
+  if (managed.value.status === 'pending_confirm') return t('hosts.firewall.tipPending')
   return ''
 })
 const backendLabel = computed(() => {
@@ -408,7 +411,7 @@ const backendLabel = computed(() => {
   if (b === 'ufw') return 'ufw'
   if (b === 'firewalld') return 'firewalld'
   if (b === 'iptables') return 'iptables'
-  return '未检测到'
+  return t('hosts.firewall.notDetected')
 })
 const pendingLeft = computed(() => {
   if (!pending.value) return 0
@@ -419,7 +422,7 @@ const pendingLeft = computed(() => {
 const proxyHint = computed(() => {
   const p = portFromSpec(ruleForm.portSpec)
   if (p > 0 && proxiedPorts.value.includes(p)) {
-    return `检测到端口 ${p} 已通过网站管理反向代理至 80/443，外部用户通过域名即可正常访问，无需在此开放该端口（保持关闭更安全）。`
+    return t('hosts.firewall.proxyHint', { port: p })
   }
   return ''
 })
@@ -429,20 +432,20 @@ const protoOptions = [
   { label: 'UDP', value: 'udp' },
   { label: 'TCP + UDP', value: 'both' },
 ]
-const ruleCols = [
-  { title: '协议', key: 'protocol', width: 78 },
-  { title: '端口', key: 'port', width: 110 },
-  { title: '来源', key: 'source', width: 140 },
-  { title: '备注', key: 'comment', ellipsis: true },
-  { title: '启用', key: 'enabled', width: 56 },
-  { title: '操作', key: 'ops', width: 110 },
-]
-const revCols = [
-  { title: '时间', key: 'time', width: 170 },
-  { title: '版本', dataIndex: 'revision', key: 'revision', width: 100 },
-  { title: '状态', key: 'status', width: 90 },
-  { title: '错误', key: 'error', ellipsis: true },
-]
+const ruleCols = computed(() => [
+  { title: t('hosts.firewall.protocol'), key: 'protocol', width: 78 },
+  { title: t('hosts.firewall.port'), key: 'port', width: 110 },
+  { title: t('hosts.firewall.source'), key: 'source', width: 140 },
+  { title: t('hosts.firewall.comment'), key: 'comment', ellipsis: true },
+  { title: t('hosts.firewall.enabled'), key: 'enabled', width: 56 },
+  { title: t('common.actions'), key: 'ops', width: 110 },
+])
+const revCols = computed(() => [
+  { title: t('common.time'), key: 'time', width: 170 },
+  { title: t('common.version'), dataIndex: 'revision', key: 'revision', width: 100 },
+  { title: t('common.status'), key: 'status', width: 90 },
+  { title: t('common.error'), key: 'error', ellipsis: true },
+])
 
 const protoLabel = (p: string) => p === 'both' ? 'TCP+UDP' : String(p || 'tcp').toUpperCase()
 const splitSources = (spec: string) => String(spec || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
@@ -454,7 +457,8 @@ const portFromSpec = (spec: string) => {
   return Number.isInteger(n) && n > 0 ? n : 0
 }
 const revLabel = (s: string) => ({
-  applying: '下发中', pending: '待确认', confirmed: '已确认', rolled_back: '已回滚', failed: '失败',
+  applying: t('hosts.firewall.revApplying'), pending: t('hosts.firewall.revPending'), confirmed: t('hosts.firewall.revConfirmed'),
+  rolled_back: t('hosts.firewall.revRolledBack'), failed: t('hosts.firewall.revFailed'),
 } as any)[s] || s
 const revColor = (s: string) => ({
   applying: 'blue', pending: 'orange', confirmed: 'green', rolled_back: 'default', failed: 'red',
@@ -477,7 +481,7 @@ const load = async () => {
     applyState(st)
     await loadRevisions()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '获取防火墙状态失败')
+    message.error(e?.response?.data?.error || t('hosts.firewall.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -538,12 +542,12 @@ const applyAll = async () => {
     // 不确认，交给执行器在 confirmTimeoutSec 后自动回滚。
     await getQuiet<any>(`/api/hosts/${props.hostId}/firewall/state`)
     await post(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: r.revision })
-    message.success(policy.enabled ? '规则已生效并通过连通性验证' : '已关闭前置防火墙（仅动态封禁生效）')
+    message.success(policy.enabled ? t('hosts.firewall.applied') : t('hosts.firewall.disabledApplied'))
     await load()
   } catch (e: any) {
     const err = e?.response?.data?.error
     if (err) message.error(err)
-    else message.error('连通性验证失败：已保留回滚定时器，超时后将自动回到上一版规则')
+    else message.error(t('hosts.firewall.verifyFailed'))
     await load()
   } finally {
     applying.value = false
@@ -555,9 +559,9 @@ const onToggleEnabled = (checked: boolean) => {
   const doIt = () => applyAll()
   if (checked && rules.value.length === 0) {
     Modal.confirm({
-      title: '白名单为空，确认开启？',
-      content: '开启后公网入站默认拒绝，只有 SSH（22）与面板端口自动保护、内网可达。站点 80/443 未在列表中时会立即不可访问。建议先添加 80/443 再开启。',
-      okText: '仍然开启', cancelText: '取消',
+      title: t('hosts.firewall.confirmEnableTitle'),
+      content: t('hosts.firewall.confirmEnableContent'),
+      okText: t('hosts.firewall.enableAnyway'), cancelText: t('common.cancel'),
       onOk: doIt,
       onCancel: () => { policy.enabled = false },
     })
@@ -581,7 +585,7 @@ const openEdit = (r: Rule) => {
 }
 const saveRule = async () => {
   if (!ruleForm.portSpec && !String(ruleForm.sourceCidr || '').trim()) {
-    message.warning('开放全部端口时必须填写来源 IP/CIDR')
+    message.warning(t('hosts.firewall.sourceRequired'))
     return
   }
   const row: Rule = {
@@ -616,11 +620,11 @@ const confirmApply = async () => {
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0 })
     if (r) agent.value = r
-    message.success('已确认生效')
+    message.success(t('hosts.firewall.confirmed'))
     await load()
     await loadRevisions()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '确认失败')
+    message.error(e?.response?.data?.error || t('hosts.firewall.confirmFailed'))
   } finally { confirming.value = false }
 }
 const rollback = async () => {
@@ -628,11 +632,11 @@ const rollback = async () => {
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/rollback`)
     if (r) agent.value = r
-    message.success('已回滚')
+    message.success(t('hosts.firewall.rolledBack'))
     await load()
     await loadRevisions()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '回滚失败')
+    message.error(e?.response?.data?.error || t('hosts.firewall.rollbackFailed'))
   } finally { rolling.value = false }
 }
 
@@ -640,10 +644,10 @@ const takeover = async () => {
   takingOver.value = true
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/takeover`, { force: allowConflict.value })
-    message.success(r.output || '接管完成')
+    message.success(r.output || t('hosts.firewall.takeoverDone'))
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '接管失败')
+    message.error(e?.response?.data?.error || t('hosts.firewall.takeoverFailed'))
   } finally { takingOver.value = false }
 }
 const doTakeover = () => takeover()
@@ -652,10 +656,10 @@ const panic = async () => {
   panicking.value = true
   try {
     const r = await post<any>(`/api/hosts/${props.hostId}/firewall/panic`)
-    message.success(r.output || '已应急停用')
+    message.success(r.output || t('hosts.firewall.panicDone'))
     await load()
   } catch (e: any) {
-    message.error(e?.response?.data?.error || '停用失败')
+    message.error(e?.response?.data?.error || t('hosts.firewall.panicFailed'))
   } finally { panicking.value = false }
 }
 const doPanic = () => panic()

@@ -3,19 +3,19 @@
     <a-spin :spinning="scanning" size="small">
     <a-tabs v-model:activeKey="tab">
       <!-- ============ Compose 应用（主视图） ============ -->
-      <a-tab-pane key="compose" tab="Compose 应用">
+      <a-tab-pane key="compose" :tab="t('apps.tabs.compose')">
         <div class="toolbar">
-          <a-button type="primary" @click="openImport"><PlusOutlined /> 通过 docker-compose.yml 文件导入</a-button>
-          <a-button @click="scan"><SyncOutlined /> 重新扫描</a-button>
-          <a-tooltip title="现场探测全部网站：所有网站都不可用的应用标记停用，有网站可用的应用恢复正常（需确认）">
-            <a-button :loading="allGoodBusy" @click="declareAllGood"><CheckCircleOutlined /> 一切安好？</a-button>
+          <a-button type="primary" @click="openImport"><PlusOutlined /> {{ t('apps.importWizard.title') }}</a-button>
+          <a-button @click="scan"><SyncOutlined /> {{ t('apps.rescan') }}</a-button>
+          <a-tooltip :title="t('apps.allGood.tip')">
+            <a-button :loading="allGoodBusy" @click="declareAllGood"><CheckCircleOutlined /> {{ t('apps.allGood.button') }}</a-button>
           </a-tooltip>
-          <a-button v-if="hiddenList.length" type="link" size="small" @click="hiddenOpen = true">已删除 {{ hiddenList.length }}</a-button>
+          <a-button v-if="hiddenList.length" type="link" size="small" @click="hiddenOpen = true">{{ t('apps.hidden.deletedCount', { n: hiddenList.length }) }}</a-button>
           <a-tooltip placement="topRight" :overlay-style="{ maxWidth: '560px' }">
             <template #title>
               <div class="toolbar-hint-tip">
-                宿主机目录经挂载映射进容器（默认 <code>/opt:/opt</code>），在向导中选择含 compose 文件（<code>docker-compose.yml</code> 或 <code>docker-compose.&lt;name&gt;.yml</code>）的目录导入；
-                每个项目一个/多个网站，站点声明写入目录下 <code>zjpanel.json</code>（导入时优先读取，面板变化自动写回，可迁移恢复）
+                {{ t('apps.help.mountPrefix') }}<code>/opt:/opt</code>{{ t('apps.help.mountSuffix') }}<code>docker-compose.yml</code>{{ t('apps.help.or') }}<code>docker-compose.&lt;name&gt;.yml</code>{{ t('apps.help.mountTail') }}
+                {{ t('apps.help.declPrefix') }}<code>zjpanel.json</code>{{ t('apps.help.declSuffix') }}
               </div>
             </template>
             <QuestionCircleOutlined class="toolbar-hint" />
@@ -25,22 +25,22 @@
         <a-row :gutter="12" class="apps-layout">
           <!-- 项目列表 -->
           <a-col :span="7" class="proj-col">
-            <a-empty v-if="!projects.length" description="未发现 compose 项目" />
+            <a-empty v-if="!projects.length" :description="t('apps.projects.empty')" />
             <div v-for="p in sortedProjects" :key="p.dir || p.id" class="proj-card" :class="{ active: selected?.dir === p.dir, disabled: p.disabled }" @click="select(p)">
               <div class="proj-name">
                 {{ p.name }}
-                <a-tag v-if="p.hasDecl" color="purple">声明</a-tag>
-                <a-tag v-if="p.disabled" color="default">已停用</a-tag>
+                <a-tag v-if="p.hasDecl" color="purple">{{ t('apps.projects.declared') }}</a-tag>
+                <a-tag v-if="p.disabled" color="default">{{ t('common.disabled') }}</a-tag>
               </div>
-              <div class="proj-sub" v-if="p.disabled">人工停用 · {{ siteCount(p) }} 网站（掉线不告警）{{ p.imported ? ' · 已导入' : '' }}</div>
-              <div class="proj-sub" v-else>{{ runningCount(p) }}/{{ serviceTotal(p) }} 服务运行 · {{ siteCount(p) }} 网站 {{ p.imported ? '· 已导入' : '' }}</div>
-              <div class="proj-res" v-if="projCpu(p) !== null">CPU {{ projCpu(p) }}% · 内存 {{ projMem(p) }}</div>
-              <div class="proj-res dim-res" v-else-if="runningCount(p) === 0 && !p.disabled">未运行 · 点「up」启动</div>
+              <div class="proj-sub" v-if="p.disabled">{{ t('apps.projects.disabledMeta', { sites: siteCount(p) }) }}{{ p.imported ? ' · ' + t('apps.imported') : '' }}</div>
+              <div class="proj-sub" v-else>{{ t('apps.projects.runningMeta', { running: runningCount(p), total: serviceTotal(p), sites: siteCount(p) }) }} {{ p.imported ? '· ' + t('apps.imported') : '' }}</div>
+              <div class="proj-res" v-if="projCpu(p) !== null">{{ t('apps.projects.resources', { cpu: projCpu(p), mem: projMem(p) }) }}</div>
+              <div class="proj-res dim-res" v-else-if="runningCount(p) === 0 && !p.disabled">{{ t('apps.projects.notRunning') }}</div>
               <!-- 同目录其它 compose 文件（二级）：默认收纳，点开逐个列出，点击切到该文件 -->
               <div v-if="(p.files?.length || 0) > 1" class="proj-files">
                 <div class="proj-files-toggle" @click.stop="toggleFiles(p)">
                   <CaretRightOutlined class="domain-caret" :class="{ open: filesOpen(p) }" />
-                  {{ p.files.length - 1 }} 个二级文件
+                  {{ t('apps.projects.extraFiles', { n: p.files.length - 1 }) }}
                 </div>
                 <div v-if="filesOpen(p)" class="proj-file-list">
                   <div v-for="f in p.files.slice(1)" :key="f.file" class="proj-file-item"
@@ -58,26 +58,26 @@
           <!-- 项目详情 -->
           <a-col :span="17" class="detail-col">
             <template v-if="selected">
-              <a-card size="small" :title="'项目：' + selected.name" style="margin-bottom: 12px">
+              <a-card size="small" :title="t('apps.projects.title', { name: selected.name })" style="margin-bottom: 12px">
                 <template #extra>
                   <a-space>
-                    <a-tag v-if="selected.disabled" color="default" title="人工停用：关联网站掉线不告警，安全中心不计入">已停用</a-tag>
+                    <a-tag v-if="selected.disabled" color="default" :title="t('apps.projects.disabledTip')">{{ t('common.disabled') }}</a-tag>
                     <a-button size="small" type="primary" ghost :disabled="projBusy" @click="projAction('up')">up</a-button>
                     <a-button size="small" :disabled="projBusy" @click="projAction('down')">down</a-button>
                     <a-button size="small" :disabled="projBusy" @click="projAction('restart')">restart</a-button>
                     <a-dropdown>
-                      <a-button size="small">更多 <DownOutlined /></a-button>
+                      <a-button size="small">{{ t('common.more') }} <DownOutlined /></a-button>
                       <template #overlay>
                         <a-menu>
-                          <a-menu-item key="refresh" @click="refreshProj">刷新服务解析</a-menu-item>
-                          <a-menu-item key="decl" @click="showDecl">查看 zjpanel.json</a-menu-item>
-                          <a-menu-item key="sync" @click="syncDecl">按声明同步站点</a-menu-item>
-                          <a-menu-item key="write" @click="writeDecl">立即写出声明文件</a-menu-item>
+                          <a-menu-item key="refresh" @click="refreshProj">{{ t('apps.projects.refreshParsing') }}</a-menu-item>
+                          <a-menu-item key="decl" @click="showDecl">{{ t('apps.projects.viewDecl') }}</a-menu-item>
+                          <a-menu-item key="sync" @click="syncDecl">{{ t('apps.projects.syncDecl') }}</a-menu-item>
+                          <a-menu-item key="write" @click="writeDecl">{{ t('apps.projects.writeDecl') }}</a-menu-item>
                           <a-menu-divider />
                           <a-menu-item key="status" @click="toggleProjDisabled">
-                            {{ selected.disabled ? '恢复正常（重新告警）' : '标记停用（站点掉线不告警）' }}
+                            {{ selected.disabled ? t('apps.projects.restoreWarnings') : t('apps.projects.markDisabled') }}
                           </a-menu-item>
-                          <a-menu-item key="delete" danger :disabled="projAnyBusy" @click="removeProj">删除</a-menu-item>
+                          <a-menu-item key="delete" danger :disabled="projAnyBusy" @click="removeProj">{{ t('common.delete') }}</a-menu-item>
                         </a-menu>
                       </template>
                     </a-dropdown>
@@ -85,10 +85,10 @@
                 </template>
                 <!-- 一级/二级文件切换：同目录多份 compose 文件时出现，二级与一级共用下方站点/声明 -->
                 <div v-if="projFiles.length > 1" class="file-tabs">
-                  <span class="dim">compose 文件</span>
+                  <span class="dim">{{ t('apps.fields.composeFile') }}</span>
                   <a-radio-group v-model:value="activeFile" size="small" button-style="solid">
                     <a-radio-button v-for="f in projFiles" :key="f.file" :value="f.file">
-                      {{ f.file }}<span v-if="f.primary" class="file-role">一级</span>
+                      {{ f.file }}<span v-if="f.primary" class="file-role">{{ t('apps.projects.primary') }}</span>
                     </a-radio-button>
                   </a-radio-group>
                 </div>
@@ -100,30 +100,30 @@
               </a-card>
 
               <!-- 关联网站 -->
-              <a-card size="small" :title="projFiles.length > 1 ? `网站 · ${curFile}` : '网站'" style="margin-bottom: 12px">
+              <a-card size="small" :title="projFiles.length > 1 ? t('apps.sites.titleWithFile', { file: curFile }) : t('apps.sites.title')" style="margin-bottom: 12px">
                 <template #extra>
                   <a-space :size="6">
                     <!-- 疑似项一键关联：不再只是提示角标，直接作为按钮把疑似网站全部挂到本项目 -->
                     <a-button v-if="adoptHint" size="small" :loading="quickAdopting" @click="quickAdopt">
-                      快速添加（疑似有 {{ adoptHint }} 个）
+                      {{ t('apps.adopt.quick', { n: adoptHint }) }}
                     </a-button>
-                    <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> 添加网站</a-button>
+                    <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> {{ t('apps.addSite.button') }}</a-button>
                   </a-space>
                 </template>
                 <a-alert v-if="orphanList.length" type="warning" show-icon style="margin-bottom: 8px"
-                  :message="`面板存在但声明文件未包含：${orphanList.join('、')}（点击「按声明同步」或「立即写出声明文件」可修复）`" />
+                  :message="t('apps.projects.orphanAlert', { sites: orphanList.join(t('apps.joiner')) })" />
                 <a-table :data-source="projSites" :columns="siteCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 990 }"
                   :expanded-row-keys="expandedKeys" :show-expand-column="false" :expand-icon="() => null" @expandedRowsChange="onExpandedRowsChange">
                   <template #emptyText>
-                    <a-empty :description="selected?.disabled ? '应用已停用：其站点掉线不告警、不计入安全中心（探测仍按常规进行）' : runningCount(selected) === 0 ? '项目未运行，暂无关联网站数据（点上方「up」启动）' : projFiles.length > 1 ? `「${curFile}」还没有关联网站（上方可切换其它文件）` : '该项目还没有关联网站'" style="margin: 24px 0" />
+                    <a-empty :description="selected?.disabled ? t('apps.sites.emptyDisabled') : runningCount(selected) === 0 ? t('apps.sites.emptyStopped') : projFiles.length > 1 ? t('apps.sites.emptyFile', { file: curFile }) : t('apps.sites.empty')" style="margin: 24px 0" />
                   </template>
                   <!-- 行内展开：该网站最近请求树（最近 24 小时，数据懒加载 + 30s 静默刷新） -->
                   <template #expandedRowRender="{ record }">
                     <div v-if="!reqSummary" style="padding: 4px 0"><a-spin size="small" /></div>
-                    <div v-else-if="!siteReqTree(record.domain).length" class="dim" style="padding: 2px 0">最近 24 小时暂无请求</div>
+                    <div v-else-if="!siteReqTree(record.domain).length" class="dim" style="padding: 2px 0">{{ t('apps.sites.noRequests') }}</div>
                     <template v-else>
                       <div class="dim" style="margin-bottom: 6px">
-                        最近 24 小时 · {{ siteReq(record.domain).count }} 次请求 · {{ siteReq(record.domain).pathCount }} 种路径 · {{ fmtBytes(siteReq(record.domain).bytes) }}
+                        {{ t('apps.sites.recent', { count: siteReq(record.domain).count, paths: siteReq(record.domain).pathCount, bytes: fmtBytes(siteReq(record.domain).bytes) }) }}
                       </div>
                       <a-tree :tree-data="siteReqTree(record.domain)" block-node :selectable="false" :height="260" />
                     </template>
@@ -133,14 +133,14 @@
                       <!-- 域名可点击展开该网站最近请求树；行首自带展开图标已隐藏（expand-icon 置空），
                            仅域名前保留小箭头，域名保持文本色；打开网站走右侧独立外链图标，避免歧义 -->
                       <span class="domain-toggle"
-                        :title="expandedKeys.includes(record.id) ? '点击收起最近请求' : '点击展开最近 24 小时请求'"
+                        :title="expandedKeys.includes(record.id) ? t('apps.sites.collapseReq') : t('apps.sites.expandReq')"
                         @click="toggleSiteReq(record)">
                         <CaretRightOutlined class="domain-caret" :class="{ open: expandedKeys.includes(record.id) }" />
                         {{ record.domain }}
                       </span>
-                      <a-tooltip title="新标签打开网站">
+                      <a-tooltip :title="t('apps.sites.openInNewTab')">
                         <span class="site-open" @click.stop="openSite(record)">
-                          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-label="打开网站">
+                          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" :aria-label="t('apps.sites.openInNewTab')">
                             <path d="M398.912 106.688c15.36 0 27.776 12.416 27.776 27.712v29.888c0 15.296-12.416 27.712-27.776 27.712H170.688v661.312H832V625.088c0-15.36 12.416-27.776 27.712-27.776H889.6c15.36 0 27.712 12.416 27.712 27.776V896c0 22.464-17.408 40.96-39.488 42.56l-3.2 0.128H128A42.688 42.688 0 0 1 85.44 899.2l-0.128-3.2V149.312c0-22.464 17.408-40.96 39.488-42.56l3.2-0.064h270.912z m475.776 0c22.464 0 40.96 17.408 42.56 39.488l0.064 3.2v249.6c0 15.296-12.416 27.712-27.712 27.712h-29.888A27.712 27.712 0 0 1 832 398.912v-146.56L539.968 544.32a27.712 27.712 0 0 1-39.232 0l-21.12-21.12a27.712 27.712 0 0 1 0-39.232L771.584 192h-146.56a27.712 27.712 0 0 1-27.712-27.712V134.4c0-15.36 12.416-27.712 27.776-27.712h249.6z" />
                           </svg>
                         </span>
@@ -150,15 +150,15 @@
                       <a-tag v-if="record.ssl" color="green">HTTPS</a-tag><a-tag v-else>HTTP</a-tag>
                     </template>
                     <template v-else-if="column.key === 'maint'">
-                      <a-tag v-if="record.disabled" color="default">应用停用</a-tag>
-                      <a-tag v-else-if="record.maintenance" color="orange">维护中</a-tag>
-                      <a-tag v-else color="blue">运行</a-tag>
+                      <a-tag v-if="record.disabled" color="default">{{ t('apps.status.appDisabled') }}</a-tag>
+                      <a-tag v-else-if="record.maintenance" color="orange">{{ t('apps.status.maintenance') }}</a-tag>
+                      <a-tag v-else color="blue">{{ t('apps.status.run') }}</a-tag>
                     </template>
                     <template v-else-if="column.key === 'check'">
                       <template v-if="record.check">
-                        <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">不告警</a-tag>
+                        <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
                         <a-tag v-else :color="record.check.status === 'online' ? 'green' : record.check.status === 'offline' ? 'red' : 'orange'">
-                          {{ record.check.status === 'online' ? '正常' : record.check.status === 'offline' ? '离线' : '异常' }}
+                          {{ record.check.status === 'online' ? t('apps.status.online') : record.check.status === 'offline' ? t('apps.status.offline') : t('apps.status.abnormal') }}
                         </a-tag>
                         <span v-if="record.check.status === 'online'" class="dim">{{ record.check.latencyMs }}ms</span>
                       </template>
@@ -173,10 +173,10 @@
               </a-card>
 
               <!-- 项目容器 -->
-              <a-card size="small" :title="projFiles.length > 1 ? `容器 · ${curFile}` : '容器'">
+              <a-card size="small" :title="projFiles.length > 1 ? t('apps.containers.titleWithFile', { file: curFile }) : t('apps.containers.title')">
                 <a-table :data-source="projContainers" :columns="containerCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1080 }">
                   <template #emptyText>
-                    <a-empty :description="runningCount(selected) === 0 ? '项目未启动（点上方「up」启动 compose 服务）' : projFiles.length > 1 ? `「${curFile}」未找到对应容器（上方可切换其它文件）` : '未找到带该项目标签的容器'" style="margin: 24px 0" />
+                    <a-empty :description="runningCount(selected) === 0 ? t('apps.containers.emptyStopped') : projFiles.length > 1 ? t('apps.containers.emptyFile', { file: curFile }) : t('apps.containers.empty')" style="margin: 24px 0" />
                   </template>
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'name'">{{ (record.name || '').replace('/', '') }}</template>
@@ -191,36 +191,36 @@
                     </template>
                     <template v-else-if="column.key === 'action'">
                       <a-space>
-                        <a-button v-if="record.state !== 'running'" size="small" type="primary" ghost @click="cAction(record, 'start')">启动</a-button>
-                        <a-button v-else size="small" @click="cAction(record, 'stop')">停止</a-button>
-                        <a-button size="small" @click="cAction(record, 'restart')">重启</a-button>
-                        <a-button size="small" @click="openLogs(record)">日志</a-button>
-                        <a-button size="small" @click="openExec(record)">终端</a-button>
+                        <a-button v-if="record.state !== 'running'" size="small" type="primary" ghost @click="cAction(record, 'start')">{{ t('apps.containers.start') }}</a-button>
+                        <a-button v-else size="small" @click="cAction(record, 'stop')">{{ t('apps.containers.stop') }}</a-button>
+                        <a-button size="small" @click="cAction(record, 'restart')">{{ t('apps.containers.restart') }}</a-button>
+                        <a-button size="small" @click="openLogs(record)">{{ t('apps.containers.logs') }}</a-button>
+                        <a-button size="small" @click="openExec(record)">{{ t('apps.containers.terminal') }}</a-button>
                       </a-space>
                     </template>
                   </template>
                 </a-table>
               </a-card>
             </template>
-            <a-empty v-else :description="isMobile ? '选择上方项目查看详情' : '选择左侧项目查看详情'" style="margin-top: 60px" />
+            <a-empty v-else :description="isMobile ? t('apps.projects.selectMobile') : t('apps.projects.selectDesktop')" style="margin-top: 60px" />
           </a-col>
         </a-row>
       </a-tab-pane>
 
       <!-- 全部网站 -->
-      <a-tab-pane key="sites" tab="全部网站">
+      <a-tab-pane key="sites" :tab="t('apps.tabs.sites')">
         <Sites />
       </a-tab-pane>
 
       <!-- Docker 全局 -->
-      <a-tab-pane key="docker" tab="Docker 全局">
+      <a-tab-pane key="docker" :tab="t('apps.tabs.docker')">
         <DockerPage :active="tab === 'docker'" />
       </a-tab-pane>
     </a-tabs>
     </a-spin>
 
     <!-- 通过 docker-compose.yml 文件导入（文件夹选择向导） -->
-    <a-modal v-model:open="importOpen" title="通过 docker-compose.yml 文件导入" :width="680" :footer="null">
+    <a-modal v-model:open="importOpen" :title="t('apps.importWizard.title')" :width="680" :footer="null">
       <!-- 第一步：选择目录 -->
       <template v-if="!importForm.parsed">
         <a-breadcrumb style="margin-bottom: 10px">
@@ -233,7 +233,7 @@
         </a-breadcrumb>
         <a-alert v-if="browseError" type="warning" show-icon :message="browseError" style="margin-bottom: 10px" />
         <div class="dir-list">
-          <div v-if="!browseDirs.length" class="dim" style="padding: 16px; text-align: center">该目录下没有子目录</div>
+          <div v-if="!browseDirs.length" class="dim" style="padding: 16px; text-align: center">{{ t('apps.importWizard.noSubdirs') }}</div>
           <div v-for="d in browseDirs" :key="d.path" class="dir-item" @click="browseDir(d.path)">
             <FolderOutlined style="color: var(--color-corporate-blue)" />
             <span style="margin-left: 8px">{{ d.name }}</span>
@@ -241,16 +241,16 @@
           </div>
         </div>
         <div style="margin-top: 12px; display: flex; gap: 8px">
-          <a-input v-model:value="manualPath" placeholder="或直接输入目录路径（容器内路径，默认映射 /opt:/opt）" size="small" />
-          <a-button size="small" @click="browseDir(manualPath)">前往</a-button>
+          <a-input v-model:value="manualPath" :placeholder="t('apps.importWizard.pathPlaceholder')" size="small" />
+          <a-button size="small" @click="browseDir(manualPath)">{{ t('apps.importWizard.go') }}</a-button>
         </div>
         <div style="margin-top: 14px; text-align: right">
           <a-button type="primary" :disabled="!browseCurrent.hasCompose" @click="pickDir(browseCurrent)">
-            导入此目录{{ browseCurrent.name ? `（${browseCurrent.name}）` : '' }}
+            {{ browseCurrent.name ? t('apps.importWizard.importDirNamed', { name: browseCurrent.name }) : t('apps.importWizard.importDir') }}
           </a-button>
         </div>
         <p class="dim" style="margin-top: 8px">
-          提示：进入含 compose 文件（docker-compose.yml 或 docker-compose.&lt;name&gt;.yml）的目录后点击「导入此目录」。目录需已挂载进容器——宿主机 /opt 下放置的应用在容器内同为 /opt。
+          {{ t('apps.importWizard.hint') }}
         </p>
       </template>
 
@@ -258,34 +258,34 @@
       <template v-else>
         <!-- 目录里已有 zjpanel.json：删除/迁移后重新导入，可直接按声明恢复全部站点 -->
         <a-alert v-if="declSites.length" type="info" show-icon style="margin-bottom: 14px">
-          <template #message>检测到 zjpanel.json：{{ declSites.length }} 个站点声明</template>
+          <template #message>{{ t('apps.importWizard.declDetected', { n: declSites.length }) }}</template>
           <template #description>
-            <div>{{ declSites.map(s => s.domain + (s.file ? `（${s.file}）` : '')).join('、') }}</div>
-            <div style="margin-top: 6px">按声明恢复后，域名、反代端口、HTTPS 均以声明为准，无需重新填写；二级文件站点按声明归属恢复。</div>
+            <div>{{ declSites.map(s => s.domain + (s.file ? t('apps.parentheses', { text: s.file }) : '')).join(t('apps.joiner')) }}</div>
+            <div style="margin-top: 6px">{{ t('apps.importWizard.declRestoreHint') }}</div>
             <a-button size="small" type="primary" style="margin-top: 8px" :loading="declImporting" @click="doImportDecl">
-              按声明恢复（{{ declSites.length }} 个站点）
+              {{ t('apps.importWizard.restoreByDecl', { n: declSites.length }) }}
             </a-button>
           </template>
         </a-alert>
-        <a-divider v-if="declSites.length" style="margin: 4px 0 14px">或新增一个站点</a-divider>
+        <a-divider v-if="declSites.length" style="margin: 4px 0 14px">{{ t('apps.importWizard.orAddSite') }}</a-divider>
         <a-form layout="vertical">
-          <a-form-item label="应用目录"><a-input :value="importForm.dir" disabled /></a-form-item>
-          <a-form-item v-if="(importForm.files?.length || 0) > 1" label="compose 文件">
+          <a-form-item :label="t('apps.fields.appDir')"><a-input :value="importForm.dir" disabled /></a-form-item>
+          <a-form-item v-if="(importForm.files?.length || 0) > 1" :label="t('apps.fields.composeFile')">
             <a-select v-model:value="importForm.file" :options="importFileOpts" @change="onImportFileChange" />
           </a-form-item>
-          <a-form-item label="服务">
+          <a-form-item :label="t('apps.fields.service')">
             <a-select v-model:value="importForm.service" :options="importServiceOpts" @change="importForm.port = firstImportPort" />
           </a-form-item>
-          <a-form-item label="反代端口（服务发布到宿主机的端口）">
+          <a-form-item :label="t('apps.fields.proxyPort')">
             <a-select v-model:value="importForm.port" :options="importPortOpts" />
           </a-form-item>
-          <a-form-item label="站点域名"><a-input v-model:value="importForm.domain" placeholder="app.example.com" /></a-form-item>
+          <a-form-item :label="t('apps.fields.siteDomain')"><a-input v-model:value="importForm.domain" placeholder="app.example.com" /></a-form-item>
           <a-form-item label="HTTPS"><a-switch v-model:checked="importForm.ssl" /></a-form-item>
         </a-form>
         <div style="text-align: right">
           <a-space>
-            <a-button @click="importForm.parsed = false">上一步</a-button>
-            <a-button type="primary" @click="doImport">导入</a-button>
+            <a-button @click="importForm.parsed = false">{{ t('apps.importWizard.prev') }}</a-button>
+            <a-button type="primary" @click="doImport">{{ t('apps.importWizard.doImport') }}</a-button>
           </a-space>
         </div>
       </template>
@@ -294,55 +294,55 @@
     <!-- 添加网站：新建 / 关联面板里已有的网站。
          「关联已有网站」页签固定 58vh 高度、内容区内部滚动：候选网站多时表格不会把弹框顶出屏幕；
          新建页签内容本来就短，用自适应高度，避免留一大片空白。 -->
-    <a-modal v-model:open="addOpen" :title="'添加网站 · ' + (selected?.name || '')" :width="addMode === 'adopt' ? 780 : 520"
+    <a-modal v-model:open="addOpen" :title="t('apps.addSite.title', { name: selected?.name || '' })" :width="addMode === 'adopt' ? 780 : 520"
       :body-style="{ height: addMode === 'adopt' ? '58vh' : 'auto', overflowY: 'auto', overflowX: 'hidden' }"
       wrap-class-name="add-site-modal"
-      :ok-text="addMode === 'adopt' ? `关联所选（${adoptSelected.length}）` : '添加'"
+      :ok-text="addMode === 'adopt' ? t('apps.adopt.adoptSelected', { n: adoptSelected.length }) : t('common.add')"
       :ok-button-props="{ disabled: addMode === 'adopt' && !adoptSelected.length }"
       @ok="addMode === 'adopt' ? doAdopt() : doAddSite()">
       <a-tabs v-model:activeKey="addMode" size="small">
-        <a-tab-pane key="new" tab="新建网站">
+        <a-tab-pane key="new" :tab="t('apps.addSite.newTab')">
           <!-- 端口建议：本项目已发布到宿主机但还没有网站指向的端口，点一下自动填入表单 -->
           <div v-if="uncoveredPorts.length" class="port-hints">
-            <div class="dim" style="margin-bottom: 4px">尚未绑定网站的发布端口（点选自动填入服务/端口）</div>
+            <div class="dim" style="margin-bottom: 4px">{{ t('apps.addSite.uncoveredPorts') }}</div>
             <a-space wrap :size="[6, 6]">
               <a-tag v-for="p in uncoveredPorts" :key="p.hostPort + (p.file || '')" color="blue"
-                style="cursor: pointer; margin: 0" :title="p.container ? `容器 ${p.container} → ${p.containerPort}` : ''"
+                style="cursor: pointer; margin: 0" :title="p.container ? t('apps.addSite.containerTarget', { container: p.container, port: p.containerPort }) : ''"
                 @click="pickPort(p)">
-                {{ p.hostPort }}{{ p.service ? ' · ' + p.service : '' }}{{ p.running ? ' · 运行中' : '' }}
+                {{ p.hostPort }}{{ p.service ? ' · ' + p.service : '' }}{{ p.running ? ' · ' + t('apps.status.running') : '' }}
               </a-tag>
             </a-space>
           </div>
           <a-form layout="vertical">
-            <a-form-item v-if="projFiles.length > 1" label="compose 文件">
+            <a-form-item v-if="projFiles.length > 1" :label="t('apps.fields.composeFile')">
               <a-select v-model:value="addForm.file" :options="fileOpts" @change="onAddFileChange" />
             </a-form-item>
-            <a-form-item label="服务">
+            <a-form-item :label="t('apps.fields.service')">
               <a-select v-model:value="addForm.service" :options="serviceOpts" @change="addForm.port = firstPort" />
             </a-form-item>
-            <a-form-item label="反代端口（服务发布到宿主机的端口）">
+            <a-form-item :label="t('apps.fields.proxyPort')">
               <a-select v-model:value="addForm.port" :options="portOpts" />
             </a-form-item>
-            <a-form-item label="域名"><a-input v-model:value="addForm.domain" placeholder="app.example.com" /></a-form-item>
+            <a-form-item :label="t('apps.fields.domain')"><a-input v-model:value="addForm.domain" placeholder="app.example.com" /></a-form-item>
             <a-form-item label="HTTPS"><a-switch v-model:checked="addForm.ssl" /></a-form-item>
           </a-form>
         </a-tab-pane>
         <a-tab-pane key="adopt" :tab="adoptTabTitle">
           <a-alert type="info" show-icon style="margin-bottom: 10px"
-            message="把面板里还没有应用归属的网站直接挂到本项目：只补归属并写回 zjpanel.json，不改反代目标 / SSL / 维护状态"
-            description="按反代端口（compose 发布端口 / 运行中容器端口）与静态目录自动判断疑似项，疑似网站排在最前并带「疑似」标记" />
+            :message="t('apps.adopt.intro')"
+            :description="t('apps.adopt.introDesc')" />
           <a-spin :spinning="adoptLoading" size="small">
             <a-table :data-source="adoptList" :columns="adoptCols" size="small" row-key="siteId" :pagination="false"
               :scroll="{ x: 680 }"
               :row-selection="{ selectedRowKeys: adoptSelected, onChange: onAdoptSelect }">
               <template #emptyText>
-                <a-empty description="面板里没有未归属任何应用的网站（可在「全部网站」新建）" style="margin: 20px 0" />
+                <a-empty :description="t('apps.adopt.empty')" style="margin: 20px 0" />
               </template>
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'domain'">
-                  <a-tag v-if="record.suspected" color="orange" style="margin-right: 6px">疑似</a-tag>
+                  <a-tag v-if="record.suspected" color="orange" style="margin-right: 6px">{{ t('apps.adopt.suspected') }}</a-tag>
                   <span>{{ record.domain }}</span>
-                  <div v-if="record.reasons?.length" class="dim adopt-reason">{{ record.reasons.join('；') }}</div>
+                  <div v-if="record.reasons?.length" class="dim adopt-reason">{{ record.reasons.join(t('apps.reasonJoiner')) }}</div>
                 </template>
                 <template v-else-if="column.key === 'target'">
                   <span v-if="record.type === 'static'" class="dim">{{ record.root || '-' }}</span>
@@ -355,7 +355,7 @@
             </a-table>
           </a-spin>
           <div v-if="projFiles.length > 1" class="adopt-file">
-            <span class="dim">归属到 compose 文件</span>
+            <span class="dim">{{ t('apps.adopt.belongsToFile') }}</span>
             <a-select v-model:value="adoptFile" size="small" :options="fileOpts" style="width: 240px" />
           </div>
         </a-tab-pane>
@@ -368,33 +368,33 @@
     </a-modal>
 
     <!-- 一切安好：批量对账后的状态变更回显 -->
-    <a-modal v-model:open="allGoodOpen" title="一切安好 · 应用状态变更" :footer="null" :width="580">
+    <a-modal v-model:open="allGoodOpen" :title="t('apps.allGood.resultTitle')" :footer="null" :width="580">
       <a-alert v-if="allGoodResult" type="info" show-icon :message="allGoodResult.message" style="margin-bottom: 12px" />
       <a-table v-if="allGoodResult?.changes?.length" :data-source="allGoodResult.changes" :columns="allGoodCols"
         size="small" row-key="id" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'change'">
-            <a-tag color="default">{{ record.from }}</a-tag>
+            <a-tag color="default">{{ allGoodStatusLabel(record.from) }}</a-tag>
             <span style="margin: 0 6px">→</span>
-            <a-tag :color="record.to === '正常' ? 'green' : 'default'">{{ record.to }}</a-tag>
+            <a-tag :color="record.to === '正常' ? 'green' : 'default'">{{ allGoodStatusLabel(record.to) }}</a-tag>
           </template>
         </template>
       </a-table>
-      <a-empty v-else description="本次探测没有应用发生状态变化" style="margin: 16px 0" />
+      <a-empty v-else :description="t('apps.allGood.noChanges')" style="margin: 16px 0" />
     </a-modal>
 
     <!-- 已删除的项目（恢复入口） -->
-    <a-modal v-model:open="hiddenOpen" title="已删除的项目" :footer="null" :width="660">
+    <a-modal v-model:open="hiddenOpen" :title="t('apps.hidden.title')" :footer="null" :width="660">
       <a-table :data-source="hiddenList" :columns="hiddenCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
-        <template #emptyText><a-empty description="没有已删除的项目" /></template>
+        <template #emptyText><a-empty :description="t('apps.hidden.empty')" /></template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
-            <a-button size="small" type="primary" ghost :disabled="!record.exists" @click="restoreProj(record)">恢复</a-button>
+            <a-button size="small" type="primary" ghost :disabled="!record.exists" @click="restoreProj(record)">{{ t('apps.hidden.restore') }}</a-button>
           </template>
         </template>
       </a-table>
       <p class="dim" style="margin-top: 10px">
-        删除只解除面板关联：项目目录、compose 文件、容器与 zjpanel.json 均保留。恢复后回到列表（未导入状态），可点「按声明同步站点」或用导入向导按声明恢复站点。
+        {{ t('apps.hidden.hint') }}
       </p>
     </a-modal>
 
@@ -403,22 +403,22 @@
       <template #title>
         <a-space :size="8">
           <span>{{ outTitle }}</span>
-          <a-tag v-if="outStatus === 'running'" color="processing" style="margin: 0"><LoadingOutlined spin /> 执行中 · {{ outElapsed }}s</a-tag>
-          <a-tag v-else-if="outStatus === 'success'" color="success" style="margin: 0">完成 · {{ outElapsed }}s</a-tag>
-          <a-tag v-else-if="outStatus === 'error'" color="error" style="margin: 0">失败 · {{ outElapsed }}s</a-tag>
+          <a-tag v-if="outStatus === 'running'" color="processing" style="margin: 0"><LoadingOutlined spin /> {{ t('apps.job.running', { seconds: outElapsed }) }}</a-tag>
+          <a-tag v-else-if="outStatus === 'success'" color="success" style="margin: 0">{{ t('apps.job.done', { seconds: outElapsed }) }}</a-tag>
+          <a-tag v-else-if="outStatus === 'error'" color="error" style="margin: 0">{{ t('apps.job.failed', { seconds: outElapsed }) }}</a-tag>
         </a-space>
       </template>
-      <pre ref="outBox" class="runlog" @scroll="onOutScroll">{{ outText || '（等待输出…）' }}</pre>
+      <pre ref="outBox" class="runlog" @scroll="onOutScroll">{{ outText || t('apps.job.waiting') }}</pre>
       <a-alert v-if="outStatus === 'error' && outError" type="error" show-icon style="margin-top: 10px" :message="outError" />
     </a-modal>
 
     <!-- 容器日志 -->
-    <a-modal v-model:open="logsOpen" :title="'日志 · ' + logsName" :footer="null" :width="860">
+    <a-modal v-model:open="logsOpen" :title="t('apps.logs.title', { name: logsName })" :footer="null" :width="860">
       <pre class="runlog">{{ logsText }}</pre>
     </a-modal>
 
     <!-- 容器终端 -->
-    <a-modal v-model:open="execOpen" :title="'终端 · ' + execName" :footer="null" :width="860" @cancel="closeExec" @after-close="closeExec">
+    <a-modal v-model:open="execOpen" :title="t('apps.exec.title', { name: execName })" :footer="null" :width="860" @cancel="closeExec" @after-close="closeExec">
       <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
       <StatusStrip :stats="execStats" :unavailable="execStatsUnavailable" container />
     </a-modal>
@@ -427,6 +427,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message, Modal } from 'ant-design-vue'
 import { get, getQuiet, post, del, fmtBytes, wsTopic } from '../api'
 import { useTermTheme } from '../utils/termTheme'
@@ -438,6 +439,7 @@ import DockerPage from './DockerPage.vue'
 import StatusStrip from '../components/StatusStrip.vue'
 import { PlusOutlined, SyncOutlined, DownOutlined, FolderOutlined, CaretRightOutlined, LoadingOutlined, CheckCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 
+const { t } = useI18n()
 const { ui, current: termTheme, boxBg } = useTermTheme()
 const tab = ref('compose')
 const composeRoot = ref('/compose')
@@ -454,11 +456,11 @@ const scanning = ref(true)
 // 已从面板删除的项目（hidden）：列表不展示，工具栏「已删除 N」提供恢复入口
 const hiddenList = ref<any[]>([])
 const hiddenOpen = ref(false)
-const hiddenCols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 160 },
-  { title: '目录', dataIndex: 'dir', key: 'dir', ellipsis: true },
-  { title: '操作', key: 'action', width: 90 },
-]
+const hiddenCols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 160 },
+  { title: t('apps.fields.dir'), dataIndex: 'dir', key: 'dir', ellipsis: true },
+  { title: t('common.actions'), key: 'action', width: 90 },
+])
 
 const addOpen = ref(false)
 const addForm = ref<any>({})
@@ -474,7 +476,7 @@ const browseCurrent = ref<any>({})
 const manualPath = ref('')
 // 导入向导：当前解析出的 compose 文件清单（一级在前），服务/端口选项随所选文件切换
 const importFileOpts = computed<any[]>(() =>
-  (importForm.value.files || []).map((f: any) => ({ label: f.file + (f.primary ? '（一级）' : ''), value: f.file }))
+  (importForm.value.files || []).map((f: any) => ({ label: f.file + (f.primary ? t('apps.parentheses', { text: t('apps.projects.primary') }) : ''), value: f.file }))
 )
 const importFileServices = computed<any[]>(() => {
   const files = importForm.value.files || []
@@ -511,7 +513,7 @@ const browseDir = async (path: string) => {
       : {}
     manualPath.value = r.path
   } catch (e: any) {
-    browseError.value = e?.response?.data?.error || '目录读取失败'
+    browseError.value = e?.response?.data?.error || t('apps.importWizard.browseFailed')
   }
 }
 
@@ -548,7 +550,7 @@ const doImport = async () => {
     dir: importForm.value.dir, file: importForm.value.file, service: importForm.value.service,
     port: importForm.value.port, domain: importForm.value.domain, ssl: importForm.value.ssl,
   })
-  message.success('已导入并创建网站（zjpanel.json 已写出）')
+  message.success(t('apps.importWizard.success'))
   importOpen.value = false
   scan()
 }
@@ -559,7 +561,7 @@ const doImportDecl = async () => {
   declImporting.value = true
   try {
     const r = await post<any>('/api/compose/import-decl', { dir: importForm.value.dir })
-    message.success(r?.message || '已按声明恢复')
+    message.success(r?.message || t('apps.importWizard.restoreSuccess'))
     importOpen.value = false
     await scan()
   } finally { declImporting.value = false }
@@ -614,22 +616,22 @@ let execTerm: any = null
 let execFit: any = null
 let execStatsTimer: any = null
 
-const siteCols = [
-  { title: '域名', dataIndex: 'domain', key: 'domain' },
-  { title: '目标', dataIndex: 'upstream', key: 'upstream', width: 160 },
+const siteCols = computed(() => [
+  { title: t('apps.fields.domain'), dataIndex: 'domain', key: 'domain' },
+  { title: t('apps.fields.target'), dataIndex: 'upstream', key: 'upstream', width: 160 },
   { title: 'SSL', key: 'ssl', width: 90 },
-  { title: '状态', key: 'maint', width: 100 },
-  { title: '探测', key: 'check', width: 110 },
+  { title: t('common.status'), key: 'maint', width: 100 },
+  { title: t('apps.fields.check'), key: 'check', width: 110 },
   // 操作列容纳全部按钮一行（含「取消关联」），超出视口时整表横向滚动而非折行
-  { title: '操作', key: 'action', width: 360 },
-]
-const containerCols = [
-  { title: '名称', key: 'name', width: 200 },
-  { title: '镜像', dataIndex: 'image', key: 'image' },
-  { title: '状态', key: 'state', width: 150 },
-  { title: '端口', key: 'ports', width: 220 },
-  { title: '操作', key: 'action', width: 320 },
-]
+  { title: t('common.actions'), key: 'action', width: 360 },
+])
+const containerCols = computed(() => [
+  { title: t('common.name'), key: 'name', width: 200 },
+  { title: t('apps.fields.image'), dataIndex: 'image', key: 'image' },
+  { title: t('common.status'), key: 'state', width: 150 },
+  { title: t('apps.fields.ports'), key: 'ports', width: 220 },
+  { title: t('common.actions'), key: 'action', width: 320 },
+])
 
 // ---- compose 文件维度：一级（primaryFile）+ 二级变体，详情区按 activeFile 切换 ----
 const projFiles = computed<any[]>(() => selected.value?.files || [])
@@ -641,7 +643,7 @@ const curFileInfo = computed<any>(() =>
   projFiles.value.find((f: any) => f.file === curFile.value) || projFiles.value[0] || null
 )
 const curServices = computed<any[]>(() => curFileInfo.value?.services || selected.value?.services || [])
-const fileOpts = computed<any[]>(() => projFiles.value.map((f: any) => ({ label: f.file + (f.primary ? '（一级）' : ''), value: f.file })))
+const fileOpts = computed<any[]>(() => projFiles.value.map((f: any) => ({ label: f.file + (f.primary ? t('apps.parentheses', { text: t('apps.projects.primary') }) : ''), value: f.file })))
 const filesOpen = (p: any) => filesOpenDirs.value.has(p.dir)
 const toggleFiles = (p: any) => {
   const next = new Set(filesOpenDirs.value)
@@ -834,7 +836,7 @@ const applySnapshot = (r: any) => {
   for (let i = 0; i < lines.length; i++) {
     const idx = start + i
     if (idx < outNext) continue
-    if (idx > outNext) outText.value += `…（缓冲已裁剪，跳过 ${idx - outNext} 行）\n`
+    if (idx > outNext) outText.value += t('apps.job.trimmed', { n: idx - outNext }) + '\n'
     outText.value += lines[i] + '\n'
     outNext = idx + 1
   }
@@ -856,8 +858,8 @@ const markFinished = (status: 'success' | 'error', error: string, endedAt: strin
   outError.value = error
   outEndedAt.value = endedAt ? new Date(endedAt).getTime() : Date.now()
   stopOutWatch()
-  if (status === 'success') message.success(`${outTitle.value} 完成（${outElapsed.value}s）`)
-  else message.error(`${outTitle.value} 失败：${outError.value || '请查看输出'}`)
+  if (status === 'success') message.success(t('apps.job.successToast', { title: outTitle.value, seconds: outElapsed.value }))
+  else message.error(t('apps.job.errorToast', { title: outTitle.value, error: outError.value || t('apps.job.checkOutput') }))
   scan()
 }
 
@@ -881,7 +883,7 @@ const trackRunningJob = (projectId: number, file: string) => {
 }
 
 const projAction = async (action: string) => {
-  if (!selected.value?.id) { message.warning('项目尚未导入（扫描后点击「按声明同步站点」或添加网站完成导入）'); return }
+  if (!selected.value?.id) { message.warning(t('apps.projects.notImported')); return }
   if (projBusy.value) { outOpen.value = true; return }
   const file = curActionFile.value
   const fileLabel = curFile.value && curFile.value !== primaryFile.value ? ' · ' + curFile.value : ''
@@ -938,7 +940,7 @@ const onOutScroll = () => {
 }
 const refreshProj = async () => {
   const res = await post(`/api/compose/${selected.value.id}/refresh`, {})
-  if (res.error) message.error(res.error); else message.success(res.message || '已刷新')
+  if (res.error) message.error(res.error); else message.success(res.message || t('apps.projects.refreshed'))
   scan()
 }
 const showDecl = async () => {
@@ -950,29 +952,29 @@ const syncDecl = async () => {
   const res = await post(`/api/compose/${selected.value.id}/sync-decl`, {})
   if (res.error) { message.error(res.error); return }
   message.success(res.message)
-  if (res.orphans?.length) message.warning(`声明未包含的面板站点：${res.orphans.join('、')}`)
+  if (res.orphans?.length) message.warning(t('apps.projects.orphanSites', { sites: res.orphans.join(t('apps.joiner')) }))
   scan()
 }
 const writeDecl = async () => {
   await post(`/api/compose/${selected.value.id}/write-decl`, {})
-  message.success('zjpanel.json 已写出')
+  message.success(t('apps.decl.written'))
   scan()
 }
 // 应用运维状态：正常/停用。停用只做声明（不碰容器/配置），其站点掉线不告警、不计入安全中心。
 const setProjDisabled = async (p: any, value: boolean) => {
   await post(`/api/compose/${p.id}/disabled`, { value })
-  message.success(value ? '已标记停用：关联网站掉线不再告警' : '已恢复正常：关联网站掉线照常告警')
+  message.success(value ? t('apps.projects.disabledMarked') : t('apps.projects.enabledRestored'))
   await scan()
 }
 const toggleProjDisabled = () => {
   const p = selected.value
-  if (!p?.id) { message.warning('项目尚未登记，先点「重新扫描」'); return }
+  if (!p?.id) { message.warning(t('apps.projects.notRegistered')); return }
   if (p.disabled) { void setProjDisabled(p, false); return }
   Modal.confirm({
-    title: `标记「${p.name}」为停用？`,
-    content: '停用是面板声明，不会停止容器或修改配置。其关联网站掉线不再通知，也不计入安全中心；探测仍按常规频率进行。',
-    okText: '标记停用',
-    cancelText: '取消',
+    title: t('apps.projects.markDisabledTitle', { name: p.name }),
+    content: t('apps.projects.markDisabledContent'),
+    okText: t('apps.projects.markDisabledAction'),
+    cancelText: t('common.cancel'),
     async onOk() { await setProjDisabled(p, true) },
   })
 }
@@ -982,11 +984,14 @@ const toggleProjDisabled = () => {
 const allGoodBusy = ref(false)
 const allGoodOpen = ref(false)
 const allGoodResult = ref<any>(null)
-const allGoodCols = [
-  { title: '应用', dataIndex: 'name', key: 'name' },
-  { title: '网站数', dataIndex: 'sites', key: 'sites', width: 80 },
-  { title: '状态变化', key: 'change', width: 170 },
-]
+const allGoodCols = computed(() => [
+  { title: t('apps.allGood.colApp'), dataIndex: 'name', key: 'name' },
+  { title: t('apps.allGood.colSites'), dataIndex: 'sites', key: 'sites', width: 80 },
+  { title: t('apps.allGood.colChange'), key: 'change', width: 170 },
+])
+// 后端用「正常 / 停用」回传状态名，展示层按当前语言映射
+const allGoodStatusLabel = (status: string) =>
+  status === '正常' ? t('apps.status.online') : t('apps.status.disabled')
 const runAllGood = async () => {
   allGoodBusy.value = true
   try {
@@ -996,7 +1001,7 @@ const runAllGood = async () => {
     if (res?.changes?.length) {
       allGoodOpen.value = true
     } else {
-      message.success(res?.message || '一切安好：没有应用需要变更状态')
+      message.success(res?.message || t('apps.allGood.noChangesToast'))
     }
   } finally {
     allGoodBusy.value = false
@@ -1005,10 +1010,10 @@ const runAllGood = async () => {
 const declareAllGood = () => {
   if (allGoodBusy.value) return
   Modal.confirm({
-    title: '执行「一切安好？」',
-    content: '将现场探测全部网站：所有网站都不可用的应用标记为「停用」（掉线不告警、不计入安全中心）；只要有网站可用的应用恢复「正常」。探测需要几秒，容器与配置不受影响。',
-    okText: '开始探测',
-    cancelText: '取消',
+    title: t('apps.allGood.confirmTitle'),
+    content: t('apps.allGood.confirmContent'),
+    okText: t('apps.allGood.start'),
+    cancelText: t('common.cancel'),
     async onOk() { await runAllGood() },
   })
 }
@@ -1016,22 +1021,22 @@ const declareAllGood = () => {
 // 破坏性操作走二次确认；确认文案写清「不动容器/目录」，可经「已删除」恢复。
 const removeProj = () => {
   const p = selected.value
-  if (!p?.id) { message.warning('项目尚未登记，先点「重新扫描」'); return }
+  if (!p?.id) { message.warning(t('apps.projects.notRegistered')); return }
   const count = siteCount(p)
   const parts: string[] = []
-  if (count) parts.push(`删除 ${count} 个关联网站（nginx 配置一并移除）`)
-  parts.push('把项目从列表移除')
+  if (count) parts.push(t('apps.projects.deleteSites', { n: count }))
+  parts.push(t('apps.projects.deleteFromList'))
   Modal.confirm({
-    title: `删除「${p.name}」？`,
-    content: `将${parts.join('、')}；容器照常运行，目录与 compose 文件不受影响。`
-      + (p.hasDecl ? ' zjpanel.json 保留在目录里，下次导入可按它恢复站点管理。' : '')
-      + ' 也可在「已删除」里恢复。',
-    okText: '删除',
+    title: t('apps.projects.deleteTitle', { name: p.name }),
+    content: t('apps.projects.deleteContent', { parts: parts.join(t('apps.joiner')) })
+      + (p.hasDecl ? t('apps.projects.deleteContentDecl') : '')
+      + t('apps.projects.deleteContentRestore'),
+    okText: t('common.delete'),
     okType: 'danger',
-    cancelText: '取消',
+    cancelText: t('common.cancel'),
     async onOk() {
       const res = await del<any>(`/api/compose/${p.id}`)
-      message.success(res?.message || '已删除')
+      message.success(res?.message || t('apps.deleted'))
       orphanList.value = []
       await scan()
     },
@@ -1040,7 +1045,7 @@ const removeProj = () => {
 const restoreProj = async (p: any) => {
   try {
     await post(`/api/compose/${p.id}/restore`, {})
-    message.success('已恢复到项目列表（未导入状态）')
+    message.success(t('apps.hidden.restored'))
     hiddenOpen.value = false
     await scan()
   } catch { /* 失败提示已由 axios 拦截器输出 */ }
@@ -1052,11 +1057,11 @@ const adoptLoading = ref(false)
 const adoptList = ref<any[]>([])
 const adoptSelected = ref<number[]>([])
 const adoptFile = ref('')
-const adoptCols = [
-  { title: '域名', key: 'domain' },
-  { title: '目标', key: 'target', width: 200 },
+const adoptCols = computed(() => [
+  { title: t('apps.fields.domain'), key: 'domain' },
+  { title: t('apps.fields.target'), key: 'target', width: 200 },
   { title: 'SSL', key: 'ssl', width: 80 },
-]
+])
 // 端口建议（新建网站页签顶部）：还没有网站指向的发布端口
 const portSuggestions = ref<any[]>([])
 const uncoveredPorts = computed(() => portSuggestions.value.filter((p: any) => !p.siteCount))
@@ -1085,7 +1090,9 @@ const refreshAdoptHint = async (projectId: number) => {
     adoptHintMap.value = { ...adoptHintMap.value, [projectId]: n }
   } catch { /* 静默：只是提示，不影响主流程 */ }
 }
-const adoptTabTitle = computed(() => `关联已有网站${adoptSuspectedCount.value ? `（疑似 ${adoptSuspectedCount.value}）` : ''}`)
+const adoptTabTitle = computed(() => adoptSuspectedCount.value
+  ? t('apps.adopt.tabWithSuspected', { n: adoptSuspectedCount.value })
+  : t('apps.adopt.tab'))
 const loadAdoptable = async () => {
   if (!selected.value?.id) return
   adoptLoading.value = true
@@ -1105,8 +1112,8 @@ const doAdopt = async () => {
   const r = await post<any>(`/api/compose/${selected.value.id}/adopt`, {
     siteIds: adoptSelected.value, file: projFiles.value.length > 1 ? adoptFile.value : '',
   })
-  message.success(r?.message || '已关联网站（zjpanel.json 已写出）')
-  if (r?.skipped?.length) message.warning(`已跳过归属其它应用的网站：${r.skipped.join('、')}`)
+  message.success(r?.message || t('apps.adopt.success'))
+  if (r?.skipped?.length) message.warning(t('apps.adopt.skipped', { sites: r.skipped.join(t('apps.joiner')) }))
   addOpen.value = false
   scan()
   if (selected.value?.id) void refreshAdoptHint(selected.value.id)
@@ -1123,7 +1130,7 @@ const quickAdopt = async () => {
     const suspects = (r?.sites || []).filter((s: any) => s.suspected)
     const ids = suspects.map((s: any) => s.siteId)
     if (!ids.length) {
-      message.info('当前没有可快速添加的疑似网站')
+      message.info(t('apps.adopt.noSuspected'))
       await refreshAdoptHint(selected.value.id)
       return
     }
@@ -1133,8 +1140,8 @@ const quickAdopt = async () => {
       siteIds: ids, file: projFiles.value.length > 1 ? curFile.value : '',
     })
     const adopted = Number(res?.adopted) || 0
-    message.success(res?.message || `已快速关联 ${adopted} 个疑似网站（zjpanel.json 已写出）`)
-    if (res?.skipped?.length) message.warning(`已跳过归属其它应用的网站：${res.skipped.join('、')}`)
+    message.success(res?.message || t('apps.adopt.quickSuccess', { n: adopted }))
+    if (res?.skipped?.length) message.warning(t('apps.adopt.skipped', { sites: res.skipped.join(t('apps.joiner')) }))
     scan()
     await refreshAdoptHint(selected.value.id)
   } catch { /* 拦截器提示 */ } finally {
@@ -1167,7 +1174,7 @@ const doAddSite = async () => {
     dir: selected.value.dir, file: addForm.value.file, service: addForm.value.service,
     port: addForm.value.port, domain: addForm.value.domain, ssl: addForm.value.ssl,
   })
-  message.success('已添加网站（nginx 已重载，zjpanel.json 已写出）')
+  message.success(t('apps.addSite.success'))
   addOpen.value = false
   scan()
   if (selected.value?.id) void refreshAdoptHint(selected.value.id)
@@ -1190,7 +1197,7 @@ const loadSiteReq = async (force = false) => {
 const siteReq = (domain: string) => (reqSummary.value?.sites || []).find((s: any) => s.site === domain) || null
 // 树结构：路径（·次数），节点样式与完整地图页请求树一致
 const siteReqTree = (domain: string) =>
-  (siteReq(domain)?.paths || []).map((p: any) => ({ key: p.path, title: `${p.path} · ${p.count} 次`, selectable: false, isLeaf: true }))
+  (siteReq(domain)?.paths || []).map((p: any) => ({ key: p.path, title: t('apps.sites.reqNode', { path: p.path, count: p.count }), selectable: false, isLeaf: true }))
 const ensureReqPolling = () => {
   loadSiteReq()
   if (!reqTimer) reqTimer = setInterval(() => { if (expandedKeys.value.length) loadSiteReq(true) }, 30000)
@@ -1214,9 +1221,17 @@ const onExpandedRowsChange = (keys: (string | number)[]) => {
 }
 
 // ---- 项目容器操作 ----
+const ctrActionDone = (action: string) => {
+  const labels: Record<string, string> = {
+    start: t('apps.containers.started'),
+    stop: t('apps.containers.stopped'),
+    restart: t('apps.containers.restarted'),
+  }
+  return labels[action] || action
+}
 const cAction = async (r: any, action: string) => {
   await post(`/api/docker/containers/${r.id}/action`, { action })
-  message.success(`已${action}`)
+  message.success(ctrActionDone(action))
   containers.value = await get('/api/docker/containers')
 }
 const openLogs = (r: any) => {
@@ -1225,7 +1240,7 @@ const openLogs = (r: any) => {
   logsOpen.value = true
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   logsWs = new WebSocket(`${proto}://${location.host}/api/ws/docker/logs/${r.id}`)
-  logsWs.onmessage = (ev) => { wsMessageToText(ev.data).then(t => { logsText.value += t }) }
+  logsWs.onmessage = (ev) => { wsMessageToText(ev.data).then(txt => { logsText.value += txt }) }
   logsWs.onclose = () => { logsWs = null }
 }
 const openExec = async (r: any) => {
@@ -1263,11 +1278,11 @@ const openExec = async (r: any) => {
       execTerm?.write(ev.data)
       return
     }
-    wsMessageToText(ev.data).then(t => execTerm?.write(t))
+    wsMessageToText(ev.data).then(txt => execTerm?.write(txt))
   }
   execWs.onclose = () => {
     if (execStatsTimer) { clearInterval(execStatsTimer); execStatsTimer = null }
-    execTerm?.write('\r\n\x1b[31m[会话结束]\x1b[0m')
+    execTerm?.write('\r\n\x1b[31m' + t('apps.exec.sessionEnded') + '\x1b[0m')
   }
 }
 // pullExecStats 请求一帧容器资源占用（后端按需现采，无请求即不采样）；后台标签页不发，避免无意义采样

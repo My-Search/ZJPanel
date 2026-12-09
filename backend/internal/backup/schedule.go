@@ -11,6 +11,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 )
 
@@ -178,28 +179,28 @@ func (s *Service) afterBuild(j *BackupJob, rec *BackupRecord, trigger string) er
 	var uploadErr error
 	uploaded := false
 	if cfg.UploadRemote {
-		j.push(s, "自动上传到远程存储")
+		j.push(s, i18n.L("job.backup.schedule_upload", nil))
 		if err := s.UploadToRemote(rec.Name, j.step(s)); err != nil {
 			uploadErr = err
-			j.push(s, "自动上传失败（本轮跳过清理，本地包保留兜底）: "+err.Error())
+			j.push(s, i18n.LocalizeDetail(i18n.LastSeen(), i18n.Wrap(err, "job.backup.schedule_upload_failed", nil)))
 		} else {
 			uploaded = true
-			j.push(s, "自动上传完成")
+			j.push(s, i18n.L("job.backup.schedule_upload_done", nil))
 		}
 	}
 	if uploadErr == nil {
 		// 本地保留：keep=0 表示上传成功后立即删除本地（含刚生成的这份）。
 		if n := s.pruneKeep(cfg.Keep); n > 0 {
 			if cfg.Keep == 0 {
-				j.push(s, "本地保留 0 份：已删除本地备份包")
+				j.push(s, i18n.L("job.backup.schedule_local_keep0", nil))
 			} else {
-				j.push(s, fmt.Sprintf("本地保留 %d 份：已清理 %d 个旧备份", cfg.Keep, n))
+				j.push(s, i18n.L("job.backup.schedule_local_pruned", map[string]any{"keep": cfg.Keep, "n": n}))
 			}
 		}
 	}
 	if uploaded {
 		if n := s.pruneRemote(); n > 0 {
-			j.push(s, fmt.Sprintf("云端保留 %d 份：已清理 %d 个远程备份", s.RemoteKeep(), n))
+			j.push(s, i18n.L("job.backup.schedule_remote_pruned", map[string]any{"keep": s.RemoteKeep(), "n": n}))
 		}
 	}
 	if trigger == TriggerSchedule {

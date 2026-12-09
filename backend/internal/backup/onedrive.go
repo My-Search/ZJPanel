@@ -203,7 +203,10 @@ func (o *onedrive) Upload(localPath, remoteName string, step func(string)) error
 		if n == 0 {
 			break
 		}
-		emitStep(step, "OneDrive 上传分片 %d/%d（%s/%s）", offset/chunkSize+1, totalChunks, humanBytes(offset+int64(n)), humanBytes(st.Size()))
+		emitStep(step, "job.backup.onedrive_chunk", map[string]any{
+				"i": offset/chunkSize + 1, "n": totalChunks,
+				"done": humanBytes(offset + int64(n)), "total": humanBytes(st.Size()),
+			})
 		req, err := http.NewRequest(http.MethodPut, sess.UploadURL, bytes.NewReader(buf[:n]))
 		if err != nil {
 			return err
@@ -252,9 +255,9 @@ func (o *onedrive) Download(remoteName, localPath string, step func(string)) err
 		return err
 	}
 	defer out.Close()
-	n, err := copyWithProgress(out, resp.Body, step, "OneDrive 下载")
+	n, err := copyWithProgress(out, resp.Body, step, "job.backup.onedrive_fetch")
 	if err == nil {
-		emitStep(step, "OneDrive 下载完成 %s", humanBytes(n))
+		emitStep(step, "job.backup.onedrive_download", map[string]any{"size": humanBytes(n)})
 	}
 	return err
 }

@@ -1,5 +1,5 @@
 <template>
-  <a-config-provider :theme="antdTheme" :locale="zhCN">
+  <a-config-provider :theme="antdTheme" :locale="uiLocale">
     <router-view />
   </a-config-provider>
 </template>
@@ -7,12 +7,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { theme as antd } from 'ant-design-vue'
-// antd 默认英文：表格排序提示（Click to sort ascending）、弹窗按钮（OK/Cancel）、空数据（No data）
-// 全部要中文，与项目「中文优先」约定一致
-import zhCN from 'ant-design-vue/es/locale/zh_CN'
+// 组件内建文案（表格排序、弹窗按钮、空数据）跟随协商后的界面语言，不再固定中文。
+import { antdLocale } from './i18n'
 import { useTheme } from './store/theme'
 
 const ui = useTheme()
+const uiLocale = antdLocale()
 // 企业简洁风：浅色单主蓝 #1e40af（链接/选中同源），深色提亮为 #3b82f6 保证对比度。
 // 圆角：控件 8px（按钮/输入），卡片/弹窗 12px 由全局 CSS 与组件 token 补齐。
 const antdTheme = computed(() => {

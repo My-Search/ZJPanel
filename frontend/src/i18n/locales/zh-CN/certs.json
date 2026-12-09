@@ -1,0 +1,239 @@
+{
+  "certs": {
+    "tab": {
+      "tasks": "证书任务",
+      "infos": "证书仓库",
+      "runs": "运行历史",
+      "accounts": "账户与凭证"
+    },
+    "task": {
+      "apply": "申请证书",
+      "toolbarHint": "三步完成：申请信息 → 验证方式（HTTP-01 / DNS-01 通配符）→ 部署配置（签发后自动部署、按 cron 自动续期）",
+      "empty": "还没有证书任务",
+      "applyFirst": "立即申请第一张证书",
+      "cert": {
+        "none": "未签发",
+        "expiring": "即将到期 · 剩 {days} 天",
+        "daysLeft": "剩 {days} 天",
+        "valid": "有效 · 剩 {days} 天"
+      },
+      "repoOnly": "仅保存仓库",
+      "autoRenew": "自动续期",
+      "disabled": "已停用",
+      "run": "立即执行",
+      "logs": "日志",
+      "deleteConfirm": "删除该任务？（已签发证书保留在仓库）"
+    },
+    "info": {
+      "daysLeft": "剩 {days} 天",
+      "certPath": "证书：{path}",
+      "keyPath": "私钥：{path}",
+      "viewCert": "证书",
+      "viewKey": "私钥",
+      "status": {
+        "active": "有效",
+        "expired": "已过期",
+        "revoked": "已吊销"
+      }
+    },
+    "runStatus": {
+      "running": "运行中",
+      "success": "成功",
+      "error": "失败",
+      "skip": "跳过"
+    },
+    "runs": {
+      "viewLog": "日志",
+      "drawerTitle": "执行记录 · {name}",
+      "nodeLog": "节点日志 #{id}",
+      "noLog": "(暂无日志)"
+    },
+    "accounts": {
+      "acme": "ACME 账户",
+      "addAcme": "添加账户",
+      "deleteAcme": "删除该账户？",
+      "dnsProviders": "DNS 提供商凭证",
+      "addCred": "添加凭证",
+      "deleteCred": "删除该凭证？"
+    },
+    "column": {
+      "task": "任务",
+      "domains": "域名",
+      "challenge": "验证",
+      "certStatus": "证书状态",
+      "targets": "部署目标",
+      "renew": "续期",
+      "nextRun": "下次执行",
+      "expiry": "到期",
+      "daysLeft": "剩余",
+      "status": "状态",
+      "path": "存储路径（点击复制）",
+      "issuedAt": "签发时间",
+      "id": "ID",
+      "startedAt": "开始",
+      "finishedAt": "结束",
+      "email": "邮箱",
+      "provider": "提供商",
+      "name": "名称",
+      "type": "类型",
+      "actions": "操作"
+    },
+    "wizard": {
+      "title": "申请证书",
+      "step": {
+        "info": "申请信息",
+        "challenge": "验证方式",
+        "deploy": "部署配置"
+      },
+      "taskName": "任务名称",
+      "taskNamePlaceholder": "如：主站证书",
+      "domains": "域名（回车添加，支持通配符 *.example.com）",
+      "domainsPlaceholder": "example.com（回车添加，支持逗号/空格分隔多段）",
+      "acmeAccount": "ACME 账户",
+      "acmePlaceholder": "选择账户",
+      "noAccount": "没有账户？快速创建",
+      "renewDays": "续期提前天数",
+      "cron": "检查 Cron（每日自动检查到期并续期）",
+      "autoRenew": "自动续期",
+      "autoRenewHint": "未到期自动跳过（certd SkipWhenSucceed 策略）",
+      "challenge": "验证方式",
+      "httpDesc": "nginx 已将 /.well-known/acme-challenge 转发到面板挑战端口，无需额外配置；不支持通配符",
+      "dnsDesc": "通过 DNS 提供商 API 添加 TXT 记录验证；支持通配符证书",
+      "dnsCred": "DNS 凭证（提供商 + API 密钥）",
+      "dnsCredPlaceholder": "选择凭证",
+      "noCred": "没有凭证？添加 DNS 凭证",
+      "httpAlert": "HTTP-01 由 nginx 自动转发挑战请求，站点 conf 已内置转发规则，无需手动配置。",
+      "deployAlert": "签发成功后并行执行以下部署目标（可多个）；不添加则证书仅保存到仓库（",
+      "deployAlertSuffix": "）。",
+      "taskId": "任务ID",
+      "runId": "运行ID",
+      "fileSeparator": "、",
+      "targetRemove": "移除",
+      "browse": "浏览",
+      "hostsEmpty": "暂无可用的 SSH 主机：请先到「主机」页添加主机，且必须已配置 SSH 密码或私钥。内置「本机」不在此列，本机部署请选择上方「部署到本机 Nginx 站点」。",
+      "goHosts": "去添加主机",
+      "sslPathsTitle": "签发后写入本机路径（应用/站点配置可直接引用）：",
+      "sslCertLabel": "（证书，对应 ssl_certificate）",
+      "sslKeyLabel": "（私钥，对应 ssl_certificate_key）",
+      "addTarget": "添加部署目标",
+      "prev": "上一步",
+      "next": "下一步",
+      "submit": "提交任务",
+      "domainFallback": "证书主域名"
+    },
+    "acct": {
+      "quickTitle": "快速创建 ACME 账户",
+      "title": "ACME 账户",
+      "email": "邮箱",
+      "type": "类型",
+      "leStagingQuick": "Let's Encrypt 测试（staging，推荐先测试）",
+      "leStaging": "Let's Encrypt 测试（staging）",
+      "leProd": "Let's Encrypt 生产",
+      "customDir": "自定义 ACME 目录",
+      "dirUrl": "目录 URL",
+      "keyPem": "私钥 PEM（留空自动生成）"
+    },
+    "cred": {
+      "title": "添加 DNS 凭证",
+      "name": "凭证名称",
+      "namePlaceholder": "我的 Cloudflare",
+      "provider": "DNS 提供商"
+    },
+    "view": {
+      "keyTitle": "私钥（PEM）",
+      "certTitle": "证书（PEM）"
+    },
+    "picker": {
+      "title": "选择证书 / 私钥文件"
+    },
+    "hosts": {
+      "loadFailed": "SSH 主机列表加载失败，点击刷新重试",
+      "none": "暂无可用的 SSH 主机"
+    },
+    "field": {
+      "select": "请选择{title}"
+    },
+    "option": {
+      "account": "{email}（{type}）",
+      "credential": "{name}（{provider}）",
+      "host": "{name}（{endpoint}）",
+      "certificate": "{domains}（到期 {date}）"
+    },
+    "toast": {
+      "pathCopied": "路径已复制",
+      "copyFailed": "复制失败，请手动选择复制",
+      "hostsLoadFailed": "SSH 主机列表加载失败，点击刷新重试",
+      "dataLoadFailed": "证书数据 {failed} 项加载失败，请稍后重试",
+      "nameRequired": "请填写任务名称与域名",
+      "accountRequired": "请选择或快速创建 ACME 账户",
+      "credRequired": "DNS-01 需要选择 DNS 凭证",
+      "targetFieldRequired": "请完善部署目标「{target}」的「{field}」",
+      "taskSaved": "任务已保存，可点击「立即执行」签发，或等待 cron 自动续期",
+      "runStarted": "已开始执行，正在实时输出日志…",
+      "runFailed": "执行失败：{error}",
+      "accountSaved": "账户已保存",
+      "credSaved": "凭证已保存"
+    },
+    "site": {
+      "action": {
+        "maintenance": "维护",
+        "restore": "恢复",
+        "disable": "停用",
+        "enable": "启用",
+        "config": "配置",
+        "unlink": "取消关联",
+        "unlinkCancel": "放弃"
+      },
+      "edit": {
+        "title": "编辑站点",
+        "domain": "域名",
+        "type": "类型",
+        "proxy": "反向代理",
+        "static": "静态目录",
+        "upstream": "反代目标",
+        "root": "静态目录",
+        "rootPlaceholder": "留空则自动创建 /usr/share/nginx/html/sites/<域名>",
+        "https": "HTTPS",
+        "httpsHint": "证书可在「证书」页申请后自动部署",
+        "remark": "备注",
+        "maintenanceHtml": "站点维护页 HTML（留空使用全局模板）",
+        "maintenanceHtmlPlaceholder": "自定义维护页（支持 {{domain}} {{time}} {{message}} 变量）"
+      },
+      "confirm": {
+        "title": "站点配置（高级模式）",
+        "save": "保存并重载"
+      },
+      "deleteConfirm": "确认删除该站点？（zjpanel.json 将同步更新）",
+      "unlinkConfirm": "取消与本应用的关联？站点本身与 nginx 配置保留，仅从 zjpanel.json 移除归属。",
+      "toast": {
+        "stateChanged": "状态已切换",
+        "saved": "已保存（nginx 已重载）",
+        "readConfFailed": "读取站点配置失败",
+        "confSaved": "配置已保存并重载",
+        "unlinked": "已取消关联",
+        "deleted": "已删除"
+      },
+      "ssl": {
+        "title": "证书来源",
+        "sourceAuto": "自动（跟随证书任务部署）",
+        "sourceRepo": "从证书仓库选择",
+        "sourceCustom": "手动指定路径",
+        "selectCert": "选择已申请的证书",
+        "selectCertPlaceholder": "选择证书（按域名与到期时间）",
+        "repoHint": "保存时把该证书复制到站点证书目录（{prefix}/ssl/{domain}/）：同域名证书续期后自动更新；跨域名为一次性复制，续期后需回到此处重新选择一次。",
+        "certFile": "证书文件（fullchain.pem）",
+        "certFilePathPlaceholder": "如 /etc/nginx/ssl/example.com/fullchain.pem",
+        "keyFile": "私钥文件（privkey.pem）",
+        "keyFilePathPlaceholder": "如 /etc/nginx/ssl/example.com/privkey.pem",
+        "browse": "浏览",
+        "customHint": "路径为面板所在主机（容器内）路径，nginx 直接读取；证书与私钥必须成对填写，保存时会校验文件存在。",
+        "autoHint": "证书可在「证书」页申请后自动部署；本站点将引用 {prefix}/ssl/{domain}/fullchain.pem。",
+        "siteDomain": "站点域名",
+        "pickerTitle": "选择证书 / 私钥文件"
+      },
+      "domainInput": {
+        "placeholder": "输入域名后回车（支持逗号/空格分隔）"
+      }
+    }
+  }
+}

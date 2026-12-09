@@ -17,6 +17,7 @@ import (
 	"zjpanel/backend/internal/cert"
 	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/docker"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/mesh"
@@ -78,7 +79,7 @@ type Server struct {
 func NewServer(cfg *pkg.Config, db *gorm.DB, auth *middleware.Auth, hub *ws.Hub, box *pkg.SecretBox) *Server {
 	gin.SetMode(gin.ReleaseMode)
 	s := &Server{cfg: cfg, db: db, auth: auth, hub: hub, box: box, r: gin.New()}
-	s.r.Use(gin.Logger(), gin.Recovery(), securityHeadersAndCSRF())
+	s.r.Use(gin.Logger(), gin.Recovery(), securityHeadersAndCSRF(), localeMiddleware())
 	// 仅信任显式配置的反代 CIDR：直连客户端伪造 X-Forwarded-For 无法影响
 	// ClientIP()（限速键位与审计日志 IP 均依赖它），防止限速绕过与日志造假。
 	if err := s.r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
@@ -104,7 +105,8 @@ func securityHeadersAndCSRF() gin.HandlerFunc {
 			// 外部 webhook 回调与 API Key 鉴权的 /mcp 不依赖浏览器 Cookie，豁免 Origin 校验
 			if !strings.HasPrefix(p, "/api/pub/") && !strings.HasPrefix(p, "/mcp") {
 				if !isSameOrigin(c.Request) {
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "跨源请求被拒绝 (Origin mismatch)"})
+					c.Abort()
+					fail(c, http.StatusForbidden, "auth.origin_mismatch", nil)
 					return
 				}
 			}
@@ -241,28 +243,28 @@ func (s *Server) registerAuthRoutes() {
 		var cnt int64
 		s.db.Model(&model.User{}).Count(&cnt)
 		if cnt > 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "已初始化"})
+			fail(c, http.StatusBadRequest, "auth.already_initialized", nil)
 			return
 		}
 		var req struct{ Username, Password string }
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.Username) < 2 || len(req.Password) < 8 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名≥2位，密码≥8位"})
+			fail(c, http.StatusBadRequest, "auth.invalid_credentials_format", nil)
 			return
 		}
 		u := model.User{Username: req.Username, Password: pkg.BcryptHash(req.Password)}
 		if err := s.db.Create(&u).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "auth.create_user_failed", err)
 			return
 		}
 		s.auth.Login(c, u.ID, u.Username, u.Password)
-		s.audit(c, "auth.init", "初始化管理员 "+u.Username)
+		s.audit(c, "auth.init", i18n.L("audit.auth_init", map[string]any{"user": u.Username}))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 	// 登录
 	g.POST("/login", func(c *gin.Context) {
 		var req struct{ Username, Password string }
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
 		ip := c.ClientIP()
@@ -272,14 +274,14 @@ func (s *Server) registerAuthRoutes() {
 				s.Security.PublishAttack("面板登录爆破", "warn", ip,
 					"同一来源登录失败过多触发限速（每分钟 8 次），来源 IP "+ip)
 			}
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "尝试过于频繁，请稍后再试"})
+			fail(c, http.StatusTooManyRequests, "auth.too_many_attempts", nil)
 			return
 		}
 		var u model.User
 		if err := s.db.Where("username = ?", req.Username).First(&u).Error; err != nil || !pkg.BcryptVerify(u.Password, req.Password) {
 			loginRecordFail("ip:" + ip)
 			loginRecordFail("ipu:" + ip + ":" + strings.ToLower(req.Username))
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
+			fail(c, http.StatusUnauthorized, "auth.invalid_credentials", nil)
 			return
 		}
 		loginClearFail(ip, req.Username)
@@ -297,18 +299,18 @@ func (s *Server) registerAuthRoutes() {
 	protected.POST("/auth/change-password", func(c *gin.Context) {
 		var req struct{ Old, New string }
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.New) < 8 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "新密码≥8位"})
+			fail(c, http.StatusBadRequest, "auth.new_password_too_short", nil)
 			return
 		}
 		sess := s.auth.Current(c)
 		var u model.User
 		if err := s.db.First(&u, sess.UserID).Error; err != nil || !pkg.BcryptVerify(u.Password, req.Old) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "原密码错误"})
+			fail(c, http.StatusBadRequest, "auth.old_password_incorrect", nil)
 			return
 		}
 		newHash := pkg.BcryptHash(req.New)
 		if err := s.db.Model(&u).Update("password", newHash).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "auth.update_password_failed", err)
 			return
 		}
 		s.auth.RevokeAllForUser(u.ID)
@@ -320,24 +322,24 @@ func (s *Server) registerAuthRoutes() {
 	protected.POST("/auth/change-username", func(c *gin.Context) {
 		var req struct{ Username, Password string }
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.Username) < 2 || len(req.Username) > 64 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名需为2-64位"})
+			fail(c, http.StatusBadRequest, "auth.username_invalid_length", nil)
 			return
 		}
 		sess := s.auth.Current(c)
 		var u model.User
 		if err := s.db.First(&u, sess.UserID).Error; err != nil || !pkg.BcryptVerify(u.Password, req.Password) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "密码错误"})
+			fail(c, http.StatusBadRequest, "auth.password_incorrect", nil)
 			return
 		}
 		var cnt int64
 		s.db.Model(&model.User{}).Where("username = ? AND id <> ?", req.Username, u.ID).Count(&cnt)
 		if cnt > 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名已存在"})
+			fail(c, http.StatusBadRequest, "auth.username_exists", nil)
 			return
 		}
 		old := u.Username
 		if err := s.db.Model(&u).Update("username", req.Username).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			failErr(c, http.StatusInternalServerError, "auth.update_username_failed", err)
 			return
 		}
 		s.auth.UpdateUsername(c, req.Username)

@@ -22,12 +22,12 @@ func (s *Server) registerHostTransferRoutes() {
 			SourceIsDir  bool   `json:"sourceIsDir"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		job, err := s.Agent.StartTransfer(req.SourceHostID, req.TargetHostID, req.SourcePath, req.TargetPath, req.Overwrite, req.SourceIsDir)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.transfer_start_failed", err)
 			return
 		}
 		s.audit(c, "host.transfer.start", fmt.Sprintf("%d:%s -> %d:%s", req.SourceHostID, req.SourcePath, req.TargetHostID, req.TargetPath))
@@ -48,7 +48,7 @@ func (s *Server) registerHostTransferRoutes() {
 		id := idParam(c)
 		job, err := s.Agent.GetTransfer(id)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "传输任务不存在"})
+			fail(c, http.StatusNotFound, "network.transfer_not_found", gin.H{"id": id})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"transfer": job})
@@ -56,7 +56,7 @@ func (s *Server) registerHostTransferRoutes() {
 
 	g.POST("/:id/cancel", func(c *gin.Context) {
 		if err := s.Agent.CancelTransfer(idParam(c)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.transfer_cancel_failed", err)
 			return
 		}
 		s.audit(c, "host.transfer.cancel", c.Param("id"))

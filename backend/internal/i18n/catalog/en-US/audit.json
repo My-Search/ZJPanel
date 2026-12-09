@@ -1,0 +1,11 @@
+{
+  "audit.auth_init": "Initialized administrator {user}",
+  "audit.notify_settings": "Updated notification settings",
+  "audit.compose_import": "{dir}: {created} created, {updated} updated",
+  "audit.compose_adopt": "{id}: linked {n} sites",
+  "audit.compose_unlink": "{id}: unlinked {n} sites",
+  "audit.compose_sync": "{created} created, {updated} updated",
+  "audit.compose_remove": "Removed {n} sites",
+  "audit.host_defense_policy": "Saved defense policy and pushed to {n} online hosts",
+  "audit.plugin_install_failed": "Failed to install {file}: {error}"
+}

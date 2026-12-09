@@ -23,7 +23,7 @@ func (s *Server) registerSecurityRoutes() {
 		if limit <= 0 || limit > 200 {
 			limit = 50
 		}
-		c.JSON(http.StatusOK, s.Security.RecentEvents(limit))
+		c.JSON(http.StatusOK, localizeSecurityEvents(s.Security.RecentEvents(limit), localeOf(c)))
 	})
 
 	g.GET("/policy", func(c *gin.Context) {
@@ -33,11 +33,11 @@ func (s *Server) registerSecurityRoutes() {
 	g.PUT("/policy", func(c *gin.Context) {
 		var p security.Policy
 		if err := c.ShouldBindJSON(&p); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		if err := s.Security.SetPolicy(p); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.policy_save_failed", err)
 			return
 		}
 		s.audit(c, "security.policy.save", fmt.Sprintf("enabled=%v observe=%v autoBan=%v cc=%v/%d",
@@ -52,11 +52,11 @@ func (s *Server) registerSecurityRoutes() {
 			Reason  string `json:"reason"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Value == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 IP/CIDR"})
+			fail(c, http.StatusBadRequest, "security.ip_required", nil)
 			return
 		}
 		if err := s.Security.BlockIP(req.Value, req.Minutes, req.Reason, false); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.block_ip_failed", err)
 			return
 		}
 		s.audit(c, "security.block.ip", fmt.Sprintf("%s minutes=%d reason=%s", req.Value, req.Minutes, req.Reason))
@@ -68,11 +68,11 @@ func (s *Server) registerSecurityRoutes() {
 			Value string `json:"value"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Value == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 IP/CIDR"})
+			fail(c, http.StatusBadRequest, "security.ip_required", nil)
 			return
 		}
 		if err := s.Security.UnblockIP(req.Value); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.unblock_ip_failed", err)
 			return
 		}
 		s.audit(c, "security.unblock.ip", req.Value)
@@ -86,11 +86,11 @@ func (s *Server) registerSecurityRoutes() {
 			Reason  string `json:"reason"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Value == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少国家码"})
+			fail(c, http.StatusBadRequest, "security.country_required", nil)
 			return
 		}
 		if err := s.Security.BlockCountry(req.Value, req.Minutes, req.Reason, false); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.block_country_failed", err)
 			return
 		}
 		s.audit(c, "security.block.country", fmt.Sprintf("%s minutes=%d reason=%s",
@@ -103,11 +103,11 @@ func (s *Server) registerSecurityRoutes() {
 			Value string `json:"value"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Value == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少国家码"})
+			fail(c, http.StatusBadRequest, "security.country_required", nil)
 			return
 		}
 		if err := s.Security.UnblockCountry(req.Value); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.unblock_country_failed", err)
 			return
 		}
 		s.audit(c, "security.unblock.country", req.Value)
@@ -120,12 +120,12 @@ func (s *Server) registerSecurityRoutes() {
 			Value string `json:"value"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
 		res, err := s.Security.DryRun(req.Kind, req.Value)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "security.dryrun_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, res)

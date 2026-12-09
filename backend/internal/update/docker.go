@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -222,7 +223,7 @@ func (u *containerUpdater) apply(versionTag string) (string, error) {
 	// 用一次性容器执行 compose up -d：当前容器会被重建停掉，由它自己的子进程执行会被连带 SIGTERM，
 	// 导致新容器可能没起来；一次性容器独立于被重建的容器，daemon 侧完成重建后才退出。
 	go recreateAfter(u.bin, composeFile, carrier, 3*time.Second)
-	return fmt.Sprintf("compose 已固定为 %s，已清理本地旧镜像，正在重建容器并拉取新镜像，页面将在数十秒后自动恢复。", newImage), nil
+	return i18n.L("update.apply_compose_ready", map[string]any{"image": newImage}), nil
 }
 
 // pinComposeImage 把 compose 的 image 固化为 targetImage（留 .bak），并清理本地同名旧镜像缓存。

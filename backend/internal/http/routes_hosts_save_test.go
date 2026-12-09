@@ -129,8 +129,8 @@ func TestSaveHostCreateRequiresHost(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("新建空 host 应 400，实际 %d: %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "host 必填") {
-		t.Errorf("错误信息应说明 host 必填，实际 %s", w.Body.String())
+	if code := errCodeOf(t, w); code != "hosts.host_required" {
+		t.Errorf("错误码应说明 host 必填，实际 %s（%s）", code, w.Body.String())
 	}
 }
 
@@ -168,8 +168,8 @@ func TestUpgradeAgentOffline(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("离线升级应 400，实际 %d: %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "不在线") {
-		t.Errorf("应说明 Agent 不在线，实际 %s", w.Body.String())
+	if code := errCodeOf(t, w); code != "hosts.agent_offline_upgrade" {
+		t.Errorf("错误码应说明 Agent 不在线，实际 %s（%s）", code, w.Body.String())
 	}
 }
 

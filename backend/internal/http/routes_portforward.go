@@ -18,7 +18,7 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 		}
 		view, err := s.PortForward.List(c.Request.Context(), id)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.portforward_list_failed", err)
 			return
 		}
 		c.JSON(http.StatusOK, view)
@@ -31,7 +31,7 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 		}
 		var req portforwardpanel.CreateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		item, err := s.PortForward.Create(c.Request.Context(), id, req)
@@ -52,12 +52,12 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 		}
 		fid, err := strconv.Atoi(c.Param("fid"))
 		if err != nil || fid <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少端口转发 ID"})
+			fail(c, http.StatusBadRequest, "network.portforward_id_required", nil)
 			return
 		}
 		var req portforwardpanel.CreateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
 		item, err := s.PortForward.Update(c.Request.Context(), id, uint(fid), req)
@@ -78,7 +78,7 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 		}
 		fid, err := strconv.Atoi(c.Param("fid"))
 		if err != nil || fid <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少端口转发 ID"})
+			fail(c, http.StatusBadRequest, "network.portforward_id_required", nil)
 			return
 		}
 		item, err := s.PortForward.Toggle(c.Request.Context(), id, uint(fid))
@@ -98,11 +98,11 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 		}
 		fid, err := strconv.Atoi(c.Param("fid"))
 		if err != nil || fid <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少端口转发 ID"})
+			fail(c, http.StatusBadRequest, "network.portforward_id_required", nil)
 			return
 		}
 		if err := s.PortForward.Delete(c.Request.Context(), id, uint(fid)); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.portforward_delete_failed", err)
 			return
 		}
 		s.audit(c, "host.portforward.delete", "host="+strconv.Itoa(int(id))+" id="+strconv.Itoa(fid))
@@ -115,7 +115,7 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 			return
 		}
 		if err := s.PortForward.ForceSync(c.Request.Context(), id); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			failErr(c, http.StatusBadRequest, "network.portforward_sync_failed", err)
 			return
 		}
 		s.audit(c, "host.portforward.sync", "host="+strconv.Itoa(int(id)))
@@ -126,7 +126,7 @@ func (s *Server) registerPortForwardRoutes(g *gin.RouterGroup) {
 func portForwardHostID(c *gin.Context) (uint, bool) {
 	id := idParam(c)
 	if id == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "主机 ID 不合法"})
+		fail(c, http.StatusBadRequest, "hosts.invalid_id", nil)
 		return 0, false
 	}
 	return id, true
@@ -135,8 +135,8 @@ func portForwardHostID(c *gin.Context) (uint, bool) {
 func writePortForwardError(c *gin.Context, err error) {
 	if errors.Is(err, portforwardpanel.ErrRiskAckRequired) {
 		// 412 在 Gin 中与 428 语义接近；这里明确用 428 让前端弹高危确认。
-		c.JSON(http.StatusPreconditionRequired, gin.H{"error": err.Error(), "riskAckRequired": true})
+		failErrWith(c, http.StatusPreconditionRequired, "network.risk_ack_required", nil, gin.H{"riskAckRequired": true}, err)
 		return
 	}
-	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	failErr(c, http.StatusBadRequest, "network.portforward_operation_failed", err)
 }

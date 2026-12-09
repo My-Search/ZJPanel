@@ -8,9 +8,14 @@ import './styles/tokens.css'
 import '@xterm/xterm/css/xterm.css'
 import App from './App.vue'
 import router from './router'
+import { LOCALE, i18n } from './i18n'
+
+// 语言由浏览器首选语言一次性协商；HTML lang 与运行时保持一致，供无障碍/拼写检查使用。
+document.documentElement.lang = LOCALE
 
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)
+app.use(i18n)
 app.use(Antd)
 app.mount('#app')

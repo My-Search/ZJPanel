@@ -15,10 +15,10 @@
     <div v-if="!opened" class="ht-idle">
       <div class="ht-idle-box">
         <CodeOutlined class="ht-idle-ic" />
-        <div class="ht-idle-title">终端未开启</div>
-        <div class="ht-idle-sub">按需开启终端会话；会话建立后会常驻后端，可随时在工具栏关闭以释放资源。</div>
+        <div class="ht-idle-title">{{ t('hosts.terminal.notOpen') }}</div>
+        <div class="ht-idle-sub">{{ t('hosts.terminal.notOpenHint') }}</div>
         <a-button type="primary" @click="open">
-          <CodeOutlined /> 打开终端
+          <CodeOutlined /> {{ t('hosts.terminal.open') }}
         </a-button>
       </div>
     </div>
@@ -26,21 +26,21 @@
       <div class="ht-bar">
         <a-space size="small" wrap>
           <a-popconfirm
-            title="关闭将结束后端终端会话（Shell 进程与连接一并释放），未保存的工作会丢失。"
-            ok-text="关闭" cancel-text="取消" @confirm="closeTerminal"
+            :title="t('hosts.terminal.closeConfirm')"
+            :ok-text="t('common.close')" :cancel-text="t('common.cancel')" @confirm="closeTerminal"
           >
-            <a-button size="small" danger><PoweroffOutlined /> 关闭终端</a-button>
+            <a-button size="small" danger><PoweroffOutlined /> {{ t('hosts.terminal.close') }}</a-button>
           </a-popconfirm>
           <a-button
             v-if="filePanelAvailable" size="small" :type="fileOpen ? 'primary' : 'default'"
             @click="toggleFile"
           >
-            <FolderOpenOutlined /> 文件管理
+            <FolderOpenOutlined /> {{ t('hosts.terminal.files') }}
           </a-button>
           <a-button v-if="!isAgent" size="small" type="link" @click="openFull">
-            多标签终端 <ExportOutlined />
+            {{ t('hosts.terminal.fullTerminal') }} <ExportOutlined />
           </a-button>
-          <span class="dim">{{ isLocal ? '面板容器内 Shell' : isAgent ? 'Agent 交互终端（无需 SSH）' : filePanelAvailable ? '文件面板支持拖拽上传 / 在线编辑' : 'Windows 主机不提供 SFTP 文件面板，请用「跨主机传输」' }}</span>
+          <span class="dim">{{ isLocal ? t('hosts.terminal.localShell') : isAgent ? t('hosts.terminal.agentShell') : filePanelAvailable ? t('hosts.terminal.filePanelHint') : t('hosts.terminal.windowsNoSftp') }}</span>
         </a-space>
       </div>
 
@@ -62,11 +62,13 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { FolderOpenOutlined, ExportOutlined, CodeOutlined, PoweroffOutlined } from '@ant-design/icons-vue'
 import StatusStrip from './StatusStrip.vue'
 import TermFilePanel from './TermFilePanel.vue'
 import { useTermTheme } from '../utils/termTheme'
+import { currentLocale } from '../i18n'
 import type { Terminal as XtermTerminal } from '@xterm/xterm'
 
 const props = defineProps<{
@@ -82,6 +84,7 @@ const props = defineProps<{
 }>()
 
 const { ui, current: termTheme } = useTermTheme()
+const { t } = useI18n()
 const router = useRouter()
 const isLocal = computed(() => !!props.local)
 const isAgent = computed(() => !isLocal.value && props.transport === 'agent')
@@ -267,7 +270,7 @@ const connect = (fresh: boolean) => {
   closeWS()
   state.value = 'connecting'
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const sock = new WebSocket(`${proto}://${location.host}/api/ws/terminal`)
+  const sock = new WebSocket(`${proto}://${location.host}/api/ws/terminal?locale=${encodeURIComponent(currentLocale())}`)
   sock.binaryType = 'arraybuffer'
   ws = markRaw(sock)
   let attached = false
@@ -333,14 +336,14 @@ const connect = (fresh: boolean) => {
           return
         }
         state.value = 'closed'
-        message.error(msg.message || '终端会话创建失败')
+        message.error(msg.message || t('hosts.terminal.createFailed'))
         break
       case 'closed':
         forgetSession()
         sessionId = ''
         state.value = 'closed'
         // 状态标签已移除，终结反馈直接写进画面（与完整终端页一致）
-        termWrite('\r\n\x1b[31m[会话已关闭，重新打开终端可建立新会话]\x1b[0m\r\n')
+        termWrite(`\r\n\x1b[31m${t('hosts.terminal.sessionClosed')}\x1b[0m\r\n`)
         break
       case 'disconnected':
         state.value = 'reconnecting'

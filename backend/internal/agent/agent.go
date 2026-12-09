@@ -26,6 +26,7 @@ import (
 	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/firewall/runner"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
@@ -174,13 +175,17 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 
 // EnsureLocalHost 内置「本机」伪主机：承接面板容器内的本地 Shell，
 // 让「主机」成为唯一入口；它没有 Agent，也不能被卸载/删除。
+// LocalHostDefaultName 内置本机伪主机的默认名（落库数据，不随语言变化）；
+// 界面展示时由 HTTP 层按当前语言本地化，用户改名后保留原名并补本地标记。
+const LocalHostDefaultName = "本机"
+
 func (s *Service) EnsureLocalHost() {
 	var h model.SshHost
 	if err := s.db.Where("local = ?", true).First(&h).Error; err == nil {
 		return
 	}
 	h = model.SshHost{
-		Name: "本机", Host: "127.0.0.1", Port: 22, Username: "root",
+		Name: LocalHostDefaultName, Host: "127.0.0.1", Port: 22, Username: "root",
 		AuthType: "local", Local: true, AgentStatus: "local", AgentVersion: "内置",
 		Claimed: true,
 	}
@@ -590,11 +595,11 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	// 成或败都进主机事件，失败时把具体原因摆给用户，而不是只显示「还是旧版本」。
 	if ur, ok := msg["upgradeResult"].(map[string]any); ok && len(ur) > 0 {
 		if urOK, _ := ur["ok"].(bool); urOK {
-			s.EmitEvent(hostID, Event{Kind: "Agent 升级", Severity: "info",
-				Detail: "Agent 升级完成：" + str(ur["target"])})
+			s.EmitEvent(hostID, Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "info",
+				Detail: i18n.L("agent.event.upgrade_ok", map[string]any{"version": str(ur["target"])})})
 		} else {
-			s.EmitEvent(hostID, Event{Kind: "Agent 升级", Severity: "warn",
-				Detail: "Agent 升级未生效：" + str(ur["error"])})
+			s.EmitEvent(hostID, Event{Kind: i18n.L("agent.event.upgrade_kind", nil), Severity: "warn",
+				Detail: i18n.L("agent.event.upgrade_failed", map[string]any{"error": str(ur["error"])})})
 		}
 	}
 

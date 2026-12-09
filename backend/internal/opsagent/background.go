@@ -689,8 +689,16 @@ func metaCommandNoticeJSON(view JobView) string {
 	return string(b)
 }
 
-func metaBackgroundNoticeJSON() string {
-	return `{"backgroundNotice":true}`
+// 后台任务系统提醒的细分类型：前端据此显示标题，不再匹配消息正文里的中文。
+const (
+	backgroundNoticeUnfinished = "unfinished"
+	backgroundNoticeWaiting    = "waiting"
+	backgroundNoticeTerminated = "terminated"
+)
+
+func metaBackgroundNoticeJSON(kind string) string {
+	b, _ := json.Marshal(map[string]any{"backgroundNotice": true, "notice": kind})
+	return string(b)
 }
 
 // drainCommandNotices 父 runner 在轮次边界领取已结束后台命令的完成通知。
@@ -1388,15 +1396,15 @@ func quoteJoin(items []string) string {
 }
 
 // autoWaitPending 模型连续无视提醒时的系统兜底：自动等待，超时则终止。
-// 返回值是插入上下文的系统事件文本；ctx 被取消时 ok=false（runLoop 直接退出）。
-func (s *Service) autoWaitPending(ctx context.Context, sessionID uint, timeout time.Duration) (string, bool) {
+// 返回值是插入上下文的系统事件文本与提醒细分类型；ctx 被取消时 ok=false（runLoop 直接退出）。
+func (s *Service) autoWaitPending(ctx context.Context, sessionID uint, timeout time.Duration) (string, string, bool) {
 	targets := s.runningBackgroundTargets(sessionID)
 	if len(targets) == 0 {
-		return "【系统】后台任务已全部结束。", true
+		return "【系统】后台任务已全部结束。", backgroundNoticeUnfinished, true
 	}
 	states, timedOut := s.waitBackgroundTargets(ctx, sessionID, targets, timeout)
 	if ctx.Err() != nil {
-		return "", false
+		return "", "", false
 	}
 	if timedOut {
 		s.cancelSessionJobs(sessionID, "等待超时，系统自动终止")
@@ -1406,13 +1414,15 @@ func (s *Service) autoWaitPending(ctx context.Context, sessionID uint, timeout t
 	}
 	s.markBackgroundTargetsNotified(sessionID, states)
 	var b strings.Builder
+	kind := backgroundNoticeWaiting
 	if timedOut {
+		kind = backgroundNoticeTerminated
 		b.WriteString("【系统】后台任务在自动等待上限内仍未全部结束，已终止剩余任务。\n")
 	} else {
 		b.WriteString("【系统】后台任务已全部结束（系统自动等待）。\n")
 	}
 	b.WriteString(formatBackgroundStates(states, timedOut, timeout))
-	return b.String(), true
+	return b.String(), kind, true
 }
 
 // ===================== 小工具 =====================

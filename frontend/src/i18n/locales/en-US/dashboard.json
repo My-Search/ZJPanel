@@ -1,0 +1,63 @@
+{
+  "dashboard": {
+    "cpu": {
+      "label": "CPU usage",
+      "title": "CPU {pct}%",
+      "aria": "CPU usage {pct}%"
+    },
+    "load": "Load",
+    "memory": {
+      "label": "System memory usage",
+      "title": "Memory {pct}% {text}",
+      "aria": "Memory usage {pct}%"
+    },
+    "network": {
+      "label": "Network rate"
+    },
+    "disk": {
+      "label": "Disk usage",
+      "aria": "Disk usage {pct}%",
+      "collecting": "Collecting",
+      "system": "System disk",
+      "separator": ", "
+    },
+    "requestMap": {
+      "title": "Request map",
+      "more": "More info →"
+    },
+    "sites": {
+      "title": "Site status",
+      "running": "Running",
+      "notRunning": "Not running",
+      "checking": "Checking",
+      "disabled": "Disabled",
+      "disabledTitle": "App marked as disabled: no alert when offline",
+      "maintenance": "Under maintenance",
+      "stopped": "Stopped",
+      "certDaysLeft": "{days} days left",
+      "col": {
+        "domain": "Domain",
+        "latency": "Latency",
+        "cert": "Certificate",
+        "maint": "Panel status"
+      },
+      "loadFailed": "Failed to load site list: {error}"
+    },
+    "system": {
+      "title": "System info",
+      "hostname": "Hostname",
+      "os": "OS",
+      "load": "Load",
+      "disk": "Disk",
+      "uptime": "Uptime",
+      "panelVersion": "Panel version"
+    },
+    "quick": {
+      "title": "Quick access",
+      "importSite": "Import sites from docker-compose directory →",
+      "certs": "Apply / manage certificates (auto-renewal) →",
+      "map": "View request map flow →"
+    },
+    "uptime": "{d}d {h}h {m}m"
+  }
+}

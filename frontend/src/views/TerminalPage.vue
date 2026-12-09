@@ -2,25 +2,25 @@
   <a-card size="small" class="terminal-card" :body-style="{ padding: '12px' }">
     <a-space v-if="tabs.length" style="margin-bottom: 10px" wrap>
       <a-dropdown>
-        <a-button type="primary">新建 SSH 会话 <DownOutlined /></a-button>
+        <a-button type="primary">{{ t('terminal.newSsh') }} <DownOutlined /></a-button>
         <template #overlay>
           <a-menu>
             <a-menu-item v-for="h in hosts" :key="h.id" @click="newSsh(h)">
-              {{ h.name }}（{{ h.username }}@{{ h.host }}:{{ h.port }}）
+              {{ t('terminal.hostOption', { name: h.name, addr: h.username + '@' + h.host + ':' + h.port }) }}
             </a-menu-item>
-            <a-menu-item v-if="!hosts.length" disabled>暂无 SSH 主机，请先添加</a-menu-item>
+            <a-menu-item v-if="!hosts.length" disabled>{{ t('terminal.noHosts') }}</a-menu-item>
           </a-menu>
         </template>
       </a-dropdown>
-      <a-button @click="newLocal">本地终端</a-button>
-      <a-button :type="fileOpen ? 'primary' : 'default'" @click="toggleFilePanel" title="远程文件管理（跟随当前 SSH 标签）">
-        <FolderOpenOutlined /> 文件管理
+      <a-button @click="newLocal">{{ t('terminal.local') }}</a-button>
+      <a-button :type="fileOpen ? 'primary' : 'default'" @click="toggleFilePanel" :title="t('terminal.fileManagerTip')">
+        <FolderOpenOutlined /> {{ t('terminal.fileManager') }}
       </a-button>
-      <a-button :type="qcOpen ? 'primary' : 'default'" @click="qcOpen = !qcOpen" title="常用命令一键执行">
-        <ThunderboltOutlined /> 常用命令
+      <a-button :type="qcOpen ? 'primary' : 'default'" @click="qcOpen = !qcOpen" :title="t('terminal.quickCmdsTip')">
+        <ThunderboltOutlined /> {{ t('terminal.quickCmds') }}
       </a-button>
-      <a-button @click="showHostMgr = true">管理 SSH 主机</a-button>
-      <span class="dim">会话常驻后端 · 断线自动重连 · 刷新页面自动恢复</span>
+      <a-button @click="showHostMgr = true">{{ t('terminal.manageSshHosts') }}</a-button>
+      <span class="dim">{{ t('terminal.feature.resident') }} · {{ t('terminal.feature.reconnect') }} · {{ t('terminal.feature.restore') }}</span>
     </a-space>
 
     <!-- 常用命令条 -->
@@ -39,7 +39,7 @@
         <TermEmpty v-else :hosts="hosts" @connect="newSsh" @local="newLocal" @manage="showHostMgr = true" />
       </div>
       <template v-if="fileOpen && tabs.length">
-        <div class="fm-divider" @pointerdown="startDividerDrag" title="拖拽调整宽度"></div>
+        <div class="fm-divider" @pointerdown="startDividerDrag" :title="t('terminal.dividerTip')"></div>
         <div class="fm-side" :style="fmSideStyle">
           <TermFilePanel :host-id="activeHostId" />
         </div>
@@ -47,43 +47,43 @@
     </div>
 
     <!-- SSH 主机管理 -->
-    <a-modal v-model:open="showHostMgr" title="SSH 主机管理" :footer="null" :width="860">
-      <a-button type="primary" style="margin-bottom: 12px" @click="openHostEditor()">添加主机</a-button>
+    <a-modal v-model:open="showHostMgr" :title="t('terminal.hosts.title')" :footer="null" :width="860">
+      <a-button type="primary" style="margin-bottom: 12px" @click="openHostEditor()">{{ t('terminal.hosts.add') }}</a-button>
       <a-table :data-source="hosts" :columns="hostCols" size="small" row-key="id" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'action'">
             <a-space>
-              <a-button size="small" @click="openHostEditor(record)">编辑</a-button>
-              <a-button size="small" :loading="installingId === record.id" @click="injectAgent(record)">装 Agent</a-button>
-              <a-button size="small" :loading="testingId === record.id" @click="testHost(record)">测试</a-button>
-              <a-popconfirm title="删除该主机？" @confirm="delHost(record)"><a-button size="small" danger>删除</a-button></a-popconfirm>
+              <a-button size="small" @click="openHostEditor(record)">{{ t('common.edit') }}</a-button>
+              <a-button size="small" :loading="installingId === record.id" @click="injectAgent(record)">{{ t('terminal.hosts.installAgent') }}</a-button>
+              <a-button size="small" :loading="testingId === record.id" @click="testHost(record)">{{ t('terminal.hosts.test') }}</a-button>
+              <a-popconfirm :title="t('terminal.hosts.deleteConfirm')" @confirm="delHost(record)"><a-button size="small" danger>{{ t('common.delete') }}</a-button></a-popconfirm>
             </a-space>
           </template>
         </template>
       </a-table>
     </a-modal>
 
-    <a-modal v-model:open="hostOpen" :title="editHost.id ? '编辑主机' : '添加主机'" @ok="saveHost">
+    <a-modal v-model:open="hostOpen" :title="editHost.id ? t('terminal.hosts.edit') : t('terminal.hosts.add')" @ok="saveHost">
       <a-form layout="vertical">
-        <a-form-item label="名称"><a-input v-model:value="editHost.name" placeholder="生产服务器" /></a-form-item>
+        <a-form-item :label="t('common.name')"><a-input v-model:value="editHost.name" :placeholder="t('terminal.hosts.namePh')" /></a-form-item>
         <a-row :gutter="8">
-          <a-col :span="12"><a-form-item label="主机"><a-input v-model:value="editHost.host" placeholder="1.2.3.4" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="端口"><a-input-number v-model:value="editHost.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item :label="t('terminal.hosts.host')"><a-input v-model:value="editHost.host" placeholder="1.2.3.4" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item :label="t('terminal.hosts.port')"><a-input-number v-model:value="editHost.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
         </a-row>
         <a-row :gutter="8">
-          <a-col :span="12"><a-form-item label="用户名"><a-input v-model:value="editHost.username" placeholder="root" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item :label="t('terminal.hosts.username')"><a-input v-model:value="editHost.username" placeholder="root" /></a-form-item></a-col>
           <a-col :span="12">
-            <a-form-item label="认证方式">
-              <a-select v-model:value="editHost.authType" :options="[{ label: '密码', value: 'password' }, { label: '私钥', value: 'key' }]" />
+            <a-form-item :label="t('terminal.hosts.authType')">
+              <a-select v-model:value="editHost.authType" :options="authOptions" />
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item v-if="editHost.authType === 'password'" label="密码（编辑时留空则不修改）">
+        <a-form-item v-if="editHost.authType === 'password'" :label="t('terminal.hosts.password')">
           <a-input-password v-model:value="editHost.password" />
         </a-form-item>
         <template v-else>
-          <a-form-item label="私钥（编辑时留空则不修改）"><a-textarea v-model:value="editHost.privateKey" :rows="5" /></a-form-item>
-          <a-form-item label="私钥口令（可选）"><a-input-password v-model:value="editHost.passphrase" /></a-form-item>
+          <a-form-item :label="t('terminal.hosts.privateKey')"><a-textarea v-model:value="editHost.privateKey" :rows="5" /></a-form-item>
+          <a-form-item :label="t('terminal.hosts.passphrase')"><a-input-password v-model:value="editHost.passphrase" /></a-form-item>
         </template>
       </a-form>
     </a-modal>
@@ -93,8 +93,10 @@
 <script setup lang="ts">
 import { markRaw, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, computed, watch, h } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { message, Modal } from 'ant-design-vue'
 import { get, post, del } from '../api'
+import { currentLocale } from '../i18n'
 import { DownOutlined, FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import { useTermTheme } from '../utils/termTheme'
 import StatusStrip from '../components/StatusStrip.vue'
@@ -104,6 +106,7 @@ import TermEmpty from '../components/TermEmpty.vue'
 import type { Terminal as XtermTerminal } from '@xterm/xterm'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
+const { t } = useI18n()
 const route = useRoute()
 // 从「主机」页跳转过来时按 query 自动开对应会话；同一 host 只自动开一次，避免保活重入重复开标签
 const autoOpened = ref('')
@@ -147,12 +150,18 @@ const testingId = ref(0)
 const installingId = ref(0)
 const termBoxes = new Map<string, HTMLElement>()
 
-const hostCols = [
-  { title: '名称', dataIndex: 'name', key: 'name', width: 140 },
-  { title: '地址', key: 'addr', width: 220, customRender: (o: any) => `${o.record.username}@${o.record.host}:${o.record.port}` },
-  { title: '认证', dataIndex: 'authType', key: 'authType', width: 80 },
-  { title: '操作', key: 'action', width: 200 },
-]
+const hostCols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 140 },
+  { title: t('terminal.hosts.addr'), key: 'addr', width: 220, customRender: (o: any) => `${o.record.username}@${o.record.host}:${o.record.port}` },
+  { title: t('terminal.hosts.auth'), dataIndex: 'authType', key: 'authType', width: 80 },
+  { title: t('common.actions'), key: 'action', width: 200 },
+])
+
+// 认证方式下拉：标签走 i18n，值仍是后端约定
+const authOptions = computed(() => [
+  { label: t('terminal.hosts.authPassword'), value: 'password' },
+  { label: t('terminal.hosts.authKey'), value: 'key' },
+])
 
 const setTermBox = (id: string, el: any) => { if (el) termBoxes.set(id, el as HTMLElement) }
 
@@ -329,20 +338,20 @@ const ensureTerm = async (t: Tab) => {
 }
 
 // 建立 WS 连接（新建 createMsg 或 attach 恢复）；断开后自动重连，直到标签关闭或会话终结
-const dialWS = (t: Tab, createMsg: Record<string, any> | null) => {
-  const term = t.term
+const dialWS = (tab: Tab, createMsg: Record<string, any> | null) => {
+  const term = tab.term
   if (!term) return
-  if (t.statsTimer) clearInterval(t.statsTimer)
+  if (tab.statsTimer) clearInterval(tab.statsTimer)
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const ws = new WebSocket(`${proto}://${location.host}/api/ws/terminal`)
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws/terminal?locale=${encodeURIComponent(currentLocale())}`)
   ws.binaryType = 'arraybuffer'
-  t.ws = markRaw(ws)
+  tab.ws = markRaw(ws)
   let sinceSent = false // 本次 attach 是否带了 since 断点（true=增量续传，false=全量回放）
   ws.onopen = () => {
     // attach 带 since：快照断点（刷新恢复）或已收偏移（断线重连）时增量续传，服务端只回放缺失字节
-    const since = t.consumed > 0 ? t.consumed : undefined
+    const since = tab.consumed > 0 ? tab.consumed : undefined
     sinceSent = since !== undefined
-    ws.send(JSON.stringify(createMsg ?? { type: 'attach', sessionId: t.sessionId, since }))
+    ws.send(JSON.stringify(createMsg ?? { type: 'attach', sessionId: tab.sessionId, since }))
     // 恢复/重连后立即同步终端尺寸到服务端 PTY——
     // 浏览器窗口可能在断线期间被调整过大小，PTY 仍保持旧尺寸导致 TUI 画面错乱
     if (!createMsg && term) {
@@ -356,89 +365,92 @@ const dialWS = (t: Tab, createMsg: Record<string, any> | null) => {
     if (ev.data instanceof ArrayBuffer) {
       const n = ev.data.byteLength
       // 回放帧不计入 consumed（服务端 offset 已覆盖），广播帧推进断点
-      if (t.skipReplay > 0) {
-        t.skipReplay = Math.max(0, t.skipReplay - n)
-        if (t.skipReplay === 0 && t.marker) {
-          term.write('\r\n\x1b[36m[' + t.marker + ']\x1b[0m\r\n') // 排队在回放帧之后，不会插进内容中间
-          t.marker = null
+      if (tab.skipReplay > 0) {
+        tab.skipReplay = Math.max(0, tab.skipReplay - n)
+        if (tab.skipReplay === 0 && tab.marker) {
+          term.write('\r\n\x1b[36m[' + tab.marker + ']\x1b[0m\r\n') // 排队在回放帧之后，不会插进内容中间
+          tab.marker = null
         }
       } else {
-        t.consumed += n
+        tab.consumed += n
       }
-      tWrite(t, new Uint8Array(ev.data))
+      tWrite(tab, new Uint8Array(ev.data))
       return
     }
     let msg: any
     try { msg = JSON.parse(ev.data) } catch { return }
     switch (msg.type) {
-      case 'created':
-        t.sessionId = msg.session.id
-        t.hostId = msg.session.hostId || null
-        t.everReady = true
-        t.restoring = false
-        t.consumed = msg.offset || 0
-        t.skipReplay = msg.replayBytes || 0
-        term.write('\x1b[36m[已连接 ' + msg.session.label + ']\x1b[0m\r\n')
+      case 'created': {
+        tab.sessionId = msg.session.id
+        tab.hostId = msg.session.hostId || null
+        tab.everReady = true
+        tab.restoring = false
+        tab.consumed = msg.offset || 0
+        tab.skipReplay = msg.replayBytes || 0
+        // 本地会话的 label 由后端固定存成中文，展示时按当前语言重写；SSH 会话 label 是主机名（数据）
+        const name = tab.kind === 'local' ? t('terminal.local') : msg.session.label
+        term.write('\x1b[36m[' + t('terminal.notice.connected', { name }) + ']\x1b[0m\r\n')
         break
+      }
       case 'attached': {
-        const first = !t.everReady
-        t.sessionId = msg.sessionId
-        t.everReady = true
-        t.restoring = false
-        t.consumed = msg.offset || 0
-        t.skipReplay = msg.replayBytes || 0
+        const first = !tab.everReady
+        tab.sessionId = msg.sessionId
+        tab.everReady = true
+        tab.restoring = false
+        tab.consumed = msg.offset || 0
+        tab.skipReplay = msg.replayBytes || 0
         if (msg.gap) term.reset() // 断点已失效（输出滚出环形缓冲）：清掉当前画面，由随后的全量回放帧重建
         // 全量回放（无快照恢复/断点失效）补提示；增量续传保持画面连续，不插标记破坏 TUI 渲染
         const full = !sinceSent || !!msg.gap
-        t.marker = full ? (first ? '已恢复会话' : '已恢复连接') : null
-        if (t.marker && !(msg.replayBytes > 0)) {
-          term.write('\r\n\x1b[36m[' + t.marker + ']\x1b[0m\r\n') // 回放为空：立即提示，不用等排空
-          t.marker = null
+        tab.marker = full ? (first ? t('terminal.notice.restoredSession') : t('terminal.notice.restoredConn')) : null
+        if (tab.marker && !(msg.replayBytes > 0)) {
+          term.write('\r\n\x1b[36m[' + tab.marker + ']\x1b[0m\r\n') // 回放为空：立即提示，不用等排空
+          tab.marker = null
         }
         break
       }
       case 'error':
-        term.write('\x1b[31m[错误] ' + msg.message + '\x1b[0m\r\n')
-        t.noRe = true // 会话不存在或已终结：继续重连只会反复报错
-        dropSnapshot(t.sessionId) // 原会话已清理：快照随之失效
+        term.write('\x1b[31m[' + t('common.error') + '] ' + msg.message + '\x1b[0m\r\n')
+        tab.noRe = true // 会话不存在或已终结：继续重连只会反复报错
+        dropSnapshot(tab.sessionId) // 原会话已清理：快照随之失效
         // 刷新页面恢复时，原会话可能已被清理（后端重启/会话过期）：
         // 有来源信息就自动重建同源会话，而不是留下一个死标签
-        if (t.restoring) {
-          t.restoring = false
-          t.noRe = false
-          term.write('\x1b[90m[原会话已失效，正在重新建立…]\x1b[0m\r\n')
-          const createMsg = t.kind === 'ssh' && t.hostId
-            ? { type: 'create', kind: 'ssh', hostId: t.hostId }
+        if (tab.restoring) {
+          tab.restoring = false
+          tab.noRe = false
+          term.write('\x1b[90m[' + t('terminal.notice.recreating') + ']\x1b[0m\r\n')
+          const createMsg = tab.kind === 'ssh' && tab.hostId
+            ? { type: 'create', kind: 'ssh', hostId: tab.hostId }
             : { type: 'create', kind: 'local' }
-          t.reconnTimer = setTimeout(() => { t.reconnTimer = null; dialWS(t, createMsg) }, 500)
+          tab.reconnTimer = setTimeout(() => { tab.reconnTimer = null; dialWS(tab, createMsg) }, 500)
         }
         break
       case 'closed':
-        term.write('\r\n\x1b[31m[会话已关闭]\x1b[0m\r\n')
-        dropSnapshot(t.sessionId)
-        t.noRe = true
+        term.write('\r\n\x1b[31m[' + t('terminal.notice.closed') + ']\x1b[0m\r\n')
+        dropSnapshot(tab.sessionId)
+        tab.noRe = true
         break
       case 'disconnected': // 后端 SSH 断线：会话保留、后台重连中
-        t.down = true
+        tab.down = true
         break
       case 'reconnected':
-        t.down = false
+        tab.down = false
         break
       case 'stats':
         // 底部状态栏数据（5s 轮询响应）
-        t.stats = msg.stats || null
+        tab.stats = msg.stats || null
         break
     }
   }
   // 状态栏轮询：连接建立后每 5s 拉一次（与后端采集周期一致）
   const pullStats = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' })) }
   setTimeout(pullStats, 600)
-  t.statsTimer = setInterval(pullStats, 5000)
+  tab.statsTimer = setInterval(pullStats, 5000)
   ws.onclose = () => {
-    if (t.ws === ws) t.ws = null
-    if (t.closing || t.noRe) return
-    term.write('\x1b[90m[连接中断，正在重连…]\x1b[0m\r\n')
-    t.reconnTimer = setTimeout(() => { t.reconnTimer = null; dialWS(t, null) }, 3000)
+    if (tab.ws === ws) tab.ws = null
+    if (tab.closing || tab.noRe) return
+    term.write('\x1b[90m[' + t('terminal.notice.reconnecting') + ']\x1b[0m\r\n')
+    tab.reconnTimer = setTimeout(() => { tab.reconnTimer = null; dialWS(tab, null) }, 3000)
   }
 }
 
@@ -470,8 +482,8 @@ const newSsh = async (h: any) => {
   await openSession(t, { type: 'create', kind: 'ssh', hostId: h.id })
 }
 const newLocal = async () => {
-  const t = addTab('本地终端')
-  await openSession(t, { type: 'create', kind: 'local' })
+  const tab = addTab(t('terminal.local'))
+  await openSession(tab, { type: 'create', kind: 'local' })
 }
 const closeTab = async (id: string | number, action: string) => {
   if (action === 'remove') {
@@ -505,21 +517,22 @@ const restoreSessions = async () => {
   for (const s of list || []) {
     // Agent 交互终端会话归属主机页「终端」Tab，多标签 SSH 页不接管（也没有 SFTP 文件面板）。
     if (s.kind === 'agent') continue
-    const t = addTab(s.label)
-    t.sessionId = s.id // 关键：attach 必须带会话 ID——此前遗漏导致刷新恢复永远报「会话不存在」
-    t.down = !!s.disconnected
-    t.hostId = s.hostId || null
-    t.kind = s.kind === 'local' ? 'local' : 'ssh'
-    t.restoring = true // attach 失败（后端重启等会话被清理）时由 error 分支自动重建
+    // 本地会话标签由后端存成固定中文，恢复时按当前语言重写；SSH 标签是主机名，不可译
+    const tab = addTab(s.kind === 'local' ? t('terminal.local') : s.label)
+    tab.sessionId = s.id // 关键：attach 必须带会话 ID——此前遗漏导致刷新恢复永远报「会话不存在」
+    tab.down = !!s.disconnected
+    tab.hostId = s.hostId || null
+    tab.kind = s.kind === 'local' ? 'local' : 'ssh'
+    tab.restoring = true // attach 失败（后端重启等会话被清理）时由 error 分支自动重建
     // 有快照：先写快照（覆盖 [0, c]），attach 带 since=c 增量续传 (c, end]——画面与断开前一致
     // 无快照：attach 不带 since，服务端全量回放 + SIGWINCH 抖动让 TUI 整屏重画（回退路径）
     const snap = readSnapshot(s.id)
-    await ensureTerm(t)
+    await ensureTerm(tab)
     if (snap) {
-      t.consumed = snap.c
-      tWrite(t, snap.s)
+      tab.consumed = snap.c
+      tWrite(tab, snap.s)
     }
-    dialWS(t, null) // attach 模式
+    dialWS(tab, null) // attach 模式
   }
 }
 
@@ -563,9 +576,9 @@ const startDividerDrag = (ev: PointerEvent) => {
 // 常用命令：发送到当前激活的 SSH 会话（命令 + 回车）
 const qcOpen = ref(false)
 const sendQuickCmd = (cmd: string) => {
-  const t = activeSshTab.value
-  if (!t) { message.warning('请先选择一个 SSH 标签'); return }
-  if (t.ws && t.ws.readyState === 1) t.ws.send(new TextEncoder().encode(cmd + '\r'))
+  const tab = activeSshTab.value
+  if (!tab) { message.warning(t('terminal.noSshTab')); return }
+  if (tab.ws && tab.ws.readyState === 1) tab.ws.send(new TextEncoder().encode(cmd + '\r'))
 }
 
 // SSH 主机 CRUD
@@ -581,7 +594,7 @@ const saveHost = async () => {
   } catch {
     return
   }
-  message.success('已保存')
+  message.success(t('terminal.saved'))
   hostOpen.value = false
   await loadHosts()
 }
@@ -592,15 +605,15 @@ const injectAgent = async (host: any) => {
   try {
     const r = await post(`/api/hosts/${host.id}/agent/install`, { panelUrl: '' })
     Modal.success({
-      title: 'Agent 安装已执行',
+      title: t('terminal.hosts.installDone'),
       width: 720,
-      content: h('pre', { style: 'max-height:50vh;overflow:auto;font-size:12px;white-space:pre-wrap' }, r.output || '无输出'),
+      content: h('pre', { style: 'max-height:50vh;overflow:auto;font-size:12px;white-space:pre-wrap' }, r.output || t('terminal.hosts.noOutput')),
     })
   } catch (e: any) {
     Modal.error({
-      title: '安装失败',
+      title: t('terminal.hosts.installFailed'),
       width: 720,
-      content: h('pre', { style: 'max-height:50vh;overflow:auto;font-size:12px;white-space:pre-wrap' }, e?.response?.data?.output || e?.response?.data?.error || '未知错误'),
+      content: h('pre', { style: 'max-height:50vh;overflow:auto;font-size:12px;white-space:pre-wrap' }, e?.response?.data?.output || e?.response?.data?.error || t('terminal.hosts.unknownError')),
     })
   } finally { installingId.value = 0 }
 }
@@ -608,7 +621,7 @@ const testHost = async (h: any) => {
   testingId.value = h.id
   try {
     const r = await post(`/api/ssh/hosts/${h.id}/test`)
-    if (r.ok) message.success('连接成功')
+    if (r.ok) message.success(t('terminal.hosts.testOk'))
     else message.error(r.error)
   } finally { testingId.value = 0 }
 }
