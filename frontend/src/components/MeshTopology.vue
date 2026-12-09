@@ -48,6 +48,20 @@
         @click="$emit('select-rule', e.id)"
         @dblclick="$emit('edit-rule', e.id)"
       >
+        <!-- 启停开关：与规则表的启用/停用一致，但拓扑上只给一个小电源图标 -->
+        <a-popconfirm
+          :title="e.disabled ? '启用后立即开始监听，确认？' : '停用后入口监听立即断开，确认？'"
+          ok-text="确认" cancel-text="取消"
+          @confirm="$emit('toggle-rule', e.id)"
+        >
+          <span
+            class="sw" :class="{ off: e.disabled }"
+            :title="e.disabled ? '启用该转发' : '停用该转发'"
+            @click.stop @dblclick.stop
+          >
+            <PoweroffOutlined />
+          </span>
+        </a-popconfirm>
         <span class="from">{{ e.srcName }}</span>
         <span class="proto">{{ e.proto.toUpperCase() }}</span>
         <span class="port">:{{ e.srcPort }}</span>
@@ -124,6 +138,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { PoweroffOutlined } from '@ant-design/icons-vue'
 import { fmtRtt } from '../utils/rtt'
 
 const props = defineProps<{
@@ -136,6 +151,7 @@ const emit = defineEmits<{
   (e: 'select-rule', id: number): void
   (e: 'edit-rule', id: number): void
   (e: 'toggle-tunnel', id: number, enabled: boolean): void
+  (e: 'toggle-rule', id: number): void
   (e: 'connect', srcId: number, dstId: number): void
 }>()
 
@@ -514,6 +530,14 @@ watch(() => props.narrow, measure)
   transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
 }
 .port-badge:hover, .port-badge.hot { border-color: var(--color-action-blue); box-shadow: var(--shadow-hover); }
+/* 标签首位的启停图标：绿=转发中，灰=已停用，颜色跟着整条弧线走 */
+.port-badge .sw {
+  display: inline-flex; align-items: center; font-size: 11px;
+  color: var(--color-confirm-green); flex: none;
+  transition: color var(--motion-fast), transform var(--motion-fast);
+}
+.port-badge .sw:hover { transform: scale(1.2); color: var(--color-action-blue); }
+.port-badge .sw.off { color: #94a3b8; }
 .port-badge .from { color: var(--color-ink); font-weight: 500; }
 .port-badge .proto {
   font-weight: 700; color: var(--color-corporate-blue);
@@ -531,6 +555,8 @@ watch(() => props.narrow, measure)
 .port-badge.disabled .proto { color: #64748b; background: rgba(148, 163, 184, 0.16); }
 .port-badge.disabled .dst { color: #64748b; }
 .port-badge.disabled .lat { color: #64748b; }
+.port-badge.disabled .sw { color: #94a3b8; }
+.port-badge.disabled .sw:hover { color: var(--color-action-blue); }
 
 .empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;

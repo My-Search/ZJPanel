@@ -81,6 +81,7 @@
         @select-rule="highlightRule"
         @edit-rule="openEditById"
         @toggle-tunnel="toggleTunnelById"
+        @toggle-rule="toggleRuleById"
         @connect="connectNodes"
       />
     </a-card>
@@ -328,6 +329,12 @@ const toggle = async (r: any) => {
     message.success(r.enabled ? '已停用' : '已启用')
     await load()
   } catch { /* 拦截器已提示 */ }
+}
+
+// 拓扑标签上的电源图标：只带规则 ID，回表里找完整规则再走同一条 toggle 链路。
+const toggleRuleById = (id: number) => {
+  const r = (view.value.rules || []).find((x: any) => x.id === id)
+  if (r) toggle(r)
 }
 
 const remove = async (r: any) => {
