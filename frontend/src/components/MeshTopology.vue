@@ -1,7 +1,16 @@
 <template>
-  <div ref="rootRef" class="mesh-canvas" :class="{ narrow, linking: !!linking }">
-    <div class="canvas-inner" :style="{ height: height + 'px' }">
-      <svg class="edges" :width="width" :height="height">
+  <div
+    ref="rootRef" class="mesh-canvas"
+    :class="{ narrow, linking: !!linking, panning }"
+    :style="gridStyle"
+    @pointerdown="onPointerDown"
+    @wheel="onWheel"
+  >
+    <!-- 世界层：所有节点/连线都用世界坐标，靠 translate + scale 呈现。
+         画布本身是无界的，节点可以被拖到任意方向。 -->
+    <div class="canvas-world" :style="worldStyle">
+      <!-- 扩大视口并左移/上移，让世界坐标的正负区间都有绘制空间 -->
+      <svg class="edges" width="8000" height="8000" viewBox="-4000 -4000 8000 8000">
         <defs>
           <marker id="meshArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--color-action-blue)" />
@@ -80,7 +89,6 @@
         :data-node-id="n.id"
         :class="{ online: n.online, local: n.local, dragging: draggingId === n.id, 'link-target': hoverTargetId === n.id }"
         :style="{ left: n.x + 'px', top: n.y + 'px' }"
-        @mousedown="startDrag($event, n)"
       >
         <div class="node-head">
           <span class="dot" :class="n.online ? 'on' : 'off'" />
@@ -95,7 +103,7 @@
           </span>
         </div>
         <!-- 隧道：状态 + 开关（开关直接放在节点上，不再另设列表） -->
-        <div v-if="!n.local" class="node-tunnel" :class="tunnelTone(n)" @mousedown.stop>
+        <div v-if="!n.local" class="node-tunnel" :class="tunnelTone(n)">
           <span class="tdot" />
           <span class="tlabel">{{ tunnelLabel(n) }}</span>
           <span
@@ -127,18 +135,33 @@
           v-if="!n.local"
           class="link-handle"
           title="拖到另一台主机，新建一条转发（本机为入口）"
-          @mousedown="startLink($event, n)"
         />
       </div>
-
-      <div v-if="!layout.length" class="empty">暂无组网节点</div>
     </div>
+
+    <div v-if="!layout.length" class="empty">暂无组网节点</div>
+
+    <!-- 画布工具：缩放 / 适应 / 重置，移动端也能用 -->
+    <div class="hud" @pointerdown.stop @wheel.stop>
+      <button class="hud-btn" title="放大" @click="zoomBy(1.25)"><PlusOutlined /></button>
+      <span class="hud-zoom">{{ zoomLabel }}</span>
+      <button class="hud-btn" title="缩小" @click="zoomBy(1 / 1.25)"><MinusOutlined /></button>
+      <span class="hud-sep" />
+      <button class="hud-btn" title="适应画布（显示全部节点）" @click="fit"><CompressOutlined /></button>
+      <a-popconfirm title="重置为自动布局？" ok-text="重置" cancel-text="取消" @confirm="resetLayout">
+        <button class="hud-btn" title="重置节点位置"><ReloadOutlined /></button>
+      </a-popconfirm>
+    </div>
+
+    <div class="canvas-hint">拖动空白平移 · 双指 / Ctrl+滚轮缩放 · 拖节点右缘圆点连线</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { PoweroffOutlined } from '@ant-design/icons-vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  CompressOutlined, MinusOutlined, PlusOutlined, PoweroffOutlined, ReloadOutlined,
+} from '@ant-design/icons-vue'
 import { fmtRtt } from '../utils/rtt'
 
 const props = defineProps<{
@@ -156,12 +179,61 @@ const emit = defineEmits<{
 }>()
 
 const rootRef = ref<HTMLElement | null>(null)
-const width = ref(880)
-const height = ref(420)
+const vw = ref(0)
+const vh = ref(0)
 const hoverRuleId = ref<number | null>(null)
 const draggingId = ref<number | null>(null)
+const panning = ref(false)
 
-// 节点位置：用户拖拽后持久化到 localStorage（按主机 ID 记）。
+// ===== 无限画布：世界坐标系 + 平移 / 缩放 =====
+const MIN_SCALE = 0.3
+const MAX_SCALE = 2.2
+const scale = ref(1)
+const pan = ref({ x: 0, y: 0 })
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+const worldStyle = computed(() => ({
+  transform: `translate3d(${pan.value.x}px, ${pan.value.y}px, 0) scale(${scale.value})`,
+}))
+// 网格跟着画布一起平移/缩放，避免「世界动了但底图没动」的错觉。
+const gridStyle = computed(() => ({
+  backgroundPosition: `${pan.value.x}px ${pan.value.y}px`,
+  backgroundSize: `${22 * scale.value}px ${22 * scale.value}px`,
+}))
+const zoomLabel = computed(() => `${Math.round(scale.value * 100)}%`)
+
+const toWorld = (clientX: number, clientY: number) => {
+  const r = rootRef.value?.getBoundingClientRect()
+  if (!r) return { x: 0, y: 0 }
+  return {
+    x: (clientX - r.left - pan.value.x) / scale.value,
+    y: (clientY - r.top - pan.value.y) / scale.value,
+  }
+}
+
+const zoomAt = (sx: number, sy: number, factor: number) => {
+  const s = clamp(scale.value * factor, MIN_SCALE, MAX_SCALE)
+  if (s === scale.value) return
+  // 保持缩放锚点（屏幕坐标）下的世界点不动
+  const wx = (sx - pan.value.x) / scale.value
+  const wy = (sy - pan.value.y) / scale.value
+  scale.value = s
+  pan.value = { x: sx - wx * s, y: sy - wy * s }
+}
+const zoomBy = (factor: number) => zoomAt(vw.value / 2, vh.value / 2, factor)
+
+const onWheel = (ev: WheelEvent) => {
+  // 画布嵌在可滚动页面里：普通滚轮交给页面，Ctrl/⌘ + 滚轮（含触控板双指捏合）才缩放
+  if (!ev.ctrlKey && !ev.metaKey) return
+  ev.preventDefault()
+  const r = rootRef.value?.getBoundingClientRect()
+  if (!r) return
+  const factor = Math.exp(-ev.deltaY * (ev.deltaMode === 1 ? 0.05 : 0.0015))
+  zoomAt(ev.clientX - r.left, ev.clientY - r.top, factor)
+}
+
+// ===== 节点位置 =====
+// 位置持久化到 localStorage（按主机 ID 记），现在存的是世界坐标，允许负值。
 const POS_KEY = 'zj.mesh.positions'
 const posMap = ref<Record<string, { x: number; y: number }>>({})
 try {
@@ -173,28 +245,28 @@ const savePos = () => {
   try { localStorage.setItem(POS_KEY, JSON.stringify(posMap.value)) } catch { /* 存储满时忽略 */ }
 }
 
-// 环形自动布局：节点按顺序均布在椭圆上，避开中心区域的连线密集区。
+// 自动布局：宽屏环形、窄屏（移动端/右栏）竖排，都能在无限画布上自由拖动。
+const autoPos = (i: number, total: number) => {
+  if (props.narrow) {
+    const gap = 190
+    return { x: 0, y: (i - (total - 1) / 2) * gap }
+  }
+  if (total <= 2) {
+    const dx = total === 1 ? 0 : 170
+    return { x: i === 0 ? -dx : dx, y: 0 }
+  }
+  const rx = Math.max(230, 70 * total)
+  const ry = Math.max(150, 50 * total)
+  const angle = (Math.PI * 2 * i) / total - Math.PI / 2
+  return { x: rx * Math.cos(angle), y: ry * Math.sin(angle) }
+}
+
 const layout = computed(() => {
   const list = props.nodes || []
-  const cx = width.value / 2
-  const cy = height.value / 2
-  // 节点卡片半宽约 90px、半高约 56px（含隧道开关与流量行）：留出完整边距，避免贴边被裁。
-  const rx = Math.max(80, cx - 114)
-  const ry = Math.max(70, cy - 80)
-  // 1~2 个节点时不绕圈（单点落在顶边很别扭），横向居中排开。
-  if (list.length <= 2) {
-    return list.map((n, i) => {
-      const saved = posMap.value[String(n.id)]
-      if (saved) return { ...n, x: saved.x, y: saved.y }
-      const x = list.length === 1 ? cx : cx + (i === 0 ? -Math.min(150, cx - 100) : Math.min(150, cx - 100))
-      return { ...n, x, y: cy }
-    })
-  }
   return list.map((n, i) => {
     const saved = posMap.value[String(n.id)]
-    if (saved) return { ...n, x: saved.x, y: saved.y }
-    const angle = (Math.PI * 2 * i) / Math.max(list.length, 1) - Math.PI / 2
-    return { ...n, x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) }
+    const p = saved || autoPos(i, list.length)
+    return { ...n, x: p.x, y: p.y }
   })
 })
 
@@ -204,8 +276,35 @@ const byId = computed(() => {
   return m
 })
 
+let positioned = false
+const fit = () => {
+  const list = layout.value
+  if (!list.length || !vw.value || !vh.value) return
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const n of list) {
+    minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x)
+    minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y)
+  }
+  // 节点卡片半宽约 90、半高约 80，再留一圈呼吸空间
+  const bw = maxX - minX + 240
+  const bh = maxY - minY + 210
+  const s = clamp(Math.min((vw.value - 16) / bw, (vh.value - 16) / bh, 1), MIN_SCALE, MAX_SCALE)
+  scale.value = s
+  pan.value = {
+    x: vw.value / 2 - ((minX + maxX) / 2) * s,
+    y: vh.value / 2 - ((minY + maxY) / 2) * s,
+  }
+  positioned = true
+}
+
+const resetLayout = () => {
+  posMap.value = {}
+  savePos()
+  nextTick(fit)
+}
+
+// ===== 隧道 / 转发几何（世界坐标） =====
 // 全互联隧道：节点不多时全连，多了会糊成一片。
-// 两端都开着隧道且已连通时画实线（up），否则浅色虚线表示「可选但未建立」。
 const tunnelLines = computed(() => {
   const list = layout.value.filter((n: any) => !n.local) // 内置本机不参与隧道
   const out: any[] = []
@@ -295,27 +394,46 @@ const forwardEdges = computed(() => {
 const ruleCountOf = (hostId: number) =>
   (props.rules || []).filter(r => r.srcHostId === hostId || r.dstHostId === hostId).length
 
-// ---- 拖拽移动节点 ----
-let dragStart = { mx: 0, my: 0, nx: 0, ny: 0 }
+// ===== 指针手势：单指平移 / 双指缩放 / 拖节点 / 拖线建规则 =====
+type Mode = 'idle' | 'pan' | 'node' | 'link' | 'pinch'
+let mode: Mode = 'idle'
+const pointers = new Map<number, { x: number; y: number }>()
+let windowBound = false
 
-const startDrag = (ev: MouseEvent, n: any) => {
-  if (props.narrow) return
-  draggingId.value = n.id
-  dragStart = { mx: ev.clientX, my: ev.clientY, nx: n.x, ny: n.y }
-  window.addEventListener('mousemove', onDrag)
-  window.addEventListener('mouseup', endDrag)
+let panStart = { sx: 0, sy: 0, px: 0, py: 0 }
+let panActive = false
+let dragStart = { id: 0, wx: 0, wy: 0, nx: 0, ny: 0 }
+let pinchStart = { dist: 1, scale: 1, ax: 0, ay: 0 }
+let lastTap: { t: number; x: number; y: number } | null = null
+
+const bindWindow = () => {
+  if (windowBound) return
+  windowBound = true
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerCancel)
 }
-const onDrag = (ev: MouseEvent) => {
-  if (draggingId.value == null) return
-  const x = Math.max(80, Math.min(width.value - 80, dragStart.nx + (ev.clientX - dragStart.mx)))
-  const y = Math.max(52, Math.min(height.value - 52, dragStart.ny + (ev.clientY - dragStart.my)))
-  posMap.value = { ...posMap.value, [String(draggingId.value)]: { x, y } }
+const unbindWindow = () => {
+  if (!windowBound) return
+  windowBound = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerCancel)
 }
-const endDrag = () => {
-  if (draggingId.value != null) savePos()
-  draggingId.value = null
-  window.removeEventListener('mousemove', onDrag)
-  window.removeEventListener('mouseup', endDrag)
+
+const beginPan = (ev: PointerEvent) => {
+  mode = 'pan'
+  panActive = false
+  panStart = { sx: ev.clientX, sy: ev.clientY, px: pan.value.x, py: pan.value.y }
+}
+
+const beginNodeDrag = (ev: PointerEvent, id: number) => {
+  const n = byId.value[id]
+  if (!n) return
+  mode = 'node'
+  draggingId.value = id
+  const w = toWorld(ev.clientX, ev.clientY)
+  dragStart = { id, wx: w.x, wy: w.y, nx: n.x, ny: n.y }
 }
 
 // ---- 拖线创建转发 ----
@@ -340,71 +458,238 @@ const nodeAt = (clientX: number, clientY: number) => {
   return null
 }
 
-const startLink = (ev: MouseEvent, n: any) => {
-  ev.stopPropagation()
-  ev.preventDefault()
+const beginLink = (ev: PointerEvent, el: Element) => {
+  const nodeEl = el.closest('.node') as HTMLElement | null
+  const n = nodeEl ? byId.value[Number(nodeEl.dataset.nodeId)] : null
+  if (!n) return
+  mode = 'link'
   linking.value = { from: n.id, x1: n.x, y1: n.y }
   linkCursor.value = { x: n.x, y: n.y }
   hoverTargetId.value = null
-  window.addEventListener('mousemove', onLinkMove)
-  window.addEventListener('mouseup', endLink)
+  onPointerMove(ev)
 }
-const onLinkMove = (ev: MouseEvent) => {
-  const rect = rootRef.value?.getBoundingClientRect()
-  if (!rect) return
-  linkCursor.value = { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
-  const t = nodeAt(ev.clientX, ev.clientY)
-  hoverTargetId.value = t && t.id !== linking.value?.from ? t.id : null
-}
-const endLink = (ev: MouseEvent) => {
-  window.removeEventListener('mousemove', onLinkMove)
-  window.removeEventListener('mouseup', endLink)
-  const from = linking.value?.from
-  const t = nodeAt(ev.clientX, ev.clientY)
+const cancelLink = () => {
   linking.value = null
   hoverTargetId.value = null
+}
+const finishLink = (cx: number, cy: number) => {
+  const from = linking.value?.from
+  const t = nodeAt(cx, cy)
+  cancelLink()
   if (from && t && t.id !== from) emit('connect', from, t.id)
 }
 
-// ---- 尺寸 ----
+// ---- 双指缩放 ----
+const beginPinch = () => {
+  if (mode === 'node') savePos()
+  mode = 'pinch'
+  draggingId.value = null
+  cancelLink()
+  panning.value = false
+  panActive = false
+  const pts = [...pointers.values()]
+  if (pts.length < 2) { mode = 'idle'; return }
+  const [a, b] = pts
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+  const anchor = toWorld(mid.x, mid.y)
+  pinchStart = {
+    dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    scale: scale.value, ax: anchor.x, ay: anchor.y,
+  }
+}
+const updatePinch = () => {
+  const pts = [...pointers.values()]
+  if (pts.length < 2) return
+  const [a, b] = pts
+  const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
+  const s = clamp(pinchStart.scale * (dist / pinchStart.dist), MIN_SCALE, MAX_SCALE)
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+  const r = rootRef.value?.getBoundingClientRect()
+  if (!r) return
+  scale.value = s
+  pan.value = {
+    x: mid.x - r.left - pinchStart.ax * s,
+    y: mid.y - r.top - pinchStart.ay * s,
+  }
+}
+
+const onPointerDown = (ev: PointerEvent) => {
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return
+  const el = ev.target as Element | null
+  if (el?.closest('.hud')) return
+  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+  bindWindow()
+  // 第二根手指落下 = 双指缩放，无论第一根在拖节点还是平移
+  if (pointers.size >= 2) { beginPinch(); return }
+  if (el?.closest('.link-handle')) { beginLink(ev, el); return }
+  // 节点内的交互控件（开关、规则标签）交给原生点击
+  if (el?.closest('.port-badge') || el?.closest('.ant-switch')) return
+  const nodeEl = el?.closest('.node') as HTMLElement | null
+  const id = Number(nodeEl?.dataset?.nodeId || 0)
+  if (nodeEl && id) { beginNodeDrag(ev, id); return }
+  beginPan(ev)
+}
+
+const onPointerMove = (ev: PointerEvent) => {
+  const p = pointers.get(ev.pointerId)
+  if (!p) return
+  p.x = ev.clientX
+  p.y = ev.clientY
+  if (mode === 'pinch') { updatePinch(); return }
+  if (mode === 'pan') {
+    if (!panActive) {
+      // 先过 4px 阈值再算拖动，保留背景上的普通点击（点连线选中规则）
+      if (Math.hypot(ev.clientX - panStart.sx, ev.clientY - panStart.sy) < 4) return
+      panActive = true
+      panning.value = true
+    }
+    pan.value = { x: panStart.px + ev.clientX - panStart.sx, y: panStart.py + ev.clientY - panStart.sy }
+    return
+  }
+  if (mode === 'node') {
+    const w = toWorld(ev.clientX, ev.clientY)
+    const x = dragStart.nx + (w.x - dragStart.wx)
+    const y = dragStart.ny + (w.y - dragStart.wy)
+    posMap.value = { ...posMap.value, [String(dragStart.id)]: { x, y } }
+    return
+  }
+  if (mode === 'link') {
+    const w = toWorld(ev.clientX, ev.clientY)
+    linkCursor.value = { x: w.x, y: w.y }
+    const t = nodeAt(ev.clientX, ev.clientY)
+    hoverTargetId.value = t && t.id !== linking.value?.from ? t.id : null
+  }
+}
+
+// 移动端双击背景放大一档，符合地图类画布的操作习惯
+const detectDoubleTap = (ev: PointerEvent) => {
+  if (ev.pointerType === 'mouse') return
+  const now = Date.now()
+  if (lastTap && now - lastTap.t < 320 && Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) < 32) {
+    lastTap = null
+    const r = rootRef.value?.getBoundingClientRect()
+    if (r) zoomAt(ev.clientX - r.left, ev.clientY - r.top, 1.8)
+  } else {
+    lastTap = { t: now, x: ev.clientX, y: ev.clientY }
+  }
+}
+
+const onPointerUp = (ev: PointerEvent, cancelled = false) => {
+  if (!pointers.has(ev.pointerId)) return
+  const ended = mode
+  if (ended === 'link') {
+    if (cancelled) cancelLink()
+    else finishLink(ev.clientX, ev.clientY)
+  } else if (ended === 'node') {
+    savePos()
+  } else if (ended === 'pan') {
+    if (!panActive) detectDoubleTap(ev)
+    panning.value = false
+  }
+  pointers.delete(ev.pointerId)
+
+  if (ended === 'pinch') {
+    if (pointers.size >= 2) { beginPinch(); return }
+    // 少了一根手指：剩下的那根继续平移，手感不断档
+    if (pointers.size === 1) {
+      const [, p] = [...pointers.entries()][0]
+      mode = 'pan'
+      panActive = true
+      panning.value = true
+      panStart = { sx: p.x, sy: p.y, px: pan.value.x, py: pan.value.y }
+      return
+    }
+  }
+  if (!pointers.size) {
+    mode = 'idle'
+    panning.value = false
+    draggingId.value = null
+    hoverTargetId.value = null
+    unbindWindow()
+  }
+}
+const onPointerCancel = (ev: PointerEvent) => onPointerUp(ev, true)
+
+// ===== 尺寸：视口固定高，内部世界无界 =====
 let ro: ResizeObserver | null = null
-// 宽度量外层容器（内层高度由 width 反推，避免「量自己高度→设自己高度」的循环）。
 const measure = () => {
   const el = rootRef.value
   if (!el) return
   const w = el.clientWidth
-  width.value = Math.max(320, w)
-  // 高度按实际可用宽度决定（嵌入右栏时窗口宽不代表画布宽）：
-  // 太窄时压低高度，避免大片空白把规则表顶到屏幕外。
-  // 节点卡片含隧道开关与流量行后约 118px 高，环形布局还要留上下边距。
-  height.value = w < 720 ? Math.max(360, Math.round(w * 0.78)) : 430
+  const h = el.clientHeight
+  // 容器还没真正显示（后台标签页/动画中）：等 RO 报到真实尺寸再定位
+  if (!w || !h) { vw.value = w; vh.value = h; return }
+  if (!vw.value || !vh.value) {
+    vw.value = w
+    vh.value = h
+    if (!positioned) nextTick(fit)
+    return
+  }
+  if (w === vw.value && h === vh.value) return
+  // 视口尺寸变化时保持画布中心的世界点不动，不打断用户正在看的位置
+  pan.value = {
+    x: pan.value.x + (w - vw.value) / 2,
+    y: pan.value.y + (h - vh.value) / 2,
+  }
+  vw.value = w
+  vh.value = h
 }
+
 onMounted(() => {
   measure()
   ro = new ResizeObserver(measure)
   if (rootRef.value) ro.observe(rootRef.value)
+  if (props.nodes?.length) nextTick(fit)
 })
+
+// 节点数据异步到达（或画布刚拿到有效尺寸）：第一次出现节点时自动适应画布
+watch(() => (props.nodes || []).map((n: any) => n.id).join(','), () => {
+  if (positioned || !props.nodes?.length) return
+  nextTick(fit)
+})
+
 onBeforeUnmount(() => {
   ro?.disconnect()
-  endDrag()
-  window.removeEventListener('mousemove', onLinkMove)
-  window.removeEventListener('mouseup', endLink)
+  unbindWindow()
 })
-watch(() => props.narrow, measure)
 </script>
 
 <style scoped>
 .mesh-canvas {
   position: relative;
+  height: 430px;
   border: 1px solid var(--border-card);
   border-radius: var(--radius-cards);
   background: var(--surface-card);
   background-image: radial-gradient(circle at 1px 1px, rgba(59, 130, 246, 0.14) 1px, transparent 0);
   background-size: 22px 22px;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
 }
-.canvas-inner { position: relative; width: 100%; }
-.edges { position: absolute; inset: 0; pointer-events: none; }
+/* 窄屏（移动端 / 嵌入右栏）：高度跟随视口，不再用固定像素框死 */
+.mesh-canvas.narrow { height: clamp(320px, 58vh, 460px); }
+.mesh-canvas.panning { cursor: grabbing; }
+
+.canvas-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.edges {
+  position: absolute;
+  left: -4000px;
+  top: -4000px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
 .tunnel {
   stroke: var(--color-confirm-green);
   stroke-opacity: 0.28;
@@ -448,6 +733,7 @@ watch(() => props.narrow, measure)
   box-shadow: var(--shadow-rest);
   cursor: grab;
   user-select: none;
+  z-index: 3;
   transition: box-shadow var(--motion-fast), border-color var(--motion-fast);
 }
 .node:hover { box-shadow: var(--shadow-hover); border-color: var(--color-action-blue); }
@@ -509,14 +795,15 @@ watch(() => props.narrow, measure)
   font-size: 10px; color: var(--color-slate);
 }
 
-/* 连线把手：悬停节点时出现在右缘 */
+/* 连线把手：悬停节点时出现在右缘（触屏设备常驻，方便拖线） */
 .link-handle {
   position: absolute; right: -7px; top: 50%; width: 13px; height: 13px; margin-top: -7px;
   border-radius: 50%; border: 2px solid var(--color-action-blue);
   background: var(--surface-card); cursor: crosshair;
-  opacity: 0; transition: opacity var(--motion-fast), transform var(--motion-fast);
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--motion-fast), transform var(--motion-fast);
 }
-.node:hover .link-handle { opacity: 1; }
+.node:hover .link-handle { opacity: 1; pointer-events: auto; }
 .link-handle:hover { transform: scale(1.15); background: var(--color-action-blue); }
 
 .port-badge {
@@ -527,6 +814,7 @@ watch(() => props.narrow, measure)
   background: var(--surface-card);
   font-size: 10px; white-space: nowrap; cursor: pointer;
   box-shadow: var(--shadow-rest);
+  z-index: 2;
   transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
 }
 .port-badge:hover, .port-badge.hot { border-color: var(--color-action-blue); box-shadow: var(--shadow-hover); }
@@ -560,7 +848,48 @@ watch(() => props.narrow, measure)
 
 .empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  color: var(--color-slate); font-size: 12px;
+  color: var(--color-slate); font-size: 12px; pointer-events: none;
 }
+
+/* 画布工具条 */
+.hud {
+  position: absolute; top: 10px; right: 10px; z-index: 6;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 4px; border: 1px solid var(--border-card); border-radius: 8px;
+  background: var(--surface-card); box-shadow: var(--shadow-rest);
+}
+.hud-btn {
+  width: 26px; height: 26px; border: none; border-radius: 6px;
+  background: transparent; color: var(--color-slate); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+.hud-btn:hover { background: var(--bg-selected); color: var(--color-action-blue); }
+.hud-zoom {
+  font-size: 9.5px; line-height: 1; color: var(--color-slate);
+  font-variant-numeric: tabular-nums; padding: 2px 0;
+}
+.hud-sep { width: 18px; height: 1px; background: var(--border-card); }
+
+.canvas-hint {
+  position: absolute; left: 12px; bottom: 10px; z-index: 5;
+  font-size: 11px; color: var(--color-slate); opacity: 0.75;
+  pointer-events: none;
+  text-shadow: 0 1px 2px var(--surface-card);
+}
+
 .mesh-canvas.narrow .node { width: 158px; padding: 7px 9px; }
+
+/* 触屏设备没有 hover：连线把手常驻并放大命中区域 */
+@media (hover: none) {
+  .node .link-handle {
+    opacity: .9; pointer-events: auto;
+    width: 24px; height: 24px; right: -12px; margin-top: -12px;
+    border-width: 3px;
+  }
+}
+/* 移动端隐藏冗长提示，把空间留给画布 */
+@media (max-width: 767px) {
+  .canvas-hint { font-size: 10px; opacity: .65; }
+}
 </style>

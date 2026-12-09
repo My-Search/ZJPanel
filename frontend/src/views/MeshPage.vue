@@ -73,7 +73,7 @@
           <span class="lg"><i class="line tunnel up" />加密隧道已连通</span>
           <span class="lg"><i class="line forward" />跨主机转发（箭头为流向）</span>
           <span class="lg"><i class="line forward off" />已停用</span>
-          <span class="lg hint">拖动节点右缘圆点到另一台 = 新建转发</span>
+          <span class="lg hint">拖动节点右缘圆点到另一台 = 新建转发 · 画布可平移缩放</span>
         </span>
       </template>
       <MeshTopology
