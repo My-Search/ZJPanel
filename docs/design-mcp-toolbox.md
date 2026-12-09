@@ -60,10 +60,22 @@
 | `backend/internal/opsagent/service.go` | 确认门控解析内层目标；系统提示注入组清单 |
 | `frontend/src/views/McpPage.vue` | 工具组卡片、所属组列与收纳说明 |
 
+## 组说明来源
+
+组说明（`summary`）只取插件 `Meta.MCPToolsSummary`（外部插件为 `plugin.yaml` 的 `mcpToolsSummary`），
+**不回退到 `Description`**。原因：`Description` 描述的是「含前端页的完整能力」，
+直接当组说明下发给模型会诱导它调用并不存在的工具——dbadmin 就是典型：
+描述里写着库表浏览 / DDL / 行编辑，而 MCP 侧只开放了只读子集。
+新增插件时若省略该字段，组说明为空（只剩组名与工具数），比说错更安全。
+
+工具名统一为 `<插件ID>_<工具名>`，插件内部重复写前缀会被去重（`cronjobs_list` → `cronjobs_list`，
+而不是 `cronjobs_cronjobs_list`）。
+
 ## 验收
 
 - 启用 cloudflare 后 `/mcp tools/list` 不含 `cloudflare_*`，含 `expand_tools` / `call_tool`。
 - `expand_tools({group:"plugin:cloudflare"})` 返回 6 个工具完整 schema。
+- `expand_tools` 无参返回的组 summary 与 `MCPToolsSummary` 一致，且只描述实际注册的工具。
 - read Key 经 `call_tool` 调只读插件工具成功，调写操作被拒；admin + `confirm=true` 放行危险动作。
 - 内置 Agent 工具表不再注入插件工具，提示词列出组；confirm 模式对 `call_tool` 内层写操作挂起等待。
 - 插件停用后组与工具立即消失；面板重启后行为不变（无状态）。

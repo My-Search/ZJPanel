@@ -51,7 +51,7 @@
 | 备份 | 5 / 20 | 能建不能恢复/删除/远端配置 |
 | 文件 | 3 / 12 | 读/写/改，不能列目录/删/上传/权限 |
 | 插件/设置/更新 | 0 / 9+ | 生命周期、设置、更新应用全缺 |
-| 数据库插件 | 1 / 24 | 只能列连接，不能查 SQL/改数据 |
+| 数据库插件 | 1 / 24 | 只读 1 个工具（列连接）；现已扩为 `dbadmin_query` 的 connections/databases/tables/schema/query 五个只读动作，写操作仍不开放 |
 
 ### 2.3 工程质量与治理
 
@@ -314,7 +314,9 @@
 
 ### 6.9 P2
 
-- `db_admin`：先只读 `connections/databases/tables/schema/query_readonly`；写 SQL、改行、Redis 写在 admin + confirm 下再开。
+- `db_admin`：**已落地为插件侧只读工具** `dbadmin_query`（action：connections/databases/tables/schema/query）。
+  只读语句校验（单条、白名单首关键字、写关键字扫描、Redis/Mongo 命令白名单、拦 `$out`/`$merge`），
+  结果最多 200 行并在截断时置 `truncated`。写 SQL、改行、Redis/Mongo 写在 admin + confirm 下才考虑再开。
 - `cron_admin`：`list/save/delete/run`。
 - `webhook_admin`：`list/save/delete/run/logs`。
 - `notifywebhook_admin`：`send`。
@@ -423,6 +425,12 @@ type Tool struct {
   - `send_notification` 标 `Mutating=true`（有副作用）；
   - `list_*` 保持只读。
 - 插件工具同样进入分动作门控与审计。
+- `Meta` 新增 `MCPToolsSummary`：**收纳组说明只取该字段**，不再复用 `Description`。
+  插件描述覆盖的是「含前端页的完整能力」，直接当组说明下发给模型会诱导它调用并不存在的工具
+  （例如 dbadmin 描述写了库表浏览/DDL/行编辑，但 MCP 侧只开放只读子集）。
+  外部插件在 `plugin.yaml` 用 `mcpToolsSummary` 声明。
+- 插件 MCP 工具名统一为 `<插件ID>_<工具名>`；插件内部若已自带前缀（如 `cronjobs_list`）会被去重，
+  避免出现 `cronjobs_cronjobs_list` 这种双前缀。
 
 ### 7.7 工具数与 Legacy
 

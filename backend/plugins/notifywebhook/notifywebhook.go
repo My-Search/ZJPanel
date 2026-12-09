@@ -30,6 +30,8 @@ func (p *Plugin) Meta() sdk.Meta {
 		Name:        "Webhook 通知",
 		Version:     "0.1.0",
 		Description: "站点离线/证书签发/证书到期等事件推送到自定义 Webhook；并提供 send_notification MCP 工具",
+		MCPToolsSummary: "只有一个 MCP 工具：send_notification（向已配置的 Webhook 推送一条通知）。" +
+			"事件订阅与推送地址在设置页配置。",
 		Permissions: []string{"http"},
 		Settings: []sdk.SettingDef{
 			{Key: "hook_url", Title: "Webhook URL", Type: "text", Help: "POST JSON: {event, payload, timestamp, title, message}"},

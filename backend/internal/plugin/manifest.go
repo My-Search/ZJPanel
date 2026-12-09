@@ -10,12 +10,14 @@ import (
 
 // Manifest plugin.yaml 结构。
 type Manifest struct {
-	ID          string   `yaml:"id" json:"id"`
-	Name        string   `yaml:"name" json:"name"`
-	Version     string   `yaml:"version" json:"version"`
-	Description string   `yaml:"description" json:"description"`
-	Permissions []string `yaml:"permissions" json:"permissions"`
-	Menu        []struct {
+	ID          string `yaml:"id" json:"id"`
+	Name        string `yaml:"name" json:"name"`
+	Version     string `yaml:"version" json:"version"`
+	Description string `yaml:"description" json:"description"`
+	// MCPToolsSummary 收纳组说明：只写已注册成 MCP 工具的能力（见 sdk.Meta 同名注释）。
+	MCPToolsSummary string   `yaml:"mcpToolsSummary" json:"mcpToolsSummary,omitempty"`
+	Permissions     []string `yaml:"permissions" json:"permissions"`
+	Menu            []struct {
 		Title string `yaml:"title" json:"title"`
 		Icon  string `yaml:"icon" json:"icon"`
 		Path  string `yaml:"path" json:"path"`

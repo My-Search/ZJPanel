@@ -79,6 +79,8 @@ func (p *Plugin) Meta() sdk.Meta {
 		Version: "0.2.0",
 		Description: "多数据库管理：MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle / Redis / MongoDB。" +
 			"连接管理 / 库表浏览 / 结构与 DDL / 分页数据与行编辑 / SQL 与命令控制台 / SQL 文件导入（凭据加密存储）",
+		MCPToolsSummary: "只读 MCP 工具面（写操作不开放）：列连接 / 列库 / 列表 / 看结构 / 执行只读语句（最多 200 行）。" +
+			"建库删库、行编辑、DDL、SQL 文件导入、Redis/Mongo 写命令请在面板「数据库」页操作。",
 		Permissions: []string{"http"},
 		Menu:        []sdk.Menu{{Title: "数据库", Icon: "database", Path: "/"}},
 	}
@@ -122,10 +124,7 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	api("DELETE", "/redis/key", p.apiRedisKeyDel)
 	api("POST", "/redis/key/ttl", p.apiRedisKeyTTL)
 
-	ctx.RegisterMCPToolWithOptions("list_connections", "列出数据库管理插件中的全部连接（类型/名称/主机/库，不含密码）",
-		map[string]any{"type": "object", "properties": map[string]any{}},
-		sdk.MCPToolOptions{Category: "db", Mutating: false},
-		func(args map[string]any) (string, error) { return p.mcpListConns() })
+	p.registerMCP(ctx)
 	ctx.Logf("数据库管理插件已启动，共 %d 个连接", len(p.conns))
 	return nil
 }
@@ -620,17 +619,13 @@ func (p *Plugin) apiTestConn(w http.ResponseWriter, r *http.Request) {
 
 // ---- 库 / 表 / 结构 ----
 
-func (p *Plugin) apiDatabases(w http.ResponseWriter, r *http.Request) {
-	id := seg(pluginPath(r), 1)
-	c := p.findConn(id)
-	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
-	defer cancel()
-	var names []string
-	var err error
+// listDatabases 列出连接下可见的库名：Redis 返回 db0..dbN，MongoDB 返回 database 列表。
+// HTTP 处理器与 MCP 工具共用，避免两处各写一份类型分支。
+func (p *Plugin) listDatabases(ctx context.Context, c *Connection) ([]string, error) {
+	var (
+		names []string
+		err   error
+	)
 	switch c.Type {
 	case "redis":
 		names, err = p.redisDatabaseList(ctx, c, p.openPassword(c))
@@ -651,10 +646,68 @@ func (p *Plugin) apiDatabases(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// listTables 列出库内表/集合清单（Redis 没有表概念，返回明确错误）。
+func (p *Plugin) listTables(ctx context.Context, c *Connection, db string) ([]TableInfo, error) {
+	if c.Type == "redis" {
+		return nil, fmt.Errorf("Redis 为键值存储，没有表结构（请打开键空间）")
+	}
+	if c.Type == "mongodb" {
+		cli, err := p.mongoClient(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		defer cli.close()
+		return mongoCollections(ctx, cli.c, db)
+	}
+	dbh, d, err := p.openSQL(c, db, p.openPassword(c), false)
+	if err != nil {
+		return nil, err
+	}
+	defer dbh.Close()
+	return d.Tables(ctx, dbh, db)
+}
+
+// tableSchema 读取表/集合结构（字段 + 索引 + 建表语句）。
+func (p *Plugin) tableSchema(ctx context.Context, c *Connection, db, table string) (*SchemaInfo, error) {
+	if c.Type == "redis" {
+		return nil, fmt.Errorf("Redis 没有表结构")
+	}
+	if c.Type == "mongodb" {
+		cli, err := p.mongoClient(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		defer cli.close()
+		return mongoSchema(ctx, cli.c, db, table)
+	}
+	dbh, d, err := p.openSQL(c, db, p.openPassword(c), false)
+	if err != nil {
+		return nil, err
+	}
+	defer dbh.Close()
+	return d.Schema(ctx, dbh, db, table)
+}
+
+func (p *Plugin) apiDatabases(w http.ResponseWriter, r *http.Request) {
+	id := seg(pluginPath(r), 1)
+	c := p.findConn(id)
+	if c == nil {
+		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
+	defer cancel()
+	names, err := p.listDatabases(ctx, c)
+	if err != nil {
 		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
 		return
 	}
-	sort.Strings(names)
 	writeJSON(w, http.StatusOK, ginH("databases", names))
 }
 
@@ -792,32 +845,7 @@ func (p *Plugin) apiTables(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 	defer cancel()
-	if c.Type == "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 为键值存储，没有表结构（请打开键空间）"))
-		return
-	}
-	if c.Type == "mongodb" {
-		cli, err := p.mongoClient(ctx, c)
-		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		defer cli.close()
-		tables, err := mongoCollections(ctx, cli.c, db)
-		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		writeJSON(w, http.StatusOK, ginH("tables", tables))
-		return
-	}
-	dbh, d, err := p.openSQL(c, db, p.openPassword(c), false)
-	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-		return
-	}
-	defer dbh.Close()
-	tables, err := d.Tables(ctx, dbh, db)
+	tables, err := p.listTables(ctx, c, db)
 	if err != nil {
 		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
 		return
@@ -839,32 +867,7 @@ func (p *Plugin) apiSchema(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), metaTimeout)
 	defer cancel()
-	if c.Type == "redis" {
-		writeJSON(w, http.StatusOK, ginH("error", "Redis 没有表结构"))
-		return
-	}
-	if c.Type == "mongodb" {
-		cli, err := p.mongoClient(ctx, c)
-		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		defer cli.close()
-		s, err := mongoSchema(ctx, cli.c, db, table)
-		if err != nil {
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		writeJSON(w, http.StatusOK, s)
-		return
-	}
-	dbh, d, err := p.openSQL(c, db, p.openPassword(c), false)
-	if err != nil {
-		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-		return
-	}
-	defer dbh.Close()
-	s, err := d.Schema(ctx, dbh, db, table)
+	s, err := p.tableSchema(ctx, c, db, table)
 	if err != nil {
 		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
 		return
@@ -1294,6 +1297,90 @@ type queryBody struct {
 	SQL      string `json:"sql"`
 }
 
+// queryResult 控制台一次执行的统一结果（HTTP 控制台与 MCP 只读查询共用）。
+type queryResult struct {
+	Columns      []string `json:"columns,omitempty"`
+	Rows         [][]any  `json:"rows,omitempty"`
+	RowsAffected int64    `json:"rowsAffected"`
+	Elapsed      string   `json:"elapsed"`
+	// Truncated 结果集被截断（MCP 只读查询限制返回行数时置真）。
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// execQuery 执行一次控制台语句并记录历史。
+// maxRows>0 时截断结果集行数（MCP 只读查询用，避免把整表塞进模型上下文）；
+// HTTP 控制台传 0，保持原有「返回全部结果」的行为。
+func (p *Plugin) execQuery(ctx context.Context, body queryBody, maxRows int) (*queryResult, error) {
+	start := time.Now()
+	// 收尾：无论成功失败都记一条历史，面板「SQL 历史」据此展示。
+	finish := func(res *queryResult, err error) (*queryResult, error) {
+		el := time.Since(start).Round(time.Millisecond).String()
+		if res == nil {
+			res = &queryResult{}
+		}
+		res.Elapsed = el
+		p.recordHistory(body, err == nil, errStr(err), len(res.Rows), el)
+		return res, err
+	}
+	c := p.findConn(body.Conn)
+	if c == nil {
+		return finish(nil, fmt.Errorf("连接不存在"))
+	}
+
+	switch c.Type {
+	case "redis":
+		cli, err := openRedis(c, redisDBIndex(body.Database), p.openPassword(c))
+		if err != nil {
+			return finish(nil, err)
+		}
+		defer cli.Close()
+		cols, rows, err := redisExec(ctx, cli, body.SQL)
+		if err != nil {
+			return finish(nil, err)
+		}
+		return finish(&queryResult{Columns: cols, Rows: rows}, nil)
+	case "mongodb":
+		if body.Database == "" {
+			return finish(nil, fmt.Errorf("请选择数据库"))
+		}
+		cli, err := p.mongoClient(ctx, c)
+		if err != nil {
+			return finish(nil, err)
+		}
+		defer cli.close()
+		cols, rows, err := mongoCommand(ctx, cli.c, body.Database, body.SQL)
+		if err != nil {
+			return finish(nil, err)
+		}
+		return finish(&queryResult{Columns: cols, Rows: rows}, nil)
+	}
+
+	dbh, _, err := p.openSQL(c, body.Database, p.openPassword(c), false)
+	if err != nil {
+		return finish(nil, err)
+	}
+	defer dbh.Close()
+
+	if isQuerySQL(body.SQL) {
+		cols, rows, err := queryRowsCtx(ctx, dbh, body.SQL)
+		if err != nil {
+			return finish(nil, err)
+		}
+		res := &queryResult{Columns: cols, Rows: rows}
+		if maxRows > 0 && len(rows) > maxRows {
+			res.Rows = rows[:maxRows]
+			res.Truncated = true
+		}
+		return finish(res, nil)
+	}
+	r, err := dbh.ExecContext(ctx, body.SQL)
+	if err != nil {
+		return finish(nil, err)
+	}
+	affected, _ := r.RowsAffected()
+	return finish(&queryResult{RowsAffected: affected}, nil)
+}
+
 func (p *Plugin) apiQuery(w http.ResponseWriter, r *http.Request) {
 	var body queryBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -1305,90 +1392,15 @@ func (p *Plugin) apiQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "连接与语句必填"})
 		return
 	}
-	c := p.findConn(body.Conn)
-	if c == nil {
-		writeJSON(w, http.StatusOK, ginH("error", "连接不存在"))
-		return
-	}
-	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-
-	switch c.Type {
-	case "redis":
-		cli, err := openRedis(c, redisDBIndex(body.Database), p.openPassword(c))
-		if err != nil {
-			p.recordHistory(body, false, err.Error(), 0, "0ms")
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		defer cli.Close()
-		cols, rows, err := redisExec(ctx, cli, body.SQL)
-		el := time.Since(start).Round(time.Millisecond)
-		if err != nil {
-			p.recordHistory(body, false, err.Error(), 0, el.String())
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		p.recordHistory(body, true, "", len(rows), el.String())
-		writeJSON(w, http.StatusOK, ginH("ok", true, "columns", cols, "rows", rows, "rowsAffected", 0, "elapsed", el.String()))
-		return
-	case "mongodb":
-		if body.Database == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择数据库"})
-			return
-		}
-		cli, err := p.mongoClient(ctx, c)
-		if err != nil {
-			p.recordHistory(body, false, err.Error(), 0, "0ms")
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		defer cli.close()
-		cols, rows, err := mongoCommand(ctx, cli.c, body.Database, body.SQL)
-		el := time.Since(start).Round(time.Millisecond)
-		if err != nil {
-			p.recordHistory(body, false, err.Error(), 0, el.String())
-			writeJSON(w, http.StatusOK, ginH("error", err.Error()))
-			return
-		}
-		p.recordHistory(body, true, "", len(rows), el.String())
-		writeJSON(w, http.StatusOK, ginH("ok", true, "columns", cols, "rows", rows, "rowsAffected", 0, "elapsed", el.String()))
-		return
-	}
-
-	dbh, d, err := p.openSQL(c, body.Database, p.openPassword(c), false)
+	res, err := p.execQuery(ctx, body, 0)
 	if err != nil {
-		p.recordHistory(body, false, err.Error(), 0, "0ms")
 		writeJSON(w, http.StatusOK, ginH("error", err.Error()))
 		return
 	}
-	defer dbh.Close()
-	_ = d
-
-	if isQuerySQL(body.SQL) {
-		cols, rows, qerr := queryRowsCtx(ctx, dbh, body.SQL)
-		el := time.Since(start).Round(time.Millisecond)
-		if qerr != nil {
-			p.recordHistory(body, false, qerr.Error(), 0, el.String())
-			writeJSON(w, http.StatusOK, ginH("error", qerr.Error()))
-			return
-		}
-		p.recordHistory(body, true, "", len(rows), el.String())
-		writeJSON(w, http.StatusOK, ginH("ok", true, "columns", cols, "rows", rows, "rowsAffected", 0, "elapsed", el.String()))
-		return
-	}
-	res, xerr := dbh.ExecContext(ctx, body.SQL)
-	el := time.Since(start).Round(time.Millisecond)
-	if xerr != nil {
-		p.recordHistory(body, false, xerr.Error(), 0, el.String())
-		writeJSON(w, http.StatusOK, ginH("error", xerr.Error()))
-		return
-	}
-	affected, _ := res.RowsAffected()
-	_ = d
-	p.recordHistory(body, true, "", 0, el.String())
-	writeJSON(w, http.StatusOK, ginH("ok", true, "rowsAffected", affected, "elapsed", el.String()))
+	writeJSON(w, http.StatusOK, ginH("ok", true, "columns", res.Columns, "rows", res.Rows,
+		"rowsAffected", res.RowsAffected, "elapsed", res.Elapsed))
 }
 
 // isQuerySQL 判断语句是否返回结果集。Exec 类语句走 Exec，其余走 Query。
@@ -1631,18 +1643,4 @@ func (p *Plugin) apiRedisKeyTTL(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- MCP ----
-
-func (p *Plugin) mcpListConns() (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := make([]map[string]any, 0, len(p.conns))
-	for id, c := range p.conns {
-		out = append(out, map[string]any{
-			"id": id, "name": c.Name, "type": c.Type, "host": c.Host, "port": c.Port,
-			"user": c.User, "database": c.Database, "path": c.Path,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["id"]) < fmt.Sprint(out[j]["id"]) })
-	b, _ := json.Marshal(out)
-	return string(b), nil
-}
+// 只读 MCP 工具集见 mcp.go（query: connections/databases/tables/schema/query）。

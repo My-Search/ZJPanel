@@ -99,6 +99,8 @@ func (p *Plugin) Meta() sdk.Meta {
 		Name:        "Webhooks 服务",
 		Version:     "0.3.4",
 		Description: "Webhook 接收端（GitHub 签名校验）+ 部署执行 + 运行日志（执行中实时输出，默认不限时、可手动停止）+ 邮件通知 + 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
+		MCPToolsSummary: "Webhooks 的 MCP 工具面只有两项：列出全部 Hook（id/项目路径/启停）与手动触发一次部署。" +
+			"Hook 增删改、运行日志、SMTP 设置只在面板「Webhooks」页操作。",
 		Permissions: []string{"http", "exec"},
 		Menu:        []sdk.Menu{{Title: "Webhooks", Icon: "thunderbolt", Path: "/"}},
 		Settings: []sdk.SettingDef{
@@ -130,13 +132,13 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	// 公网接收端点（免面板登录，GitHub X-Hub-Signature 校验）
 	ctx.RegisterPublicRoute("POST", "/hook/*", p.apiReceive)
 
-	ctx.RegisterMCPToolWithOptions("list_webhooks", "列出 Webhooks 插件中的全部 Hook（id/项目路径/启停）",
+	ctx.RegisterMCPToolWithOptions("list", "列出 Webhooks 插件中的全部 Hook（id/项目路径/启停）",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		sdk.MCPToolOptions{Category: "webhook", Mutating: false},
 		func(args map[string]any) (string, error) { return p.mcpList() })
 
 	// 邮件通知走系统 curl smtps（与旧 webhook-manager.sh 同链路，容器自带 curl）
-	ctx.RegisterMCPToolWithOptions("trigger_webhook", "手动触发一次 Hook 部署",
+	ctx.RegisterMCPToolWithOptions("trigger", "手动触发一次 Hook 部署",
 		map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "Hook ID"}}},
 		sdk.MCPToolOptions{Category: "webhook", Mutating: true},
 		func(args map[string]any) (string, error) {

@@ -95,7 +95,9 @@ func (c *ctxImpl) RegisterMCPTool(name, description string, inputSchema map[stri
 }
 
 func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSchema map[string]any, opts sdk.MCPToolOptions, handler func(args map[string]any) (string, error)) {
-	full := c.id + "_" + name
+	// 工具名统一为 <插件ID>_<工具名>；插件内部习惯重复写前缀（如 cronjobs 插件里
+	// 叫 cronjobs_list），这里吃掉重复段，避免出现 cronjobs_cronjobs_list。
+	full := c.id + "_" + strings.TrimPrefix(name, c.id+"_")
 	actions := map[string]mcp.ActionSpec{}
 	for k, v := range opts.Actions {
 		actions[k] = mcp.ActionSpec{
@@ -104,6 +106,8 @@ func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSche
 	}
 	// 插件工具统一归入 plugin:<插件ID> 收纳组：启用即注册组、停用即随
 	// UnregisterByOwner 整体消失。组只是 tools/list 的可见性边界，不改变调用权限。
+	// 组说明只取 MCPToolsSummary：插件 Description 描述的是含前端页的完整能力，
+	// 直接复用会让模型以为有对应工具可调（实际只注册了其中一部分）。
 	group, groupLabel, groupSummary := "plugin:"+c.id, c.id, ""
 	if c.rt != nil {
 		if c.rt.p != nil {
@@ -111,14 +115,14 @@ func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSche
 			if meta.Name != "" {
 				groupLabel = meta.Name
 			}
-			groupSummary = meta.Description
+			groupSummary = meta.MCPToolsSummary
 		}
 		if c.rt.manifest != nil {
 			if c.rt.manifest.Name != "" {
 				groupLabel = c.rt.manifest.Name
 			}
 			if groupSummary == "" {
-				groupSummary = c.rt.manifest.Description
+				groupSummary = c.rt.manifest.MCPToolsSummary
 			}
 		}
 	}

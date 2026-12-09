@@ -25,13 +25,18 @@ type Plugin interface {
 
 // Meta 插件元数据（plugin.yaml 同构；内置插件在代码里声明）。
 type Meta struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Version     string       `json:"version"`
-	Description string       `json:"description"`
-	Permissions []string     `json:"permissions,omitempty"` // 预留：http/fs/exec/docker/nginx
-	Menu        []Menu       `json:"menu,omitempty"`
-	Settings    []SettingDef `json:"settings,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	// Description 描述插件整体能力（含 iframe 前端页），用于插件列表与设置页。
+	Description string `json:"description"`
+	// MCPToolsSummary 只描述 MCP 工具面，作为收纳组说明下发给模型与 MCP 页。
+	// 必须与实际注册的工具一致：Description 里写着但没注册成工具的能力不要写进来，
+	// 否则模型会照着描述去调用不存在的工具。留空表示不展示组说明。
+	MCPToolsSummary string       `json:"mcpToolsSummary,omitempty"`
+	Permissions     []string     `json:"permissions,omitempty"` // 预留：http/fs/exec/docker/nginx
+	Menu            []Menu       `json:"menu,omitempty"`
+	Settings        []SettingDef `json:"settings,omitempty"`
 }
 
 // Menu 菜单贡献：前端侧边栏项，页面为 /plugin-assets/<id>/（iframe 承载）。

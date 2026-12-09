@@ -110,6 +110,8 @@ v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选�
 
 收纳只影响工具清单可见性，不改变权限：API Key 的 `read / write / admin` 作用域、危险动作 `confirm=true`、审计都按被调用的目标工具执行。插件停用/卸载后组自动消失；外接客户端按工具名直调仍兼容，内置 AI 运维则强制走 `expand_tools` + `call_tool`。
 
+组说明取自插件 `Meta.MCPToolsSummary`（外部插件 `plugin.yaml` 的 `mcpToolsSummary`），只描述真正注册成 MCP 工具的能力，不复用插件描述——避免模型照着「含前端页的完整能力」去调用不存在的工具。工具名统一 `<插件ID>_<工具名>`，插件内部重复写前缀会自动去重。
+
 API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作（危险动作还需显式 `confirm=true`）。旧 Key 未设置作用域时按 admin 兼容；建议新 Key 默认 read，按需升级。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。
 
 ## 插件开发

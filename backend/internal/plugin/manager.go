@@ -142,7 +142,10 @@ func (m *Manager) Enable(id string) error {
 	if ctor, ok := m.builtins[id]; ok {
 		p = ctor()
 		meta := p.Meta()
-		mf = &Manifest{ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description, Permissions: meta.Permissions}
+		mf = &Manifest{
+			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
+			MCPToolsSummary: meta.MCPToolsSummary, Permissions: meta.Permissions,
+		}
 		// 内置插件菜单贡献：sdk.Meta.Menu 转为 Manifest.Menu（外部插件由 plugin.yaml 提供）
 		for _, mn := range meta.Menu {
 			mf.Menu = append(mf.Menu, struct {
