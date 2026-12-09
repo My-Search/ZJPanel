@@ -33,7 +33,7 @@
 
     <a-card title="工具清单" size="small" style="margin-bottom: 12px">
       <a-alert type="info" show-icon style="margin-bottom: 12px"
-        message="v1.2 起核心能力收敛为 8 个域级工具（action 参数选择动作），另含只读 browser_screenshot 图片工具；旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。插件工具默认按 plugin:<插件ID> 组收纳：先 expand_tools 取得定义，再用 call_tool 调用。" />
+        message="v1.2 起核心能力收敛为 7 个域级工具（action 参数选择动作），旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。插件工具默认按 plugin:<插件ID> 组收纳：先 expand_tools 取得定义，再用 call_tool 调用。" />
       <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 1000 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'owner'">

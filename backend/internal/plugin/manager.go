@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/traefik/yaegi/interp"
 	"github.com/traefik/yaegi/stdlib"
@@ -227,6 +228,41 @@ func (m *Manager) Disable(id string) error {
 	slog.Info("插件已停用", "id", id)
 	m.bus.Publish("plugin.disabled", map[string]any{"id": id})
 	return nil
+}
+
+// StopAll 面板退出时回收全部运行中插件的运行时资源（OnShutdown + cron/MCP/证书注册项），
+// 但不改 DB 的 enabled 状态——下次启动仍按用户原有启用集恢复。
+func (m *Manager) StopAll() {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.running))
+	rts := make(map[string]*runtime, len(m.running))
+	for id, rt := range m.running {
+		ids = append(ids, id)
+		rts[id] = rt
+	}
+	m.running = map[string]*runtime{}
+	m.mu.Unlock()
+	for _, id := range ids {
+		rt := rts[id]
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = recover() }()
+			rt.p.OnShutdown()
+		}()
+		select {
+		case <-done:
+		case <-time.After(8 * time.Second):
+			slog.Warn("插件 OnShutdown 超时，跳过", "id", id)
+		}
+		for _, cid := range rt.cronIDs {
+			m.rmCron(cid)
+		}
+		m.mcp.UnregisterByOwner(id)
+		m.dns.UnregisterByOwner(id)
+		m.tgt.UnregisterByOwner(id)
+		slog.Info("插件运行时已回收", "id", id)
+	}
 }
 
 func (m *Manager) isBuiltin(id string) bool {

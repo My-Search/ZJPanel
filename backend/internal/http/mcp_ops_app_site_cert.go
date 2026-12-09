@@ -14,7 +14,7 @@ import (
 	sitePkg "zjpanel/backend/internal/site"
 )
 
-// registerMCPOpsTools 注册域级运维工具（应用/站点/证书/主机/防火墙/备份/端口转发/浏览器）。
+// registerMCPOpsTools 注册域级运维工具（应用/站点/证书/主机/防火墙/备份/端口转发）。
 func (s *Server) registerMCPOpsTools() {
 	s.regAppAdmin()
 	s.regSiteAdmin()
@@ -23,7 +23,6 @@ func (s *Server) registerMCPOpsTools() {
 	s.regFirewallAdmin()
 	s.regBackupAdmin()
 	s.regPortForwardAdmin()
-	s.regBrowserAdmin()
 }
 
 // ---------------- app_admin：应用（docker compose）全生命周期 ----------------

@@ -38,7 +38,6 @@ func (s *Server) RegisterRoutes() {
 	s.registerWafRoutes()
 	s.registerCertRoutes()
 	s.registerMCPRoutes()
-	s.registerBrowserRoutes()
 	s.registerUpdateRoutes()
 	s.registerPluginRoutes()
 	s.registerNotifyRoutes()

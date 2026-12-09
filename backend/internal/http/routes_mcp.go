@@ -1313,7 +1313,7 @@ func (s *Server) registerMCPTools() {
 		})
 	}
 
-	// v1.2：旧工具保留 /mcp 兼容入口，内置 Agent 切换到域级 action 工具（含浏览器）。
+	// v1.2：旧工具保留 /mcp 兼容入口，内置 Agent 切换到 7 个域级 action 工具。
 	// 插件工具按 plugin:<id> 组收纳，统一经 expand_tools / call_tool 使用。
 	mcp.RegisterMetaTools(s.MCPReg)
 	s.markLegacyMCPTools()

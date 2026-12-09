@@ -48,9 +48,13 @@ RUN go build -ldflags "-s -w -X zjpanel/backend/internal/buildinfo.Version=${VER
 
 # ========= 阶段 3：运行层（nginx + 面板 + docker cli，单容器） =========
 FROM alpine:3.20
-# git 供 Webhooks 插件在容器内执行 git pull 部署；nftables 供前置云防火墙（host 网络下操作宿主 netns）
-RUN apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata s6-overlay 2>/dev/null || \
-    apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata
+# git 供 Webhooks 插件在容器内执行 git pull 部署；nftables 供前置云防火墙（host 网络下操作宿主 netns）；
+# chromium 供内置「浏览器」插件拉起无头浏览器（运行在面板容器内，不依赖外部浏览器）；
+# font-noto-cjk 保证中文网页截图与渲染不出现豆腐块。
+RUN apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata s6-overlay chromium font-noto-cjk fontconfig 2>/dev/null || \
+    apk add --no-cache nginx docker-cli docker-cli-compose bash curl git nftables ca-certificates tzdata chromium font-noto-cjk fontconfig
+# 预生成字体缓存，避免首次截图时 Chromium 现扫字体目录。
+RUN fc-cache -f >/dev/null 2>&1 || true
 # CDN 后站点依赖真实 IP 还原：构建期确认 nginx 带 http_realip_module（Alpine 官方包已内置）。
 # 缺了它安全策略会跳过 set_real_ip_from（日志/geo 只能看到 CDN 节点地址），这里直接让镜像构建失败。
 RUN nginx -V 2>&1 | grep -q 'with-http_realip_module' || \

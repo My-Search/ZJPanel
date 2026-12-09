@@ -18,7 +18,6 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/backup"
-	"zjpanel/backend/internal/browser"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/cert"
 	"zjpanel/backend/internal/cert/targets"
@@ -44,6 +43,7 @@ import (
 	"zjpanel/backend/internal/update"
 	"zjpanel/backend/internal/waf"
 	"zjpanel/backend/internal/ws"
+	browserplugin "zjpanel/backend/plugins/browser"
 	"zjpanel/backend/plugins/cloudflare"
 	"zjpanel/backend/plugins/cronjobs"
 	"zjpanel/backend/plugins/dbadmin"
@@ -182,9 +182,6 @@ func Run() {
 
 	// 主机 Agent 控制面：反向 WS 注册表 + token + 指令队列。
 	agentSvc := agent.New(cfg, db, box, hub, eventBus)
-	// 浏览器桥：Chrome/Edge 扩展出站连面板，把真实标签页暴露给 MCP 工具与「浏览器」页。
-	// 可见性事实在扩展侧（人工标签默认不可见），面板侧再做一次 MCP 访问校验。
-	browserSvc := browser.New(db, hub)
 	// 主机页「终端」在无 SSH 凭据时走 Agent 交互 shell（Windows/macOS/Linux 通用）。
 	termMgr.SetAgentShell(agentSvc)
 	agentSvc.EnsureLocalHost()
@@ -235,6 +232,7 @@ func Run() {
 	pluginMgr.RegisterBuiltin(dbadmin.New())
 	pluginMgr.RegisterBuiltin(cronjobs.New())
 	pluginMgr.RegisterBuiltin(cloudflare.New())
+	pluginMgr.RegisterBuiltin(browserplugin.New())
 	pluginMgr.StartAll()
 
 	updater := update.New(cfg)
@@ -278,7 +276,6 @@ func Run() {
 	srv.Security = securitySvc
 	srv.WAF = wafSvc
 	srv.Agent = agentSvc
-	srv.Browser = browserSvc
 	srv.PortForward = portFwdSvc
 	srv.Mesh = meshSvc
 	srv.MeshTunnel = tunSvc
@@ -347,5 +344,7 @@ func Run() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	// 先回收插件运行时（浏览器等子进程随 OnShutdown 关闭），再停 cron。
+	pluginMgr.StopAll()
 	cronSvc.Stop()
 }
