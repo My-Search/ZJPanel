@@ -47,6 +47,9 @@ AGENTS.md
 backend/AGENTS.md
 frontend/AGENTS.md
 
+# 端到端/验收验证证据（脚本与产物，需保留在本地，不入库）
+.e2e-data/
+
 # 本地内部文档(不入库)
 .local-docs/
 

@@ -70,8 +70,79 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: |
-          npm install --no-audit --no-fund
+          # npm ci 而非 npm install：lockfile 已入库，install 会重算依赖树导致同一 tag 重建不可复现
+          npm ci --no-audit --no-fund
           npm run build
+      - name: i18n catalog check
+        working-directory: frontend
+        run: npm run i18n:check
+      # 发布链质量门禁：Release 由 tag 触发，不经过 Verify workflow，
+      # 所以「产物坏了但编译通过」在这里没有第二道拦截点。四条断言与
+      # Verify 同源同语义；任一失败即中止发布（github-release 依赖本 job）。
+      # 本 job 其余步骤均未设 working-directory（默认仓库根），故直接用仓库相对路径。
+      #
+      # ⚠️ 排查提示：下面【四条】断言是四个【独立 step】，且均未设 if: always() /
+      # continue-on-error ⇒ 语义是 fail-fast，【只会报第一个失败项】，后面的不再执行。
+      # 例如 world.json 断言红时，Assert A / B / C 都不会跑 —— 这不代表它们通过。
+      # 四条的分工：world.json 查源码侧 public/（防仓库文件被弄坏）；
+      #              Assert A 查 dist/assets 下有无 index-*.js（防 vite 完全没跑）；
+      #              Assert B 查 dist/index.html 引用的每个 assets/*（防白屏资源缺失）；
+      #              Assert C 查 dist/map/world.json 与源文件 SHA 相同（防构建没带上地图数据）。
+      # 要看全貌，请在仓库根逐条本地执行这四段命令。
+      # 注意 fail-fast 的误读点：Assert C 只在前三条全绿时才执行，
+      # 所以「日志里没有 C 的报错」不等于「C 通过」——只代表它没跑到。
+      - name: Assert world.json is real map data
+        run: |
+          node -e "const d=require('./frontend/public/map/world.json');const n=(d.features||[]).length;if(n<200){console.error('FAIL world.json features='+n);process.exit(1)}console.log('OK world.json features='+n)"
+      - name: Assert A — dist/assets contains index-*.js
+        run: |
+          find backend/internal/http/dist/assets -name 'index-*.js' | grep -q . \
+            || { echo "::error::A failed: no index-*.js under dist/assets"; exit 1; }
+          echo "OK A: index-*.js present"
+      - name: Assert B — every asset referenced by index.html exists
+        run: |
+          missing=$(grep -oE 'assets/[A-Za-z0-9_.-]+\.(js|css)' \
+            backend/internal/http/dist/index.html \
+            | sort -u \
+            | while read -r f; do
+                test -f "backend/internal/http/dist/$f" || echo "$f"
+              done)
+          if [ -n "$missing" ]; then
+            echo "::error::B failed: missing assets: $(echo "$missing" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "OK B: all index.html asset refs exist"
+      # dist/map/world.json 的产物完整性：Assert B 只匹配 index.html 里的
+      # assets/*.js|css，而 world.json 在 map/ 下、且 index.html 根本不引用它
+      # ⇒ 现有断言在结构上覆盖不到它。上面那条 world.json 断言读的是源码侧
+      # frontend/public/map/world.json（防「仓库文件被弄坏」），本断言读的是
+      # 产物侧 backend/internal/http/dist/map/world.json（防「构建没带上」）。
+      # 判据用 SHA256 相等（同一性）而非 features 数（合理性）：features>=200
+      # 无法区分「换成了另一份同样合法的地图」，那会让同一 tag 重建得到不同数据。
+      #
+      # ⚠️ 两个前提，改这里前必读：
+      # 1) 本断言【必须】排在 Build frontend 之后：vite.config.ts 的 emptyOutDir: true
+      #    会先清空 dist，挪到 build 之前会以「dist 缺失」的形式红，而那不是构建坏了。
+      # 2) 四条断言是独立 step、无 if: always()，fail-fast ⇒ A/B 红则 C 不执行。
+      #    「日志里没有 C 的报错」【不等于】C 通过，只代表它没跑到；
+      #    要判断 C 执行过，看它自己的成功输出 `OK C: ...`。
+      - name: Assert C — dist map data identical to source
+        run: |
+          src=frontend/public/map/world.json
+          dist=backend/internal/http/dist/map/world.json
+          # 显式存在性检查（同时查两个文件）：文件缺失时 sha256sum 只会打英文
+          # "No such file or directory"，不会被 GitHub 高亮成 ::error::。
+          # 区分两种成因：src 缺失 = 仓库数据被弄坏；dist 缺失 = 构建没把 public/ 带进产物。
+          for f in "$src" "$dist"; do
+            [ -f "$f" ] || { echo "::error::C failed: $f missing (源文件缺失=仓库数据坏了; dist 缺失=构建没把 public/ 带进产物)"; exit 1; }
+          done
+          a=$(sha256sum "$src" | cut -d' ' -f1)
+          b=$(sha256sum "$dist" | cut -d' ' -f1)
+          if [ "$a" != "$b" ]; then
+            echo "::error::C failed: dist/map/world.json ($b) != public/map/world.json ($a)"
+            exit 1
+          fi
+          echo "OK C: dist map data identical to source ($a)"
       - name: Build embedded agents
         env:
           VERSION: ${{ github.ref_name }}

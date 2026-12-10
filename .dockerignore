@@ -1,4 +1,9 @@
 # 构建上下文瘦身
+#
+# ⚠️ 本文件【不得】排除 frontend/public/ —— Dockerfile 的 fe 阶段靠 `COPY frontend/ ./`
+# 带入 frontend/public/map/world.json（已入库，1,010,239 字节 / 217 features）。排除它会让
+# 镜像里的地图数据缺失并被兜底成空壳，而 docker build 仍然成功（静默失败）。
+# 同理 frontend/package-lock.json 也必须保留，否则 npm ci 无法执行。
 backend/dev-data/
 backend/zjpanel
 backend/zjpanel.exe

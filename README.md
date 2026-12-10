@@ -227,3 +227,84 @@ ZJPanel/
 - 主机间文件传输：面板中转流式转发（不落盘、不开入站端口）；数据面用 10 分钟一次性 ticket（`X-Transfer-Ticket` 头，绑定传输/主机/角色），源/目标 Agent 各算 SHA256，目标写同目录临时文件、校验一致后原子 rename；单文件上限 `ZJPANEL_TRANSFER_MAX_MB`（默认 10240）；Agent 可选 `fileRoots` 限制可读写根目录。反代到面板自身的站点 conf 由面板自动注入 `proxy_request_buffering off` / `proxy_buffering off` / `client_max_body_size 0`（普通站点不受影响），避免 nginx 把上传请求体缓冲到 `client_body_temp_path` 占用容器磁盘、以及被全局 512m 截成 413；Agent 数据面不设响应头超时（源端上传要等整条流结束才回 200，60s 会把大文件误判为失败）。路径选择走只读目录浏览：面板本机 `GET /api/fs/browse`、Agent 主机 `GET /api/hosts/:id/fs/browse`（Agent 指令 `fs_list`，能力位 `browse`，与 `fileRoots` 同一约束），实现共用 `internal/fsbrowse`
 - Agent浏览器：Chromium 运行在面板容器内（root 容器下必须 `--no-sandbox`，无头容器常规约束），仅监听本机随机 CDP 端口、不暴露入站调试口；导航 URL 仅允许 http/https/about:blank，拒绝 `file://` 等可读本机文件的 scheme；`eval` 标记为 destructive，外部 MCP 需 admin Key + `confirm=true`，内置 Agent 走会话级确认门控。浏览器使用独立 profile，启动时不携带人工面板会话 Cookie；插件停用/设置变更/空闲超时都会关闭进程
 - 全部变更操作记录审计日志（设置 → 审计）
+
+## 工程约定（修改代码前必读）
+
+本节收录**跨模块硬约束**。这些约定原先只写在各目录的 `AGENTS.md` 里，而三处 `AGENTS.md` 均被 `.gitignore` 排除（不入库、无版本备份），因此在此固化一份入库版本。**改代码前请以本节为准。**
+
+### 构建工具链版本
+
+| 用途 | 版本 | 依据 |
+|---|---|---|
+| Go 编译（CI 与镜像） | **1.27** | `Dockerfile` 的 `golang:1.27-alpine`、`.github/workflows/release.yml` 的 `go-version` |
+| Go 最低语言版本 | 1.26.0 | `backend/go.mod` 的 `go` 指令，**仅表示语言特性下限，不是构建版本** |
+| Node | **22** | `Dockerfile` 的 `node:22-alpine`、CI `setup-node` |
+
+`backend/go.mod` 的 `go 1.26.0` 常被误读成"构建要用 1.26"。**构建与 CI 一律用 1.27**，与镜像保持一致。
+
+### 唯一装配点
+
+后端所有组件在 `backend/internal/boot/run.go` 统一装配。**新增服务/路由必须在此注册**，不要在其他包内自行构造依赖。前端构建产物通过 `go:embed all:dist` 打进二进制（`backend/internal/http/static.go`），**运行时不存在外部静态目录**。
+
+### 前端构建产物（embed）机制
+
+- `backend/internal/http/dist/` 只入库占位文件（`index.html` + 6 个图标 + `site.webmanifest`）；`assets/`、`map/`、`favicon.svg`、`icons.svg` 均被 `.gitignore` 排除。
+- **`//go:embed all:dist` 在"dist 有 index.html 但无 assets"时仍 `go build` 成功（静默通过）**，产物会白屏。因此**任何"先 `go build` 后构建前端"的流程都会产出可编译但白屏的二进制**。
+- 正确顺序：先 `cd frontend && npm run build`（产物直接输出到 `backend/internal/http/dist`），再 `cd backend && go build`。
+- `frontend/public/map/world.json`（1,010,239 字节 / 217 features）**已入库**，由 `COPY frontend/ ./` 带入镜像，**构建期不联网**。`Dockerfile` 不再从 CDN 下载它 —— 曾经的下载步骤会用网络结果覆盖这份已验证的文件，且 `curl` 无 `-f` 时 404 会静默写入错误页。
+
+### 前端类型检查是"有意宽松"，不要"修复"
+
+`Dockerfile` 里前端构建使用 `npx vue-tsc -b || true && npx vite build`，**类型错误不阻断镜像构建，这是有意为之**。
+
+- 不要把它改成硬失败，也不要"顺手修掉那个 `|| true`"。
+- 类型错误的拦截位置在 CI 的 `verify.yml`（`npm run build` 硬门禁），不在镜像构建。
+- 同理 `frontend/package.json` 的 `build` 脚本是 `vue-tsc -b && vite build`（**硬失败**），与 Dockerfile 的宽松写法**并存且语义不同**，这是设计，不是不一致。
+
+### 前端依赖管理：改依赖必须同时更新 lockfile
+
+镜像构建、CI、本地安装统一使用 **`npm ci`**（不是 `npm install`）。
+
+`npm ci` 与 `npm install` 的关键区别：**`npm ci` 在 `package.json` 与 `package-lock.json` 不一致时会直接失败**，不会自动重算依赖树。
+
+- 这是**有意的纪律收紧**：保证每次构建的依赖树完全可复现。
+- **⇒ 修改 `frontend/package.json`（增删依赖、改版本范围）后，必须在同一次提交里更新 `frontend/package-lock.json`**（本地跑一次 `npm install` 让 npm 重写 lockfile），否则镜像构建与 CI 都会红。
+- `frontend/package-lock.json` 是 tracked 文件，且**不能被 `.dockerignore` 排除**（否则 `npm ci` 在容器内找不到 lockfile 会失败）。
+- `Dockerfile` 的 `COPY frontend/package.json frontend/package-lock.json ./` **不使用通配符** —— lockfile 必须精确存在，不能靠 `package-lock.json*` 之类的模糊匹配蒙过去。
+
+### 端口契约
+
+| 端口 | 用途 | 依据 |
+|---|---|---|
+| 80 / 443 | nginx 站点（容器内） | `deploy/entrypoint.sh` |
+| 9000 | 面板自身 HTTP 服务（容器内；`ZJPANEL_PORT`） | `deploy/docker-compose.yml` |
+| 9100 | **ACME HTTP-01 本地挑战端口**（nginx 把 `/.well-known/acme-challenge` 转发到此） | `pkg/config.go` 的 `ZJPANEL_CHALLENGE_PORT` 默认值 |
+| 2022 | **保留端口**（端口转发的 `reserved` 列表，禁止被占用） | `portforward/panel/service.go` |
+
+**保留端口共 5 个（80 / 443 / 9000 / 9100 / 2022）**：端口转发功能禁止占用它们（`portforward/panel/service.go` 的 `reserved := map[int]bool{80, 443, 9000, 9100, 2022}`，见 `routes_mcp.go` 的 `allowReservedPort` 说明）。**新增监听端口前请确认不在该列表内。**
+
+`frontend/vite.config.ts` 的 dev 代理（`/api`、`/mcp`、`/_maintenance`、`/plugin-assets`、`/plugin-shared`）全部指向 `http://localhost:9000`。**本地起前端联调前，先确认 9000 上是当前实例** —— 若被旧的 `go run` 进程占着，代理会把流量静默转给它，页面能开、接口不报错，但行为与当前源码不符。
+
+### 部署形态
+
+- **单容器**：`deploy/docker-compose.yml` 使用 `host` 网络并挂载 `/opt:/opt`（面板需管理宿主机的 nginx 配置与站点文件）。
+- 镜像内包含 nginx（需 `http_realip_module`，缺失时构建失败）、docker cli、nftables、chromium。
+- **无入站额外端口**，除 80 / 443 / 9000 / 9100 / 2022 之外不要新增监听（2022 是端口转发功能的保留端口，占用会被拒绝）。
+
+### 发布流程
+
+1. 合入 `main`，等 `Verify` 工作流全绿（前端构建 + 产物断言 + `go vet` + `go test`）。
+2. **`Release` 工作流只由 `v*` tag 触发，不会自动跑 `Verify`** —— 两者是独立事件。「CI 绿」不等于「已验过」。
+3. 打 tag 前确认该 commit 的 `Verify` 已绿。
+4. 发版前清理历史镜像：**先 `docker tag <当前tag> zjpanel-rollback:prev`，再删历史 tag**。顺序反了会失去回滚能力。
+
+### 界面语言（新装实例的行为）
+
+新装实例首次登录时，前端会以当前浏览器语言写入一次 `manual` 偏好（`MainLayout.vue` 的 `syncLocalePreference`），**此后该实例不再跟随浏览器语言变化**。这是有意设计（避免用户换设备登录时界面突然切换），不是缺陷。需要「跟随浏览器」请在设置页把语言选项显式改为「自动」。
+
+### 行号与编码（Windows 开发环境）
+
+在中文 Windows 上用 `Get-Content` 读取 UTF-8 文件时，若不加 `-Encoding utf8`，含中文的行可能被 GBK 误读吞并换行，**行号整体偏移且偏移量不固定**。
+
+- 引用行号请用能打印行号的方式（编辑器、`read_file`、`findstr /n`）。
+- 不要用「±N 修正」去对齐别人的行号。

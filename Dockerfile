@@ -2,13 +2,21 @@
 # ========= 阶段 1：前端构建（固定构建机原生平台；产物为静态文件与架构无关，amd64/arm64 共用一份） =========
 FROM --platform=$BUILDPLATFORM node:22-alpine AS fe
 WORKDIR /fe
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --no-audit --no-fund
+# 不带通配符：package-lock.json 是 tracked 文件（必然存在），通配符会让「lockfile 被误改名」
+# 从「COPY 立即失败（定位明确）」退化为「npm ci 稍后失败（间接）」。npm ci 本身也取消了
+# 「无 lockfile 也能构建」的能力，因此 * 现在只起误导作用。
+COPY frontend/package.json frontend/package-lock.json ./
+# 用 npm ci 而非 npm install：仓库有 package-lock.json，install 会重算依赖树导致构建不可复现
+RUN npm ci --no-audit --no-fund
+# frontend/public/map/world.json 由本行带入（已入库，1,010,239 字节 / 217 features）。
+# 注意：.dockerignore 未排除 frontend/public/，这是有意的；若在此排除或删掉本行，
+# world.json 会缺失 → 下一行兜底写成空壳 → 镜像内地图空白，而构建仍然通过。
 COPY frontend/ ./
-# 世界地图数据（构建时下载，产物随镜像分发）
-RUN mkdir -p public/map && \
-    (curl -sL -o public/map/world.json https://testingcf.jsdelivr.net/npm/echarts@4.9.0/map/json/world.json || \
-     curl -sL -o public/map/world.json https://unpkg.com/echarts@4.9.0/map/json/world.json || true)
+# 世界地图数据由仓库直接提供，构建期不联网。
+# 曾经此处用 curl 从 CDN 覆盖该文件：① 无 -f，CDN 返回 404 时 exit=0，会把错误页写进文件；
+# ② 传输中途断开（exit 18）会把已存在的文件截断；③ 末尾 || true 吞掉失败，下一行兜底只判
+# 「文件存在」不判「内容完整」——残缺/空壳进镜像，而 docker build、go build、HTTP
+# 与 MIME 全部正常，只有地图渲染不出来。故删除下载段，改为使用已入库的那份。
 RUN [ -f public/map/world.json ] || echo '{"type":"FeatureCollection","features":[]}' > public/map/world.json
 # 输出到后端 embed 目录
 RUN npx vue-tsc -b || true && npx vite build --outDir /fe/dist

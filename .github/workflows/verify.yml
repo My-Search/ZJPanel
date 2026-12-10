@@ -1,0 +1,170 @@
+name: Verify
+
+# 构建期门禁：挡住「构建绿但产物缺失/白屏」与「嵌入产物缺失」两类静默失败。
+# 判据分工：B 是主力（逐条比对 index.html 引用的每个资源），A 只覆盖
+# 「vite 完全没跑」这一档（构建后 index-*.js 几乎必然存在），world.json
+# 断言防仓库内那份地图数据被破坏，C 验产物侧地图数据与源一致。
+# （曾经的旧 C「产物比源码新」是 mtime 判据，构建后结构恒真，已删除；
+#   现在的 C 是 SHA256 同一性判据，两者含义不同，勿混淆。）
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同分支新 push 取消旧 run
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 与 Dockerfile 的 golang:1.27-alpine、release.yml 的 go-version 三处一致。
+  # 注意：backend/go.mod 的 go 1.26.0 是「最低语言版本」，不是构建工具链版本。
+  GO_VERSION: "1.27"
+
+jobs:
+  # 单个 job 串行：GitHub Actions 的 job 之间不共享 workspace，用 needs 只表达
+  # 顺序、不会把前端产物传给后端 job —— 那会让后端编译「有 index.html、无 assets」
+  # 的 dist 并静默通过（//go:embed all:dist 对空 assets 不报错）。合并成一个 job
+  # 才能保证后端编的是前端刚构建出来的那份产物。
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 重试写法说明（实测结论，勿凭直觉改）：
+      #   1) `npm ci ... && break` 里的 npm ci 是 && 列表的【非末条】，POSIX set -e 对它
+      #      有法定豁免 ⇒ 失败不终止脚本，重试【会】正常执行。这一点与本处写法无关。
+      #   2) 但那种写法三次全失败后【脚本继续往下走】（fail-open）：build 会在一个
+      #      依赖都没装的环境里执行，报错位置与消息都指向错误方向（像类型检查失败）。
+      #   3) 故用 if/then/fi + 第 3 次显式 exit 1：让最终失败必然是这一步红（fail-closed）。
+      # 不用 actions/cache 缓存 dist：缓存会带来「陈旧但自洽」的产物，令 A/B 失效
+      - name: Install frontend deps (npm ci)
+        working-directory: frontend
+        run: |
+          for i in 1 2 3; do
+            if npm ci --no-audit --no-fund; then break; fi
+            if [ "$i" = 3 ]; then
+              echo "::error::npm ci failed after 3 attempts"
+              exit 1
+            fi
+            echo "npm ci failed (attempt $i), retrying in 5s..."
+            sleep 5
+          done
+
+      # 不重定向 stdout/stderr（重定向 + && 链路曾让构建静默不跑）
+      - name: Build frontend (vue-tsc + vite) — HARD GATE
+        working-directory: frontend
+        run: npm run build
+
+      - name: i18n catalog check
+        working-directory: frontend
+        run: npm run i18n:check
+
+      # 可审计性：若 runner 上 NODE_OPTIONS 被污染，日志第一行即可见
+      - name: Diagnose NODE_OPTIONS
+        run: echo "NODE_OPTIONS=${NODE_OPTIONS:-<unset>}"
+
+      # 地图数据必须是真的 GeoJSON（>=200 features），不是 Dockerfile 里那条
+      # `RUN [ -f public/map/world.json ] || echo ...` 兜底写出的空壳。
+      # （此处刻意不写 Dockerfile 的行号：兜底行的行号已因历次改动多次前移，写行号必失效。）
+      # 用 features 数而不是字节数：空壳也能过大小检查。
+      - name: Assert world.json is real map data
+        working-directory: frontend
+        run: |
+          node -e "const d=require('./public/map/world.json');const n=(d.features||[]).length;if(n<200){console.error('FAIL world.json features='+n);process.exit(1)}console.log('OK world.json features='+n)"
+
+      - name: Assert A — dist/assets contains index-*.js
+        working-directory: frontend
+        run: |
+          find ../backend/internal/http/dist/assets -name 'index-*.js' | grep -q . \
+            || { echo "::error::A failed: no index-*.js under dist/assets"; exit 1; }
+          echo "OK A: index-*.js present"
+
+      # 逐条比对 index.html 引用的每个资源，任一缺失即红。
+      # 这里把缺失项收集到变量、再在主 shell 里判空并 exit，而不是在 while 里直接
+      # exit：管道中的 while 跑在 subshell，直接 exit 只能终止本轮的循环体，且
+      # 只会报第一个缺失文件；收集写法能一次列出全部缺失项，也不依赖管道退出码
+      # 的传递语义。
+      - name: Assert B — every asset referenced by index.html exists
+        working-directory: frontend
+        run: |
+          missing=$(grep -oE 'assets/[A-Za-z0-9_.-]+\.(js|css)' \
+            ../backend/internal/http/dist/index.html \
+            | sort -u \
+            | while read -r f; do
+                test -f "../backend/internal/http/dist/$f" || echo "$f"
+              done)
+          if [ -n "$missing" ]; then
+            echo "::error::B failed: missing assets: $(echo "$missing" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "OK B: all index.html asset refs exist"
+
+      # dist/map/world.json 的产物完整性：上一条 Assert B 只匹配 index.html 里的
+      # assets/*.js|css，而 world.json 在 map/ 下、且 index.html 根本不引用它
+      # ⇒ A 与 B 在结构上覆盖不到它。地图数据缺失的表现为「地图全白」，
+      # 而 build/go build/HTTP/MIME 全部正常，是典型的静默失败。
+      # 判据用 SHA256 相等（同一性）而非 features 数（合理性）：这里要验的是
+      # 「vite 把 public/ 那份原样 copy 进了 dist」，features>=200 无法区分
+      # 「换成了另一份同样合法的地图」，那种情况会让同一 tag 重建得到不同数据。
+      #
+      # ⚠️ 两个前提，改这里前必读：
+      # 1) 本断言【必须】排在 Build frontend 之后：vite.config.ts 的 emptyOutDir: true
+      #    会先清空 dist，挪到 build 之前会以「dist 缺失」的形式红，而那不是构建坏了。
+      # 2) 四条断言是独立 step、无 if: always()，fail-fast ⇒ A/B 红则 C 不执行。
+      #    「日志里没有 C 的报错」【不等于】C 通过，只代表它没跑到；
+      #    要判断 C 执行过，看它自己的成功输出 `OK C: ...`。
+      - name: Assert C — dist map data identical to source
+        run: |
+          src=frontend/public/map/world.json
+          dist=backend/internal/http/dist/map/world.json
+          # 显式存在性检查（同时查两个文件）：文件缺失时 sha256sum 只会打英文
+          # "No such file or directory"，不会被 GitHub 高亮成 ::error::。
+          # 区分两种成因：src 缺失 = 仓库数据被弄坏；dist 缺失 = 构建没把 public/ 带进产物。
+          for f in "$src" "$dist"; do
+            [ -f "$f" ] || { echo "::error::C failed: $f missing (源文件缺失=仓库数据坏了; dist 缺失=构建没把 public/ 带进产物)"; exit 1; }
+          done
+          a=$(sha256sum "$src" | cut -d' ' -f1)
+          b=$(sha256sum "$dist" | cut -d' ' -f1)
+          if [ "$a" != "$b" ]; then
+            echo "::error::C failed: dist/map/world.json ($b) != public/map/world.json ($a)"
+            exit 1
+          fi
+          echo "OK C: dist map data identical to source ($a)"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      # 真出问题时能立刻分辨「宿主差异」还是「代码问题」
+      - name: Go env diagnostics
+        working-directory: backend
+        run: go env GOOS GOARCH CGO_ENABLED CC && (which gcc || echo "no gcc")
+
+      # GOOS=linux 决定不编 tun_windows.go（避两处 unsafe.Pointer 提示）；
+      # CGO_ENABLED=0 保证纯静态，与 Dockerfile 两个 golang 阶段一致。
+      # 显式写全两个变量是为了消除对 runner 默认值的隐式依赖。
+      - name: go vet (GOOS=linux, CGO_ENABLED=0)
+        working-directory: backend
+        env:
+          GOOS: linux
+          CGO_ENABLED: "0"
+        run: go vet ./...
+
+      - name: go test
+        working-directory: backend
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./... -count=1
