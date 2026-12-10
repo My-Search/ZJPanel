@@ -27,6 +27,7 @@
 import { onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { intlLocale } from '../i18n'
+import { timezoneOption } from '../utils/timezone'
 import { get, wsTopic, fmtBytes } from '../api'
 
 const { t } = useI18n()
@@ -45,7 +46,7 @@ const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 const mkOption = (title: string, data: any[], formatter?: (v: any) => string, max?: number) => ({
   title: { text: title, textStyle: { fontSize: 13 } },
   grid: { left: 55, right: 20, top: 35, bottom: 25 },
-  xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) } },
+  xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false, ...timezoneOption() }) } },
   yAxis: { type: 'value', max, axisLabel: { formatter: (v: number) => (formatter ? formatter(v) : String(v)) } },
   series: [{ type: 'line', data, showSymbol: false, smooth: true, areaStyle: { opacity: 0.15 } }],
   tooltip: { trigger: 'axis' },

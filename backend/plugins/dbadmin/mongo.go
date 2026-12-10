@@ -20,6 +20,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/paneltz"
 )
 
 func mongoAuthSource(c *Connection) string {
@@ -233,9 +234,9 @@ func mongoCell(v any) any {
 	case bson.ObjectID:
 		return t.Hex()
 	case time.Time:
-		return t.Format("2006-01-02 15:04:05")
+		return t.In(paneltz.Current()).Format("2006-01-02 15:04:05")
 	case bson.DateTime:
-		return time.UnixMilli(int64(t)).Format("2006-01-02 15:04:05")
+		return time.UnixMilli(int64(t)).In(paneltz.Current()).Format("2006-01-02 15:04:05")
 	case bson.Decimal128:
 		return t.String()
 	case bson.M, bson.D, bson.A:

@@ -506,6 +506,7 @@ import { del, fmtBytes, get, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { fmtDateTime, fmtNumber } from '../utils/format'
 import { intlLocale } from '../i18n'
+import { timezoneOption } from '../utils/timezone'
 
 const { t } = useI18n()
 
@@ -684,7 +685,7 @@ const fmtNum = (v: any) => (v === undefined || v === null ? fmtNumber(0) : Numbe
 // 计数类数字不做 k 压缩：标签上的日志条数要能精确对账
 const fmtCount = (v: any) => fmtNumber(Number(v || 0))
 const fmtBps = (v: any) => fmtBytes(Math.round(Number(v) || 0)) + '/s'
-const fmtClock = (v: any) => (v ? new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) : '-')
+const fmtClock = (v: any) => (v ? new Date(v).toLocaleTimeString(intlLocale(), { hour12: false, ...timezoneOption() }) : '-')
 const fmtTime = (v: any) => (v ? fmtDateTime(v) : '-')
 
 // ---- 实时速率图（快照每秒推一帧，只保留近 2 分钟） ----
@@ -696,7 +697,7 @@ const updateChart = () => {
   if (!chart) return
   chart.setOption({
     grid: { left: 44, right: 16, top: 16, bottom: 24 },
-    xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false }) } },
+    xAxis: { type: 'time', axisLabel: { fontSize: 10, formatter: (v: number) => new Date(v).toLocaleTimeString(intlLocale(), { hour12: false, ...timezoneOption() }) } },
     yAxis: { type: 'value', axisLabel: { fontSize: 10 } },
     series: [
       { name: t('waf.chart.rps'), type: 'line', data: series[0], showSymbol: false, smooth: true, areaStyle: { opacity: 0.12 }, lineStyle: { color: '#3b82f6' }, itemStyle: { color: '#3b82f6' } },

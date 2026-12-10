@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -71,7 +71,7 @@ func RenderMaintenance(cfg *pkg.Config, siteOverride, domain, message string) st
 	}
 	r := strings.NewReplacer(
 		"{{domain}}", html.EscapeString(domain),
-		"{{time}}", time.Now().Format("2006-01-02 15:04:05"),
+		"{{time}}", paneltz.Now().Format("2006-01-02 15:04:05"),
 		"{{message}}", msgHTML,
 	)
 	return r.Replace(tpl)

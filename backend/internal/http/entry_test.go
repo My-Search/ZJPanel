@@ -71,9 +71,12 @@ func TestInjectEntryBase(t *testing.T) {
 	html := []byte("<html><head><title>x</title></head><body></body></html>")
 	out := injectRuntimeConfig(html, "/admin-x7k2", localePreferenceDTO{
 		Mode: "manual", Locale: "zh-CN", Initialized: true,
-	})
+	}, "Asia/Shanghai")
 	if !bytes.Contains(out, []byte(`window.__ZJPANEL_BASE__="/admin-x7k2"`)) {
 		t.Fatalf("未正确注入 base: %s", out)
+	}
+	if !bytes.Contains(out, []byte(`window.__ZJPANEL_TIMEZONE__="Asia/Shanghai"`)) {
+		t.Fatalf("未正确注入面板时区: %s", out)
 	}
 	if !bytes.Contains(out, []byte(`window.__ZJPANEL_LOCALE__={"mode":"manual","locale":"zh-CN","initialized":true}`)) {
 		t.Fatalf("未正确注入语言偏好: %s", out)

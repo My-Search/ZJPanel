@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"time"
 
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 )
 
 // ---- 任务 JSON 结构 ----
@@ -65,7 +65,7 @@ type runLogger struct {
 }
 
 func (l *runLogger) line(level, msg string) {
-	line := fmt.Sprintf("[%s][%s] %s", time.Now().Format("2006-01-02 15:04:05"), level, msg)
+	line := fmt.Sprintf("[%s][%s] %s", paneltz.Now().Format("2006-01-02 15:04:05"), level, msg)
 	l.mu.Lock()
 	l.buf = append(l.buf, line)
 	l.mu.Unlock()

@@ -10,6 +10,7 @@ import (
 
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 )
 
 // 会话回退 / 分叉。
@@ -226,9 +227,9 @@ func buildRewindDoc(sess *model.OpsAgentSession, target *model.OpsAgentMessage, 
 	if target == nil {
 		b.WriteString("- 回退点：会话开头（此前的消息全部移除）\n")
 	} else {
-		fmt.Fprintf(&b, "- 回退点：消息 #%d（%s）\n", target.ID, target.CreatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, "- 回退点：消息 #%d（%s）\n", target.ID, target.CreatedAt.In(paneltz.Current()).Format("2006-01-02 15:04:05"))
 	}
-	fmt.Fprintf(&b, "- 回退时间：%s\n\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- 回退时间：%s\n\n", paneltz.Now().Format("2006-01-02 15:04:05"))
 	if len(changes) == 0 {
 		b.WriteString("该回退点之后没有文件写入/编辑操作，无需还原文件。\n")
 		return b.String()
@@ -249,7 +250,7 @@ func buildRewindDoc(sess *model.OpsAgentSession, target *model.OpsAgentMessage, 
 		if c.HostID > 0 {
 			host = fmt.Sprintf("主机 #%d", c.HostID)
 		}
-		fmt.Fprintf(&b, "- 位置：%s\n- 时间：%s\n\n", host, c.CreatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, "- 位置：%s\n- 时间：%s\n\n", host, c.CreatedAt.In(paneltz.Current()).Format("2006-01-02 15:04:05"))
 		b.WriteString("```json\n")
 		b.WriteString(prettyJSONOrRaw(c.Arguments))
 		b.WriteString("\n```\n\n")

@@ -12,6 +12,7 @@ import (
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/nginx"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/site"
 	"zjpanel/backend/internal/terminal"
@@ -824,6 +825,33 @@ func (s *Server) registerSettingsRoutes() {
 		}
 		mode := i18n.NormalizeMode(req.Mode)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "mode": mode, "locale": loc, "initialized": true})
+	})
+
+	// 面板时区：首次登录由前端按浏览器时区落种子（initialized=false），之后保持不变；
+	// 定时巡检/备份/证书/更新检查/清理/定时任务插件与页面时间显示均按此时区。
+	g.GET("/timezone", func(c *gin.Context) {
+		tz, initialized := s.TimezonePreference()
+		c.JSON(http.StatusOK, gin.H{"timezone": tz, "initialized": initialized})
+	})
+	g.PUT("/timezone", func(c *gin.Context) {
+		var req struct {
+			Timezone string `json:"timezone"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		tz := strings.TrimSpace(req.Timezone)
+		if !paneltz.IsKnown(tz) {
+			fail(c, http.StatusBadRequest, "settings.timezone_invalid", nil)
+			return
+		}
+		if err := s.saveTimezonePreference(tz); err != nil {
+			failErr(c, http.StatusInternalServerError, "settings.save_failed", err)
+			return
+		}
+		s.audit(c, "settings.timezone", tz)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "timezone": tz, "initialized": true})
 	})
 
 	// 安全入口：读取当前入口路径（未配置为空串，表示不启用）

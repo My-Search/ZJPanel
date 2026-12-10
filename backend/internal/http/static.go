@@ -71,7 +71,9 @@ func (s *Server) RegisterStatic(r *gin.Engine) {
 		if b, err := fs.ReadFile(sub, "index.html"); err == nil {
 			// 偏好与安全入口都注入到 <head> 之后：首屏内联脚本在业务 JS 前即可读到，
 			// 手动语言不会出现“先按浏览器渲染再切换”的闪动。
-			b = injectRuntimeConfig(b, entry, s.LocalePreference())
+			// 时区同样注入，保证首屏时间显示即按面板时区。
+			tz, _ := s.TimezonePreference()
+			b = injectRuntimeConfig(b, entry, s.LocalePreference(), tz)
 			c.Header("Cache-Control", "no-cache")
 			c.Data(http.StatusOK, "text/html; charset=utf-8", b)
 			return
@@ -119,13 +121,15 @@ func acceptsGzip(header string) bool {
 	return strings.Contains(header, "gzip")
 }
 
-// injectRuntimeConfig 在 index.html 的 <head> 后注入运行时 base 与语言偏好：
+// injectRuntimeConfig 在 index.html 的 <head> 后注入运行时 base、语言偏好与面板时区：
 //   - __ZJPANEL_BASE__ 供前端 router/401 跳转使用（entry 保存时已严格校验）；
-//   - __ZJPANEL_LOCALE__ 供首屏内联脚本决定语言（manual 用固定语言，auto/未初始化走浏览器）。
-func injectRuntimeConfig(html []byte, entry string, pref localePreferenceDTO) []byte {
+//   - __ZJPANEL_LOCALE__ 供首屏内联脚本决定语言（manual 用固定语言，auto/未初始化走浏览器）；
+//   - __ZJPANEL_TIMEZONE__ 供首屏时间显示按面板时区渲染（空串表示尚未设置，回退浏览器时区）。
+func injectRuntimeConfig(html []byte, entry string, pref localePreferenceDTO, tz string) []byte {
 	prefJSON, _ := json.Marshal(pref)
 	script := []byte(`<script>window.__ZJPANEL_BASE__=` + jsString(entry) +
-		`;window.__ZJPANEL_LOCALE__=` + string(prefJSON) + `;</script>`)
+		`;window.__ZJPANEL_LOCALE__=` + string(prefJSON) +
+		`;window.__ZJPANEL_TIMEZONE__=` + jsString(tz) + `;</script>`)
 	idx := bytes.Index(html, []byte("<head>"))
 	if idx < 0 {
 		return html

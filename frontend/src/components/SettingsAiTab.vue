@@ -505,6 +505,21 @@
       </a-form-item>
       <a-form-item :label="t('settings.ai.inspect.cron')" required>
         <a-input v-model:value="inspectForm.cron" placeholder="0 9 * * *" />
+        <div class="ai-cron-presets">
+          <button
+            v-for="p in CRON_PRESETS"
+            :key="p.key"
+            type="button"
+            class="ai-cron-preset"
+            :class="{ active: sameCron(inspectForm.cron, p.cron) }"
+            :aria-pressed="sameCron(inspectForm.cron, p.cron)"
+            :title="p.cron"
+            @click="inspectForm.cron = p.cron"
+          >
+            <span>{{ t(`settings.ai.inspect.cronPresets.${p.key}`) }}</span>
+            <code>{{ p.cron }}</code>
+          </button>
+        </div>
         <p class="ai-hint">{{ t('settings.ai.inspect.cronHint') }}</p>
       </a-form-item>
       <a-form-item :label="t('settings.ai.inspect.items')">
@@ -563,6 +578,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, ImportOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import { get, fmtTime } from '../api'
+import { fmtShortClock } from '../utils/format'
 import { copyText } from '../utils/clipboard'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
@@ -690,13 +706,23 @@ const hosts = ref<{ id: number; name: string }[]>([])
 const inspectOpen = ref(false)
 const runningId = ref('')
 const inspectForm = ref<InspectTask>({ id: '', name: '', cron: '', items: [], customPrompt: '', hostId: null, defenseMode: 'observe', enabled: true })
+// 常用巡检频率：点一下直接填入，省去记 crontab 语法
+const CRON_PRESETS = [
+  { key: 'daily9', cron: '0 9 * * *' },
+  { key: 'every6h', cron: '0 */6 * * *' },
+  { key: 'hourly', cron: '0 * * * *' },
+  { key: 'weekday830', cron: '30 8 * * 1-5' },
+  { key: 'weeklyMon9', cron: '0 9 * * 1' },
+  { key: 'monthly1st3', cron: '0 3 1 * *' },
+] as const
+const sameCron = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b
 
 const itemTitle = (key: string) => inspectCatalog.value.find(i => i.key === key)?.title || key
 const modeColor = (mode: string) => (({ observe: 'blue', confirm: 'orange', auto: 'red' }) as Record<string, string>)[mode] || 'default'
 const fmtNext = (next: string) => {
   const d = new Date(next)
   if (!next || isNaN(d.getTime()) || d.getFullYear() < 2000) return '—'
-  return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return fmtShortClock(d)
 }
 const openInspect = (ins: InspectTask | null) => {
   inspectForm.value = ins
@@ -1081,6 +1107,17 @@ onMounted(load)
 .ai-card-fill { flex: 1 1 auto; min-height: 0; margin-bottom: 0; display: flex; flex-direction: column; }
 .ai-card-fill :deep(.ant-card-body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .ai-hint { font-size: 12px; color: var(--color-slate); margin: 10px 0 0; }
+/* crontab 常用频率：可点击的胶囊，命中当前表达式时高亮 */
+.ai-cron-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ai-cron-preset {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 3px 9px; border-radius: 999px; line-height: 18px;
+  border: 1px solid var(--border-input); background: transparent; color: var(--color-slate);
+  font-family: inherit; font-size: 12px; transition: all var(--motion-fast);
+}
+.ai-cron-preset code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; opacity: .85; }
+.ai-cron-preset:hover { border-color: var(--color-action-blue); color: var(--color-action-blue); }
+.ai-cron-preset.active { border-color: var(--color-action-blue); color: var(--color-action-blue); background: var(--bg-selected); }
 .ai-switch-hint { font-size: 12px; color: var(--color-slate); margin-left: 8px; }
 .ai-ev-list { display: flex; flex-direction: column; gap: 6px; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 8px 12px; max-height: 320px; overflow: auto; }
 .ai-ev-group { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }

@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 )
 
 // EventDesc 事件目录：智能体可订阅、UI 可勾选的细分事件（订阅与配置门控共用）。
@@ -108,7 +108,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 
 	b.WriteString("# 面板上下文\n")
 	fmt.Fprintf(&b, "- 面板版本：%s\n", buildinfo.Version)
-	fmt.Fprintf(&b, "- 当前时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- 当前时间：%s\n", paneltz.Now().Format("2006-01-02 15:04:05"))
 	if len(hosts) > 0 {
 		b.WriteString("- 受管主机：\n")
 		for _, h := range hosts {
@@ -269,7 +269,7 @@ func renderEvent(entry EventDesc, payload map[string]any) string {
 处置后用 panel_notify 发一条摘要通知（type 填 security.alert）。注意保护名单内的地址不能封禁也不要尝试绕过。`
 	}
 	return fmt.Sprintf("【系统事件】%s（%s）\n时间：%s\n数据：\n%s\n\n请分析该事件：先说明发生了什么、影响范围，再给出（或按模式执行）处置建议。%s",
-		entry.Key, entry.Desc, time.Now().Format("2006-01-02 15:04:05"), string(pj), guide)
+		entry.Key, entry.Desc, paneltz.Now().Format("2006-01-02 15:04:05"), string(pj), guide)
 }
 
 // eventTitle 事件会话的短标题。

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 )
 
 // ExportMarkdown 导出整个会话为 Markdown（下载按钮用）。
@@ -38,8 +39,8 @@ func (s *Service) ExportMarkdown(sessionID uint) (string, error) {
 	if sess.HostID != nil {
 		fmt.Fprintf(&b, "- 绑定主机：#%d\n", *sess.HostID)
 	}
-	fmt.Fprintf(&b, "- 创建时间：%s\n", sess.CreatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- 更新时间：%s\n", sess.UpdatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- 创建时间：%s\n", sess.CreatedAt.In(paneltz.Current()).Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- 更新时间：%s\n", sess.UpdatedAt.In(paneltz.Current()).Format("2006-01-02 15:04:05"))
 	b.WriteString("\n---\n")
 
 	for i := range rows {

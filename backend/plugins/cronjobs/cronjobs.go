@@ -26,6 +26,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -106,6 +107,8 @@ type Plugin struct {
 	// 裸 map 并发写会直接触发 Go runtime fatal（concurrent map writes，整进程被杀）。
 	// 与 p.mu 分开，避免「持 p.mu 时调 schedule」形成锁序依赖。
 	entryMu sync.Mutex
+	// unsubTZ 取消面板时区变更订阅（插件卸载时）。
+	unsubTZ func()
 }
 
 func New() sdk.Plugin {
@@ -130,9 +133,11 @@ func (p *Plugin) Meta() sdk.Meta {
 
 func (p *Plugin) OnInit(ctx sdk.Context) error {
 	p.ctx = ctx
-	p.cron = cron.New(cron.WithChain(cron.Recover(cron.DefaultLogger)))
-	p.cron.Start()
+	// 调度器按面板时区运行（落种子/手动修改后由 applyTimezone 重建）。
+	p.cron = p.newCron(paneltz.Current())
+	p.unsubTZ = paneltz.Subscribe(p.applyTimezone)
 	p.loadTasks()
+	p.cron.Start()
 
 	api := func(method, path string, h http.HandlerFunc) { ctx.RegisterRoute(method, path, h) }
 	api("GET", "/tasks", p.apiList)
@@ -169,8 +174,40 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 }
 
 func (p *Plugin) OnShutdown() {
-	if p.cron != nil {
-		p.cron.Stop()
+	if p.unsubTZ != nil {
+		p.unsubTZ()
+	}
+	p.mu.Lock()
+	c := p.cron
+	p.mu.Unlock()
+	if c != nil {
+		c.Stop()
+	}
+}
+
+// newCron 创建按指定时区解释表达式的调度器。
+func (p *Plugin) newCron(loc *time.Location) *cron.Cron {
+	return cron.New(cron.WithChain(cron.Recover(cron.DefaultLogger)), cron.WithLocation(loc))
+}
+
+// applyTimezone 面板时区变更：用新位置重建调度器并重排全部启用任务。
+// 全程持 p.mu + entryMu（锁序与 API 路径一致），避免与并发保存/删除任务交错丢条目。
+func (p *Plugin) applyTimezone(loc *time.Location) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.entryMu.Lock()
+	defer p.entryMu.Unlock()
+	old := p.cron
+	p.cron = p.newCron(loc)
+	p.entryIDs = map[string]cron.EntryID{}
+	p.cron.Start()
+	for id, t := range p.tasks {
+		if t.Enabled {
+			p.scheduleLocked(id, t)
+		}
+	}
+	if old != nil {
+		old.Stop()
 	}
 }
 
@@ -206,6 +243,11 @@ func (p *Plugin) schedule(id string, t *Task) {
 	// 任务会被调度两次。
 	p.entryMu.Lock()
 	defer p.entryMu.Unlock()
+	p.scheduleLocked(id, t)
+}
+
+// scheduleLocked 调用方必须持 p.entryMu。
+func (p *Plugin) scheduleLocked(id string, t *Task) {
 	if old, ok := p.entryIDs[id]; ok {
 		p.cron.Remove(old)
 		delete(p.entryIDs, id)
@@ -233,7 +275,7 @@ func nextRun(t *Task) string {
 	if err != nil {
 		return ""
 	}
-	return sched.Next(time.Now()).Format("2006-01-02 15:04:05")
+	return sched.Next(paneltz.Now()).Format("2006-01-02 15:04:05")
 }
 
 // ---- API ----
@@ -629,7 +671,7 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 		return nil, i18n.E("plugin.cronjobs.error.task_not_found_id", map[string]any{"id": id})
 	}
 	hc := *t
-	now := time.Now()
+	now := paneltz.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &liveRun{
 		RunID: genRunID(), TaskID: id, StartAt: now.Format("2006-01-02 15:04:05"),

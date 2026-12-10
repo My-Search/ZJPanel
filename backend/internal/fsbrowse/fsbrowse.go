@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"zjpanel/backend/internal/paneltz"
 )
 
 // maxEntries 单次返回条目上限：超大目录（如 Windows 系统目录、容器 root）不应
@@ -197,7 +199,7 @@ func readDir(dir string) ([]Entry, bool, error) {
 			Path:    filepath.Join(dir, de.Name()),
 			IsDir:   de.IsDir(),
 			Size:    info.Size(),
-			ModTime: info.ModTime().Format("2006-01-02 15:04"),
+			ModTime: info.ModTime().In(paneltz.Current()).Format("2006-01-02 15:04"),
 		})
 	}
 	return out, truncated, nil

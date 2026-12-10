@@ -11,6 +11,7 @@ import (
 
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -428,7 +429,7 @@ func (m *Manager) agentReconnectLoop(sess *Session) {
 		if old != nil {
 			old.Close()
 		}
-		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": time.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
+		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": paneltz.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
 		sess.notifyEvent("reconnected")
 		slog.Info("agent 终端重连成功", "session", sess.ID, "label", sess.Label)
 		return
@@ -500,7 +501,7 @@ func (m *Manager) reconnectLoop(sess *Session) {
 		}
 		sess.StopStats()    // 旧采集器绑定的是失效连接
 		m.EnableStats(sess) // 在新连接上重启状态栏采集
-		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": time.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
+		sess.broadcast([]byte("\r\n\x1b[32m[" + i18n.L("terminal.reconnected", map[string]any{"time": paneltz.Now().Format("15:04:05")}) + "]\x1b[0m\r\n"))
 		sess.notifyEvent("reconnected")
 		slog.Info("ssh 会话重连成功", "session", sess.ID, "label", sess.Label)
 		return

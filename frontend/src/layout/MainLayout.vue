@@ -89,6 +89,7 @@ import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 
 import { get, getQuiet, put, fmtVer } from '../api'
 import { browserLocale, currentLocale, hasLocaleOverride, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
+import { browserTimezone, setPanelTimezone, storeTimezoneMirror } from '../utils/timezone'
 import { useAuth } from '../store/auth'
 import { useTheme, type ThemeMode } from '../store/theme'
 import { usePluginMenu } from '../store/pluginMenu'
@@ -222,6 +223,25 @@ const syncLocalePreference = async () => {
   } catch { /* 静默：未登录/网络波动由统一拦截器兜底 */ }
 }
 
+// 登录后同步面板时区：
+//   - 尚未设置 → 用浏览器时区落一次种子（之后访问不再自动覆盖）；
+//   - 已设置 → 只同步本地镜像，页面时间显示与定时任务都按该时区。
+const syncTimezonePreference = async () => {
+  try {
+    const st = await getQuiet<{ timezone?: string; initialized?: boolean }>('/api/settings/timezone')
+    const browser = browserTimezone()
+    if (!st?.initialized) {
+      await put('/api/settings/timezone', { timezone: browser }, { silent: true })
+      storeTimezoneMirror(browser)
+      setPanelTimezone(browser)
+      return
+    }
+    const tz = st.timezone || browser
+    storeTimezoneMirror(tz)
+    setPanelTimezone(tz)
+  } catch { /* 静默：未登录/网络波动由统一拦截器兜底 */ }
+}
+
 // 路由开始/结束统一驱动进度条：菜单点击、浏览器前进后退、代码内跳转都覆盖。
 // 120ms 内完成的导航（命中预热/本地缓存）不画骨架，避免每次切换闪一下。
 let removeNavBefore: (() => void) | undefined
@@ -232,6 +252,7 @@ onMounted(() => {
   mq.addEventListener('change', syncViewport)
   loadVersion()
   syncLocalePreference()
+  syncTimezonePreference()
   menus.load()
   useNotify().fetchUnread()
   scheduleIdlePrefetch()

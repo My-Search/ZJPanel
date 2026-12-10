@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -624,7 +625,7 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 		return nil, webhookErr("plugin.webhooks.error.hook_not_found", map[string]any{"id": id})
 	}
 	hc := *h
-	now := time.Now()
+	now := paneltz.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &liveRun{
 		RunID: genRunID(), HookID: id, StartAt: now.Format("2006-01-02 15:04:05"),

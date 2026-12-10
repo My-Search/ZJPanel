@@ -19,6 +19,22 @@
           </a-form>
           <div class="dim" style="margin-top: 8px">{{ t('settings.locale.hint') }}</div>
         </a-card>
+        <a-card size="small" :title="t('settings.timezone.title')" style="margin-bottom: 16px">
+          <a-form layout="inline">
+            <a-form-item :label="t('settings.timezone.label')">
+              <a-select
+                v-model:value="timezoneSel"
+                :options="tzOptions"
+                :loading="timezoneSaving"
+                show-search
+                :filter-option="filterTimezone"
+                style="width: 300px"
+                @change="onTimezoneChange"
+              />
+            </a-form-item>
+          </a-form>
+          <div class="dim" style="margin-top: 8px">{{ t('settings.timezone.hint') }}</div>
+        </a-card>
         <a-card size="small" :title="t('settings.entry.title')" style="margin-bottom: 16px">
           <a-alert type="warning" show-icon style="margin-bottom: 12px"
             :message="t('settings.entry.alert')" />
@@ -392,6 +408,7 @@ import { DownOutlined } from '@ant-design/icons-vue'
 import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } from '../api'
 import { browserLocale, currentLocale, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { fmtDate, fmtDuration } from '../utils/format'
+import { currentTimezone, setPanelTimezone, storeTimezoneMirror, timezoneOptions } from '../utils/timezone'
 import { copyText } from '../utils/clipboard'
 import { useAuth } from '../store/auth'
 import AceEditor from '../components/AceEditor.vue'
@@ -472,6 +489,33 @@ const onLocaleChange = async (v: string | number) => {
     message.error(e?.response?.data?.error || t('settings.locale.saveFailed'))
   } finally {
     localeSaving.value = false
+  }
+}
+
+// ---- 面板时区：首次登录已按浏览器落种子，这里可手动改；定时任务与页面时间统一跟随 ----
+const timezoneSel = ref<string>('')
+const timezoneSaving = ref(false)
+const tzOptions = computed(() => timezoneOptions())
+const filterTimezone = (input: string, option: { value: string; label: string }) => {
+  const q = input.toLowerCase()
+  return option.value.toLowerCase().includes(q) || option.label.toLowerCase().includes(q)
+}
+const applyTimezoneState = (st: { timezone?: string; initialized?: boolean } | null | undefined) => {
+  timezoneSel.value = st?.initialized && st.timezone ? st.timezone : currentTimezone()
+}
+const onTimezoneChange = async (v: string | number) => {
+  const tz = String(v)
+  timezoneSel.value = tz
+  timezoneSaving.value = true
+  try {
+    await put('/api/settings/timezone', { timezone: tz })
+    storeTimezoneMirror(tz)
+    setPanelTimezone(tz)
+    message.success(t('settings.timezone.saved'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('settings.timezone.saveFailed'))
+  } finally {
+    timezoneSaving.value = false
   }
 }
 const version = ref('')
@@ -955,20 +999,22 @@ const load = async () => {
   }
   loading.value = true
   try {
-    // 五个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
+    // 六个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
     // quiet 拉取：单项失败只在设置主体失败时提示，避免一次刷多条 toast。
-    const [setR, verR, auditR, tplR, locR] = await Promise.allSettled([
+    const [setR, verR, auditR, tplR, locR, tzR] = await Promise.allSettled([
       getQuiet<any>('/api/settings'),
       getQuiet<any>('/api/update/current'),
       getQuiet<any[]>('/api/settings/audit'),
       getQuiet<any>('/api/sites/maintenance-template'),
       getQuiet<any>('/api/settings/locale'),
+      getQuiet<any>('/api/settings/timezone'),
     ])
     if (setR.status === 'fulfilled') settings.value = setR.value || {}
     if (verR.status === 'fulfilled') version.value = verR.value?.version || ''
     if (auditR.status === 'fulfilled') audit.value = auditR.value || []
     if (tplR.status === 'fulfilled' && tplR.value) maintTemplate.value = tplR.value.content
     if (locR.status === 'fulfilled') applyLocaleState(locR.value)
+    if (tzR.status === 'fulfilled') applyTimezoneState(tzR.value)
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     loadBackup()
     loadEntry()

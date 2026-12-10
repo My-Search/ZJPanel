@@ -39,6 +39,13 @@
       "saved": "语言已切换",
       "saveFailed": "保存语言设置失败"
     },
+    "timezone": {
+      "title": "面板时区",
+      "label": "时区",
+      "hint": "首次登录时按浏览器时区自动保存，之后保持不变。定时巡检、备份、证书、更新检查、清理与“定时任务”插件均按此时区执行，页面上所有时间也统一按它显示。",
+      "saved": "面板时区已更新，定时任务已按新时区重排",
+      "saveFailed": "保存面板时区失败"
+    },
     "update": {
       "check": "检查更新",
       "applyContainer": "一键更新（重建容器）",
@@ -348,7 +355,15 @@
         "formName": "任务名称",
         "namePlaceholder": "如：每日安全巡检",
         "cron": "执行频率（crontab）",
-        "cronHint": "5 段标准 crontab。示例：0 9 * * *（每天 9 点）· 0 */6 * * *（每 6 小时）· 30 8 * * 1-5（工作日 8:30）",
+        "cronHint": "5 段标准 crontab，顺序为分 时 日 月 周；点上方常用频率可一键填入，也可自行修改",
+        "cronPresets": {
+          "daily9": "每天 9:00",
+          "every6h": "每 6 小时",
+          "hourly": "每小时",
+          "weekday830": "工作日 8:30",
+          "weeklyMon9": "每周一 9:00",
+          "monthly1st3": "每月 1 日 3:00"
+        },
         "items": "巡检项",
         "customPrompt": "自定义巡检指令（可选）",
         "customPromptPlaceholder": "如：检查 nginx 日志中 5xx 状态码占比，超过 10% 标记风险",

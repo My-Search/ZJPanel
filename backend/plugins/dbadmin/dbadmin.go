@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -451,7 +452,7 @@ func queryRowsCtx(ctx context.Context, dbh *sql.DB, q string, args ...any) (cols
 			case bool:
 				out[i] = strconv.FormatBool(t)
 			case time.Time:
-				out[i] = t.Format("2006-01-02 15:04:05")
+				out[i] = t.In(paneltz.Current()).Format("2006-01-02 15:04:05")
 			default:
 				out[i] = fmt.Sprint(t)
 			}
@@ -1429,7 +1430,7 @@ func (p *Plugin) recordHistory(body queryBody, ok bool, errMsg string, rows int,
 	p.history = append([]QueryHistory{{
 		ConnID: body.Conn, Database: body.Database, SQL: body.SQL,
 		OK: ok, Error: errMsg, Elapsed: elapsed, Rows: rows,
-		RunAt: time.Now().Format("2006-01-02 15:04:05"),
+		RunAt: paneltz.Now().Format("2006-01-02 15:04:05"),
 	}}, p.history...)
 	if len(p.history) > 50 {
 		p.history = p.history[:50]

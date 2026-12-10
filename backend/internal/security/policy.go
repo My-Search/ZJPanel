@@ -17,6 +17,7 @@ import (
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/nginx"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -745,7 +746,7 @@ func renderRealIP(p *Policy, supported bool) (string, []string) {
 func (s *Service) render(p *Policy) (conf string, inc string, warnings []string) {
 	var b strings.Builder
 	b.WriteString("# 由 ZJPanel 安全中心自动生成，请勿手动修改（下次保存策略会覆盖）\n")
-	b.WriteString("# 生成时间 " + time.Now().Format("2006-01-02 15:04:05") + "\n\n")
+	b.WriteString("# 生成时间 " + paneltz.Now().Format("2006-01-02 15:04:05") + "\n\n")
 	realIP, realIPWarns := s.realIPConfig(p)
 	b.WriteString(realIP)
 	warnings = append(warnings, realIPWarns...)

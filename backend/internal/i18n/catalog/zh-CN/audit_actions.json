@@ -120,6 +120,7 @@
   "audit.action.security.unblock.country": "解封国家",
   "audit.action.security.unblock.ip": "解封 IP",
   "audit.action.settings.entry": "修改安全入口",
+  "audit.action.settings.timezone": "修改面板时区",
   "audit.action.site.conf.save": "保存站点配置",
   "audit.action.site.create": "创建站点",
   "audit.action.site.delete": "删除站点",

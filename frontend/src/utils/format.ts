@@ -1,18 +1,40 @@
 import { intlLocale } from '../i18n'
+import { timezoneOption } from './timezone'
 
-/** 日期时间：页面不要直接写 toLocaleString('zh-CN')，统一从这里取当前语言。 */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+/** 日期时间：页面不要直接写 toLocaleString('zh-CN')，统一从这里取当前语言与面板时区。
+ * timeZone 默认面板时区（系统定时任务也用同一时区）；调用方可显式覆盖 opts.timeZone。
+ * 纯日期字符串（如发布日志的 2026-12-01）是「日历日」，按本地日历分量渲染，不做时区换算。 */
 export function fmtDate(t: string | number | Date, opts: Intl.DateTimeFormatOptions = {}): string {
   if (!t) return '-'
-  return new Date(t).toLocaleDateString(intlLocale(), opts)
+  if (typeof t === 'string' && DATE_ONLY.test(t)) {
+    const [y, m, d] = t.split('-').map(Number)
+    return new Date(y, m - 1, d).toLocaleDateString(intlLocale(), opts)
+  }
+  return new Date(t).toLocaleDateString(intlLocale(), { ...timezoneOption(), ...opts })
 }
 
 export function fmtDateTime(t: string | number | Date, opts: Intl.DateTimeFormatOptions = { hour12: false }): string {
   if (!t) return '-'
-  return new Date(t).toLocaleString(intlLocale(), opts)
+  return new Date(t).toLocaleString(intlLocale(), { ...timezoneOption(), hour12: false, ...opts })
 }
 
 export function fmtTime(t: string | number | Date): string {
   return fmtDateTime(t)
+}
+
+/** 紧凑「月-日 时:分」（面板时区）：时间线/列表用，跨时区看到同一时刻。 */
+export function fmtShortClock(t: string | number | Date): string {
+  if (!t) return '—'
+  const d = new Date(t)
+  if (Number.isNaN(d.getTime())) return '—'
+  const parts = new Intl.DateTimeFormat('en-US', {
+    ...timezoneOption(),
+    month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d)
+  const get = (type: string) => parts.find(p => p.type === type)?.value ?? ''
+  return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`
 }
 
 export function fmtNumber(n: number, opts: Intl.NumberFormatOptions = {}): string {

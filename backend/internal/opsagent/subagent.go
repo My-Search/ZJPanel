@@ -11,6 +11,7 @@ import (
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 )
 
 // subagent：父会话把一个独立的只读调查任务交给子代理执行。
@@ -505,7 +506,7 @@ func subAgentInfoFromSession(child *model.OpsAgentSession) subAgentInfo {
 func (s *Service) buildSubAgentPrompt(parent *model.OpsAgentSession, args subAgentArgs) string {
 	var b strings.Builder
 	b.WriteString("你是 ZJPanel（nginx 站点/证书/容器/主机一体化管理面板）运维智能体的子代理。\n")
-	fmt.Fprintf(&b, "代理类型：%s；面板版本：%s；当前时间：%s\n", args.Type, buildinfo.Version, time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "代理类型：%s；面板版本：%s；当前时间：%s\n", args.Type, buildinfo.Version, paneltz.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "父会话：#%d「%s」\n", parent.ID, parent.Title)
 	if parent.HostID != nil {
 		fmt.Fprintf(&b, "父会话绑定的主机：#%d（主机类只读操作默认作用于它）\n", *parent.HostID)

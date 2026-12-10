@@ -39,6 +39,13 @@
       "saved": "Language switched",
       "saveFailed": "Failed to save the language preference"
     },
+    "timezone": {
+      "title": "Panel timezone",
+      "label": "Timezone",
+      "hint": "Saved from the browser timezone on first login and kept stable afterwards. Scheduled inspection, backups, certificates, update checks, cleanup and the Cron Jobs plugin all run in this timezone, and every time shown in the panel uses it too.",
+      "saved": "Panel timezone updated; scheduled tasks have been rescheduled",
+      "saveFailed": "Failed to save the panel timezone"
+    },
     "update": {
       "check": "Check for updates",
       "applyContainer": "One-click update (rebuild container)",
@@ -348,7 +355,15 @@
         "formName": "Task name",
         "namePlaceholder": "e.g. daily security inspection",
         "cron": "Frequency (crontab)",
-        "cronHint": "Standard 5-field crontab. Examples: 0 9 * * * (daily at 9) · 0 */6 * * * (every 6 hours) · 30 8 * * 1-5 (weekdays at 8:30)",
+        "cronHint": "Standard 5-field crontab: minute hour day month weekday. Click a preset above to fill it in, then adjust as needed",
+        "cronPresets": {
+          "daily9": "Daily 9:00",
+          "every6h": "Every 6 hours",
+          "hourly": "Hourly",
+          "weekday830": "Weekdays 8:30",
+          "weeklyMon9": "Mondays 9:00",
+          "monthly1st3": "Monthly 1st, 3:00"
+        },
         "items": "Inspection items",
         "customPrompt": "Custom inspection prompt (optional)",
         "customPromptPlaceholder": "e.g. Check the share of 5xx status codes in the nginx log and flag a risk if it exceeds 10%",

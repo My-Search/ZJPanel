@@ -120,6 +120,7 @@
   "audit.action.security.unblock.country": "Unblocked country",
   "audit.action.security.unblock.ip": "Unblocked IP",
   "audit.action.settings.entry": "Updated secure entry",
+  "audit.action.settings.timezone": "Updated panel timezone",
   "audit.action.site.conf.save": "Saved site configuration",
   "audit.action.site.create": "Created site",
   "audit.action.site.delete": "Deleted site",

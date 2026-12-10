@@ -365,6 +365,7 @@ import { useI18n } from 'vue-i18n'
 import { get, post, sseTopic, upload } from '../api'
 import { fmtBytes, fmtNumber, fmtTime } from '../utils/format'
 import { intlLocale } from '../i18n'
+import { timezoneOption } from '../utils/timezone'
 import { useTheme } from '../store/theme'
 import { countryName, mapNameOf, COUNTRY_CENTROIDS, COUNTRY_ZH, isoOfMapName } from '../utils/countries'
 import { countriesInMask } from '../utils/maskEnforce'
@@ -946,7 +947,7 @@ const routeKeyOf = (e: any, pt: [number, number] | null) =>
 const labelOf = (e: any) => e.city ? `${e.city}, ${countryName(e.country)}` : countryName(e.country)
 const clockOf = (v: string) => {
   const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleTimeString(intlLocale(), { hour12: false })
+  return Number.isNaN(d.getTime()) ? '-' : d.toLocaleTimeString(intlLocale(), { hour12: false, ...timezoneOption() })
 }
 // live=true：实时 SSE 条目，ts 用接收时刻驱动流星寿命；false：摘要回填，ts 用日志时间。
 const normalizeEntry = (raw: any, live: boolean): LiveEntry => {

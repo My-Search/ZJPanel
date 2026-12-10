@@ -34,6 +34,7 @@ import (
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/opsagent"
+	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/plugin"
 	"zjpanel/backend/internal/security"
@@ -53,36 +54,106 @@ import (
 )
 
 // cronWrap robfig/cron 适配（CronLike 接口；entryID 以 any 传递）。
+//
+// robfig/cron 的时区在创建时固定，而面板时区允许在设置页修改，因此这里自己维护一张
+// 任务表（稳定 uint64 ID，外部存放的 ID 不随重建变化），时区变更时用新位置重建调度器
+// 并把已注册任务全部重排。
 type cronWrap struct {
-	c  *cron.Cron
-	mu sync.Mutex
+	mu      sync.Mutex
+	c       *cron.Cron
+	started bool
+	seq     uint64
+	jobs    map[uint64]*cronJob
 }
 
-func newCronWrap() *cronWrap {
-	return &cronWrap{c: cron.New()}
+type cronJob struct {
+	spec  string
+	fn    func()
+	entry cron.EntryID
+}
+
+func newCronWrap(loc *time.Location) *cronWrap {
+	return &cronWrap{c: cron.New(cron.WithLocation(loc)), jobs: map[uint64]*cronJob{}}
 }
 
 func (w *cronWrap) AddFunc(spec string, cmd func()) any {
-	id, _ := w.c.AddFunc(spec, cmd)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seq++
+	id := w.seq
+	entry, err := w.c.AddFunc(spec, cmd)
+	if err != nil {
+		// 表达式由各调用方先校验；仍失败时只告警并返回可用 ID（不登记，Remove/Next 均为空操作）。
+		slog.Warn("cron 表达式无效，任务未调度", "spec", spec, "err", err)
+		return id
+	}
+	w.jobs[id] = &cronJob{spec: spec, fn: cmd, entry: entry}
 	return id
 }
 
 func (w *cronWrap) RemoveByID(id any) {
-	if eid, ok := id.(cron.EntryID); ok {
-		w.c.Remove(eid)
+	n, ok := id.(uint64)
+	if !ok {
+		return
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	job := w.jobs[n]
+	if job == nil {
+		return
+	}
+	w.c.Remove(job.entry)
+	delete(w.jobs, n)
 }
 
 // NextByID 查询任务下次执行时间（供证书任务列表展示）。
 func (w *cronWrap) NextByID(id any) time.Time {
-	if eid, ok := id.(cron.EntryID); ok {
-		return w.c.Entry(eid).Next
+	n, ok := id.(uint64)
+	if !ok {
+		return time.Time{}
 	}
-	return time.Time{}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	job := w.jobs[n]
+	if job == nil {
+		return time.Time{}
+	}
+	return w.c.Entry(job.entry).Next
 }
 
-func (w *cronWrap) Start() { w.c.Start() }
-func (w *cronWrap) Stop()  { w.c.Stop() }
+func (w *cronWrap) Start() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.started = true
+	w.c.Start()
+}
+
+func (w *cronWrap) Stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.started = false
+	w.c.Stop()
+}
+
+// SetLocation 面板时区变更后重建调度器：按新时区重排全部任务，已启动状态保持不变。
+func (w *cronWrap) SetLocation(loc *time.Location) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	next := cron.New(cron.WithLocation(loc))
+	for _, job := range w.jobs {
+		entry, err := next.AddFunc(job.spec, job.fn)
+		if err != nil {
+			continue
+		}
+		job.entry = entry
+	}
+	if w.started {
+		next.Start()
+	}
+	w.c.Stop()
+	w.c = next
+	slog.Info("面板时区已应用，定时任务按新时区重排", "timezone", loc.String(), "tasks", len(w.jobs))
+}
 
 // Run 面板启动入口：装配全部服务并监听 HTTP。
 // 返回非 nil 表示致命错误（密钥/数据库/端口），调用方必须以非零码退出，
@@ -105,6 +176,8 @@ func Run() error {
 	// 语言偏好：在服务启动前灌入，确保面板重启后、首个请求前产生的通知/日志
 	// 就使用保存的语言（手动强制，自动则沿用上次访问语言）。
 	applyLocalePreference(db)
+	// 面板时区：在 cron 装配前恢复，保证定时任务按用户时区解释表达式（未设置时沿用服务器本地时区）。
+	applyTimezonePreference(db)
 	site.EnsureDefaults(cfg)
 
 	hub := ws.NewHub()
@@ -199,7 +272,9 @@ func Run() error {
 	agentSvc.StartAuditScheduler(6 * time.Hour)
 
 	// 证书管线（certd 式）
-	cronSvc := newCronWrap()
+	cronSvc := newCronWrap(paneltz.Current())
+	// 设置页切换时区 → 共享 cron 用新位置重建并重排全部任务（证书/备份/巡检/插件等自动跟随）。
+	paneltz.Subscribe(cronSvc.SetLocation)
 	certSvc := cert.New(cfg, db, box, eventBus, hub, cronSvc)
 	certSvc.SetReloadFunc(siteSvc.ReloadNginx)
 	certSvc.SetSSHDialer(func(hostID uint) (*ssh.Client, error) {

@@ -3,6 +3,8 @@ package main
 import (
 	"log/slog"
 	"os"
+	// 内嵌 IANA 时区数据：Windows/macOS 宿主机未安装 tzdata 时，面板时区仍可解析。
+	_ "time/tzdata"
 
 	"zjpanel/backend/internal/boot"
 )

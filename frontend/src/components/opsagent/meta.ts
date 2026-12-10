@@ -1,4 +1,5 @@
 import type { OpsMessage, OpsAskQuestion, OpsSubAgentInfo, OpsJob } from '../../store/opsagent'
+import { fmtShortClock } from '../../utils/format'
 
 // 消息 meta/判定的共享工具（工作台与 opsagent 子组件共用）。
 // meta 是 JSON 字符串：assistant→{toolCalls:[…],streaming?}；tool→{callId,pending?}；summary→{toId,count}
@@ -84,9 +85,5 @@ export function prettyArgs(a?: string): string {
   try { return JSON.stringify(JSON.parse(a), null, 2) } catch { return a }
 }
 
-/** 工具展示名：面板工具名多为 list_sites 形式，直接展示；保持等宽字体渲染。 */
-export const fmtTime = (t: string) => {
-  const d = new Date(t)
-  if (isNaN(d.getTime())) return ''
-  return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
+/** 消息时间线紧凑时间（月-日 时:分，按面板时区）。 */
+export const fmtTime = (t: string) => fmtShortClock(t)
