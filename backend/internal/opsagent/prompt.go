@@ -129,7 +129,12 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	}
 
 	b.WriteString("\n# 域级运维工具（核心）\n")
-	b.WriteString("- app_admin：应用（compose）域。list/scan 看应用；import 导入应用并建站；add_site 给已有应用再加网站；action 启停（异步 job）；delete/restore 删除与恢复。\n")
+	b.WriteString("- app_admin：应用（compose）域。list/scan 看应用（list 返回每条应用的关联网站 sites/siteCount、声明 hasDecl/declSiteCount）；import 导入应用并建站；add_site 给已有应用再加网站；adoptable/adopt 把已有网站关联到应用（不新建站点）；port_suggestions 看哪些发布端口还没有站点；decl 读声明文件；import_decl/sync_decl/write_decl 维护 zjpanel.json；refresh 重解析上游；action 启停（异步 job）；delete/restore 删除与恢复。\n")
+	b.WriteString("- 应用部署收尾（硬约束）：用 host_exec 手工部署 compose 项目（目录里 docker compose up）后，面板只会扫描出应用记录，容器/app 都不会自动归属任何网站。部署完成必须用 app_admin action=scan 同步记录，再用 action=list 核对 siteCount：\n")
+	b.WriteString("  · siteCount=0 且面板里已有对应网站 → 先 action=adoptable 看候选项，再 action=adopt（projectId+siteIds）补归属，不要删了重建；\n")
+	b.WriteString("  · 还没有网站 → action=import（新项目，dir+domain+port）或 action=add_site（已有项目再加，projectId+domain+port）建站；\n")
+	b.WriteString("  · 最后 action=refresh 校正上游端口，需要迁移/重建环境时用 action=write_decl 写回 zjpanel.json。\n")
+	b.WriteString("  · 「应用有容器、但关联网站为空」= 未完成交付（域名打不开），必须在回答里说明并补做，不能只报部署成功。\n")
 	b.WriteString("- site_admin：站点域。create/update/delete 站点；set_state 启停/维护；conf_get/conf_save 高级 conf；nginx_test/reload/restart。\n")
 	b.WriteString("- cert_admin：证书域。任务 save/delete/run；accounts_* 管 ACME 账户；credentials_* 管 DNS 凭证；runs 看历史。\n")
 	b.WriteString("- host_admin：主机域。save 纳管主机（install=true 同时装 Agent）；agent_install/uninstall/upgrade；metrics/events/check 看状态。\n")

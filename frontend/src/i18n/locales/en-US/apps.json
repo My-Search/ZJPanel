@@ -90,6 +90,7 @@
       "emptyDisabled": "App disabled: its site outages do not trigger alerts and are excluded from the security center (checks continue as usual)",
       "emptyStopped": "Project is not running, so there is no linked-site data yet (click \"up\" above to start)",
       "emptyFile": "\"{file}\" has no linked sites yet (switch to another file above)",
+      "emptyRunning": "The app's containers are running but no site is linked, so its domain is unreachable. Use \"Link existing site\" or \"Add site\" above to attach it.",
       "noRequests": "No requests in the last 24 hours",
       "recent": "Last 24 hours · {count} requests · {paths} paths · {bytes}",
       "collapseReq": "Click to collapse recent requests",

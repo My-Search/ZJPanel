@@ -252,6 +252,7 @@ ZJPanel/
 - **`//go:embed all:dist` 在"dist 有 index.html 但无 assets"时仍 `go build` 成功（静默通过）**，产物会白屏。因此**任何"先 `go build` 后构建前端"的流程都会产出可编译但白屏的二进制**。
 - 正确顺序：先 `cd frontend && npm run build`（产物直接输出到 `backend/internal/http/dist`），再 `cd backend && go build`。
 - `frontend/public/map/world.json`（1,010,239 字节 / 217 features）**已入库**，由 `COPY frontend/ ./` 带入镜像，**构建期不联网**。`Dockerfile` 不再从 CDN 下载它 —— 曾经的下载步骤会用网络结果覆盖这份已验证的文件，且 `curl` 无 `-f` 时 404 会静默写入错误页。
+- 地图数据的完整性判据**只有一份实现**：`frontend/scripts/assert-map.mjs`（`npm run map:check`，判 `features >= 200`）。`Dockerfile`（镜像构建）、`verify.yml`、`release.yml` 的 `docker` 与 `binaries` job 都调用它。**任何地方都不要改回 `|| echo '{"features":[]}'` 之类的兜底**：兜底会把「文件缺失/被 `.dockerignore` 排除」变成「构建成功 + 地图空白」的静默失败。
 
 ### 前端类型检查是"有意宽松"，不要"修复"
 
@@ -295,8 +296,9 @@ ZJPanel/
 
 1. 合入 `main`，等 `Verify` 工作流全绿（前端构建 + 产物断言 + `go vet` + `go test`）。
 2. **`Release` 工作流只由 `v*` tag 触发，不会自动跑 `Verify`** —— 两者是独立事件。「CI 绿」不等于「已验过」。
-3. 打 tag 前确认该 commit 的 `Verify` 已绿。
-4. 发版前清理历史镜像：**先 `docker tag <当前tag> zjpanel-rollback:prev`，再删历史 tag**。顺序反了会失去回滚能力。
+3. `release.yml` 里 `docker`（推镜像）与 `binaries`（出二进制）是并行 job，各自有地图数据门禁（`docker` 在 `build-push` 之前先跑同一个校验脚本）；**两者验的是不同产物**，`binaries` 绿不代表镜像里的 `dist` 是真的。
+4. 打 tag 前确认该 commit 的 `Verify` 已绿。
+5. 发版前清理历史镜像：**先 `docker tag <当前tag> zjpanel-rollback:prev`，再删历史 tag**。顺序反了会失去回滚能力。
 
 ### 界面语言（新装实例的行为）
 

@@ -110,6 +110,8 @@
                     <a-button size="small" type="primary" @click="openAddSite"><PlusOutlined /> {{ t('apps.addSite.button') }}</a-button>
                   </a-space>
                 </template>
+                <a-alert v-if="!allProjSites.length && runningCount(selected) > 0 && !selected?.disabled" type="warning" show-icon style="margin-bottom: 8px"
+                  :message="t('apps.sites.emptyRunning')" />
                 <a-alert v-if="orphanList.length" type="warning" show-icon style="margin-bottom: 8px"
                   :message="t('apps.projects.orphanAlert', { sites: orphanList.join(t('apps.joiner')) })" />
                 <a-table :data-source="projSites" :columns="siteCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 990 }"

@@ -10,14 +10,19 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 # frontend/public/map/world.json 由本行带入（已入库，1,010,239 字节 / 217 features）。
 # 注意：.dockerignore 未排除 frontend/public/，这是有意的；若在此排除或删掉本行，
-# world.json 会缺失 → 下一行兜底写成空壳 → 镜像内地图空白，而构建仍然通过。
+# world.json 会缺失 → 下一行校验直接失败（而不是兜底成空壳）。
 COPY frontend/ ./
 # 世界地图数据由仓库直接提供，构建期不联网。
 # 曾经此处用 curl 从 CDN 覆盖该文件：① 无 -f，CDN 返回 404 时 exit=0，会把错误页写进文件；
-# ② 传输中途断开（exit 18）会把已存在的文件截断；③ 末尾 || true 吞掉失败，下一行兜底只判
+# ② 传输中途断开（exit 18）会把已存在的文件截断；③ 末尾 || true 吞掉失败，随后兜底只判
 # 「文件存在」不判「内容完整」——残缺/空壳进镜像，而 docker build、go build、HTTP
 # 与 MIME 全部正常，只有地图渲染不出来。故删除下载段，改为使用已入库的那份。
-RUN [ -f public/map/world.json ] || echo '{"type":"FeatureCollection","features":[]}' > public/map/world.json
+#
+# ⚠️ 这里【必须】是硬门禁，禁止改回 `|| echo '{...}' > public/map/world.json` 之类的兜底：
+# 兜底会让「仓库文件被弄坏 / 被 .dockerignore 排除」以「构建成功 + 地图空白」的形式静默
+# 通过，而 CI 的四条断言验的是宿主机 dist、不是镜像内容，拦不住镜像里的这份。判据与
+# verify.yml、release.yml 共用 frontend/scripts/assert-map.mjs（single source of truth）。
+RUN node ./scripts/assert-map.mjs
 # 输出到后端 embed 目录
 RUN npx vue-tsc -b || true && npx vite build --outDir /fe/dist
 

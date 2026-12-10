@@ -26,6 +26,16 @@ jobs:
     timeout-minutes: 60 # 兜底：多架构构建正常 ~10 分钟，超时即失败重跑而不是无限挂死
     steps:
       - uses: actions/checkout@v4
+      # 镜像构建门禁：verify.yml 的四条断言验的是宿主机 dist，不是镜像内容；而本 job
+      # 与 binaries 并行、github-release 才 needs 两者 —— 只靠四条断言时，本 job 一旦
+      # 绿就已经把镜像推去 ghcr 了，坏的镜像收不回来。故在 build 前先把地图源数据
+      # 校验一道（与 Dockerfile / verify.yml 共用 frontend/scripts/assert-map.mjs）。
+      # 显式 setup-node 而不靠 runner 预装的 node：不想对 runner 默认值有隐式依赖。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Assert map source is real GeoJSON
+        run: node frontend/scripts/assert-map.mjs
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -64,6 +74,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
@@ -79,26 +91,35 @@ jobs:
       # 发布链质量门禁：Release 由 tag 触发，不经过 Verify workflow，
       # 所以「产物坏了但编译通过」在这里没有第二道拦截点。四条断言与
       # Verify 同源同语义；任一失败即中止发布（github-release 依赖本 job）。
-      # 本 job 其余步骤均未设 working-directory（默认仓库根），故直接用仓库相对路径。
+      # 产物断言（Assert A/B/C）均未设 working-directory（默认仓库根），故直接用仓库相对路径；
+      # world.json 断言走 npm script，需要 cwd 在 frontend/。
       #
       # ⚠️ 排查提示：下面【四条】断言是四个【独立 step】，且均未设 if: always() /
       # continue-on-error ⇒ 语义是 fail-fast，【只会报第一个失败项】，后面的不再执行。
       # 例如 world.json 断言红时，Assert A / B / C 都不会跑 —— 这不代表它们通过。
       # 四条的分工：world.json 查源码侧 public/（防仓库文件被弄坏）；
-      #              Assert A 查 dist/assets 下有无 index-*.js（防 vite 完全没跑）；
-      #              Assert B 查 dist/index.html 引用的每个 assets/*（防白屏资源缺失）；
-      #              Assert C 查 dist/map/world.json 与源文件 SHA 相同（防构建没带上地图数据）。
+      #              Assert A 查 dist/assets 下有无任意入口 *.js（防 vite 完全没跑）；
+      #              Assert B 查 dist/index.html 直接引用的 assets/*（防白屏；
+      #                不覆盖 CSS 内 url() 引用的字体/图片与动态 import 的 chunk）；
+      #              Assert C 查 dist/map/world.json 与源文件 SHA 相同（防构建没把 public/ 带进产物）。
       # 要看全貌，请在仓库根逐条本地执行这四段命令。
       # 注意 fail-fast 的误读点：Assert C 只在前三条全绿时才执行，
       # 所以「日志里没有 C 的报错」不等于「C 通过」——只代表它没跑到。
+      #
+      # 镜像侧的对应门禁在 docker job（build-push 之前先跑同一个地图校验脚本）：
+      # 本 job 绿不保证镜像里的 dist 是真的 —— 两者验的是不同产物。
+      # 源码侧地图数据校验（防空壳/被弄坏）。判据实现见 frontend/scripts/assert-map.mjs，
+      # Dockerfile、verify.yml 与本文件共用同一份，不要在四地手写 node -e 副本。
       - name: Assert world.json is real map data
+        working-directory: frontend
+        run: npm run map:check
+      # A 只验「vite 到底跑没跑」：任何入口 chunk 都是 *.js，不绑定具体文件名。
+      # 曾经写成 index-*.js，那依赖 vite 默认入口命名，改 entryFileNames/多入口会误红。
+      - name: Assert A — dist/assets contains at least one *.js chunk
         run: |
-          node -e "const d=require('./frontend/public/map/world.json');const n=(d.features||[]).length;if(n<200){console.error('FAIL world.json features='+n);process.exit(1)}console.log('OK world.json features='+n)"
-      - name: Assert A — dist/assets contains index-*.js
-        run: |
-          find backend/internal/http/dist/assets -name 'index-*.js' | grep -q . \
-            || { echo "::error::A failed: no index-*.js under dist/assets"; exit 1; }
-          echo "OK A: index-*.js present"
+          find backend/internal/http/dist/assets -name '*.js' | grep -q . \
+            || { echo "::error::A failed: no *.js under dist/assets"; exit 1; }
+          echo "OK A: entry chunk present"
       - name: Assert B — every asset referenced by index.html exists
         run: |
           missing=$(grep -oE 'assets/[A-Za-z0-9_.-]+\.(js|css)' \

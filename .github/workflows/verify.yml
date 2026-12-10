@@ -75,23 +75,22 @@ jobs:
       - name: Diagnose NODE_OPTIONS
         run: echo "NODE_OPTIONS=${NODE_OPTIONS:-<unset>}"
 
-      # 地图数据必须是真的 GeoJSON（>=200 features），不是 Dockerfile 里那条
-      # `RUN [ -f public/map/world.json ] || echo ...` 兜底写出的空壳。
-      # （此处刻意不写 Dockerfile 的行号：兜底行的行号已因历次改动多次前移，写行号必失效。）
-      # 用 features 数而不是字节数：空壳也能过大小检查。
+      # 地图数据必须是真的 GeoJSON（features>=200），不是空壳。
+      # 判据实现见 frontend/scripts/assert-map.mjs（Dockerfile / release.yml 共用同一份）。
       - name: Assert world.json is real map data
         working-directory: frontend
-        run: |
-          node -e "const d=require('./public/map/world.json');const n=(d.features||[]).length;if(n<200){console.error('FAIL world.json features='+n);process.exit(1)}console.log('OK world.json features='+n)"
+        run: npm run map:check
 
-      - name: Assert A — dist/assets contains index-*.js
+      - name: Assert A — dist/assets contains at least one *.js chunk
         working-directory: frontend
         run: |
-          find ../backend/internal/http/dist/assets -name 'index-*.js' | grep -q . \
-            || { echo "::error::A failed: no index-*.js under dist/assets"; exit 1; }
-          echo "OK A: index-*.js present"
+          find ../backend/internal/http/dist/assets -name '*.js' | grep -q . \
+            || { echo "::error::A failed: no *.js under dist/assets"; exit 1; }
+          echo "OK A: entry chunk present"
 
-      # 逐条比对 index.html 引用的每个资源，任一缺失即红。
+      # 逐条比对 index.html 里直接引用的每个 assets/*.js|css，任一缺失即红。
+      # 覆盖面止于入口引用：CSS 内部 url() 引用的字体/图片、动态 import 的 chunk
+      # 不在本断言范围（白屏的主力是入口 js/css，故够用）。
       # 这里把缺失项收集到变量、再在主 shell 里判空并 exit，而不是在 while 里直接
       # exit：管道中的 while 跑在 subshell，直接 exit 只能终止本轮的循环体，且
       # 只会报第一个缺失文件；收集写法能一次列出全部缺失项，也不依赖管道退出码

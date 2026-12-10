@@ -237,15 +237,28 @@ func (s *Service) SyncDB() ([]ProjectInfo, error) {
 	return list, nil
 }
 
-// ListProjects DB 项目记录（含存在性核对）。
+// ListProjects DB 项目记录（含存在性核对、关联网站与声明状态）。
+// 关联网站按 sites.compose_project_id 归属统计，前端应用页与 AI 运维都以此判断应用是否「已有网站」。
 func (s *Service) ListProjects() ([]map[string]any, error) {
 	var recs []model.ComposeProject
 	if err := s.db.Where("hidden = ?", false).Order("id").Find(&recs).Error; err != nil {
 		return nil, err
 	}
+	sitesByProject, err := s.sitesByProject()
+	if err != nil {
+		return nil, err
+	}
 	out := make([]map[string]any, 0, len(recs))
 	for _, r := range recs {
 		_, statErr := os.Stat(r.Dir)
+		sites := sitesByProject[r.ID]
+		if sites == nil {
+			sites = []map[string]any{}
+		}
+		hasDecl, declSiteCount := false, 0
+		if decl, derr := s.ReadDecl(r.Dir); derr == nil && decl != nil {
+			hasDecl, declSiteCount = true, len(decl.Sites)
+		}
 		out = append(out, map[string]any{
 			"id": r.ID, "name": r.Name, "dir": r.Dir,
 			"services": json.RawMessage(func() string {
@@ -262,10 +275,35 @@ func (s *Service) ListProjects() ([]map[string]any, error) {
 			}()),
 			"exists": statErr == nil, "imported": r.Imported,
 			"siteId": r.SiteID, "disabled": r.Disabled, "disabledAt": r.DisabledAt,
+			"sites": sites, "siteCount": len(sites),
+			"hasDecl": hasDecl, "declSiteCount": declSiteCount,
 			"createTime": r.CreatedAt,
 		})
 	}
 	return out, nil
+}
+
+// sitesByProject 按 compose 项目分组关联网站（一次查询，避免每个项目单查）。
+// 应用页与 AI 运维的「关联网站」口径统一取这里：只认 sites.compose_project_id，
+// 不含「目录里有 nginx conf 但站点未在面板登记」的情况（那种要走 adopt 或新建站点）。
+func (s *Service) sitesByProject() (map[uint][]map[string]any, error) {
+	var sites []model.Site
+	if err := s.db.Where("compose_project_id IS NOT NULL").Order("domain").Find(&sites).Error; err != nil {
+		return nil, err
+	}
+	m := make(map[uint][]map[string]any, len(sites))
+	for _, st := range sites {
+		if st.ComposeProjectID == nil {
+			continue
+		}
+		m[*st.ComposeProjectID] = append(m[*st.ComposeProjectID], map[string]any{
+			"id": st.ID, "domain": st.Domain, "type": st.Type,
+			"upstream": st.Upstream, "root": st.Root, "ssl": st.SSL,
+			"maintenance": st.Maintenance, "composeFile": st.ComposeFile,
+			"remark": st.Remark, "status": st.CheckStatus,
+		})
+	}
+	return m, nil
 }
 
 // SetDisabled 设置应用运维状态：停用=人工关停，其关联网站掉线不告警、不计入安全中心。

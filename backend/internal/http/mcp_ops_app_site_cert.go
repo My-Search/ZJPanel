@@ -44,7 +44,7 @@ func (s *Server) regAppAdmin() {
 		"siteIds":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "adopt：要关联到应用的已有网站 ID 列表"},
 	}
 	s.regDomainTool("app_admin", "app", "应用运维：扫描/导入 compose 应用、给应用加网站、声明同步、启停、查看任务日志、删除/恢复、容器操作", props, []mcpDomainAction{
-		{Name: "list", Desc: "列出已导入应用（含服务、关联网站、停用状态）"},
+		{Name: "list", Desc: "列出应用：含服务、关联网站与 siteCount、声明状态；siteCount=0 表示应用尚未归属任何网站"},
 		{Name: "scan", Desc: "扫描 compose 根目录并同步项目记录", Mut: true},
 		{Name: "parse", Desc: "只解析目录中的 compose 项目（不写库），用于导入前预览"},
 		{Name: "hidden", Desc: "列出已从面板删除、可恢复的应用"},
@@ -52,6 +52,8 @@ func (s *Server) regAppAdmin() {
 		{Name: "add_site", Desc: "给已有应用再绑定一个网站（projectId+domain+port/service）", Mut: true},
 		{Name: "adoptable", Desc: "列出尚无应用归属的已有网站，疑似属于本应用的置顶（按端口/静态目录判定）"},
 		{Name: "adopt", Desc: "把已有网站关联到应用（projectId+siteIds；只补归属，不新建站点）", Mut: true},
+		{Name: "port_suggestions", Desc: "列出本应用已发布但尚无站点的端口（新建站点候选项）"},
+		{Name: "decl", Desc: "读取目录下的 zjpanel.json 声明文件（判断声明是否存在/站点是否同步）"},
 		{Name: "import_decl", Desc: "按目录下 zjpanel.json 恢复应用与站点", Mut: true},
 		{Name: "sync_decl", Desc: "按当前应用元数据重建声明并同步站点", Mut: true},
 		{Name: "write_decl", Desc: "把当前应用站点写入目录声明文件", Mut: true},
@@ -142,6 +144,33 @@ func (s *Server) regAppAdmin() {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "adopted": adopted, "skipped": skipped})
+		case "port_suggestions":
+			pid := mcpUint(args, "projectId")
+			if pid == 0 {
+				return "", fmt.Errorf("port_suggestions 需要 projectId")
+			}
+			list, err := s.Compose.PortSuggestions(pid)
+			if err != nil {
+				return "", err
+			}
+			return mcpJSON(map[string]any{"ports": list})
+		case "decl":
+			pid := mcpUint(args, "projectId")
+			if pid == 0 {
+				return "", fmt.Errorf("decl 需要 projectId")
+			}
+			var rec model.ComposeProject
+			if err := s.db.First(&rec, pid).Error; err != nil {
+				return "", fmt.Errorf("应用不存在")
+			}
+			decl, err := s.Compose.ReadDecl(rec.Dir)
+			if err != nil {
+				return "", err
+			}
+			if decl == nil {
+				return mcpJSON(map[string]any{"hasDecl": false, "dir": rec.Dir, "file": "zjpanel.json"})
+			}
+			return mcpJSON(map[string]any{"hasDecl": true, "decl": decl})
 		case "import_decl":
 			dir := mcpStr(args, "dir")
 			if dir == "" {

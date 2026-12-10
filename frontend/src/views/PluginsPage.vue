@@ -21,19 +21,18 @@
           <p class="dim">{{ p.description || t('plugins.noDescription') }}</p>
           <p class="dim">ID: {{ p.id }} · v{{ p.version || '-' }} · {{ p.builtin ? t('plugins.builtin') : t('plugins.external') }}</p>
           <div v-if="p.inheritedMcp?.length" class="imcp">
-            <div v-for="m in p.inheritedMcp" :key="m.id" class="imcp-row">
-              <div class="imcp-head">
-                <span class="imcp-name">{{ t('plugins.inheritedMcp.label', { name: m.name }) }}</span>
-                <a-tag v-if="m.syncing" color="processing">{{ t('plugins.inheritedMcp.syncing') }}</a-tag>
-                <a-tag v-else-if="m.error" color="red">{{ t('plugins.inheritedMcp.failed') }}</a-tag>
-                <a-tag v-else color="green">{{ t('plugins.inheritedMcp.tools', { count: m.toolCount }) }}</a-tag>
-              </div>
-              <div v-if="m.error" class="imcp-err">{{ m.error }}</div>
-              <div v-else class="dim">{{ t('plugins.inheritedMcp.syncedAt', { time: syncedAtText(m) }) }}</div>
-              <a-button size="small" type="link" style="padding: 0"
-                :loading="syncingKey === `${p.id}/${m.id}`" @click="syncInherited(p, m)">
-                {{ t('plugins.inheritedMcp.sync') }}
-              </a-button>
+            <div v-for="m in p.inheritedMcp" :key="m.id" class="imcp-row"
+              :title="m.error || t('plugins.inheritedMcp.syncedAt', { time: syncedAtText(m) })">
+              <span class="imcp-name">{{ t('plugins.inheritedMcp.label', { name: m.name }) }}</span>
+              <span v-if="m.syncing" class="imcp-meta">{{ t('plugins.inheritedMcp.syncing') }}</span>
+              <a-tag v-else-if="m.error" color="red" style="margin: 0">{{ t('plugins.inheritedMcp.failed') }}</a-tag>
+              <span v-else class="imcp-meta">{{ t('plugins.inheritedMcp.tools', { count: m.toolCount }) }}</span>
+              <a-tooltip :title="t('plugins.inheritedMcp.sync')">
+                <a-button size="small" type="text" class="imcp-sync"
+                  :loading="syncingKey === `${p.id}/${m.id}`" @click="syncInherited(p, m)">
+                  <ReloadOutlined />
+                </a-button>
+              </a-tooltip>
             </div>
           </div>
           <a-space>
@@ -77,6 +76,7 @@
 <script setup lang="ts">
 import { onActivated, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
+import { ReloadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { get, post, del, upload } from '../api'
 import { fmtDateTime } from '../utils/format'
@@ -161,10 +161,10 @@ onActivated(load)
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; margin: 4px 0; }
-.imcp { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--color-border, #eee); border-radius: 6px; }
-.imcp-row { display: flex; flex-direction: column; gap: 2px; }
-.imcp-row + .imcp-row { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--color-border, #eee); }
-.imcp-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.imcp-name { font-size: 12px; font-weight: 600; }
-.imcp-err { color: #cf1322; font-size: 12px; word-break: break-all; }
+.imcp { margin: 6px 0; }
+.imcp-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.imcp-row + .imcp-row { margin-top: 2px; }
+.imcp-name { font-size: 12px; color: var(--color-slate); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
+.imcp-meta { font-size: 12px; color: var(--color-slate); white-space: nowrap; flex: none; }
+.imcp-sync { flex: none; height: 20px; padding: 0 4px; color: var(--color-slate); }
 </style>

@@ -25,7 +25,7 @@ var InspectCatalog = []InspectItem{
 	{Key: "hosts-defense", Title: "主机防御基线", Hint: "先 host_admin action=list 列出主机，逐台 host_admin action=check(kind=ssh/exposure/webshell) 做基线检查"},
 	{Key: "certs", Title: "证书到期", Hint: "cert_admin action=list 检查已失效/即将到期（<30 天）的任务与最近签发失败"},
 	{Key: "sites", Title: "站点可用性", Hint: "site_admin action=list 检查站点探测状态、异常码与高延迟"},
-	{Key: "apps", Title: "应用状态", Hint: "app_admin action=list 检查应用是否停用、关联网站是否在线、声明是否同步"},
+	{Key: "apps", Title: "应用状态", Hint: "app_admin action=list 检查应用：disabled、关联网站是否在线；siteCount=0 属异常（有容器但无网站归属），需 action=adoptable/adopt 关联已有网站或 import/add_site 建站；hasDecl=false 或 declSiteCount≠siteCount 时用 action=decl 核对后用 sync_decl/write_decl 修复"},
 	{Key: "containers", Title: "容器状态", Hint: "app_admin action=container_list 检查非 running 的容器与频繁重启的实例"},
 	{Key: "resources", Title: "主机资源水位", Hint: "host_admin action=metrics 逐台检查 CPU/内存/磁盘水位，超 85% 标记风险"},
 	{Key: "backups", Title: "备份状态", Hint: "backup_admin action=status / action=list 确认最近一次备份成功且距今不超过备份周期"},
