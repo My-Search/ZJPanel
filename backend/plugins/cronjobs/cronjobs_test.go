@@ -157,7 +157,7 @@ func TestExecuteStopLocalCommand(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &liveRun{
 		RunID: "r10", TaskID: "t", StartAt: "2026-01-01 00:00:00", started: time.Now(),
-		status: "running", subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+		status: "running", cancel: cancel, subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
 	}
 	p.runs[run.RunID] = run
 	go p.execute(ctx, cancel, Task{ID: "t", Name: "t", Command: "sleep 30", Timeout: 0}, run)
