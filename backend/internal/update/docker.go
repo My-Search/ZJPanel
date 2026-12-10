@@ -23,13 +23,13 @@ import (
 	"strings"
 	"time"
 
-	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/pkg"
 )
 
 const (
-	removeTimeout   = 30 * time.Second // 清理残留镜像
-	recreateTimeout = 8 * time.Minute  // 一次性容器：compose up 可能含拉取镜像，留足时间
+	pullTimeout     = 10 * time.Minute // 拉取新镜像（慢网/大层可能分钟级）
+	removeTimeout   = 30 * time.Second  // 清理残留镜像
+	recreateTimeout = 8 * time.Minute   // 一次性容器：compose up -d 重建
 	inspectTimeout  = 8 * time.Second
 )
 
@@ -206,38 +206,67 @@ func (u *containerUpdater) resolveComposeFile() (string, error) {
 	return "", fmt.Errorf("无法在容器内定位宿主机 compose 文件（已尝试 %d 个路径）；请在部署目录设置 ZJPANEL_DEPLOY_DIR 并把该目录挂载进容器", len(candidates))
 }
 
-// apply 执行镜像式更新：固化 compose 到新版本 → 清理本地旧镜像 → 延迟重建。
-// tag 固定为具体版本，down/up 不再回退。新镜像交由 compose up 时按需拉取（本地已清理则必拉）。
-func (u *containerUpdater) apply(versionTag string) (string, error) {
-	newImage := u.imageRepo + ":" + versionTag
+// pull 显式拉取新版本镜像。先拉后改配置：拉取失败时 compose 仍指向旧版本，
+// 旧容器照常服务，也不会把宿主机部署目录留在拉不到的 tag 上。
+func (u *containerUpdater) pull(image string) error {
+	out, err := runDocker(u.bin, pullTimeout, "pull", image)
+	if err != nil {
+		return fmt.Errorf("拉取镜像 %s 失败（旧版本继续运行）: %v；%s", image, err, tail(out, 400))
+	}
+	slog.Info("面板更新：新镜像已拉取", "image", image)
+	return nil
+}
+
+// prepare 固化 compose 镜像 tag 并清理本地旧镜像，返回重建所需的 compose 路径
+// 与一次性容器载体镜像；changed 表示本次确实改写了 compose（用于重建失败时回滚）。
+// newImage 为完整镜像引用（repo:tag），由调用方统一拼接。
+func (u *containerUpdater) prepare(newImage string) (composeFile, carrier string, changed bool, err error) {
 	// 清理前先解析当前镜像 ID 作为一次性容器载体：rmi -f 只 untag，容器仍在引用该镜像，
 	// 用 ID 启动载体不受 tag 被清理的影响（见 carrierImageID）。
-	carrier := u.carrierImageID()
+	carrier = u.carrierImageID()
 	if carrier == "" {
 		carrier = u.fullImage // 兜底：inspect 失败时用原 ref（docker run 会按需拉取）
 	}
-	composeFile, err := u.pinComposeImage(newImage)
+	composeFile, changed, err = u.pinComposeImage(newImage)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
-	// 用一次性容器执行 compose up -d：当前容器会被重建停掉，由它自己的子进程执行会被连带 SIGTERM，
-	// 导致新容器可能没起来；一次性容器独立于被重建的容器，daemon 侧完成重建后才退出。
-	go recreateAfter(u.bin, composeFile, carrier, 3*time.Second)
-	return i18n.L("update.apply_compose_ready", map[string]any{"image": newImage}), nil
+	return composeFile, carrier, changed, nil
 }
 
-// pinComposeImage 把 compose 的 image 固化为 targetImage（留 .bak），并清理本地同名旧镜像缓存。
-// 这是"down/up 不回退"的关键：compose 固定到具体版本 tag + 本地旧镜像被清理，up 时必拉新镜像。
-func (u *containerUpdater) pinComposeImage(targetImage string) (string, error) {
+// pinComposeImage 把 compose 的 image 固化为 targetImage（留 .bak），并清理本地同名旧镜像。
+// 这是"down/up 不回退"的关键：compose 固定到具体版本 tag + 本地旧镜像被清理。
+// 返回 changed=false 表示 compose 已是目标 tag（未写文件、未刷新 .bak，便于自愈幂等）。
+func (u *containerUpdater) pinComposeImage(targetImage string) (string, bool, error) {
 	composeFile, err := u.resolveComposeFile()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if err := rewriteComposeImage(composeFile, u.imageRepo, targetImage); err != nil {
-		return "", err
+	changed, err := rewriteComposeImage(composeFile, u.imageRepo, targetImage)
+	if err != nil {
+		return "", false, err
 	}
 	u.pruneStaleImages(targetImage)
-	return composeFile, nil
+	return composeFile, changed, nil
+}
+
+// rollbackCompose 重建失败时把 compose 还原到改写前的备份：
+// 否则宿主机 compose 会停在拉不到/起不来的 tag 上，后续 docker compose up 一直失败。
+func (u *containerUpdater) rollbackCompose(composeFile string) {
+	data, err := os.ReadFile(composeFile + ".bak")
+	if err != nil {
+		slog.Warn("面板更新：compose 回滚跳过（无备份）", "file", composeFile, "err", err)
+		return
+	}
+	mode := fs.FileMode(0o644)
+	if st, err := os.Stat(composeFile); err == nil {
+		mode = st.Mode().Perm()
+	}
+	if err := os.WriteFile(composeFile, data, mode); err != nil {
+		slog.Warn("面板更新：compose 回滚失败", "file", composeFile, "err", err)
+		return
+	}
+	slog.Info("面板更新：已回滚 compose 镜像配置", "file", composeFile)
 }
 
 // pruneStaleImages 清理本地同名旧镜像（latest 缓存 + 当前引用的旧 tag），让 compose up 必重新拉取。
@@ -281,13 +310,14 @@ var imageLineRE = regexp.MustCompile(`(?m)^([ \t]*image:[ \t]*)([^\s#]+)`)
 
 // rewriteComposeImage 把 compose 中本面板的 image 行改成 newImage，保留文件权限并留 .bak。
 // 按 repo 精确匹配镜像行，避免多 service 的 compose 改错行。
-func rewriteComposeImage(file, repo, newImage string) error {
+// 返回 changed=false 表示已是目标镜像（无写入）。
+func rewriteComposeImage(file, repo, newImage string) (bool, error) {
 	if newImage == "" || strings.ContainsAny(newImage, " \t\r\n\"'#;\\") {
-		return fmt.Errorf("目标镜像引用含非法字符: %q", newImage)
+		return false, fmt.Errorf("目标镜像引用含非法字符: %q", newImage)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return fmt.Errorf("读取 compose 文件失败: %w", err)
+		return false, fmt.Errorf("读取 compose 文件失败: %w", err)
 	}
 	var hit []int
 	for _, loc := range imageLineRE.FindAllSubmatchIndex(data, -1) {
@@ -297,7 +327,7 @@ func rewriteComposeImage(file, repo, newImage string) error {
 		}
 	}
 	if hit == nil {
-		return fmt.Errorf("compose 中未找到镜像 %s 对应的 image 配置，拒绝改写", repo)
+		return false, fmt.Errorf("compose 中未找到镜像 %s 对应的 image 配置，拒绝改写", repo)
 	}
 	var buf bytes.Buffer
 	buf.Write(data[:hit[4]])
@@ -306,11 +336,11 @@ func rewriteComposeImage(file, repo, newImage string) error {
 
 	// 已是目标镜像时不写文件、不刷新 .bak，保证启动自愈可反复执行且幂等。
 	if bytes.Equal(buf.Bytes(), data) {
-		return nil
+		return false, nil
 	}
 
 	if err := os.WriteFile(file+".bak", data, 0o600); err != nil {
-		return fmt.Errorf("备份 compose 文件失败: %w", err)
+		return false, fmt.Errorf("备份 compose 文件失败: %w", err)
 	}
 	mode := fs.FileMode(0o644)
 	if st, err := os.Stat(file); err == nil {
@@ -318,17 +348,16 @@ func rewriteComposeImage(file, repo, newImage string) error {
 	}
 	if err := os.WriteFile(file, buf.Bytes(), mode); err != nil {
 		_ = os.WriteFile(file, data, mode) // 回滚
-		return fmt.Errorf("写入 compose 文件失败（已回滚）: %w", err)
+		return false, fmt.Errorf("写入 compose 文件失败（已回滚）: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
-// recreateAfter 延迟重建：先让 HTTP 响应送达，再用一次性容器执行 compose up -d。
-// 一次性容器挂载 docker.sock 与 compose 所在目录，独立于将被重建的面板容器，
-// 避免面板容器被停止时连带 SIGTERM 自己的 compose 子进程导致新容器没起来。
-// carrierImage 为当前镜像（本地已存在，含 docker CLI），compose up 会按新 tag 拉取并启动。
-func recreateAfter(bin, composeFile, carrierImage string, d time.Duration) {
-	time.Sleep(d)
+// recreate 用一次性容器执行 compose up -d：当前容器会被重建停掉，由它自己的子进程执行会被连带
+// SIGTERM，导致新容器可能没起来；一次性容器独立于被重建的容器，daemon 侧完成重建后才退出。
+// carrierImage 为当前镜像（本地已存在，含 docker CLI），compose up 会按新 tag 启动新容器。
+// 返回错误时由调用方回滚 compose 并向页面报失败（不再只写日志）。
+func (u *containerUpdater) recreate(composeFile, carrierImage string) error {
 	projectDir := filepath.Dir(composeFile)
 	slog.Info("面板更新：正在通过一次性容器重建 ...", "compose", composeFile, "carrier", carrierImage)
 	args := []string{
@@ -340,12 +369,12 @@ func recreateAfter(bin, composeFile, carrierImage string, d time.Duration) {
 		carrierImage,
 		"compose", "-f", composeFile, "up", "-d", "--remove-orphans",
 	}
-	out, err := runDocker(bin, recreateTimeout, args...)
+	out, err := runDocker(u.bin, recreateTimeout, args...)
 	if err != nil {
-		slog.Error("面板更新：重建容器失败", "err", err, "output", tail(out, 600))
-		return
+		return fmt.Errorf("compose up -d 失败: %v；%s", err, tail(out, 600))
 	}
 	slog.Info("面板更新：容器已重建", "output", tail(out, 600))
+	return nil
 }
 
 func runDocker(bin string, timeout time.Duration, args ...string) ([]byte, error) {

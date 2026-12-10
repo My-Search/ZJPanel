@@ -343,6 +343,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { get, getQuiet, post, del, wsTopic } from '../api'
 import { fmtDateTime } from '../utils/format'
+import { copyText } from '../utils/clipboard'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import DomainInput from '../components/DomainInput.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
@@ -507,10 +508,8 @@ const onPickedPath = (path: string) => {
 }
 const copyPath = async (p: string) => {
   if (!p) return
-  try {
-    await navigator.clipboard.writeText(p)
-    message.success(t('certs.toast.pathCopied'))
-  } catch { message.error(t('certs.toast.copyFailed')) }
+  if (await copyText(p)) message.success(t('certs.toast.pathCopied'))
+  else message.error(t('certs.toast.copyFailed'))
 }
 
 // 修改申请域名后，同步仍停留在旧域名默认值上的远程证书路径（手动改过的不动）

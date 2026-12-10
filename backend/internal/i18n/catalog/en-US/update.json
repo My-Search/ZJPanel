@@ -4,10 +4,19 @@
   "update.changelog_fetch_failed": "Failed to load release notes: {error}",
   "update.apply_failed": "Failed to apply the update",
   "update.apply_in_progress": "An update is already in progress. Do not click again",
+  "update.apply_started": "The update has started in the background; progress is shown live on this page. The panel and sites are briefly interrupted while it restarts",
   "update.apply_no_download_url": "The release manifest has no download URL; run ./update.sh on the host instead",
   "update.apply_repo_unrecognized": "Failed to identify a GitHub repository from the update manifest URL ({url})",
   "update.apply_download_failed": "Download failed: {error}",
   "update.apply_hash_failed": "Binary SHA-256 mismatch (expected {expected}, got {actual}); update rejected to prevent tampering",
-  "update.apply_binary_ready": "Version {tag} ({size} MB) has been downloaded and replaced. The panel is restarting and should be back in a few seconds.",
-  "update.apply_compose_ready": "compose is pinned to {image} and stale local images are cleared. The container is being recreated with the new image and should be back in tens of seconds."
+  "update.phase_prepare": "Preparing the update",
+  "update.phase_pull": "Pulling the new image {image} (the first pull can be slow)",
+  "update.phase_pin": "Updating the deployment config (compose image tag)",
+  "update.phase_recreate": "Rebuilding the container (panel and sites briefly interrupted)",
+  "update.phase_download": "Downloading the new panel binary",
+  "update.phase_replace": "Verifying and replacing the binary",
+  "update.phase_restart": "The new version is in place; restarting the panel",
+  "update.recreate_failed": "Container rebuild failed: {error} (the compose config was rolled back and the old version keeps running)",
+  "update.state_interrupted": "The last update was interrupted before it completed (process stopped or restarted). Retry it or check the panel logs",
+  "update.state_version_unchanged": "The update ran but the running version is still {current} (target {target}), so it did not take effect"
 }

@@ -85,21 +85,21 @@ func (w *cronWrap) Start() { w.c.Start() }
 func (w *cronWrap) Stop()  { w.c.Stop() }
 
 // Run 面板启动入口：装配全部服务并监听 HTTP。
-func Run() {
+// 返回非 nil 表示致命错误（密钥/数据库/端口），调用方必须以非零码退出，
+// 否则 systemd 等进程管理器无法区分「人为停止」与「启动失败」。
+func Run() error {
 	cfg := pkg.LoadConfig()
 	cfg.EnsureDirs()
 
 	key, err := pkg.EnsureSecretKey(cfg.DataDir)
 	if err != nil {
-		slog.Error("主密钥初始化失败", "err", err)
-		return
+		return fmt.Errorf("主密钥初始化失败: %w", err)
 	}
 	box := pkg.NewSecretBox(key)
 
 	db, err := OpenDB(cfg)
 	if err != nil {
-		slog.Error("数据库初始化失败", "err", err)
-		return
+		return fmt.Errorf("数据库初始化失败: %w", err)
 	}
 	migrateCredentialV2(db, box, cfg.DataDir)
 	// 语言偏好：在服务启动前灌入，确保面板重启后、首个请求前产生的通知/日志
@@ -240,6 +240,9 @@ func Run() {
 	pluginMgr.StartAll()
 
 	updater := update.New(cfg)
+	// 启动结算：状态文件仍是 running 说明上次更新把进程/容器换掉了，按“运行版本 == 目标版本”
+	// 判定成败，让页面（含重启后重新登录）能看到真实结果。必须先于 SelfHeal 执行。
+	updater.OnBoot()
 	// 启动自愈：容器环境固化 compose 镜像 tag + 清理本地旧镜像缓存，
 	// 根治"面板更新后 down/up 回退旧版本"（异步，不阻塞启动）。
 	go updater.SelfHeal()
@@ -337,10 +340,12 @@ func Run() {
 	go func() { errCh <- httpSrv.ListenAndServe() }()
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	var runErr error
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, nethttp.ErrServerClosed) {
 			slog.Error("HTTP 服务退出", "err", err)
+			runErr = err
 		}
 	case <-sigCtx.Done():
 		slog.Info("收到退出信号，正在关闭面板")
@@ -351,4 +356,5 @@ func Run() {
 	// 先回收插件运行时（浏览器等子进程随 OnShutdown 关闭），再停 cron。
 	pluginMgr.StopAll()
 	cronSvc.Stop()
+	return runErr
 }

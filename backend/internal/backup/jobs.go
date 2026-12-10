@@ -283,6 +283,9 @@ func (s *Service) StartRestore(tempPath string, items []string) (*BackupJob, err
 		j.push(s, i18n.L("job.backup.restore_done", map[string]any{
 			"restored": len(res.Restored), "skipped": len(res.Skipped), "errors": len(res.Errors),
 		}))
+		if res.RestartRequired {
+			j.push(s, i18n.L("job.backup.restore_restart", nil))
+		}
 		if s.onRestoreComplete != nil {
 			s.onRestoreComplete()
 		}

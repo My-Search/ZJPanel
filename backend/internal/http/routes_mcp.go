@@ -204,6 +204,13 @@ func (s *Server) registerMCPRoutes() {
 // ===================== 更新 =====================
 
 func (s *Server) registerUpdateRoutes() {
+	// 公开只读状态：更新必然重启进程/重建容器，而会话是内存态重启必失效；
+	// 若版本查询仍需登录，页面在重启后只能永远收到 401（"更新一直不完成"的根因）。
+	// 仅回版本号与更新状态，不含清单正文/下载地址。
+	s.r.GET("/api/update/status", func(c *gin.Context) {
+		c.JSON(http.StatusOK, s.Updater.Status(s.auth.Current(c) != nil))
+	})
+
 	g := s.r.Group("/api/update", s.auth.Require())
 	g.GET("/current", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"version": update.CurrentVersion()})
@@ -233,7 +240,13 @@ func (s *Server) registerUpdateRoutes() {
 			return
 		}
 		s.audit(c, "update.apply", msg)
-		c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
+		// 更新在后台推进（拉镜像/下载/替换/重建），进度与失败原因走 /api/update/status。
+		c.JSON(http.StatusOK, gin.H{"ok": true, "started": true, "message": msg})
+	})
+	// 关闭已完成/失败的提示卡（不改动运行中的任务）。
+	g.POST("/ack", func(c *gin.Context) {
+		s.Updater.Ack()
+		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 }
 
@@ -390,6 +403,7 @@ func (s *Server) registerPluginRoutes() {
 	})
 	// 插件免鉴权公开路由（外部服务回调，如 CI webhook；签名/令牌由插件自行校验）
 	s.r.Any("/api/pub/plugin/:id/*path", func(c *gin.Context) {
+		limitBody(c, maxPubBody)
 		s.Plugins.DispatchPublicRoute(c.Writer, c.Request, c.Param("id"), c.Param("path"))
 	})
 	// 插件前端资产（iframe 承载；同源 cookie 鉴权）

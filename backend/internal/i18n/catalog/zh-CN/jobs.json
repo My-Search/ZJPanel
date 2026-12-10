@@ -5,6 +5,7 @@
   "job.backup.restore_start": "开始恢复：将覆盖现有数据库/配置/应用目录，完成后建议重启面板并重载 nginx",
   "job.backup.restore_error": "恢复出错: {error}",
   "job.backup.restore_done": "恢复结束：写回 {restored} 个文件，跳过 {skipped} 项，失败 {errors} 处",
+  "job.backup.restore_restart": "数据库已校验并暂存：重启面板后才会生效（当前数据库未改动，可安全回退）",
   "job.backup.collect": "已收集 {files} 个文件，开始打包（磁盘剩余 {free}）",
   "job.backup.pack_progress": "打包进度 {done}/{total} 文件（累计 {size}，磁盘剩余 {free}）",
   "job.backup.changed": "{n} 个文件在打包期间发生变化，已按快照大小写入（日志/数据库等活文件属正常现象）：{list}{more}",

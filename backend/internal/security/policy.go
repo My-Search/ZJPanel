@@ -850,17 +850,31 @@ func (s *Service) applyPolicy() (string, error) {
 	// 兜底把 include 注入所有已存在站点 conf：外部手工新增/迁移的站点也能被策略覆盖，
 	// 否则会出现「安全中心显示已封禁，但某个站点 conf 没 include，仍可访问」。
 	s.ensureIncludes()
+	incPath := filepath.Join(s.cfg.NginxPrefix, nginx.SecurityIncludeRel)
+	_, statErr := os.Stat(incPath)
+	hadPrevPolicy := statErr == nil
 	out, err := s.nginx.SaveFilesAndReload(map[string]string{
 		"conf.d/zjp-security.conf": conf,
 		nginx.SecurityIncludeRel:   inc,
 	})
 	if err != nil {
-		// 回滚可能把 server.inc 一起删掉，而站点 conf 已经 include 它：
-		// 留一个空兜底文件，避免下一次任意 reload 因缺文件直接失败。
-		dir := filepath.Join(s.cfg.NginxPrefix, "zjp-security")
-		_ = os.MkdirAll(dir, 0o755)
-		_ = os.WriteFile(filepath.Join(s.cfg.NginxPrefix, nginx.SecurityIncludeRel),
-			[]byte("# ZJPanel 安全策略：上次下发失败，已回退为空策略\n"), 0o644)
+		// 关键：失败时绝不能把 server.inc 改写成空策略。
+		//  - 若之前存在：SaveFilesAndReload 已把旧文件回滚回来，无需再动（再写就等于
+		//    把旧封禁清除，而下一次任意 reload 就会全量放行）。
+		//  - 若这是首次下发（文件不存在）：站点 conf 已被 ensureIncludes 注入 include，
+		//    必须留一个语法合法的占位，否则以后任何 reload 都因缺文件失败。
+		//    此时的占位只影响「尚未成功下发过策略」的实例，不会抹掉已有封禁。
+		if !hadPrevPolicy {
+			dir := filepath.Join(s.cfg.NginxPrefix, "zjp-security")
+			_ = os.MkdirAll(dir, 0o755)
+			ph := "# ZJPanel 安全策略尚未成功下发（占位，避免 nginx reload 因缺文件失败）\n" +
+				"geo $zjp_blocked { default 0; }\n"
+			if werr := os.WriteFile(incPath, []byte(ph), 0o644); werr != nil {
+				slog.Error("安全策略占位文件写入失败，后续 nginx reload 可能因缺文件报错", "err", werr)
+			}
+		} else {
+			slog.Error("安全策略下发失败，已保留上一份策略（当前封禁/限速仍然生效）", "err", err)
+		}
 		return out, err
 	}
 	v := s.withRealIPSupport(policyViewOf(&p))

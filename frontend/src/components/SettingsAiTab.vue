@@ -563,6 +563,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, ImportOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import { get, fmtTime } from '../api'
+import { copyText } from '../utils/clipboard'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
   DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort,
@@ -656,12 +657,8 @@ const openMemory = (m: OpsMemory) => {
 const copyMemory = async () => {
   const text = memPreview.value?.content || ''
   if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    message.success(t('settings.ai.memory.copiedToast'))
-  } catch {
-    message.warning(t('settings.copyFailed'))
-  }
+  if (await copyText(text)) message.success(t('settings.ai.memory.copiedToast'))
+  else message.warning(t('settings.copyFailed'))
 }
 
 // ---- 知识库 ----

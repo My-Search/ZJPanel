@@ -23,6 +23,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
+import { copyText } from '../utils/clipboard'
 
 const { t } = useI18n()
 const props = withDefaults(defineProps<{ text: string; streaming?: boolean }>(), { streaming: false })
@@ -178,10 +179,11 @@ function onRootClick(e: MouseEvent) {
   const btn = (e.target as HTMLElement).closest?.('[data-om-copy]') as HTMLElement | null
   if (!btn) return
   const code = btn.closest('.om-code')?.querySelector('pre code')?.textContent ?? ''
-  navigator.clipboard?.writeText(code).then(() => {
+  void copyText(code).then((ok) => {
+    if (!ok) return
     btn.textContent = t('common.copied')
     setTimeout(() => { btn.textContent = t('common.copy') }, 1200)
-  }).catch(() => { /* 剪贴板不可用：静默 */ })
+  })
 }
 </script>
 

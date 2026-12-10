@@ -9,12 +9,19 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"zjpanel/backend/internal/backup"
 	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
 )
 
 func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
+	// 应用上次「已校验、待生效」的数据库恢复：必须在任何连接建立之前完成，
+	// 否则旧 -wal/-shm 会被重放到新库上（确定性损坏）。失败不阻断启动，
+	// 继续用原库，避免一次坏备份把面板钉死。
+	if err := backup.ApplyPendingRestore(cfg.DataDir); err != nil {
+		slog.Error("应用待生效的数据库恢复失败（继续使用原数据库）", "err", err)
+	}
 	// WAL + busy_timeout：写不再阻塞读、并发读写时等锁而非报 database is locked；
 	// synchronous(NORMAL) 是 WAL 推荐档（掉电最多丢最后一个事务，不损坏库）。
 	// PrepareStmt 缓存预编译语句，省去每次查询的重复编译。

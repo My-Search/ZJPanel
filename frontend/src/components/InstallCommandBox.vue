@@ -25,6 +25,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
+import { copyText } from '../utils/clipboard'
 
 const { t } = useI18n()
 
@@ -46,12 +47,9 @@ const activeScriptUrl = computed(() => (active.value === 'windows' ? props.psScr
 const copy = async () => {
   const cmd = props.commands[active.value] || ''
   if (!cmd) return message.warning(t('components.install.noCommand'))
-  try {
-    await navigator.clipboard.writeText(cmd)
-    message.success(t('common.copied'))
-  } catch {
-    message.warning(t('components.copyFailed'))
-  }
+  // 非 HTTPS（http://内网IP:9000）下 navigator.clipboard 不可用，由上具自动回退
+  if (await copyText(cmd)) message.success(t('common.copied'))
+  else message.warning(t('components.copyFailed'))
 }
 </script>
 

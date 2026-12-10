@@ -43,9 +43,10 @@
       "check": "检查更新",
       "applyContainer": "一键更新（重建容器）",
       "applyBinary": "一键更新（下载并重启）",
-      "restartingContainer": "compose 镜像版本已固定并清理本地旧镜像，正在重建容器并拉取新镜像（站点会短暂中断），等待恢复后自动刷新页面 ...",
-      "restartingBinary": "新版本已就位，面板正在重启，等待恢复后自动刷新页面 ...",
+      "restartingContainer": "正在更新容器：拉取镜像 → 重建容器（站点会短暂中断），等待恢复后自动刷新页面 ...",
+      "restartingBinary": "新版已就位，面板正在重启，等待恢复后自动刷新页面 ...",
       "restartingElapsed": "已等待 {duration}",
+      "phaseHint": "当前阶段：{phase}",
       "available": "发现新版本 {latest}（当前 {current}）",
       "upToDate": "已是最新版本 {current}",
       "devBuild": "当前为开发构建（本地直接运行）：一键更新不可用，本地升级请重新构建二进制；服务器部署可在面板一键更新或宿主机执行 ./update.sh。",
@@ -63,7 +64,12 @@
       "ghMirror": "服务器访问 GitHub 缓慢时，可在部署环境变量中设置 ZJPANEL_GH_MIRROR（如 https://ghfast.top）加速下载。",
       "appliedToast": "更新已开始，面板将自动重启",
       "updatedToast": "面板已更新到 {version}，即将刷新页面",
-      "timeoutToast": "未在预期时间内检测到版本变化，请手动刷新页面确认"
+      "timeoutToast": "更新进度长时间无变化：请刷新页面确认版本；若仍为旧版，请在宿主机执行 ./update.sh 或查看面板日志。",
+      "applyFailed": "发起更新失败，请稍后重试",
+      "failedAlert": "更新失败：{error}",
+      "failedHint": "旧版本仍在运行。请确认网络/镜像仓库可访问后重试，或在宿主机执行 ./update.sh。",
+      "doneAlert": "已更新到 {version}",
+      "doneRelogin": "面板重启会重置登录会话，请重新登录后继续使用。"
     },
     "maintenance": {
       "save": "保存模板",

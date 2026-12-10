@@ -26,34 +26,266 @@ var versionTagRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // Service 版本检查与一键更新：
 // 检查 = 拉取版本清单（GitHub releases/latest 或自定义 {version,url} JSON），semver 对比；
-// 应用 = 按运行环境分两条路径（见 docker.go 的 detectContainer）：
-//   - compose 容器：镜像式更新（docker.go）。把宿主机 compose 的 image 固化为具体版本 tag →
-//     清理本地旧镜像（含 :latest 缓存）→ 用一次性容器延迟重建，由 compose up 拉取新镜像。
-//     版本固化 + 旧缓存清理双管齐下，down/up 后不再回退；另外每次启动执行 SelfHeal 自愈，
-//     即使是被二进制热更上来的环境，也会在启动后把 compose 固化、清掉旧镜像。
+// 应用 = 后台任务 + 可观测状态机（state/phase/target/error 落盘 DataDir），按运行环境分流：
+//   - compose 容器：镜像式更新（docker.go）。先 docker pull 新版本镜像（失败则不动部署文件）
+//     → 把宿主机 compose 的 image 固化为具体版本 tag → 清理本地旧镜像（含 :latest 缓存）
+//     → 用一次性容器延迟 compose up 重建（失败回滚 compose 并记失败）。
+//     版本固化 + 旧缓存清理双管齐下，down/up 后不再回退；另外每次启动执行 SelfHeal 自愈。
 //   - 非容器/本地：二进制式更新。从 GitHub Release 下载当前平台二进制，校验后原子替换自身并重启，
 //     dist 内嵌一并生效；重启方式见 restart_*.go（Linux syscall.Exec 原位替换，PID 不变）。
+//   更新必然会换掉进程，而面板会话是内存态：重启后页面只能靠公开的 /api/update/status
+//   读到版本与结果（会话已失效），再由 OnBoot 按版本事实结算上次更新。
 
 // releaseCacheTTL 版本清单短缓存：检查更新后用户通常马上点更新，
 // 复用清单可省掉一次 GitHub API 往返（弱网下可达数十秒）；超时后重新拉取。
 const releaseCacheTTL = 2 * time.Minute
 
+// 更新状态机的四种状态。一次一键更新是后台任务：开始前 running，成功 done，失败 failed。
+// 状态落盘到 DataDir/update-state.json——更新会替换进程/重建容器，
+// 旧进程内存里的进度随之消失，只有落盘才能让重启后的新进程结算并让页面看到结果。
+const (
+	stateIdle    = "idle"
+	stateRunning = "running"
+	stateDone    = "done"
+	stateFailed  = "failed"
+
+	stateFileName = "update-state.json"
+)
+
 type Service struct {
 	cfg       *pkg.Config
 	container *containerUpdater // 非 nil = compose 容器环境，走镜像式更新
 
-	mu sync.Mutex // 防并发重复更新
-
 	cacheMu sync.Mutex
 	cache   *releaseInfo
 	cacheAt time.Time
+
+	stateMu sync.Mutex
+	state   updateState
+}
+
+// updateState 一次一键更新的可观测状态（落盘 + 内存同一份）。
+// Phase 是给页面直接展示的人类可读阶段；Error 只在 failed 时有值。
+type updateState struct {
+	State     string `json:"state"`
+	Phase     string `json:"phase,omitempty"`
+	Target    string `json:"target,omitempty"` // 目标版本号（去 v 前缀）
+	Error     string `json:"error,omitempty"`
+	StartedAt string `json:"startedAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 func New(cfg *pkg.Config) *Service {
-	return &Service{cfg: cfg, container: detectContainer(cfg)}
+	s := &Service{cfg: cfg, container: detectContainer(cfg)}
+	s.state = s.loadState()
+	if s.state.State == "" {
+		s.state.State = stateIdle
+	}
+	return s
 }
 
 func CurrentVersion() string { return buildinfo.Version }
+
+func nowString() string { return time.Now().Format(time.RFC3339) }
+
+// sameVersion 版本号比较：忽略 v 前缀与首尾空白（镜像 tag 带 v、buildinfo 不带）。
+func sameVersion(a, b string) bool {
+	norm := func(v string) string {
+		return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	return norm(a) == norm(b)
+}
+
+// ---- 状态机与落盘 ----
+
+func (s *Service) statePath() string {
+	if s.cfg != nil && s.cfg.DataDir != "" {
+		return filepath.Join(s.cfg.DataDir, stateFileName)
+	}
+	return ""
+}
+
+// loadState 读取上次落盘的状态；缺失/损坏都退回 idle（状态只是展示用，坏文件不能挡住启动）。
+func (s *Service) loadState() updateState {
+	p := s.statePath()
+	if p == "" {
+		return updateState{State: stateIdle}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return updateState{State: stateIdle}
+	}
+	var st updateState
+	if err := json.Unmarshal(data, &st); err != nil {
+		slog.Warn("面板更新：状态文件解析失败，按未更新处理", "err", err)
+		return updateState{State: stateIdle}
+	}
+	if st.State == "" {
+		st.State = stateIdle
+	}
+	return st
+}
+
+// persistLocked 原子落盘（tmp + rename）；写失败只告警，不影响更新流程。
+func (s *Service) persistLocked() {
+	p := s.statePath()
+	if p == "" {
+		return
+	}
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		slog.Warn("面板更新：状态写入失败", "err", err)
+		return
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		slog.Warn("面板更新：状态落盘失败", "err", err)
+	}
+}
+
+// setState 更新状态并落盘（调用方不必持锁）。
+func (s *Service) setState(state, phase, target string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.State = state
+	s.state.Phase = phase
+	s.state.Error = ""
+	if target != "" {
+		s.state.Target = target
+	}
+	if s.state.StartedAt == "" {
+		s.state.StartedAt = nowString()
+	}
+	s.state.UpdatedAt = nowString()
+	s.persistLocked()
+}
+
+func (s *Service) setPhase(phase, target string) { s.setState(stateRunning, phase, target) }
+
+// markDone 记录成功；页面据此立即结束等待。
+func (s *Service) markDone(target string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.State = stateDone
+	s.state.Phase = ""
+	s.state.Error = ""
+	if target != "" {
+		s.state.Target = target
+	}
+	s.state.UpdatedAt = nowString()
+	s.persistLocked()
+}
+
+func (s *Service) markFailed(msg string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.State = stateFailed
+	s.state.Error = msg
+	s.state.Phase = ""
+	s.state.UpdatedAt = nowString()
+	s.persistLocked()
+	slog.Error("面板更新失败", "err", msg)
+}
+
+// begin 抢占更新任务：已有任务在跑时拒绝重复点击。
+func (s *Service) begin() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.state.State == stateRunning {
+		return false
+	}
+	s.state = updateState{
+		State: stateRunning, Phase: i18n.L("update.phase_prepare", nil),
+		StartedAt: nowString(), UpdatedAt: nowString(),
+	}
+	s.persistLocked()
+	return true
+}
+
+// OnBoot 启动结算：状态文件仍是 running，说明更新流程把进程替换/容器重建掉了。
+// 此时唯一可信的判据是「当前运行版本 == 目标版本」——目标达成即成功，否则说明更新没生效。
+// 同时兼容 failed 状态的自愈：旧进程可能在容器即将停止的窗口里抢先写了 failed，
+// 而新容器其实已经是目标版本，这里按版本事实纠正，避免页面误报失败。
+func (s *Service) OnBoot() {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.state.State == stateIdle {
+		return
+	}
+	cur, target := CurrentVersion(), s.state.Target
+	if target != "" && sameVersion(cur, target) {
+		if s.state.State != stateDone || s.state.Error != "" {
+			s.state.State = stateDone
+			s.state.Phase = ""
+			s.state.Error = ""
+			s.state.UpdatedAt = nowString()
+			s.persistLocked()
+			slog.Info("面板更新：已确认新版本生效", "version", cur)
+		}
+		return
+	}
+	if s.state.State == stateDone {
+		// 旧的“已更新到 x”提示已不反映当前版本（如之后用 ./update.sh 升到其它版本）：清掉避免误报
+		s.state = updateState{State: stateIdle, UpdatedAt: nowString()}
+		s.persistLocked()
+		return
+	}
+	if s.state.State != stateRunning {
+		return
+	}
+	if target == "" {
+		s.state.Error = i18n.L("update.state_interrupted", nil)
+	} else {
+		s.state.Error = i18n.L("update.state_version_unchanged",
+			map[string]any{"current": cur, "target": target})
+	}
+	s.state.State = stateFailed
+	s.state.Phase = ""
+	s.state.UpdatedAt = nowString()
+	s.persistLocked()
+	slog.Warn("面板更新：上次更新未完成", "current", cur, "target", target, "detail", s.state.Error)
+}
+
+// Ack 清掉已完成/失败的提示（页面关闭提示卡时调用）；running 时不允许清除。
+func (s *Service) Ack() {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.state.State == stateRunning {
+		return
+	}
+	s.state = updateState{State: stateIdle, UpdatedAt: nowString()}
+	s.persistLocked()
+}
+
+// State 当前状态 token（测试与日志用）。
+func (s *Service) State() string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.state.State
+}
+
+// Status 页面轮询的只读状态。
+// 关键点：未登录也要能读到 version——更新必然重启进程，而会话是内存态，重启后必失效；
+// 若这里要求登录，页面只能永远收到 401（历史 bug："更新一直不完成"）。
+// 对外只暴露更新状态与版本号，不含清单正文、下载地址等敏感信息。
+func (s *Service) Status(authed bool) map[string]any {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	view := map[string]any{
+		"state": s.state.State, "phase": s.state.Phase, "target": s.state.Target,
+		"error": s.state.Error, "startedAt": s.state.StartedAt, "updatedAt": s.state.UpdatedAt,
+	}
+	if authed || s.state.State != stateIdle {
+		view["version"] = CurrentVersion()
+	}
+	return view
+}
 
 // SelfHeal 启动自愈：容器环境下把 compose 的 image 固化到当前二进制版本，并清理本地旧镜像。
 //
@@ -72,7 +304,7 @@ func (s *Service) SelfHeal() {
 	}
 	tag := "v" + strings.TrimPrefix(v, "v")
 	target := s.container.imageRepo + ":" + tag
-	if _, err := s.container.pinComposeImage(target); err != nil {
+	if _, _, err := s.container.pinComposeImage(target); err != nil {
 		slog.Warn("面板更新：启动自愈固化 compose 失败", "target", target, "err", err)
 		return
 	}
@@ -488,43 +720,101 @@ func splitSemver(v string) [4]int {
 	return out
 }
 
-// Apply 一键更新：下载新二进制 → 校验 → 原子替换自身 → 延迟重启进程。
+// Apply 一键更新：立即返回，整个流程在后台推进（拉镜像/下载/替换/重建）。
+//
+// 为什么不再同步执行：前端是 30s 超时的 XHR，而容器拉镜像、二进制下载都可能是分钟级；
+// 同步阻塞会让请求先超时，页面以为失败，实际后台还在跑——这也是"更新一直不完成"的一半原因。
+// 现在流程状态经 Status 暴露：页面能看到真实阶段、失败原因，并在版本生效后自动刷新。
 func (s *Service) Apply() (string, error) {
-	if !s.mu.TryLock() {
+	if !s.begin() {
 		return "", fmt.Errorf("%s", i18n.L("update.apply_in_progress", nil))
 	}
-	defer s.mu.Unlock()
+	go s.runUpdate()
+	return i18n.L("update.apply_started", nil), nil
+}
 
+// runUpdate 后台更新主流程：先拉清单确定目标版本，再按运行环境分流。
+func (s *Service) runUpdate() {
 	info, err := s.fetchReleaseCached()
 	if err != nil {
-		return "", err
+		s.markFailed(err.Error())
+		return
 	}
-
-	// compose 容器环境：走镜像式更新（固化 compose tag → 清理本地旧镜像 → 重建时由 compose 拉取），
-	// 版本固化 + 旧缓存清理，down/up 之后不再回退。检查阶段的预拉取若仍在进行则先取消，
-	// 避免与 compose 并发拉同一镜像；已下载层会被正式拉取续传。
+	s.setPhase(i18n.L("update.phase_prepare", nil), info.Version)
 	if s.container != nil {
-		return s.container.apply(containerImageTag(info))
+		s.containerUpdate(info)
+		return
 	}
+	s.binaryUpdate(info)
+}
 
+// containerUpdate 镜像式更新：先拉新镜像，成功后才改写 compose 并重建。
+// 顺序很重要：拉取失败（网络/GHCR/私有）时不碰 compose，旧容器照常服务；
+// 旧实现在重建阶段才由 compose 拉取，失败只写日志，页面与部署目录都看不到真相。
+func (s *Service) containerUpdate(info *releaseInfo) {
+	newImage := s.container.imageRepo + ":" + containerImageTag(info)
+	s.setPhase(i18n.L("update.phase_pull", map[string]any{"image": newImage}), info.Version)
+	if err := s.container.pull(newImage); err != nil {
+		s.markFailed(err.Error())
+		return
+	}
+	s.setPhase(i18n.L("update.phase_pin", nil), info.Version)
+	composeFile, carrier, changed, err := s.container.prepare(newImage)
+	if err != nil {
+		s.markFailed(err.Error())
+		return
+	}
+	s.setPhase(i18n.L("update.phase_recreate", nil), info.Version)
+	go s.recreate(composeFile, carrier, changed, info.Version)
+}
+
+// recreate 用一次性容器重建自己：当前容器会被停止，重建由独立容器完成，
+// 失败则回滚 compose 并记失败（页面可见），绝不把部署目录留在拉不到/起不来的 tag 上。
+func (s *Service) recreate(composeFile, carrier string, changed bool, target string) {
+	if err := s.container.recreate(composeFile, carrier); err != nil {
+		if changed {
+			s.container.rollbackCompose(composeFile)
+		}
+		s.markFailed(i18n.L("update.recreate_failed", map[string]any{"error": err.Error()}))
+		return
+	}
+	// 正常情况下本进程此刻已被新容器取代，这段代码跑不到；
+	// 若 compose 判定无需重建，等一会儿按版本核对，避免状态永远停在 running。
+	time.Sleep(10 * time.Second)
+	if sameVersion(CurrentVersion(), target) {
+		s.markDone(target)
+		return
+	}
+	s.markFailed(i18n.L("update.state_version_unchanged", map[string]any{
+		"current": CurrentVersion(), "target": target,
+	}))
+}
+
+// binaryUpdate 二进制式更新：下载 → 校验 → 原子替换 → 延迟重启（重启方式见 restart_*.go）。
+func (s *Service) binaryUpdate(info *releaseInfo) {
 	url := info.DownloadURL
 	var repo string
 	if url == "" {
 		if info.Tag == "" {
-			return "", fmt.Errorf("%s", i18n.L("update.apply_no_download_url", nil))
+			s.markFailed(i18n.L("update.apply_no_download_url", nil))
+			return
 		}
 		repo = githubRepo(s.cfg.UpdateURL)
 		if repo == "" {
-			return "", fmt.Errorf("%s", i18n.L("update.apply_repo_unrecognized", map[string]any{"url": s.cfg.UpdateURL}))
+			s.markFailed(i18n.L("update.apply_repo_unrecognized", map[string]any{"url": s.cfg.UpdateURL}))
+			return
 		}
 		url = fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, info.Tag, assetName())
 	}
+	s.setPhase(i18n.L("update.phase_download", nil), info.Version)
 	data, err := download(url)
 	if err != nil {
-		return "", fmt.Errorf("%s", i18n.L("update.apply_download_failed", map[string]any{"error": err}))
+		s.markFailed(i18n.L("update.apply_download_failed", map[string]any{"error": err}))
+		return
 	}
 	if err := validateBinary(data); err != nil {
-		return "", err
+		s.markFailed(err.Error())
+		return
 	}
 	expectedHash := strings.ToLower(strings.TrimSpace(info.SHA256))
 	if expectedHash == "" && repo != "" && info.Tag != "" {
@@ -536,20 +826,21 @@ func (s *Service) Apply() (string, error) {
 	if expectedHash != "" {
 		gotHash := strings.ToLower(pkg.SHA256Hex(string(data)))
 		if gotHash != expectedHash {
-			return "", fmt.Errorf("%s", i18n.L("update.apply_hash_failed", map[string]any{
+			s.markFailed(i18n.L("update.apply_hash_failed", map[string]any{
 				"expected": expectedHash, "actual": gotHash,
 			}))
+			return
 		}
 	}
+	s.setPhase(i18n.L("update.phase_replace", nil), info.Version)
 	execPath, err := replaceSelf(data)
 	if err != nil {
-		return "", err
+		s.markFailed(err.Error())
+		return
 	}
+	s.setState(stateRunning, i18n.L("update.phase_restart", nil), info.Version)
 	slog.Info("面板更新：新二进制已就位，准备重启", "version", info.Tag, "size", len(data))
 	go restartAfter(execPath, 2*time.Second)
-	return i18n.L("update.apply_binary_ready", map[string]any{
-		"tag": info.Tag, "size": fmt.Sprintf("%.1f", float64(len(data))/(1<<20)),
-	}), nil
 }
 
 // assetName 当前平台对应的 Release 资产名（release.yml 产物命名一致）。

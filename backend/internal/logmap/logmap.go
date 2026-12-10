@@ -2,8 +2,10 @@ package logmap
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,6 +78,9 @@ type Summary struct {
 	// MaskWarning 勾选了「真实拦截」但实际未生效的原因（GeoIP 缺失、图形未覆盖任何国家等）。
 	// 由安全中心同步拦截状态时回填，前端据此显示「拦截未生效」而不是误导性的「拦截中」。
 	MaskWarning string `json:"maskWarning,omitempty"`
+	// Parse 日志解析健康度：total/failed/ratio 来自最近一次扫描。
+	// 全量解析失败（日志格式不匹配）会在这里显灵，而不是只在地图上看不到流量。
+	Parse LogParseHealth `json:"parse"`
 }
 
 type SiteAgg struct {
@@ -105,7 +110,28 @@ type CityAgg struct {
 
 // zjp 格式：ip - user [time] "request" status bytes "referer" "ua" srv=site
 // combined：同上去掉 srv= 尾巴
-var reLog = regexp.MustCompile(`^(\S+) - (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}) (\d+|-) "([^"]*)" "([^"]*)"(?: srv=(\S+))?\s*$`)
+//
+// 引号字段允许反斜杠转义（(?:[^"\\]|\\.)*）：nginx log_format 默认 escape=default
+// 会把字段内的 " 写成 \"。旧正则用 [^"]* 会在遇到 \" 时截断整行，
+// 结果一个带裸引号的 URI/UA 就让该行静默丢弃——WAF/CC/爆破检测全部绕过。
+var reLog = regexp.MustCompile(`^(\S+) - (\S+) \[([^\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}) (\d+|-) "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"(?: srv=(\S+))?\s*$`)
+
+// parseStat 单个日志文件的解析成功率：把「日志格式不匹配导致全量丢弃」
+// 从静默失败变成可见告警（不会自动改配置，避免升级即改坏已部署的 nginx）。
+type parseStat struct {
+	total  int64
+	failed int64
+	warned time.Time
+}
+
+// LogParseHealth 日志解析健康度（随 Summary 一起下发，旧前端会忽略未知字段）。
+// Abnormal=true 表示日志格式很可能与 zjp/combined 不匹配。
+type LogParseHealth struct {
+	Total    int64   `json:"total"`
+	Failed   int64   `json:"failed"`
+	Ratio    float64 `json:"ratio"`
+	Abnormal bool    `json:"abnormal"`
+}
 
 type Service struct {
 	cfg       *pkg.Config
@@ -122,6 +148,8 @@ type Service struct {
 	// 增量解析游标
 	offsets  map[string]int64
 	lastStat map[string]fileStat // 最近一次扫描时的文件 size/mtime：未变化直接跳过 open/read
+	// parse 每个日志文件的解析统计（不持锁读写的只有这里，统一走 s.mu）
+	parse map[string]*parseStat
 	stop     chan struct{}
 	once     sync.Once
 	// 服务器位置状态（serverloc.go：手动指定/在线反查缓存，落盘 geoip/serverloc.json）
@@ -325,20 +353,92 @@ func (s *Service) tailFile(path string) {
 	if _, err := f.Seek(off, 0); err != nil {
 		return
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	// 用 ReadSlice 而不是 Scanner：
+	//  1) Scanner 不告诉调用方每行真实占了几字节，旧实现用 len(line)+1 假定一定带换行，
+	//     遇到末尾半行就会把游标推到 size+1，之后整份日志永久右移 1 字节（IP 首字符被吃掉）。
+	//  2) 这里只在「真读到换行」时推进游标，末尾残行留到下次补全后再解析。
+	//  3) 超长行（无换行的垃圾数据）丢到下一个换行并推进游标，不让该文件永久卡死。
+	r := bufio.NewReaderSize(f, 64*1024)
 	newOff := off
-	for sc.Scan() {
-		line := sc.Text()
-		newOff += int64(len(line)) + 1
-		if e, ok := parseLine(line); ok {
-			e.Country, e.City, e.Lat, e.Lon = s.lookupGeo(e.IP)
-			s.push(e)
+	var total, failed int64
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if rerr == nil {
+			newOff += int64(len(frag))
+			line := strings.TrimSuffix(strings.TrimSuffix(string(frag), "\n"), "\r")
+			if line != "" {
+				total++
+				if e, ok := parseLine(line); ok {
+					e.Country, e.City, e.Lat, e.Lon = s.lookupGeo(e.IP)
+					s.push(e)
+				} else {
+					failed++
+				}
+			}
+			continue
 		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			newOff += int64(len(frag))
+			for {
+				more, e2 := r.ReadSlice('\n')
+				newOff += int64(len(more))
+				if e2 == nil || !errors.Is(e2, bufio.ErrBufferFull) {
+					break
+				}
+			}
+			failed++
+			continue
+		}
+		// EOF 等：末尾残行（无换行）不推进游标，等日志被补全后再读。
+		break
 	}
 	s.mu.Lock()
 	s.offsets[path] = newOff
+	s.noteParseLocked(path, total, failed)
 	s.mu.Unlock()
+}
+
+// noteParseLocked 记录解析成功率并在异常时限频告警。需持 s.mu。
+// 阀值取 20 行、失败占比 >50%：少量异常行（人写/扫描器乱造）不吵，
+// 但日志格式整体不匹配（全量失败）会立刻可见。
+func (s *Service) noteParseLocked(path string, total, failed int64) {
+	if total == 0 && failed == 0 {
+		return
+	}
+	if s.parse == nil {
+		s.parse = map[string]*parseStat{}
+	}
+	st := s.parse[path]
+	if st == nil {
+		st = &parseStat{}
+		s.parse[path] = st
+	}
+	st.total, st.failed = total, failed
+	if total < 20 || float64(failed)/float64(total+failed) < 0.5 {
+		return
+	}
+	if time.Since(st.warned) < 10*time.Minute {
+		return
+	}
+	st.warned = time.Now()
+	slog.Warn("日志解析失败比例异常，可能日志格式不匹配",
+		"file", path, "total", total, "failed", failed,
+		"hint", "站点 conf 需使用 log_format zjp（或 combined）并写 access_log ... zjp；地图与安全统计会因此失真")
+}
+
+// parseHealthLocked 汇总各文件的解析健康度。需持 s.mu。
+func (s *Service) parseHealthLocked() LogParseHealth {
+	var h LogParseHealth
+	for _, st := range s.parse {
+		h.Total += st.total
+		h.Failed += st.failed
+	}
+	total := h.Total + h.Failed
+	if total > 0 {
+		h.Ratio = float64(h.Failed) / float64(total)
+	}
+	h.Abnormal = h.Total >= 20 && h.Ratio >= 0.5
+	return h
 }
 
 func parseLine(line string) (Entry, bool) {
@@ -348,7 +448,7 @@ func parseLine(line string) (Entry, bool) {
 	}
 	e := Entry{IP: m[1], Method: "", Path: ""}
 	// request: "GET /path HTTP/1.1"
-	reqParts := strings.SplitN(m[4], " ", 3)
+	reqParts := strings.SplitN(logUnescape(m[4]), " ", 3)
 	if len(reqParts) >= 2 {
 		e.Method, e.Path = reqParts[0], reqParts[1]
 	}
@@ -360,10 +460,10 @@ func parseLine(line string) (Entry, bool) {
 	}
 	// 请求详情用（dashboard 摘要会剔除）：限制长度，防止超长 UA/Referer 撑大环形窗口与 SSE 帧
 	if m[7] != "-" {
-		e.Referer = clip(m[7], 512)
+		e.Referer = clip(logUnescape(m[7]), 512)
 	}
 	if m[8] != "-" {
-		e.UA = clip(m[8], 512)
+		e.UA = clip(logUnescape(m[8]), 512)
 	}
 	if m[9] != "" {
 		e.Site = m[9]
@@ -376,6 +476,49 @@ func parseLine(line string) (Entry, bool) {
 		e.Time = time.Now()
 	}
 	return e, true
+}
+
+// logUnescape 还原 nginx log_format 的转义（escape=default / escape=json 的字符集交集）：
+// `"` `\\` `\n` `\r` `\t` 与 `\xHH`。只处理反斜杠序列，不含反斜杠的字段原样返回。
+// 不还原 `\xHH` 会把中文 UA 变成字面量；不还原 `\"` 则整行根本匹配不上。
+func logUnescape(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' || i+1 >= len(s) {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		switch s[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case '"':
+			b.WriteByte('"')
+		case '\\':
+			b.WriteByte('\\')
+		case 'x':
+			if i+2 < len(s) {
+				if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+					b.WriteByte(byte(v))
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('x')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 // clip 截断过长的日志字段（UA/Referer 可能远超正常长度），并保证截断处仍是合法 UTF-8。
@@ -441,6 +584,9 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 		Minutes: minutes, Countries: []CountryAgg{}, Cities: []CityAgg{}, Sites: []SiteAgg{},
 		Statuses: map[string]int64{}, Recent: []Entry{}, GeoLoaded: s.geo.Loaded(),
 	}
+	s.mu.Lock()
+	sum.Parse = s.parseHealthLocked()
+	s.mu.Unlock()
 	// 展示屏蔽配置：nil 时 masked 恒为 false，下面的判断退化为一次指针判空，无额外开销。
 	mask := s.maskSnapshot()
 	sum.Mask = MaskConfig{Mode: MaskModeOff}

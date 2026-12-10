@@ -30,6 +30,9 @@ type RestoreResult struct {
 	Restored []string `json:"restored"`
 	Skipped  []string `json:"skipped"`
 	Errors   []string `json:"errors"`
+	// RestartRequired 为真时表示数据库已校验并暂存，需要重启面板才会真正生效。
+	// 非数据库项（证书/nginx/compose/插件数据）在本次恢复中已就地生效。
+	RestartRequired bool `json:"restartRequired"`
 }
 
 // List 扫描本地备份目录，返回按时间倒序的备份记录。

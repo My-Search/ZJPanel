@@ -4,10 +4,19 @@
   "update.changelog_fetch_failed": "更新日志拉取失败: {error}",
   "update.apply_failed": "应用更新失败",
   "update.apply_in_progress": "更新已在进行中，请勿重复点击",
+  "update.apply_started": "更新已在后台开始，页面会实时显示进度；重启期间面板与站点会短暂中断",
   "update.apply_no_download_url": "版本清单未提供下载地址，无法自更新；请在宿主机执行 ./update.sh",
   "update.apply_repo_unrecognized": "无法从更新清单 URL 识别 GitHub 仓库（{url}）",
   "update.apply_download_failed": "下载失败: {error}",
-  "update.apply_hash_failed": "二进制 SHA-256 校验失败（期望 {expected}，实际 {actual}），已拒绝更新以防篡改",
-  "update.apply_binary_ready": "新版本 {tag}（{size} MB）已下载并替换，面板正在重启，页面将在数秒后自动恢复。",
-  "update.apply_compose_ready": "compose 已固定为 {image}，已清理本地旧镜像，正在重建容器并拉取新镜像，页面将在数十秒后自动恢复。"
+  "update.apply_hash_failed": "二进制 SHA-256 校验失败（期待 {expected}，实际 {actual}），已拒绝更新以防篡改",
+  "update.phase_prepare": "正在准备更新",
+  "update.phase_pull": "正在拉取新镜像 {image}（首次拉取可能较慢）",
+  "update.phase_pin": "正在更新部署配置（compose 镜像标签）",
+  "update.phase_recreate": "正在重建容器（站点与面板会短暂中断）",
+  "update.phase_download": "正在下载新版面板二进制",
+  "update.phase_replace": "正在校验并替换二进制文件",
+  "update.phase_restart": "新版已就位，正在重启面板",
+  "update.recreate_failed": "容器重建失败：{error}（compose 配置已回滚，旧版本继续运行）",
+  "update.state_interrupted": "上次更新在完成前被中断（进程停止或重启），请重试或查看面板日志",
+  "update.state_version_unchanged": "更新已执行但运行版本仍是 {current}（目标 {target}），未生效"
 }

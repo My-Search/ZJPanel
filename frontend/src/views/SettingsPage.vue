@@ -56,6 +56,13 @@
             </a-button>
           </a-space>
           <a-alert v-if="restarting" type="info" show-icon :message="restartingMessage" />
+          <!-- 上次更新的真实结果（状态文件跨重启保留）：失败必须看得见原因，成功提示重新登录 -->
+          <a-alert v-else-if="updateState?.state === 'failed'" type="error" show-icon closable
+            :message="t('settings.update.failedAlert', { error: updateState.error || '—' })"
+            :description="t('settings.update.failedHint')" @close="ackUpdateState" />
+          <a-alert v-else-if="updateState?.state === 'done'" type="success" show-icon closable
+            :message="t('settings.update.doneAlert', { version: fmtVer(updateState.version || updateState.target || '') })"
+            :description="t('settings.update.doneRelogin')" @close="ackUpdateState" />
           <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
             :message="info.updateAvailable
               ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })
@@ -385,6 +392,7 @@ import { DownOutlined } from '@ant-design/icons-vue'
 import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } from '../api'
 import { browserLocale, currentLocale, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { fmtDate, fmtDuration } from '../utils/format'
+import { copyText } from '../utils/clipboard'
 import { useAuth } from '../store/auth'
 import AceEditor from '../components/AceEditor.vue'
 import SettingsAiTab from '../components/SettingsAiTab.vue'
@@ -471,6 +479,9 @@ const info = ref<any>(null)
 const checking = ref(false)
 const applying = ref(false)
 const restarting = ref(false)
+const restartPhase = ref('')
+// 后端落盘的更新状态（idle/running/done/failed）；跨进程重启保留，页面开页即展示真实结果
+const updateState = ref<any>(null)
 const changelogLoading = ref(false)
 const changelogFailed = ref(false)
 const restartElapsed = ref(0)
@@ -479,9 +490,10 @@ const restartingMessage = computed(() => {
   const base = info.value?.mode === 'container'
     ? t('settings.update.restartingContainer')
     : t('settings.update.restartingBinary')
-  return restartElapsed.value > 0
-    ? `${base} ${t('settings.update.restartingElapsed', { duration: fmtDuration(restartElapsed.value) })}`
-    : base
+  const parts = [base]
+  if (restartPhase.value) parts.push(t('settings.update.phaseHint', { phase: restartPhase.value }))
+  if (restartElapsed.value > 0) parts.push(t('settings.update.restartingElapsed', { duration: fmtDuration(restartElapsed.value) }))
+  return parts.join(' ')
 })
 // 检查更新返回的逐版本日志（新版本在前）；无更新时不展示
 type ChangelogEntry = {
@@ -864,10 +876,9 @@ const onKindChange = () => {
 
 // ---- 云盘 OAuth ----
 const copyRedirect = async () => {
-  try {
-    await navigator.clipboard.writeText(oauthRedirect.value)
+  if (await copyText(oauthRedirect.value)) {
     message.success(t('settings.backup.remote.redirectCopied'))
-  } catch {
+  } else {
     message.warning(t('settings.backup.remote.copyFailed'))
   }
 }
@@ -961,6 +972,7 @@ const load = async () => {
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     loadBackup()
     loadEntry()
+    loadUpdateState()
   } finally { loading.value = false }
 }
 
@@ -1000,34 +1012,64 @@ const loadChangelog = async () => {
 const applyUpdate = async () => {
   applying.value = true
   try {
-    const r = await post('/api/update/apply', {})
-    if (!r.ok) { message.error(r.error); return }
+    const r = await post<any>('/api/update/apply', {}, { timeout: 20000 })
+    if (!r.ok) { message.error(r.error || t('settings.update.applyFailed')); return }
     message.success(r.message || t('settings.update.appliedToast'))
+    updateState.value = { ...(updateState.value || {}), state: 'running' }
     await waitRestart()
+  } catch (e: any) {
+    // 无响应 = 请求发出后面板已开始重启，继续等状态；有响应则是明确拒绝（如重复点击）。
+    if (!e?.response) await waitRestart()
   } finally { applying.value = false }
 }
-// 等待面板重启完成：进程替换期间请求会失败（属预期），版本号变化即成功。
-// 用原生 fetch 轮询，避免 axios 拦截器在重启期间弹全局错误提示。
+// 公开只读更新状态：更新必然重启进程，而会话是内存态重启必失效；
+// 旧版轮询需登录的 /api/update/current 在重启后恒为 401，页面只能一直"更新中"到超时。
+// 阶段文案由后端按面板语言生成，这里只负责取回状态。
+const fetchUpdateStatus = async (): Promise<any | null> => {
+  try {
+    const resp = await fetch('/api/update/status', {
+      credentials: 'same-origin', cache: 'no-store',
+      headers: { 'X-ZJPanel-Locale': currentLocale() },
+    })
+    if (!resp.ok) return null
+    return await resp.json()
+  } catch { return null }
+}
+const loadUpdateState = async () => {
+  const st = await fetchUpdateStatus()
+  if (st) updateState.value = st
+}
+const ackUpdateState = async () => {
+  updateState.value = null
+  try { await post('/api/update/ack', {}, { silent: true }) } catch { /* ignore */ }
+}
+// 等待面板重启完成：以状态接口的 state/version 为准（失败立即中止，不再空等到超时）。
 const waitRestart = async () => {
-  const oldVersion = version.value || info.value?.current || ''
+  const oldVersion = info.value?.current || version.value || ''
   restarting.value = true
+  restartPhase.value = ''
   restartElapsed.value = 0
   restartTick = window.setInterval(() => { restartElapsed.value++ }, 1000)
-  // 容器更新要在宿主机拉取新镜像后重建，慢网可能超过 3 分钟；给足 10 分钟。
-  const maxTries = info.value?.mode === 'container' ? 300 : 90
+  // 容器更新要先拉镜像再重建，慢网可能十几分钟；给足 30 分钟，期间有真实阶段可看。
+  const deadline = Date.now() + 30 * 60 * 1000
   try {
-    for (let i = 0; i < maxTries; i++) {
+    while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 2000))
-      try {
-        const resp = await fetch('/api/update/current', { credentials: 'same-origin' })
-        if (!resp.ok) continue
-        const v = (await resp.json())?.version
-        if (v && v !== oldVersion) {
-          message.success(t('settings.update.updatedToast', { version: v }))
-          setTimeout(() => location.reload(), 1200)
-          return
-        }
-      } catch { /* 重启中，稍后重试 */ }
+      const st = await fetchUpdateStatus()
+      if (!st) continue // 重建/重启中，连接还未恢复
+      updateState.value = st
+      if (st.phase) restartPhase.value = st.phase
+      if (st.state === 'failed') {
+        message.error(t('settings.update.failedAlert', { error: st.error || '—' }))
+        return
+      }
+      const v = st.version
+      const changed = !!oldVersion && !!v && v !== oldVersion
+      if (st.state === 'done' || changed) {
+        message.success(t('settings.update.updatedToast', { version: fmtVer(v || info.value?.latest || '') }))
+        setTimeout(() => location.reload(), 1200)
+        return
+      }
     }
     message.warning(t('settings.update.timeoutToast'))
   } finally {

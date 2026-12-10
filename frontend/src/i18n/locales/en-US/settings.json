@@ -43,9 +43,10 @@
       "check": "Check for updates",
       "applyContainer": "One-click update (rebuild container)",
       "applyBinary": "One-click update (download & restart)",
-      "restartingContainer": "The compose image tag is pinned and old local images are cleaned up. Rebuilding the container and pulling the new image (sites are briefly interrupted). The page refreshes automatically once the panel is back ...",
+      "restartingContainer": "Updating the container: pulling the image, then rebuilding (sites are briefly interrupted). The page refreshes automatically once the panel is back ...",
       "restartingBinary": "The new version is in place. The panel is restarting; the page refreshes automatically once it is back ...",
       "restartingElapsed": "Waiting {duration}",
+      "phaseHint": "Current stage: {phase}",
       "available": "New version {latest} available (current {current})",
       "upToDate": "You are on the latest version {current}",
       "devBuild": "This is a development build (running locally): one-click update is unavailable. Rebuild the binary to upgrade locally; for server deployments, use one-click update in the panel or run ./update.sh on the host.",
@@ -63,7 +64,12 @@
       "ghMirror": "If GitHub is slow from the server, set ZJPANEL_GH_MIRROR (e.g. https://ghfast.top) in the deployment environment to speed up downloads.",
       "appliedToast": "Update started; the panel will restart automatically",
       "updatedToast": "Panel updated to {version}. The page is about to refresh",
-      "timeoutToast": "No version change detected in the expected time. Refresh the page manually to confirm"
+      "timeoutToast": "Update progress has not changed for a long time. Refresh the page to confirm the version; if it is still the old one, run ./update.sh on the host or check the panel logs.",
+      "applyFailed": "Could not start the update. Try again later",
+      "failedAlert": "Update failed: {error}",
+      "failedHint": "The old version is still running. Make sure the network and image registry are reachable, then retry, or run ./update.sh on the host.",
+      "doneAlert": "Updated to {version}",
+      "doneRelogin": "Restarting the panel resets login sessions. Please sign in again to continue."
     },
     "maintenance": {
       "save": "Save template",

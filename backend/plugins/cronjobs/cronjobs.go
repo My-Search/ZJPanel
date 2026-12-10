@@ -102,6 +102,10 @@ type Plugin struct {
 	logs     map[string][]RunLog // 每 task 环形保留最近 20 次（已结束）
 	runs     map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
 	runOrder []string            // run 插入顺序，用于淘汰旧记录
+	// entryMu 专管 entryIDs：schedule / 删除 / 加载会并发访问这张表，
+	// 裸 map 并发写会直接触发 Go runtime fatal（concurrent map writes，整进程被杀）。
+	// 与 p.mu 分开，避免「持 p.mu 时调 schedule」形成锁序依赖。
+	entryMu sync.Mutex
 }
 
 func New() sdk.Plugin {
@@ -197,6 +201,11 @@ func (p *Plugin) saveTasks() error {
 
 // schedule 注册 cron 调度（先移除旧条目）。
 func (p *Plugin) schedule(id string, t *Task) {
+	// 整个「摘旧条目 → 加新条目 → 记入表」在一把锁内完成：
+	// 并发保存同一任务时，否则两个 AddFunc 都会成功，旧条目被覆盖后永不摘除，
+	// 任务会被调度两次。
+	p.entryMu.Lock()
+	defer p.entryMu.Unlock()
 	if old, ok := p.entryIDs[id]; ok {
 		p.cron.Remove(old)
 		delete(p.entryIDs, id)
@@ -339,10 +348,12 @@ func (p *Plugin) apiDelete(w http.ResponseWriter, r *http.Request) {
 	delete(p.logs, id)
 	err := p.saveTasks()
 	p.mu.Unlock()
+	p.entryMu.Lock()
 	if old, ok := p.entryIDs[id]; ok {
 		p.cron.Remove(old)
 		delete(p.entryIDs, id)
 	}
+	p.entryMu.Unlock()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": i18n.LocalizeDetail(loc, i18n.Wrap(err, "plugin.cronjobs.error.save_tasks", nil))})
 		return

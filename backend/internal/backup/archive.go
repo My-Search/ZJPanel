@@ -397,6 +397,7 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 	tr := tar.NewReader(gr)
 
 	res := &RestoreResult{Items: items}
+	dbStaged := false
 	restoreSet := map[string]bool{}
 	for _, it := range items {
 		restoreSet[it] = true
@@ -427,7 +428,11 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 			res.Errors = append(res.Errors, err.Error())
 			continue
 		}
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		mode := os.FileMode(0o644)
+		if item == ItemDatabase {
+			mode = 0o600
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			continue
@@ -439,8 +444,20 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 		}
 		out.Close()
 		res.Restored = append(res.Restored, hdr.Name)
+		if item == ItemDatabase {
+			dbStaged = true
+		}
 		if len(res.Restored)%100 == 0 {
 			emitStep(step, "job.backup.restored", map[string]any{"n": len(res.Restored)})
+		}
+	}
+	// 数据库走两阶段提交：这里只是解到暂存目录，校验通过后标记为「重启后生效」。
+	// 非数据库项（证书/nginx/compose/插件数据）仍是就地写入，与原行为一致。
+	if dbStaged {
+		if err := s.markRestorePending(); err != nil {
+			res.Errors = append(res.Errors, err.Error())
+		} else {
+			res.RestartRequired = true
 		}
 	}
 	return res, nil
@@ -451,7 +468,12 @@ func (s *Service) restoreTarget(archive string) (string, error) {
 	archive = filepath.ToSlash(strings.TrimPrefix(archive, "/"))
 	switch {
 	case strings.HasPrefix(archive, "db/"):
-		return filepath.Join(s.cfg.DataDir, filepath.Base(archive)), nil
+		base := filepath.Base(archive)
+		if !allowedDBFileName(base) {
+			return "", fmt.Errorf("备份包包含不允许的数据库文件名: %s", base)
+		}
+		// 解到暂存目录，绝不在运行中直接覆盖 DataDir 里的主库。
+		return filepath.Join(s.cfg.DataDir, restoreStagingDir, base), nil
 	case strings.HasPrefix(archive, "certs/"):
 		return safeJoin(filepath.Join(s.cfg.DataDir, "certs"), strings.TrimPrefix(archive, "certs/"))
 	case archive == "security/policy.json":

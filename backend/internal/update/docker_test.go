@@ -97,8 +97,12 @@ func TestRewriteComposeImage(t *testing.T) {
 	}
 
 	newImage := repo + ":v1.2.3"
-	if err := rewriteComposeImage(file, repo, newImage); err != nil {
+	changed, err := rewriteComposeImage(file, repo, newImage)
+	if err != nil {
 		t.Fatalf("rewriteComposeImage: %v", err)
+	}
+	if !changed {
+		t.Error("应报告已改写 compose")
 	}
 	got, err := os.ReadFile(file)
 	if err != nil {
@@ -119,6 +123,10 @@ func TestRewriteComposeImage(t *testing.T) {
 	if string(bak) != original {
 		t.Error(".bak 内容与原文件不一致")
 	}
+	// 幂等：已是目标 tag 时报告 changed=false（启动自愈可反复执行）
+	if changedAgain, err := rewriteComposeImage(file, repo, newImage); err != nil || changedAgain {
+		t.Errorf("重复固化应幂等，changed=%v err=%v", changedAgain, err)
+	}
 }
 
 func TestRewriteComposeImageRejectsMismatch(t *testing.T) {
@@ -128,7 +136,7 @@ func TestRewriteComposeImageRejectsMismatch(t *testing.T) {
 	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := rewriteComposeImage(file, "ghcr.io/my-search/zjpanel", "ghcr.io/my-search/zjpanel:v1"); err == nil {
+	if _, err := rewriteComposeImage(file, "ghcr.io/my-search/zjpanel", "ghcr.io/my-search/zjpanel:v1"); err == nil {
 		t.Error("镜像不匹配应拒绝改写")
 	}
 	got, _ := os.ReadFile(file)
