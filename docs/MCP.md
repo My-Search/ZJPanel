@@ -1,0 +1,24 @@
+> 本文是 README 的详细附录：MCP 端点、工具分组、API Key 作用域与插件继承官方 MCP 的完整规则。
+
+# MCP 接入（详解）
+
+面板「MCP」页生成 API Key，客户端配置：
+
+```json
+{ "mcpServers": { "zjpanel": { "url": "http://面板IP:9000/mcp", "headers": { "X-Api-Key": "<key>" } } } }
+```
+
+v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）。旧工具仍保留在 `/mcp` 兼容，但标记 legacy；内置 AI 运维默认只注入域工具 + 文件/通知/概览等基础工具。
+
+**插件工具默认收纳**：插件启用后，其 `RegisterMCPToolWithOptions` 声明的工具自动归入 `plugin:<插件ID>` 组，不出现在 `/mcp` 的 `tools/list` 中。调用方需要时：
+
+1. `expand_tools({ "group": "plugin:<插件ID>" })` 取得该插件全部工具的名称、说明与参数 schema（每次只能展开一个组）；
+2. `call_tool({ "name": "<插件ID>_<工具名>", "arguments": { ... } })` 调用。
+
+收纳只影响工具清单可见性，不改变权限：API Key 的 `read / write / admin` 作用域、危险动作 `confirm=true`、审计都按被调用的目标工具执行。插件停用/卸载后组自动消失；外接客户端按工具名直调仍兼容，内置 AI 运维则强制走 `expand_tools` + `call_tool`。例如内置「Agent浏览器」插件提供的工具在 `plugin:browser` 组中，先展开该组再调用 `browser_admin`。
+
+组说明取自插件 `Meta.MCPToolsSummary`（外部插件 `plugin.yaml` 的 `mcpToolsSummary`），只描述真正注册成 MCP 工具的能力，不复用插件描述——避免模型照着「含前端页的完整能力」去调用不存在的工具。工具名统一 `<插件ID>_<工具名>`，插件内部重复写前缀会自动去重。
+
+**插件继承官方 MCP**：插件可在 `OnInit` 通过 `ctx.RegisterInheritedMCP(...)` 声明 HTTP/SSE 型远程 MCP（如 Cloudflare 官方 `https://mcp.cloudflare.com/mcp`，Code Mode 仅 `search`/`execute` 两个工具）。面板自动拉取工具清单，以 `<插件ID>_<声明ID>_<远端工具名>` 并入该插件收纳组；AI 运维与外部 `/mcp` 客户端同样经 `expand_tools` / `call_tool` 使用。URL、Token 与开关由插件自己的设置表单维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 读写），不进入设置页「外部 MCP」。未显式列入 `ReadOnlyTools` 的远端工具默认按处置类门控；工具数超过 `MaxTools`（默认 100）直接拒绝同步，防止 `?codemode=false` 灌入数千工具。工具快照只缓存清单与端点摘要，不保存 Token。Cloudflare 插件默认开启，可在插件设置关闭。
+
+API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作（危险动作还需显式 `confirm=true`）。旧 Key 未设置作用域时按 admin 兼容；建议新 Key 默认 read，按需升级。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。

@@ -1,8 +1,11 @@
 # ZJPanel 单容器部署（nginx + 面板 + docker CLI 同容器，host 网络模式）
 #
-# 首次部署：
+# 首次部署（自动从仓库拉取部署文件，无需手动下载）：
 #   mkdir -p /opt/zjpanel && cd /opt/zjpanel
-#   下载本文件与 update.sh 放到此目录，然后 docker compose up -d
+#   curl -fsSLO https://raw.githubusercontent.com/My-Search/ZJPanel/main/deploy/docker-compose.yml
+#   curl -fsSLO https://raw.githubusercontent.com/My-Search/ZJPanel/main/deploy/update.sh
+#   chmod +x update.sh && docker compose up -d
+#   固定版本：把 URL 中的 main 换成 tag（如 v1.13.0）
 #
 # 应用目录映射：默认 /opt:/opt（宿主机 /opt ↔ 容器 /opt，容器内路径=宿主机路径）
 #   在面板「应用 → 通过 docker-compose.yml 文件导入」中选择 /opt 下的应用目录导入即可。
