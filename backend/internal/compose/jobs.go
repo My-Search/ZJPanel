@@ -21,6 +21,12 @@ import (
 
 const maxJobLines = 4000
 
+// actionIdleTimeout 任务空闲上限：连续这么久没有任何输出才判定卡死并终止。
+// compose 单步本身可能很慢（构建、导出镜像层、拉镜像），但它们都会持续刷进度；
+// 用「无输出时长」而不是「总时长」做上限，才不会把正常的长构建误杀。
+// 变量而非常量：测试需要缩短它。
+var actionIdleTimeout = 8 * time.Minute
+
 // ActionJob 一次 compose 生命周期操作。元信息（ID/Project 等）发布前写定免锁，
 // status/输出行等可变部分由 mu 保护，统一经 View() 对外读取。
 type ActionJob struct {
@@ -31,12 +37,15 @@ type ActionJob struct {
 	Action    string
 	StartedAt time.Time
 
-	mu      sync.Mutex
-	status  string // running | success | error
-	errStr  string
-	endedAt time.Time
-	lines   []string
-	trimmed int // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
+	mu       sync.Mutex
+	status   string // running | success | error
+	errStr   string
+	endedAt  time.Time
+	lines    []string
+	trimmed  int               // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
+	cancel   context.CancelFunc // 运行期装入，供 StopAction 中断进程；结束时清空
+	stopped  bool              // 用户手动停止（收尾文案与空闲超时区分）
+	timedOut bool              // 空闲看门狗触发的终止
 }
 
 // JobView 任务快照：元信息 + 自全局行号 Start 起的输出行
@@ -114,6 +123,47 @@ func (j *ActionJob) running() bool {
 	return j.status == "running"
 }
 
+// attachCancel 登记取消函数；任务已结束时立即丢弃（避免对已结束任务再发 cancel）。
+func (j *ActionJob) attachCancel(cancel context.CancelFunc) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.status != "running" {
+		return
+	}
+	j.cancel = cancel
+}
+
+// requestStop 手动终止运行中的任务；没有运行中任务时返回 false。
+func (j *ActionJob) requestStop() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.status != "running" || j.cancel == nil {
+		return false
+	}
+	j.stopped = true
+	j.cancel()
+	return true
+}
+
+// markTimedOut 空闲看门狗收敛：结束后由 runAction 读回状态决定收尾文案。
+func (j *ActionJob) markTimedOut() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.timedOut = true
+}
+
+func (j *ActionJob) stopRequested() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.stopped
+}
+
+func (j *ActionJob) idleTimedOut() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.timedOut
+}
+
 // actionTopic 该项目某个文件操作任务的 WS 主题。
 // 主题带文件名：一级与二级可并发执行，输出不能串线；文件名为空（一级）时退回旧主题名。
 func (s *Service) actionTopic(projectID uint, file string) string {
@@ -186,9 +236,31 @@ func (s *Service) LatestJob(id uint, file string) *ActionJob {
 	return s.jobs[jobKey(id, composeFileValue(name, primary))]
 }
 
-// runAction 执行 docker compose 命令并逐行推送输出；结束时广播 done 帧
+// StopAction 手动终止该项目某个文件正在执行的任务（进程被终止，任务以 error 收尾）。
+func (s *Service) StopAction(id uint, file string) error {
+	var rec model.ComposeProject
+	if err := s.db.First(&rec, id).Error; err != nil {
+		return fmt.Errorf("项目不存在")
+	}
+	name, err := resolveComposeFile(rec.Dir, file)
+	if err != nil {
+		return err
+	}
+	primary, _ := primaryComposeFile(rec.Dir)
+	s.jobsMu.Lock()
+	job := s.jobs[jobKey(id, composeFileValue(name, primary))]
+	s.jobsMu.Unlock()
+	if job == nil || !job.requestStop() {
+		return fmt.Errorf("当前没有正在执行的任务")
+	}
+	return nil
+}
+
+// runAction 执行 docker compose 命令并逐行推送输出；结束时广播 done 帧。
+// 超时策略：连续 actionIdleTimeout 无输出才终止（并非总时长上限），
+// 因为构建/导层/拉镜像这类步骤单步耗时可远超几分钟，但会持续输出进度。
 func (s *Service) runAction(rec *model.ComposeProject, job *ActionJob, args []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = rec.Dir
@@ -209,27 +281,68 @@ func (s *Service) runAction(rec *model.ComposeProject, job *ActionJob, args []st
 		s.broadcastDone(job)
 		return
 	}
+	job.attachCancel(cancel)
+	// progress 为线输出信号（容量 1，只表示「有输出」不排队）；watchDone 关闭看门狗。
+	progress := make(chan struct{}, 1)
+	watchDone := make(chan struct{})
+	go watchIdle(cancel, job, progress, watchDone)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); s.scanJobOutput(job, stdout) }()
-	go func() { defer wg.Done(); s.scanJobOutput(job, stderr) }()
+	go func() { defer wg.Done(); s.scanJobOutput(job, stdout, progress) }()
+	go func() { defer wg.Done(); s.scanJobOutput(job, stderr, progress) }()
 	wg.Wait()
+	close(watchDone)
 	waitErr := cmd.Wait()
-	if waitErr == nil && ctx.Err() != nil {
-		waitErr = fmt.Errorf("执行超时（超过 5 分钟已终止）")
+	// 收尾文案必须排在被杀进程的原始退出错误（Windows 上是 "signal: killed"）前面，
+	// 否则用户只看得到一句无意义的死亡信号，不知道是超时还是自己点了停止。
+	switch {
+	case waitErr == nil:
+		// 进程正常退出。看门狗可能在收尾瞬间刚好火，这里以退出码为准，忽略该竞态。
+	case job.stopRequested():
+		waitErr = fmt.Errorf("已手动停止（进程已终止）")
+	case job.idleTimedOut():
+		waitErr = fmt.Errorf("执行超时：连续 %d 分钟无输出，已终止", int(actionIdleTimeout/time.Minute))
 	}
 	job.finish(waitErr)
 	s.broadcastDone(job)
 }
 
+// watchIdle 空闲看门狗：每收到一次输出就重置计时，连续 actionIdleTimeout 无输出则终止进程。
+func watchIdle(cancel context.CancelFunc, job *ActionJob, progress <-chan struct{}, done <-chan struct{}) {
+	timer := time.NewTimer(actionIdleTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-progress:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(actionIdleTimeout)
+		case <-timer.C:
+			job.markTimedOut()
+			cancel()
+			return
+		case <-done:
+			return
+		}
+	}
+}
+
 // scanJobOutput 逐行消费命令输出。按 \r 或 \n 切分——compose 非终端下拉镜像进度
 // 用 \r 原地刷新，逐帧可见才能实时显示下载百分比。
-func (s *Service) scanJobOutput(job *ActionJob, r io.Reader) {
+func (s *Service) scanJobOutput(job *ActionJob, r io.Reader, progress chan<- struct{}) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	sc.Split(splitCRLF)
 	for sc.Scan() {
 		job.push(s, sc.Text())
+		select {
+		case progress <- struct{}{}:
+		default: // 看门狗只需知道「有动静」，堆积无意义
+		}
 	}
 }
 

@@ -511,6 +511,20 @@ func (s *Server) registerComposeRoutes() {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "jobId": job.ID, "status": "running"})
 	})
 	// 操作任务快照：返回自全局行号 since 起的输出行（WS 断连补齐 / 页面刷新恢复实时视图）
+	// 手动终止当前任务（进程被终止，任务以 error 收尾；用于长时间无进度或误触发）
+	g.POST("/:id/stop", func(c *gin.Context) {
+		var req struct{ File string }
+		if err := c.ShouldBindJSON(&req); err != nil {
+			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
+			return
+		}
+		if err := s.Compose.StopAction(idParam(c), req.File); err != nil {
+			failErr(c, http.StatusBadRequest, "compose.stop_action_failed", err)
+			return
+		}
+		s.audit(c, "compose.stop", c.Param("id"))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
 	g.GET("/:id/job", func(c *gin.Context) {
 		job := s.Compose.LatestJob(idParam(c), c.Query("file"))
 		if job == nil {

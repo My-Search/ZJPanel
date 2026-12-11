@@ -38,7 +38,7 @@ func (s *Server) regAppAdmin() {
 		"domain":      map[string]any{"type": "string", "description": "要绑定的站点域名"},
 		"ssl":         map[string]any{"type": "boolean", "description": "是否开启 HTTPS"},
 		"disabled":    map[string]any{"type": "boolean", "description": "set_disabled：true 停用 / false 恢复"},
-		"op":          map[string]any{"type": "string", "enum": []string{"up", "down", "restart", "logs"}, "description": "action 动作的 compose 操作"},
+		"op":          map[string]any{"type": "string", "enum": []string{"up", "down", "restart", "logs", "stop"}, "description": "action 动作：up/down/restart/logs 走 compose；stop 终止正在执行的任务"},
 		"since":       map[string]any{"type": "integer", "description": "job：从第几行开始取日志，默认 0"},
 		"containerId": map[string]any{"type": "string", "description": "容器 ID 或名称"},
 		"tail":        map[string]any{"type": "integer", "description": "container_logs 行数，默认 100"},
@@ -60,7 +60,7 @@ func (s *Server) regAppAdmin() {
 		{Name: "write_decl", Desc: "把当前应用站点写入目录声明文件", Mut: true},
 		{Name: "refresh", Desc: "重解析 compose 服务；上游端口失效时自动纠正", Mut: true},
 		{Name: "set_disabled", Desc: "标记应用停用/恢复（只改运维状态，不动容器）", Mut: true},
-		{Name: "action", Desc: "异步执行 compose up/down/restart/logs，返回 jobId", Mut: true, Long: true},
+		{Name: "action", Desc: "异步执行 compose up/down/restart/logs，返回 jobId；op=stop 终止正在跑的任务", Mut: true, Long: true},
 		{Name: "job", Desc: "查看应用最近一次 compose 操作任务与日志"},
 		{Name: "delete", Desc: "从面板删除应用并下线其全部站点（保留目录与声明，容器不动）", Dest: true},
 		{Name: "restore", Desc: "恢复已删除应用（解除隐藏标记）", Mut: true},
@@ -210,6 +210,12 @@ func (s *Server) regAppAdmin() {
 			if op == "" {
 				op = "up"
 			}
+			if op == "stop" {
+				if err := s.Compose.StopAction(mcpUint(args, "projectId"), mcpStr(args, "file")); err != nil {
+					return "", err
+				}
+				return mcpJSON(map[string]any{"ok": true, "stopped": true})
+			}
 			job, err := s.Compose.StartAction(mcpUint(args, "projectId"), mcpStr(args, "file"), op)
 			if err != nil {
 				return "", err
@@ -284,22 +290,22 @@ func (s *Server) regAppAdmin() {
 
 func (s *Server) regSiteAdmin() {
 	props := map[string]any{
-		"siteId":        map[string]any{"type": "integer", "description": "站点 ID"},
-		"domain":        map[string]any{"type": "string", "description": "域名"},
-		"type":          map[string]any{"type": "string", "enum": []string{"proxy", "static"}, "description": "站点类型"},
-		"upstream":      map[string]any{"type": "string", "description": "反代目标 host:port"},
-		"root":          map[string]any{"type": "string", "description": "静态站点目录"},
-		"ssl":           map[string]any{"type": "boolean", "description": "是否开启 HTTPS"},
-		"sslCertPath":   map[string]any{"type": "string", "description": "手动证书文件路径（与 sslKeyPath 成对）"},
-		"sslKeyPath":    map[string]any{"type": "string", "description": "手动私钥文件路径"},
-		"sslCertInfoId": map[string]any{"type": "integer", "description": "证书仓库中的证书 ID"},
+		"siteId":           map[string]any{"type": "integer", "description": "站点 ID"},
+		"domain":           map[string]any{"type": "string", "description": "域名"},
+		"type":             map[string]any{"type": "string", "enum": []string{"proxy", "static"}, "description": "站点类型"},
+		"upstream":         map[string]any{"type": "string", "description": "反代目标 host:port"},
+		"root":             map[string]any{"type": "string", "description": "静态站点目录"},
+		"ssl":              map[string]any{"type": "boolean", "description": "是否开启 HTTPS"},
+		"sslCertPath":      map[string]any{"type": "string", "description": "手动证书文件路径（与 sslKeyPath 成对）"},
+		"sslKeyPath":       map[string]any{"type": "string", "description": "手动私钥文件路径"},
+		"sslCertInfoId":    map[string]any{"type": "integer", "description": "证书仓库中的证书 ID"},
 		"composeProjectId": map[string]any{"type": "integer", "description": "关联网页应用 ID（可选）"},
 		"maintenanceHtml":  map[string]any{"type": "string", "description": "站点级维护页 HTML（可选）"},
-		"remark":        map[string]any{"type": "string", "description": "备注"},
-		"state":         map[string]any{"type": "string", "enum": []string{"enable", "disable", "maintenance"}, "description": "set_state 目标状态"},
-		"advanced":      map[string]any{"type": "boolean", "description": "set_advanced：是否进入高级 conf 模式"},
-		"conf":          map[string]any{"type": "string", "description": "conf_save 的 nginx 配置原文"},
-		"content":       map[string]any{"type": "string", "description": "维护页模板内容"},
+		"remark":           map[string]any{"type": "string", "description": "备注"},
+		"state":            map[string]any{"type": "string", "enum": []string{"enable", "disable", "maintenance"}, "description": "set_state 目标状态"},
+		"advanced":         map[string]any{"type": "boolean", "description": "set_advanced：是否进入高级 conf 模式"},
+		"conf":             map[string]any{"type": "string", "description": "conf_save 的 nginx 配置原文"},
+		"content":          map[string]any{"type": "string", "description": "维护页模板内容"},
 	}
 	s.regDomainTool("site_admin", "site", "站点运维：创建/修改/删除站点、启停与维护态、nginx conf 读写、高级模式、全局维护模板、nginx 测试/重载/重启", props, []mcpDomainAction{
 		{Name: "list", Desc: "列出全部站点与探测状态"},

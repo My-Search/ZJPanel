@@ -188,7 +188,8 @@
       "checkOutput": "请查看输出",
       "trimmed": "…（缓冲已裁剪，跳过 {n} 行）",
       "noOutput": "(无输出)",
-      "errorLine": "\n错误: {error}"
+      "errorLine": "\n错误: {error}",
+      "stop": "停止"
     },
     "logs": {
       "title": "日志 · {name}"

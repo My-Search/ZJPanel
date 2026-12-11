@@ -624,6 +624,10 @@ func (s *Service) Action(id uint, file, action string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = rec.Dir
 	out, err := cmd.CombinedOutput()
+	// 被强制终止的进程其退出错误是裸的 "signal: killed"，必须换成能看懂的原因。
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("执行超时（超过 5 分钟已终止；面板 UI 的任务走空闲超时，不受此限）")
+	}
 	return string(out), err
 }
 

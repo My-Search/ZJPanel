@@ -34,6 +34,7 @@
   "compose.probe_failed": "探测站点状态失败",
   "compose.reconcile_failed": "收敛应用状态失败",
   "compose.start_action_failed": "启动操作任务失败",
+  "compose.stop_action_failed": "终止操作任务失败",
   "compose.refresh_failed": "刷新项目状态失败",
   "compose.decl_failed": "读取声明文件失败",
   "compose.sync_decl_failed": "同步站点声明失败",

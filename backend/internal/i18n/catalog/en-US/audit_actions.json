@@ -19,6 +19,7 @@
   "audit.action.cert.task.run": "Ran certificate task",
   "audit.action.cert.task.save": "Saved certificate task",
   "audit.action.compose.action": "App action",
+  "audit.action.compose.stop": "Stop app action",
   "audit.action.compose.adopt": "Linked sites",
   "audit.action.compose.all-good": "Reconciled app state",
   "audit.action.compose.disabled": "Toggled app disabled state",

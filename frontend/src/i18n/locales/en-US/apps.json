@@ -188,7 +188,8 @@
       "checkOutput": "Check the output",
       "trimmed": "…(buffer trimmed, skipped {n} lines)",
       "noOutput": "(No output)",
-      "errorLine": "\nError: {error}"
+      "errorLine": "\nError: {error}",
+      "stop": "Stop"
     },
     "logs": {
       "title": "Logs · {name}"

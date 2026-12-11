@@ -19,6 +19,7 @@
   "audit.action.cert.task.run": "运行证书任务",
   "audit.action.cert.task.save": "保存证书任务",
   "audit.action.compose.action": "应用操作",
+  "audit.action.compose.stop": "终止应用操作",
   "audit.action.compose.adopt": "关联站点",
   "audit.action.compose.all-good": "应用状态对账",
   "audit.action.compose.disabled": "切换应用停用",

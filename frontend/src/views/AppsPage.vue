@@ -408,6 +408,13 @@
           <a-tag v-if="outStatus === 'running'" color="processing" style="margin: 0"><LoadingOutlined spin /> {{ t('apps.job.running', { seconds: outElapsed }) }}</a-tag>
           <a-tag v-else-if="outStatus === 'success'" color="success" style="margin: 0">{{ t('apps.job.done', { seconds: outElapsed }) }}</a-tag>
           <a-tag v-else-if="outStatus === 'error'" color="error" style="margin: 0">{{ t('apps.job.failed', { seconds: outElapsed }) }}</a-tag>
+          <a-button
+            v-if="outStatus === 'running'"
+            size="small"
+            danger
+            :loading="outStopping"
+            @click="stopOutJob"
+          >{{ t('apps.job.stop') }}</a-button>
         </a-space>
       </template>
       <pre ref="outBox" class="runlog" @scroll="onOutScroll">{{ outText || t('apps.job.waiting') }}</pre>
@@ -585,6 +592,7 @@ const outEndedAt = ref(0)
 const outJobProjectId = ref<number | null>(null)
 const outJobFile = ref('') // 任务作用的 compose 文件（空 = 一级）
 const outBox = ref<HTMLElement | null>(null)
+const outStopping = ref(false) // 已请求停止，等待任务真正的终帧回来
 let outNext = 0 // 已消费的全局行号（后端 \r/\n 切行的单调序号），WS 与快照据此去重
 let outStopWs: (() => void) | null = null
 let outElapsedTimer: any = null
@@ -884,6 +892,17 @@ const trackRunningJob = (projectId: number, file: string) => {
   pollOnce()
 }
 
+// 手动终止任务：后端发 cancel 终止 docker compose 进程，任务的终帧仍由 WS/snapshot 下发
+const stopOutJob = async () => {
+  if (outStatus.value !== 'running' || outJobProjectId.value == null) return
+  outStopping.value = true
+  try {
+    await post(`/api/compose/${outJobProjectId.value}/stop`, { file: outJobFile.value })
+  } catch { /* 拦截器已提示；任务可能刚好自己结束 */ }
+  // 进程被杀后还需等输出管道排空、终帧到达，故不在响应里直接改状态
+  setTimeout(() => { outStopping.value = false }, 3000)
+}
+
 const projAction = async (action: string) => {
   if (!selected.value?.id) { message.warning(t('apps.projects.notImported')); return }
   if (projBusy.value) { outOpen.value = true; return }
@@ -900,6 +919,7 @@ const projAction = async (action: string) => {
   outTitle.value = `${selected.value.name}${fileLabel} · ${action}`
   outOpen.value = true
   outAutoScroll = true
+  outStopping.value = false
   try {
     await post(`/api/compose/${selected.value.id}/action`, { action, file })
   } catch {
@@ -927,6 +947,7 @@ const resumeOutJob = async (projectId: number, projectName: string, file: string
   outTitle.value = `${projectName || r.job.project}${af ? ' · ' + af : ''} · ${r.job.action}`
   outOpen.value = true
   outAutoScroll = true
+  outStopping.value = false
   trackRunningJob(projectId, af)
 }
 

@@ -34,6 +34,7 @@
   "compose.probe_failed": "Failed to probe site status",
   "compose.reconcile_failed": "Failed to reconcile app states",
   "compose.start_action_failed": "Failed to start the action task",
+  "compose.stop_action_failed": "Failed to stop the action task",
   "compose.refresh_failed": "Failed to refresh the project state",
   "compose.decl_failed": "Failed to read the declaration file",
   "compose.sync_decl_failed": "Failed to sync the site declaration",
