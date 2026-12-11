@@ -27,14 +27,14 @@
             <div class="sk sk-sub"></div>
           </div>
           <template v-else>
-            <div class="stat-top" :title="t('dashboard.memory.title', { pct: (snap.memPct ?? 0).toFixed(1), text: snap.memTxt || '' })">
+            <div class="stat-top" :title="t('dashboard.memory.title', { pct: (snap.memPct ?? 0).toFixed(1), text: memDetail })">
               <div class="vbar" role="meter" :aria-valuenow="Math.round(snap.memPct ?? 0)" aria-valuemin="0" aria-valuemax="100" :aria-label="t('dashboard.memory.aria', { pct: Math.round(snap.memPct ?? 0) })"><div class="vfill" :class="level(snap.memPct)" :style="{ height: (snap.memPct ?? 0) + '%' }"></div></div>
               <div>
                 <div class="stat-label">{{ t('dashboard.memory.label') }}</div>
                 <div class="stat-value" :class="level(snap.memPct)">{{ Math.round(snap.memPct ?? 0) }}<span class="unit">%</span></div>
               </div>
             </div>
-            <div class="stat-sub">{{ fmtBytes(snap.memUsed) }} / {{ fmtBytes(snap.memTotal) }}</div>
+            <div class="stat-sub">{{ memDetail }}</div>
           </template>
         </a-card>
       </a-col>
@@ -203,6 +203,15 @@ const netRate = computed(() => {
   let v = (snap.value.netRateOut ?? 0) + (snap.value.netRateIn ?? 0), i = 0
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
   return { v: v.toFixed(i === 0 ? 0 : 1), u: units[i] + '/s' }
+})
+
+// 内存副行：物理内存用量，交换区（虚拟内存）配置了才追加在同一条里（不另起一行）。
+// Swap 总量为 0（未启用交换区/页面文件）时整段省略，避免出现「0B / 0B」的噪声。
+const memDetail = computed(() => {
+  const base = `${fmtBytes(snap.value.memUsed)} / ${fmtBytes(snap.value.memTotal)}`
+  const swapTotal = snap.value.swapTotal ?? 0
+  if (!swapTotal) return base
+  return `${base} · ${t('dashboard.memory.swap')} ${fmtBytes(snap.value.swapUsed ?? 0)} / ${fmtBytes(swapTotal)}`
 })
 
 // 磁盘：统计卡取第一个真实分区（通常即系统盘），明细进系统信息卡
