@@ -544,7 +544,8 @@
               :cancel-text="t('common.cancel')"
               @confirm="interruptSendNow"
             >
-              <a-button size="small" class="om-now" :loading="sending" :disabled="!canSend || uploading > 0" :title="t('opsagent.composer.sendNowTitle')">
+              <!-- 不在本按钮上加 loading 转圈：发送中的进度由右侧主按钮「排队/发送」统一表达，避免两个按钮同时旋转 -->
+              <a-button size="small" class="om-now" :disabled="!canSend || uploading > 0 || sending" :title="t('opsagent.composer.sendNowTitle')">
                 <template #icon><ThunderboltOutlined /></template>
               </a-button>
             </a-popconfirm>
