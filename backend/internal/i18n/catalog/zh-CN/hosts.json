@@ -18,6 +18,7 @@
   "hosts.uninstall_pending_warning": "卸载指令已下发，但 Agent 仍在线：请查看目标机 Agent 日志（Linux journalctl -u zjagent / macOS /var/log/zjagent.log / Windows %ProgramData%\\ZJPanel\\Agent\\agent.log），或在该机执行 zjagent uninstall --purge 后再删除记录",
   "hosts.local_no_rebind": "内置本机不运行 Agent，无需换绑",
   "hosts.rebind_failed": "换绑主机失败",
+  "hosts.panel_host_invalid": "无效的面板同机标记（仅支持 -1/0/1）",
   "hosts.transfer_active_rebind": "该主机有进行中的文件传输，请等待完成或取消后再换绑",
   "hosts.transfer_active_upgrade": "该主机有进行中的文件传输，请等待完成或取消后再升级",
   "hosts.local_no_upgrade": "内置本机不运行 Agent，无需升级",

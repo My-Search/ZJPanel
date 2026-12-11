@@ -21,10 +21,13 @@ type hostInfo struct {
 	CPUModel    string
 	Cores       int
 	Hostname    string
+	// NetAddrs 本机单播地址：面板用它判断这台主机是否与面板处于同一个网络
+	// 命名空间（宿主机纳管自己时可直接用 127.0.0.1 访问其服务）。
+	NetAddrs []string
 }
 
 func collectHostInfo() hostInfo {
-	h := hostInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, Cores: runtime.NumCPU()}
+	h := hostInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, Cores: runtime.NumCPU(), NetAddrs: localNetAddrs()}
 	h.Hostname, _ = os.Hostname()
 
 	name, ver, kernel, device := platformOSInfo()

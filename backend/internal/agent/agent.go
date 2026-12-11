@@ -28,6 +28,7 @@ import (
 	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/panelself"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/ws"
 )
@@ -183,12 +184,16 @@ const LocalHostDefaultName = "本机"
 func (s *Service) EnsureLocalHost() {
 	var h model.SshHost
 	if err := s.db.Where("local = ?", true).First(&h).Error; err == nil {
+		// 历史行可能是加列前的（on_panel_host=0）：内置本机就是面板自己，下面一次性纠正。
+		if !h.OnPanelHost {
+			_ = s.db.Model(&model.SshHost{}).Where("id = ?", h.ID).Update("on_panel_host", true)
+		}
 		return
 	}
 	h = model.SshHost{
 		Name: LocalHostDefaultName, Host: "127.0.0.1", Port: 22, Username: "root",
 		AuthType: "local", Local: true, AgentStatus: "local", AgentVersion: "内置",
-		Claimed: true,
+		Claimed: true, OnPanelHost: true,
 	}
 	if err := s.db.Create(&h).Error; err != nil {
 		slog.Warn("本机伪主机初始化失败", "err", err)
@@ -563,6 +568,11 @@ func (s *Service) helloUpdates(hostID uint, msg map[string]any, clientIP string,
 	if len(caps) > 0 {
 		upd["agent_caps"] = strings.Join(caps, ",")
 	}
+	// Agent 上报的本机地址：面板据此判定该主机是否与面板同网namespace。
+	// 旧 Agent 不带该字段，不能把已存值清空（此时靠主机地址与人工覆盖）。
+	if addrs := strList(msg["netAddrs"]); len(addrs) > 0 {
+		upd["net_addrs"] = strings.Join(addrs, ",")
+	}
 	// 回连即认领：命令安装建的记录是 claimed=false，等的是「Agent 真的连上来」
 	// 而不是人工点一下。原来只有 POST /:id/claim 会置真，前端又没有认领入口，
 	// 导致 Linux/Windows/macOS 三平台命令安装后永远显示「待认领」。
@@ -592,6 +602,11 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 	s.alive[hostID] = now
 	s.mu.Unlock()
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Updates(s.helloUpdates(hostID, msg, clientIP, now))
+	// 主机可能刚上报了 netAddrs：重算「与面板同网络命名空间」派生列，
+	// 让 AI 与前端立刻知道宿主机自纳管场景可以走内置浏览器 127.0.0.1。
+	if err := panelself.MarkHost(s.db, panelself.Current(), hostID); err != nil {
+		slog.Warn("重算主机面板标记失败", "host", hostID, "err", err)
+	}
 	// 上次升级的结果（Windows 由升级辅助进程写盘）随首个 hello 上报：
 	// 成或败都进主机事件，失败时把具体原因摆给用户，而不是只显示「还是旧版本」。
 	if ur, ok := msg["upgradeResult"].(map[string]any); ok && len(ur) > 0 {

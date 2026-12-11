@@ -23,6 +23,7 @@ func (s *Server) registerMCPOpsTools() {
 	s.regFirewallAdmin()
 	s.regBackupAdmin()
 	s.regPortForwardAdmin()
+	s.regMeshAdmin()
 }
 
 // ---------------- app_admin：应用（docker compose）全生命周期 ----------------

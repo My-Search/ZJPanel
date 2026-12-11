@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/panelself"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
 )
@@ -146,6 +148,7 @@ func (s *Server) registerHostRoutes() {
 	list := func(c *gin.Context) {
 		var hosts []model.SshHost
 		s.db.Order("local desc, id").Find(&hosts)
+		scope := panelself.Current()
 		items := make([]map[string]any, 0, len(hosts))
 		for _, h := range hosts {
 			online := h.Local || s.Agent.Online(h.ID)
@@ -168,7 +171,12 @@ func (s *Server) registerHostRoutes() {
 				"os": h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "kernel": h.Kernel,
 				"deviceModel": h.DeviceModel, "cpuModel": h.CPUModel, "cores": h.Cores,
 				"hostname": h.Hostname, "caps": h.AgentCaps, "meshIp": h.MeshIP,
-				"tunnelEnabled": h.TunnelEnabled, "tunnelStatus": h.TunnelStatus,
+				// 与面板同网络命名空间：浏览器可直接访问（宿主网络模式下即宿主机）。
+				"netAddrs":          h.NetAddrs,
+				"onPanelHost":       h.OnPanelHost,
+				"panelHostOverride": h.PanelHostOverride,
+				"browserReachable":  panelself.BrowserReachable(&h, scope),
+				"tunnelEnabled":     h.TunnelEnabled, "tunnelStatus": h.TunnelStatus,
 				"tunnelName": h.TunnelName, "tunnelError": h.TunnelError,
 				"outdated":     h.AgentStatus != "none" && h.AgentStatus != "local" && h.AgentVersion != "" && agent.VersionNewer(buildinfo.Version, h.AgentVersion),
 				"panelVersion": buildinfo.Version,
@@ -177,6 +185,51 @@ func (s *Server) registerHostRoutes() {
 		c.JSON(http.StatusOK, items)
 	}
 	g.GET("", list)
+
+	// 面板自检结论：loopbackIsHost 为真时，内置浏览器里的 127.0.0.1 就是宿主机。
+	// 前端用它解释主机徽标，AI 提示词也引用同一结论。
+	g.GET("/net-scope", func(c *gin.Context) {
+		c.JSON(http.StatusOK, panelself.Current())
+	})
+
+	// 人工改判「这台主机与面板同网络命名空间」：0 自动、1 强制是、-1 强制否。
+	// 自动判定依赖 IP/域名与 Agent 上报地址，域名解析或特殊网络下可能不准。
+	g.POST("/:id/panel-host", func(c *gin.Context) {
+		var req struct {
+			Override *int `json:"override"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.Override == nil {
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
+			return
+		}
+		v := *req.Override
+		if v < -1 || v > 1 {
+			fail(c, http.StatusBadRequest, "hosts.panel_host_invalid", nil)
+			return
+		}
+		id := idParam(c)
+		var h model.SshHost
+		if err := s.db.First(&h, id).Error; err != nil {
+			fail(c, http.StatusBadRequest, "hosts.not_found", gin.H{"id": id})
+			return
+		}
+		if err := s.db.Model(&model.SshHost{}).Where("id = ?", id).Update("panel_host_override", v).Error; err != nil {
+			failErr(c, http.StatusInternalServerError, "hosts.save_failed", err)
+			return
+		}
+		if err := panelself.MarkHost(s.db, panelself.Current(), id); err != nil {
+			slog.Warn("重算主机面板标记失败", "host", id, "err", err)
+		}
+		if err := s.db.First(&h, id).Error; err != nil {
+			failErr(c, http.StatusInternalServerError, "hosts.save_failed", err)
+			return
+		}
+		s.audit(c, "host.panel_host", fmt.Sprintf("%s override=%d", h.Name, v))
+		c.JSON(http.StatusOK, gin.H{
+			"ok": true, "onPanelHost": h.OnPanelHost,
+			"browserReachable": panelself.BrowserReachable(&h, panelself.Current()),
+		})
+	})
 
 	// 创建/更新主机。install=true 时立即通过 SSH 注入 Agent。
 	g.POST("", func(c *gin.Context) {
@@ -234,6 +287,7 @@ func (s *Server) registerHostRoutes() {
 				failErr(c, http.StatusInternalServerError, "hosts.save_failed", err)
 				return
 			}
+			_ = panelself.MarkHost(s.db, panelself.Current(), h.ID)
 			s.audit(c, "host.save", h.Name)
 			c.JSON(http.StatusOK, gin.H{"ok": true, "id": h.ID})
 			return
@@ -271,7 +325,17 @@ func (s *Server) registerHostRoutes() {
 		}
 		s.audit(c, "host.save", fmt.Sprintf("%s(%s)", h.Name, h.Host))
 
-		resp := gin.H{"ok": true, "id": h.ID}
+		// 新录入/改地址后重算「与面板同网络命名空间」：域名地址在这里解析一次，
+		// 命中就把宿主机标记出来，AI 与前端可立即用内置浏览器访问 127.0.0.1。
+		if err := panelself.MarkHost(s.db, panelself.Current(), h.ID); err != nil {
+			slog.Warn("重算主机面板标记失败", "host", h.ID, "err", err)
+		}
+		_ = s.db.First(&h, h.ID).Error
+
+		resp := gin.H{"ok": true, "id": h.ID,
+			"onPanelHost":      h.OnPanelHost,
+			"browserReachable": panelself.BrowserReachable(&h, panelself.Current()),
+		}
 		if req.Install {
 			out, err := s.installAgent(h.ID, orPanelURL(c, req.PanelURL))
 			resp["output"] = out
@@ -429,6 +493,8 @@ func (s *Server) registerHostRoutes() {
 			"agent_caps": "", "hostname": "", "os": "", "os_arch": "", "os_name": "", "os_version": "",
 			"kernel": "", "device_model": "", "cpu_model": "", "cores": 0, "remote_ip": "",
 			"agent_last_seen": nil, "claimed": false,
+			// 旧机器的本机地址不再属于这条记录；新机器 hello 会重新上报并重算标记。
+			"net_addrs": "", "on_panel_host": false,
 			"tunnel_status": tunnelStatus, "tunnel_name": "", "tunnel_error": "",
 			"tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
 		}

@@ -334,6 +334,9 @@ func (c *client) connect(ctx context.Context) error {
 		"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": hi.Hostname,
 		"osName": hi.OSName, "osVersion": hi.OSVersion, "kernel": hi.Kernel,
 		"deviceModel": hi.DeviceModel, "cpuModel": hi.CPUModel, "cores": hi.Cores,
+		// netAddrs 用于面板判定「这台主机是否与面板同网络命名空间」：
+		// 宿主机自纳管时浏览器可直接用 127.0.0.1 访问其服务。
+		"netAddrs":    hi.NetAddrs,
 		"caps":        agentCaps(),
 		"clockSkewMs": skew,
 	}

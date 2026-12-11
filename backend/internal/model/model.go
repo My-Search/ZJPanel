@@ -69,6 +69,16 @@ type SshHost struct {
 	TokenHash string `gorm:"size:64;index" json:"-"` // sha256(host token)，明文只在 Agent 配置里
 	Claimed   bool   `json:"claimed"`                // 命令安装的主机：回连后等待人工认领
 
+	// ---- 与面板同网络命名空间（浏览器可直达） ----
+	// NetAddrs 是 Agent hello 上报的本机单播地址（逗号分隔），面板据此判断该主机是否
+	// 与面板处于同一个网络命名空间；旧 Agent 不上报时为空。
+	NetAddrs string `gorm:"size:512;not null;default:''" json:"netAddrs"`
+	// OnPanelHost 是派生结论：该主机与面板共用网络命名空间（浏览器可用 127.0.0.1 /
+	// 本机地址直接访问）。由 internal/panelself 在保存主机、Agent 上线、启动时计算。
+	OnPanelHost bool `gorm:"column:on_panel_host;not null;default:false" json:"onPanelHost"`
+	// PanelHostOverride 人工判定：0 自动、1 强制是、-1 强制否；人工值优先于自动判定。
+	PanelHostOverride int `gorm:"not null;default:0" json:"panelHostOverride"`
+
 	// ---- 端口转发控制面 ----
 	PortFwdRevision     int64 `gorm:"not null;default:0" json:"portFwdRevision"`
 	PortFwdSyncRequired bool  `gorm:"not null;default:false" json:"portFwdSyncRequired"`

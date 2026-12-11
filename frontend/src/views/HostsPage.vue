@@ -40,6 +40,11 @@
               {{ h.name }}
               <a-tag v-if="h.local" class="mini-tag">{{ t('hosts.list.builtIn') }}</a-tag>
               <a-tag v-else-if="!h.claimed" class="mini-tag" color="orange">{{ t('hosts.list.unclaimed') }}</a-tag>
+              <a-tag
+                v-if="h.onPanelHost && !h.local" class="mini-tag"
+                :color="h.browserReachable ? 'blue' : 'default'"
+                :title="h.browserReachable ? t('hosts.list.panelHostBadgeTitle') : t('hosts.list.containerHostBadgeTitle')"
+              >{{ h.browserReachable ? t('hosts.list.panelHost') : t('hosts.list.containerHost') }}</a-tag>
             </div>
             <div class="host-addr mono">{{ addrText(h) }}</div>
             <div v-if="h.meshIp" class="host-mesh mono" :title="t('hosts.list.meshIpTitle')">
@@ -67,6 +72,11 @@
               {{ current.name }}
               <span class="status-pill" :class="'sp-' + statusTone(current)">{{ statusText(current) }}</span>
               <span v-if="current.outdated" class="status-pill sp-warn">{{ t('hosts.list.agentBehind', { from: fmtVer(current.agentVersion), to: fmtVer(current.panelVersion) }) }}</span>
+              <span
+                v-if="current.onPanelHost && !current.local" class="status-pill"
+                :class="current.browserReachable ? 'sp-info' : 'sp-off'"
+                :title="current.browserReachable ? t('hosts.list.panelHostBadgeTitle') : t('hosts.list.containerHostBadgeTitle')"
+              >{{ current.browserReachable ? t('hosts.list.panelHostPill') : t('hosts.list.containerHost') }}</span>
               <span v-if="current.meshIp" class="status-pill sp-info mesh-pill" :title="meshPillTitle(current)">
                 <ApartmentOutlined /> {{ current.meshIp }}
               </span>
@@ -403,6 +413,17 @@
                   <a-col :xs="24" :sm="12"><a-form-item :label="t('common.name')"><a-input v-model:value="edit.name" /></a-form-item></a-col>
                   <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.group')"><a-input v-model:value="edit.group" :placeholder="t('hosts.list.groupPlaceholder')" /></a-form-item></a-col>
                 </a-row>
+                <a-form-item :label="t('hosts.list.panelHostLabel')">
+                  <a-radio-group
+                    :value="current.panelHostOverride ?? 0"
+                    @change="(e: any) => setPanelHost(Number(e.target.value))"
+                  >
+                    <a-radio-button :value="0">{{ t('hosts.list.panelHostAuto') }}</a-radio-button>
+                    <a-radio-button :value="1">{{ t('hosts.list.panelHostYes') }}</a-radio-button>
+                    <a-radio-button :value="-1">{{ t('hosts.list.panelHostNo') }}</a-radio-button>
+                  </a-radio-group>
+                  <div class="hint">{{ t('hosts.list.panelHostHint') }}</div>
+                </a-form-item>
                 <a-form-item :label="t('hosts.list.panelUrlLabel')">
                   <a-input v-model:value="panelUrl" placeholder="https://panel.example.com" />
                   <div class="hint">{{ t('hosts.list.panelUrlHint') }}</div>
@@ -1098,6 +1119,22 @@ const removeHost = async () => {
   }
 }
 
+// 「面板定位」人工改判：0 自动、1 同机、-1 不同机。
+// 结论决定 AI 能否用内置浏览器直连 127.0.0.1，保存后立即刷新列表。
+const setPanelHost = async (override: number) => {
+  if (!current.value) return
+  try {
+    const r = await post<any>(`/api/hosts/${current.value.id}/panel-host`, { override })
+    current.value.panelHostOverride = override
+    current.value.onPanelHost = r.onPanelHost
+    current.value.browserReachable = r.browserReachable
+    message.success(t('hosts.list.panelHostSaved'))
+    await load()
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
+  }
+}
+
 const saveHost = async () => {
   saving.value = true
   try {
@@ -1205,6 +1242,7 @@ const saveNewHost = async () => {
     if (r.ok === false) { message.error(r.error || t('hosts.list.installFailed')); output.value = r.output || ''; outOpen.value = !!output.value }
     else {
       message.success(form.install ? t('hosts.list.savedAndInstalled') : t('hosts.list.saved'))
+      if (r.browserReachable) message.info(t('hosts.list.addDetectedHost'), 6)
       addOpen.value = false
       await load()
     }

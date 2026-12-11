@@ -34,6 +34,7 @@ import (
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/opsagent"
+	"zjpanel/backend/internal/panelself"
 	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/plugin"
@@ -262,6 +263,18 @@ func Run() error {
 	// 主机页「终端」在无 SSH 凭据时走 Agent 交互 shell（Windows/macOS/Linux 通用）。
 	termMgr.SetAgentShell(agentSvc)
 	agentSvc.EnsureLocalHost()
+	// 面板网络边界自检：内置浏览器里的 127.0.0.1 到底是宿主机还是容器自己，
+	// 只能由面板自己判定（host 网络/直跑为宿主机，bridge/自定义网络为容器）。
+	// 结论驱动「主机与面板同机」标记与 AI 提示词，启动时算一次即可。
+	selfScope := panelself.Detect()
+	slog.Info("面板网络边界", "containerized", selfScope.Containerized, "networkMode", selfScope.NetworkMode,
+		"loopbackIsHost", selfScope.LoopbackIsHost, "detection", selfScope.Detection, "addrs", selfScope.Addrs)
+	// 存量主机补算标记（含域名解析，放后台避免阻塞启动）。
+	go func() {
+		if err := panelself.Recompute(db, selfScope); err != nil {
+			slog.Warn("重算主机面板标记失败", "err", err)
+		}
+	}()
 	// 本机（单容器）前置云防火墙：进程重启后先回滚未确认变更，再恢复已确认规则。
 	agentSvc.RestoreLocalFirewall()
 	// 端口转发：本机进程内 Manager + 远程 Agent RPC；Firewall 放行由 pf_allow 局部刷新。

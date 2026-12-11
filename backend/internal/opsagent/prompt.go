@@ -8,6 +8,7 @@ import (
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/panelself"
 	"zjpanel/backend/internal/paneltz"
 )
 
@@ -111,6 +112,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	fmt.Fprintf(&b, "- 当前时间：%s\n", paneltz.Now().Format("2006-01-02 15:04:05"))
 	if len(hosts) > 0 {
 		b.WriteString("- 受管主机：\n")
+		scope := panelself.Current()
 		for _, h := range hosts {
 			tag := "SSH"
 			if h.Local {
@@ -118,7 +120,15 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 			} else if h.AgentStatus == "online" {
 				tag = "Agent在线"
 			}
-			fmt.Fprintf(&b, "  - #%d %s（%s:%d, %s）\n", h.ID, h.Name, h.Host, h.Port, tag)
+			note := ""
+			if h.Local || h.OnPanelHost {
+				if scope != nil && scope.LoopbackIsHost {
+					note = "，与面板同机：内置浏览器可用 127.0.0.1 直接访问其本机服务"
+				} else {
+					note = "，与面板同网络命名空间（容器内）"
+				}
+			}
+			fmt.Fprintf(&b, "  - #%d %s（%s:%d, %s%s）\n", h.ID, h.Name, h.Host, h.Port, tag, note)
 		}
 	}
 	if sess.HostID != nil {
@@ -140,6 +150,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- firewall_admin：安全与防火墙。status/config_get/apply/confirm/rollback 管主机 nftables；ban/unban 封禁；security_* 管面板层；waf_* 查 WAF。\n")
 	b.WriteString("- backup_admin：备份域。create 生成、status/jobs 看进度、restore 恢复、schedule_* 定时、remote_* 云存储、crypt_* 加密。\n")
 	b.WriteString("- portforward_admin：端口转发域。list/create/update/toggle/delete/sync。\n")
+	b.WriteString("- mesh_admin：虚拟组网域。overview 看拓扑与规则、tunnel 开关三层隧道、create_rule/update_rule/toggle_rule/delete_rule 管跨主机转发规则、sync 全量对账。\n")
 	b.WriteString("- ask_user：向用户发起结构化提问（1-4 题、每题 2-4 选项，可多选）。仅在关键决策确实需要用户拍板时使用；能从上下文/默认值推断的自己决定并说明。\n")
 	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动通知并附报告，主动 await 则直接返回结果。需要立刻拿结果时传 run_in_background=false，或用 await 按 targets=[\"sub:<id>\"] 等待指定子代理；subagent_list 查看当前子代理状态。本轮结束时若子代理仍在运行，系统会提醒你 await 或 cancel，不能直接收尾。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
 	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
@@ -226,6 +237,12 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 - Agent 托管主机（无 SSH 凭据）的读写走主机 Agent，需 Agent 在线且已升级；Agent 离线时先查主机状态，不要误以为是路径写错
 - 不要凭记忆猜文件路径：不确定时先把目录路径传给 read_file，它会返回该目录的条目清单（Windows/macOS 没有 ls/glob），逐级确认后再读文件
 - 读取失败的错误里会给出最近的已存在目录与相近条目，按它纠正路径，不要反复猜同一条路径
+
+# 面板本机与内置浏览器
+- 受管主机标注「与面板同机」时，那台机器就是运行面板的宿主机：它的本机服务可直接用 browser_admin 打开 http://127.0.0.1:端口，比 host_exec 里 curl 更快，也不依赖 Agent/SSH 在线。
+- 内置浏览器与面板同进程、同网络命名空间，只有在宿主网络模式（network_mode: host 或二进制直跑）下 127.0.0.1 才等于宿主机；主机列表未标注的机器不要假设这一点。
+- browser_admin 截图返回的是面板本机文件路径，用 read_file（不带 hostId）查看。
+- 跨主机端口转发用 portforward_admin（hostId 为入口主机、dstHostId 为目标主机，targetPort 为目标机本地端口）；组网拓扑、隧道开关与组网规则用 mesh_admin。
 
 # 回复中引用文件路径（前端会变成可点击的文件定位）
 在最终回复里提到某台主机上的具体文件/目录时，写成「主机名:/绝对路径」（主机名用本会话受管主机列表里的名字，例如 web-01:/etc/nginx/nginx.conf）。

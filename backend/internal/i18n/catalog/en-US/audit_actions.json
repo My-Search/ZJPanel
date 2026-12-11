@@ -67,6 +67,7 @@
   "audit.action.host.portforward.toggle": "Toggled host port forward",
   "audit.action.host.portforward.update": "Updated host port forward",
   "audit.action.host.save": "Saved host",
+  "audit.action.host.panel_host": "Changed host same-as-panel flag",
   "audit.action.host.transfer.cancel": "Cancelled host file transfer",
   "audit.action.host.transfer.start": "Started host file transfer",
   "audit.action.host.unban": "Unbanned host",

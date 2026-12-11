@@ -200,15 +200,17 @@ func (s *Server) regBackupAdmin() {
 
 func (s *Server) regPortForwardAdmin() {
 	props := map[string]any{
-		"hostId":                     map[string]any{"type": "integer", "description": "主机 ID"},
+		"hostId":                     map[string]any{"type": "integer", "description": "主机 ID（跨主机转发时是入口主机）"},
 		"id":                         map[string]any{"type": "integer", "description": "端口转发 ID"},
 		"name":                       map[string]any{"type": "string", "description": "名称"},
 		"enabled":                    map[string]any{"type": "boolean", "description": "是否启用"},
 		"listenAddr":                 map[string]any{"type": "string", "description": "监听地址，默认 0.0.0.0"},
 		"listenPort":                 map[string]any{"type": "integer", "description": "监听端口"},
 		"protocol":                   map[string]any{"type": "string", "enum": []string{"tcp", "udp", "both"}, "description": "协议"},
-		"targetAddr":                 map[string]any{"type": "string", "description": "目标地址，默认 127.0.0.1"},
-		"targetPort":                 map[string]any{"type": "integer", "description": "目标端口"},
+		"targetAddr":                 map[string]any{"type": "string", "description": "目标地址，默认 127.0.0.1（跨主机时忽略，由面板按目标主机组网 IP 填充）"},
+		"targetPort":                 map[string]any{"type": "integer", "description": "目标端口（跨主机时为目标主机本地端口）"},
+		"dstHostId":                  map[string]any{"type": "integer", "description": "跨主机（组网中继）目标主机 ID；设置后即按组网中继转发：入口主机监听的连接经面板中继到目标主机。不填=只在 hostId 本机转发"},
+		"dstAddr":                    map[string]any{"type": "string", "description": "跨主机时目标主机本地拨号地址，默认 127.0.0.1"},
 		"sourceCidrs":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "允许来源 CIDR/IP"},
 		"maxConns":                   map[string]any{"type": "integer", "description": "最大并发连接"},
 		"proxyProtocol":              map[string]any{"type": "string", "enum": []string{"none", "v1", "v2"}, "description": "PROXY protocol"},
@@ -218,8 +220,8 @@ func (s *Server) regPortForwardAdmin() {
 	}
 	s.regDomainTool("portforward_admin", "portforward", "端口转发运维：列表、创建、修改、启停、删除、强制同步（TCP/UDP L4 用户态转发）", props, []mcpDomainAction{
 		{Name: "list", Desc: "列出端口转发与运行状态（hostId 省略=全部主机）"},
-		{Name: "create", Desc: "创建端口转发并下发", Mut: true},
-		{Name: "update", Desc: "修改端口转发并下发", Mut: true},
+		{Name: "create", Desc: "创建端口转发并下发（跨主机传 dstHostId）", Mut: true},
+		{Name: "update", Desc: "修改端口转发并下发（跨主机传 dstHostId）", Mut: true},
 		{Name: "toggle", Desc: "启用/停用并下发", Mut: true},
 		{Name: "delete", Desc: "删除端口转发并关闭监听", Dest: true},
 		{Name: "sync", Desc: "强制与 Agent 全量对账同步", Mut: true},

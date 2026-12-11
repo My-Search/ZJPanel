@@ -18,6 +18,7 @@
   "hosts.uninstall_pending_warning": "Uninstall command has been sent, but the Agent is still online: check the Agent log on the target host (Linux journalctl -u zjagent / macOS /var/log/zjagent.log / Windows %ProgramData%\\ZJPanel\\Agent\\agent.log), or run zjagent uninstall --purge on that host before deleting the record",
   "hosts.local_no_rebind": "The built-in local host does not run an Agent; rebinding is not required",
   "hosts.rebind_failed": "Failed to rebind host",
+  "hosts.panel_host_invalid": "Invalid same-as-panel flag (only -1/0/1)",
   "hosts.transfer_active_rebind": "This host has an active file transfer. Wait for it to finish or cancel it before rebinding",
   "hosts.transfer_active_upgrade": "This host has an active file transfer. Wait for it to finish or cancel it before upgrading",
   "hosts.local_no_upgrade": "The built-in local host does not run an Agent; upgrading is not required",

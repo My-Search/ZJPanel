@@ -67,6 +67,7 @@
   "audit.action.host.portforward.toggle": "切换主机端口转发",
   "audit.action.host.portforward.update": "修改主机端口转发",
   "audit.action.host.save": "保存主机",
+  "audit.action.host.panel_host": "修改主机同机标记",
   "audit.action.host.transfer.cancel": "取消主机文件传输",
   "audit.action.host.transfer.start": "开始主机文件传输",
   "audit.action.host.unban": "解封主机",

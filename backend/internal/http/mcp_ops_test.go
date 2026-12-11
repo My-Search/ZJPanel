@@ -12,7 +12,7 @@ func TestMCPDomainToolsRegistered(t *testing.T) {
 
 	for _, name := range []string{
 		"app_admin", "site_admin", "cert_admin", "host_admin",
-		"firewall_admin", "backup_admin", "portforward_admin",
+		"firewall_admin", "backup_admin", "portforward_admin", "mesh_admin",
 	} {
 		tool := s.MCPReg.Get(name)
 		if tool == nil {

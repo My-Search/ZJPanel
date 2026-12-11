@@ -68,6 +68,8 @@ func registerMCP(ctx sdk.Context, svc *Service) {
 	ctx.RegisterMCPToolWithOptions("admin",
 		"操作面板内置的无头 Chromium 浏览器（插件自带，不依赖外部浏览器或扩展）。"+
 			"首次调用会自动启动浏览器；url 仅允许 http/https/about:blank。"+
+			"浏览器与面板同进程、同网络命名空间：宿主网络模式（network_mode: host 或非容器部署）下 127.0.0.1 就是宿主机，容器自带网络时只是容器自己。"+
+			"受管主机标注「与面板同机」时，优先用它直接打开其本机服务，不要绕到 host_exec 里 curl。"+
 			"推荐流程：action=status 确认可用 → action=open/navigate 打开页面 → action=snapshot 取得页面文本与元素 ref"+
 			"（页面变化后 ref 失效，需重新 snapshot）→ action=click/type/press/select。"+
 			"截图用 action=screenshot，返回面板本机文件路径，可再用 read_file（不要带 hostId）查看。"+
