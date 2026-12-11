@@ -12,6 +12,7 @@
       @mouseenter="intent(pm.path || '/plugin/' + pm.pluginId)" @focus="intent(pm.path || '/plugin/' + pm.pluginId)" @pointerdown="intent(pm.path || '/plugin/' + pm.pluginId)"
     >
       <template #icon><component :is="pluginIcon(pm.icon)" /></template>{{ pm.title }}
+      <span v-if="pm.badge" class="pm-badge">{{ pm.badge > 99 ? '99+' : pm.badge }}</span>
     </a-menu-item>
   </a-menu>
 </template>
@@ -21,7 +22,7 @@ import { useTheme } from '../store/theme'
 import { useI18n } from 'vue-i18n'
 import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
-  SafetyCertificateOutlined, DashboardOutlined, SafetyOutlined,
+  SafetyCertificateOutlined, SafetyOutlined,
   ApiOutlined, AppstoreAddOutlined, SettingOutlined, CloudServerOutlined,
   // 插件菜单图标池（icon 名来自插件 manifest 的 menu.icon，kebab-case）
   ThunderboltOutlined, DatabaseOutlined, ClockCircleOutlined,
@@ -33,7 +34,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { FunctionalComponent } from 'vue'
 
-defineProps<{ selected: string[]; pluginMenus: { pluginId: string; title: string; icon: string; path: string }[] }>()
+defineProps<{ selected: string[]; pluginMenus: { pluginId: string; title: string; icon: string; path: string; badge?: number }[] }>()
 const emit = defineEmits<{
   (e: 'navigate', payload: { key: string }): void
   (e: 'prefetch', key: string): void
@@ -48,7 +49,6 @@ const MAIN_MENUS: { key: string; titleKey: string; icon: FunctionalComponent }[]
   { key: '/nginx', titleKey: 'layout.menu.nginx', icon: CodeOutlined },
   { key: '/hosts', titleKey: 'layout.menu.hosts', icon: CloudServerOutlined },
   { key: '/certs', titleKey: 'layout.menu.certs', icon: SafetyCertificateOutlined },
-  { key: '/monitor', titleKey: 'layout.menu.monitor', icon: DashboardOutlined },
   { key: '/waf', titleKey: 'layout.menu.waf', icon: SafetyOutlined },
   { key: '/mcp', titleKey: 'layout.menu.mcp', icon: ApiOutlined },
   { key: '/plugins', titleKey: 'layout.menu.plugins', icon: AppstoreAddOutlined },
@@ -87,3 +87,27 @@ const PLUGIN_ICONS: Record<string, FunctionalComponent> = {
 }
 const pluginIcon = (name?: string) => PLUGIN_ICONS[(name || '').trim().toLowerCase()] || ThunderboltOutlined
 </script>
+
+<style scoped>
+/* 菜单标题行铺满一行：插件菜单的角标靠右对齐，主菜单（纯文本）不受影响。 */
+:deep(.ant-menu-title-content) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* 插件运行时角标：红底数字圆点（>99 显示 99+），折叠侧栏时随标题一起隐藏 */
+.pm-badge {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #ff4d4f;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+</style>

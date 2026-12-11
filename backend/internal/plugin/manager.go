@@ -26,6 +26,7 @@ import (
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/pkg"
+	"zjpanel/backend/internal/ws"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -47,6 +48,7 @@ type runtime struct {
 	cronIDs      []any
 	mcpNames     []string
 	manifest     *Manifest
+	badge        int                   // 侧栏菜单角标（运行时状态，不落库）
 	imcp         *inheritedmcp.Runtime // 插件继承的远程 MCP（官方 MCP 等）
 }
 
@@ -61,6 +63,7 @@ type Manager struct {
 	addCron func(spec string, fn func()) any
 	rmCron  func(id any)
 	notify  *notify.Service // 统一通知（SetNotify 注入；nil 时插件 Notify 为空操作）
+	hub     *ws.Hub         // 菜单角标实时推送（SetHub 注入；nil 时只靠下次 /menu 拉取）
 
 	mu       sync.RWMutex
 	running  map[string]*runtime
@@ -69,6 +72,9 @@ type Manager struct {
 
 // SetNotify 注入统一通知服务（须在 StartAll 之前调用）。
 func (m *Manager) SetNotify(n *notify.Service) { m.notify = n }
+
+// SetHub 注入 WS 广播器：插件菜单角标变化时实时推给已打开的面板页面。
+func (m *Manager) SetHub(h *ws.Hub) { m.hub = h }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, b *bus.Bus, mcpReg *mcp.Registry,
 	dnsReg *certdns.DNSRegistry, tgtReg *targets.TargetRegistry,
@@ -523,6 +529,38 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, id, path st
 	http.Error(w, "插件页面不存在（dist/index.html 缺失）", http.StatusNotFound)
 }
 
+// SetMenuBadge 更新插件菜单角标（由插件经 ctx.SetMenuBadge 调用）。
+// 只在运行中的插件上生效，同一数值不重复推送；count<=0 清除。
+func (m *Manager) SetMenuBadge(id string, count int) {
+	switch {
+	case count < 0:
+		count = 0
+	case count > 999:
+		count = 999 // 前端超 99 显示 99+，后端仍保留精确值的上限，避免异常数值撑破角标
+	}
+	m.mu.Lock()
+	rt := m.running[id]
+	if rt == nil || rt.badge == count {
+		m.mu.Unlock()
+		return
+	}
+	rt.badge = count
+	m.mu.Unlock()
+	m.broadcastMenuBadge(id, count)
+}
+
+func (m *Manager) broadcastMenuBadge(id string, count int) {
+	if m.hub == nil {
+		return
+	}
+	b, err := json.Marshal(map[string]any{"pluginId": id, "badge": count})
+	if err != nil {
+		return
+	}
+	// topic plugin-menu：前端 store 收到后只改对应插件的角标，不重拉整个菜单。
+	m.hub.Broadcast("plugin-menu", b)
+}
+
 // MenuItems 已启用插件的菜单贡献（前端侧边栏渲染），标题按界面语言覆盖。
 func (m *Manager) MenuItems(loc i18n.Locale) []map[string]any {
 	out := []map[string]any{}
@@ -532,8 +570,10 @@ func (m *Manager) MenuItems(loc i18n.Locale) []map[string]any {
 		ids = append(ids, id)
 	}
 	rts := map[string]*runtime{}
+	badges := map[string]int{}
 	for id, rt := range m.running {
 		rts[id] = rt
+		badges[id] = rt.badge
 	}
 	m.mu.RUnlock()
 	sortStrings(ids)
@@ -545,7 +585,7 @@ func (m *Manager) MenuItems(loc i18n.Locale) []map[string]any {
 		for _, mi := range rt.manifest.Menu {
 			out = append(out, map[string]any{
 				"pluginId": id, "title": localizeMenuTitle(id, mi.Title, mi.Path, rt.manifest.I18n, loc),
-				"icon": mi.Icon, "path": mi.Path,
+				"icon": mi.Icon, "path": mi.Path, "badge": badges[id],
 			})
 		}
 	}

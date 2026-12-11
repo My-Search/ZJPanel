@@ -319,6 +319,7 @@ func Run() error {
 		func(id any) { cronSvc.RemoveByID(id) },
 	)
 	pluginMgr.SetNotify(notifySvc)
+	pluginMgr.SetHub(hub)
 	pluginMgr.RegisterBuiltin(notifywebhook.New())
 	pluginMgr.RegisterBuiltin(webhooks.New())
 	pluginMgr.RegisterBuiltin(dbadmin.New())

@@ -181,8 +181,10 @@ func (s *Service) Configure() {
 // EnsureStarted 懒启动浏览器（首次 MCP 动作/插件页操作时调用）。
 func (s *Service) EnsureStarted() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ensureStartedLocked()
+	err := s.ensureStartedLocked()
+	s.mu.Unlock()
+	s.syncMenuBadge()
+	return err
 }
 
 func (s *Service) ensureStartedLocked() error {
@@ -301,6 +303,7 @@ func (s *Service) stop(reason string) {
 		s.lastErr = reason
 	}
 	s.mu.Unlock()
+	s.syncMenuBadge()
 	if !running {
 		return
 	}
@@ -356,6 +359,18 @@ func (s *Service) touch() {
 	s.mu.Unlock()
 }
 
+// syncMenuBadge 把「已打开标签页数」同步到侧栏菜单角标：
+// 浏览器启动且确实有标签页时才显示数字，停止/没有标签页时清除。
+func (s *Service) syncMenuBadge() {
+	s.mu.Lock()
+	n := 0
+	if s.running {
+		n = len(s.tabs)
+	}
+	s.mu.Unlock()
+	s.ctx.SetMenuBadge(n)
+}
+
 // ---- 标签页 ----
 
 // OpenTab 新建标签页；url 为空时停在 about:blank。返回标签页视图。
@@ -396,7 +411,7 @@ func (s *Service) OpenTab(rawURL string) (TabView, error) {
 	s.order = append(s.order, id)
 	s.activeID = id
 	s.mu.Unlock()
-
+	s.syncMenuBadge()
 	// 目标建立后再订阅事件，避免与 attach 竞争；回调只写内存环，必须快速返回。
 	_ = chromedp.Listen(tabCtx, tab.diag.onEvent)
 	s.touch()
@@ -434,6 +449,7 @@ func (s *Service) CloseTab(tabID string) error {
 	tab.mu.Unlock()
 	tab.cancel()
 	s.touch()
+	s.syncMenuBadge()
 	return nil
 }
 

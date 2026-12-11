@@ -1,14 +1,39 @@
 import { defineStore } from 'pinia'
 import { get } from '../api'
 
-/** 侧栏插件菜单：数据独立于路由，登录后拉取一次并缓存（安装/卸载/启停插件时手动刷新）。 */
+/** 侧栏插件菜单项：badge 为后端下发的数字角标（0 表示无角标）。 */
+export type PluginMenuItem = { pluginId: string; title: string; icon: string; path: string; badge?: number }
+
+/** 侧栏插件菜单：数据独立于路由，登录后拉取一次并缓存（安装/卸载/启停插件时手动刷新）；
+ *  运行时角标走 plugin-menu WS 增量更新，先到的事件也会在下次 load 时补上。 */
 export const usePluginMenu = defineStore('pluginMenu', {
-  state: () => ({ items: [] as { pluginId: string; title: string; icon: string; path: string }[] }),
+  state: () => ({
+    items: [] as PluginMenuItem[],
+    badges: {} as Record<string, number>,
+  }),
   actions: {
     async load(force = false) {
       if (!force && this.items.length) return
-      try { this.items = await get('/api/plugins/menu') } catch { /* ignore */ }
+      // 强制刷新（重连/插件变更）：以服务端快照为准，先丢掉可能已过期的本地角标镜像；
+      // 请求期间到达的 WS 事件仍会写回镜像并在下面覆盖，不会丢。
+      if (force) this.badges = {}
+      try {
+        const items = await get<PluginMenuItem[]>('/api/plugins/menu')
+        // 角标可能先于菜单到达（WS 早于首屏请求），这里用本地镜像补齐。
+        for (const it of items) {
+          const b = this.badges[it.pluginId]
+          if (b) it.badge = b
+        }
+        this.items = items
+      } catch { /* ignore */ }
     },
-    clear() { this.items = [] },
+    /** 应用一条角标更新（WS topic=plugin-menu） */
+    applyBadge(pluginId: string, badge: number) {
+      const n = badge > 0 ? badge : 0
+      if (n) this.badges[pluginId] = n
+      else delete this.badges[pluginId]
+      for (const it of this.items) if (it.pluginId === pluginId) it.badge = n
+    },
+    clear() { this.items = []; this.badges = {} },
   },
 })

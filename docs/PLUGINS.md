@@ -48,6 +48,21 @@ func (p *P) OnShutdown() {}
 
 参考实现：`backend/plugins/notifywebhook/`（Webhook 通知：事件订阅 + MCP 工具 + 声明式设置）；`backend/plugins/cloudflare/`（第三方 API 代理型插件：凭证设置 + 域名/DNS 管理页 + 六个精选 MCP 工具，并在设置开启时继承 Cloudflare 官方 MCP 的 search/execute；前端页在 `plugin-assets/cloudflare/dist/`）；`backend/plugins/browser/`（编译内置插件：直接用 chromedp 驱动镜像内置无头 Chromium，提供 `browser_admin` MCP 工具与插件页，不依赖外部浏览器）。
 
+### 菜单角标
+
+插件可以给自己的侧栏菜单项加一个数字角标（红底数字，超 99 显示 99+），适合「未读条数 / 运行中实例数 / 已打开标签页数」这类运行时状态：
+
+```go
+func (p *P) OnInit(ctx sdk.Context) error {
+	ctx.SetMenuBadge(3) // >0 显示；<=0 清除
+	return nil
+}
+```
+
+角标是纯运行时状态，不落库；插件每次变化时调用一次即可，面板通过 `plugin-menu` WS 主题实时推力给已打开的面板页面。插件停用、重启或面板重启后角标自动归零。
+
+`backend/plugins/browser/` 就是用它展示「浏览器已打开标签页数」：启动/打开/关闭/停止/空闲回收时同步 `len(tabs)`。
+
 ### 插件国际化
 
 - 插件名称、描述、菜单、设置项的英文覆盖：`plugin.yaml` 的 `i18n` 块，或 `sdk.Meta.I18n`（字段同构，`menu` 按 `path`、`settings` 按设置 `key` 覆盖）。缺省字段回落默认中文。

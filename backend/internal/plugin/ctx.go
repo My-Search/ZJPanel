@@ -338,6 +338,11 @@ func (c *ctxImpl) SubscribeEvent(topic string, fn func(payload map[string]any)) 
 	c.Logf("订阅事件 %s", topic)
 }
 
+// SetMenuBadge 更新侧栏菜单角标（纯运行时状态；插件停用后随 runtime 一起消失）。
+func (c *ctxImpl) SetMenuBadge(count int) {
+	c.mgr.SetMenuBadge(c.id, count)
+}
+
 // RegisterDNSProvider 插件 DNS 提供商 → cert 注册表（Present/CleanUp 与 lego challenge.Provider 同签名）。
 func (c *ctxImpl) RegisterDNSProvider(name, title string, fields []sdk.FieldDef, factory func(cfg map[string]string) (sdk.DNSProvider, error)) {
 	c.mgr.dns.Register(&certdns.ProviderDef{

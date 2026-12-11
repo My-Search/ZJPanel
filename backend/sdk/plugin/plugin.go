@@ -190,6 +190,10 @@ type Context interface {
 	RegisterInheritedMCP(def InheritedMCP) error
 	// SubscribeEvent 订阅面板事件（sitecheck.down / sitecheck.up / cert.issued / cert.expiring / cert.failed / site.created 等）。
 	SubscribeEvent(topic string, fn func(payload map[string]any))
+	// SetMenuBadge 设置插件菜单项上的数字角标（如「浏览器正在运行且打开了 N 个标签页」）。
+	// 只影响侧边栏展示，纯运行时状态、不落库；插件停用/重启后自动清除。
+	// count<=0 清除角标；超过 999 按 999 下发，前端超过 99 显示 99+。
+	SetMenuBadge(count int)
 	// RegisterDNSProvider 注册证书 DNS 提供商（出现在申请向导中）。
 	RegisterDNSProvider(name, title string, fields []FieldDef, factory func(cfg map[string]string) (DNSProvider, error))
 	// RegisterDeployTarget 注册证书部署目标。

@@ -30,6 +30,7 @@ func (s *Service) adoptTabs() {
 	if err != nil {
 		return
 	}
+	added := false
 	for _, info := range infos {
 		tid := string(info.TargetID)
 		if tid == "" || tid == rootID || known[tid] || string(info.Type) != "page" {
@@ -69,7 +70,11 @@ func (s *Service) adoptTabs() {
 		s.order = append(s.order, tab.ID)
 		s.activeID = tab.ID
 		s.mu.Unlock()
+		added = true
 
 		_ = chromedp.Listen(tabCtx, tab.diag.onEvent)
+	}
+	if added {
+		s.syncMenuBadge()
 	}
 }
