@@ -15,8 +15,8 @@ func TestNormalizeEntryPath(t *testing.T) {
 		{"   ", "", true},
 		{"admin-x7k2", "/admin-x7k2", true},
 		{"/admin-x7k2/", "/admin-x7k2", true},
-		{"/a", "", false},          // 过短
-		{"/api", "", false},        // 保留前缀
+		{"/a", "", false},   // 过短
+		{"/api", "", false}, // 保留前缀
 		{"/api/foo", "", false},
 		{"/mcp", "", false},
 		{"/login", "", false},

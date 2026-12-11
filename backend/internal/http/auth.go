@@ -298,7 +298,7 @@ func (s *Server) registerAuthRoutes() {
 	// 修改密码（需登录）：更新哈希后吊销该用户全部旧会话（旧凭据签发的
 	// 会话即刻失效），并为当前设备重签新会话，避免改密码后自己被登出。
 	protected := s.r.Group("/api", s.auth.Require())
-		protected.POST("/auth/change-password", func(c *gin.Context) {
+	protected.POST("/auth/change-password", func(c *gin.Context) {
 		limitBody(c, maxAuthBody)
 		var req struct{ Old, New string }
 		if err := c.ShouldBindJSON(&req); err != nil || len(req.New) < 8 {

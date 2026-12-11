@@ -60,8 +60,8 @@ func (s *Server) registerWSRoutes() {
 type termConn struct {
 	conn    *websocket.Conn
 	mu      sync.Mutex
-	warm    bool      // 预热期：元数据消息发出前，广播帧先排队，保证「attached/created → 回放帧 → 广播帧」严格有序
-	pending [][]byte  // 预热期排队的二进制帧
+	warm    bool     // 预热期：元数据消息发出前，广播帧先排队，保证「attached/created → 回放帧 → 广播帧」严格有序
+	pending [][]byte // 预热期排队的二进制帧
 }
 
 func (t *termConn) WriteBinary(b []byte) error {
