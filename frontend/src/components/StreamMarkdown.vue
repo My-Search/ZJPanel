@@ -391,7 +391,8 @@ html[data-theme='dark'] .om-md :not(pre) > code { color: #fca5a5; }
   color: #1677ff; cursor: pointer; text-decoration: none;
   border-bottom: 1px dashed rgba(22, 119, 255, 0.45);
 }
-.om-md .om-file-link:hover { background: rgba(22, 119, 255, 0.1); border-bottom-color: #1677ff; }
+/* 悬停只加深虚线与底色，不再叠加 a:hover 的实线下划线（否则两条线重叠） */
+.om-md .om-file-link:hover { background: rgba(22, 119, 255, 0.1); border-bottom-color: #1677ff; text-decoration: none; }
 .om-md :not(pre) > code.om-file-link { color: #1677ff; border-bottom: 1px dashed rgba(22, 119, 255, 0.45); }
 .om-md table { border-collapse: collapse; margin: 0.6em 0; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; }
 .om-md th, .om-md td { border: 1px solid var(--border-card, rgba(128, 128, 128, 0.25)); padding: 5px 10px; text-align: left; }
