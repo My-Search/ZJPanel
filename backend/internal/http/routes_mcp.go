@@ -518,12 +518,11 @@ func (s *Server) registerMCPTools() {
 	regMut := func(name, desc string, schema map[string]any, h func(args map[string]any) (string, error)) {
 		_ = s.MCPReg.Register(&mcp.Tool{Name: name, Description: desc, InputSchema: schema, Handler: h, Owner: "core", Mutating: true})
 	}
-	// 文件读写编辑：默认面板本机，hostId 指定远端主机（SFTP）。read_file 同时支持文本与图片，
-	// 图片可来自路径或 URL，返回 MCP image 内容块（已按模型预算做高清压缩）。
-	// 三个工具成功结果统一为紧凑 JSON，便于模型和前端直接消费。
+	// 文件读写编辑：默认面板本机，hostId 指定远端主机（Agent 窗口读取 / SFTP）。read_file 同时支持
+	// 文本窗口分页、tail、目录清单与图片（路径或 URL），返回紧凑 JSON。
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "read_file",
-		Description: "读取文件：文本按行分页，图片按路径或 URL 读取并压缩；path 传目录时返回该目录的条目清单（Windows/macOS 没有 ls，用它列目录）；返回紧凑 JSON（文本含 range/content，图片含尺寸，目录含 entries）",
+		Description: "读取文件（按需只读窗口，不整文件搬）：文本用 offsetBytes/nextOffsetBytes 分页、tailLines 看日志末尾；path 传目录时返回条目清单（Windows/macOS 没有 ls，用它列目录）；图片按路径或 URL 读取并压缩；返回紧凑 JSON（fileBytes/startByte/endByte/truncated/nextOffsetBytes/content）",
 		InputSchema: opsagent.ReadFileSchema(),
 		RichHandler: s.OpsAgent.ToolReadFile,
 		Owner:       "core",

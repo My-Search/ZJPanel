@@ -344,10 +344,13 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
 	// expand_tools 的返回值是整组工具的完整 schema，按普通工具 8000 字截断会让模型
-	// 拿到残缺定义；给它单独放宽上限。
+	// 拿到残缺定义；read_file 按自己的字符预算收缩内容，同样需要放宽。
 	maxText := 8000
-	if tool.Name == mcp.ExpandToolsName {
+	switch tool.Name {
+	case mcp.ExpandToolsName:
 		maxText = 64000
+	case "read_file":
+		maxText = readTextBudgetChars
 	}
 	return s.outcomeFromResultLimit(sess, tool.Name, res, maxText)
 }

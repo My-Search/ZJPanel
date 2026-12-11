@@ -14,14 +14,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"zjpanel/backend/internal/fsrange"
 )
 
-// fsFileMaxBytes 单次读写上限。base64 编码后消息体积约 4/3 倍，
+// fsFileMaxBytes 旧通道（整文件读取）的单次上限：base64 编码后消息体积约 4/3 倍，
 // 面板与 Agent 两侧的控制 WS 读取上限同步放宽到 16MB。
+// 新窗口通道（mode=window）不受此限制：文件再大也只传窗口字节。
 const fsFileMaxBytes = 8 << 20
 
-// fsReadCmd 读取文件内容，返回 {size,isDir,content(base64)}。
-// 目录只回传 isDir，由面板决定如何提示；二进制/图片由面板侧自行判断。
+// fsReadCmd 读取文件内容 / 元信息，三种模式：
+//   - mode=stat：只返回 {size,isDir}，用来判断目录/大小而不搬文件；
+//   - mode=window：按 offsetBytes / tailLines / lineOffset 读取字节窗口，返回
+//     {size,offset,truncated,content(base64)}，文件多大都只传窗口；
+//   - 其它（旧面板）：读取文件开头，受 fsFileMaxBytes 限制，返回 {size,content}。
 func (c *client) fsReadCmd(p map[string]any) (bool, string) {
 	path := strVal(p["path"])
 	if path == "" {
@@ -40,6 +46,13 @@ func (c *client) fsReadCmd(p map[string]any) (bool, string) {
 	}
 	if !st.Mode().IsRegular() {
 		return false, "目标不是普通文件"
+	}
+	switch strVal(p["mode"]) {
+	case "stat":
+		out, _ := json.Marshal(map[string]any{"size": st.Size()})
+		return true, string(out)
+	case "window":
+		return c.fsReadWindow(path, st.Size(), p)
 	}
 	if st.Size() > fsFileMaxBytes {
 		return false, fmt.Sprintf("文件超过 %dMB，请用跨主机文件传输或 host_exec 处理", fsFileMaxBytes>>20)
@@ -63,6 +76,37 @@ func (c *client) fsReadCmd(p map[string]any) (bool, string) {
 	out, _ := json.Marshal(map[string]any{
 		"size":    st.Size(),
 		"content": base64.StdEncoding.EncodeToString(data),
+	})
+	return true, string(out)
+}
+
+// fsReadWindow 按字节窗口读取：位移计算与面板侧共用 internal/fsrange，
+// 保证两边对 tail/行游标/字节游标的语义一致。
+func (c *client) fsReadWindow(path string, size int64, p map[string]any) (bool, string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, "无法读取文件: " + err.Error()
+	}
+	defer f.Close()
+	req := fsrange.Request{
+		StartByte:  int64Val(p["offsetBytes"]),
+		MaxBytes:   fsrange.NormalizeMaxBytes(int(int64Val(p["maxBytes"]))),
+		TailLines:  int(int64Val(p["tailLines"])),
+		LineOffset: int(int64Val(p["lineOffset"])),
+	}
+	start, err := fsrange.Resolve(f, size, req)
+	if err != nil {
+		return false, err.Error()
+	}
+	data, err := fsrange.Read(f, size, start, req.MaxBytes)
+	if err != nil {
+		return false, "读取失败: " + err.Error()
+	}
+	out, _ := json.Marshal(map[string]any{
+		"size":      size,
+		"offset":    start,
+		"truncated": start+int64(len(data)) < size,
+		"content":   base64.StdEncoding.EncodeToString(data),
 	})
 	return true, string(out)
 }

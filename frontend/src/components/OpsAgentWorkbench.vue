@@ -361,6 +361,8 @@
               @focus="composerFocus = true"
               @blur="composerFocus = false"
             ></textarea>
+            <!-- 快捷键提示：贴在输入框内右下角，与占位提示同时可见；工具行因此只留操作入口 -->
+            <span class="om-hint">{{ enterHint }}</span>
           </div>
           <input
             ref="fileInput"
@@ -536,7 +538,6 @@
                 <span class="om-ctx-label" v-if="ctxReady">{{ ctxPercent }}%</span>
               </span>
             </a-tooltip>
-            <span class="om-kbd om-hint">{{ canContinue ? t('opsagent.composer.hintContinue') : busySession ? t('opsagent.composer.hintQueue') : t('opsagent.composer.hintSend') }}</span>
             <a-popconfirm
               v-if="curSession && curSession.status === 'running'"
               :title="t('opsagent.composer.sendNowConfirm')"
@@ -973,6 +974,10 @@ const canContinue = computed(() => {
     !input.value.trim() && composerAttachments.value.length === 0 && composerRefs.value.length === 0 &&
     uploading.value === 0
 })
+// 输入框内右下角的快捷键提示：随会话状态切换「发送 / 排队 / 继续」
+const enterHint = computed(() => canContinue.value
+  ? t('opsagent.composer.hintContinue')
+  : busySession.value ? t('opsagent.composer.hintQueue') : t('opsagent.composer.hintSend'))
 const queueTip = computed(() => {
   const st = curSession.value?.status
   if (st === 'interrupted' || st === 'error') return t('opsagent.queue.tipPaused')
@@ -1976,7 +1981,8 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 .om-input {
   display: block; width: 100%; border: none; outline: none; resize: none;
   background: transparent; color: var(--color-ink);
-  padding: 11px 14px 4px; font-size: 13px; line-height: 1.6; font-family: inherit;
+  /* 底部多留一条空隙给框内的快捷键提示，正文永远不会压到它 */
+  padding: 11px 14px 22px; font-size: 13px; line-height: 1.6; font-family: inherit;
   min-height: 72px; /* rows=3 起高，内容多时自行加高 */
 }
 .om-input::placeholder { color: var(--color-slate); }
@@ -2125,7 +2131,11 @@ html[data-theme='dark'] .om-pill.om-md-auto { color: #f87171; }
 .om-pill-mode { font-weight: 600; }
 .om-pill-host { color: var(--color-slate); }
 .om-pill-host.is-empty .om-pill-label { opacity: .78; }
-.om-kbd { margin-left: 0; padding-left: 8px; font-size: 11px; color: var(--color-slate); }
+/* 快捷键提示：输入框内右下角常驻，不接收点击（不挡光标与 @ 选择器） */
+.om-hint {
+  position: absolute; right: 14px; bottom: 5px; pointer-events: none;
+  font-size: 11px; line-height: 1.4; color: var(--color-slate); opacity: .8; white-space: nowrap;
+}
 /* 上下文占用环形指示：弧长 = 已用占比，颜色分级（<50% 蓝 / 50-75% 琥珀 / ≥75% 红）；
    右侧百分比可直读，悬停 tooltip 展示精确 tokens；始终占位，数据未就绪时只显示空环 */
 .om-ctx {
@@ -2182,7 +2192,7 @@ html[data-theme='dark'] .om-now { color: #fbbf24; background: rgba(245,158,11,.1
   .om-guide-card { width: 100%; }
   .om-msgs { padding: 12px 10px 6px; }
   .om-hint { display: none; }
-  .om-input { min-height: 56px; }
+  .om-input { min-height: 56px; padding-bottom: 4px; }
   .om-composer { width: calc(100% - 20px); }
   /* 移动端左栏改为浮层：展开时不挤压聊天列，遮罩点击收起；铺不透明底防止聊天文字透出 */
   .om-body > .om-side {

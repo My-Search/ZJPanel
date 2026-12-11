@@ -230,12 +230,14 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 
 # 文件工具
 读取、修改服务器文件优先用 read_file / write_file / edit_file（结果均为紧凑 JSON）：
+- read_file 只读需要的一段并给出行/字节边界：小文件一次可读完；大文件把上一次返回的 nextOffsetBytes 作为下一次的 offsetBytes 续读（truncated=true 表示后面还有内容）
+- 看日志末尾直接用 tailLines（如 tailLines=200），不要用 host_exec 的 tail/sed 替代读文件
+- 换机器读时带 hostId；不填=会话绑定主机，未绑定=面板本机
 - 只改少量内容用 edit_file 精确替换（old_string 需与原文逐字符一致；多处匹配时补上下文或 replace_all=true），不要用 write_file 整体重写
 - 新建文件或确需整体覆盖/追加才用 write_file；大文件先用 read_file 分页确认
-- hostId 不填时默认会话绑定主机，未绑定则面板本机；操作前先确认路径与影响范围
 - 路径按目标主机的平台填写：Windows 用 D:\...（或 D:/...），Linux/macOS 用 /...；不要改成另一种分隔符
-- Agent 托管主机（无 SSH 凭据）的读写走主机 Agent，需 Agent 在线且已升级；Agent 离线时先查主机状态，不要误以为是路径写错
-- 不要凭记忆猜文件路径：不确定时先把目录路径传给 read_file，它会返回该目录的条目清单（Windows/macOS 没有 ls/glob），逐级确认后再读文件
+- Agent 托管主机的读写走主机 Agent：新版 Agent 支持窗口读取；旧版只能读开头并提示「版本过旧」，此时提醒用户升级 Agent，不要改用其它工具硬凑
+- 不要凭记忆猜文件路径：不确定时先把目录路径传给 read_file，它会返回条目清单（Windows/macOS 没有 ls/glob），逐级确认后再读文件
 - 读取失败的错误里会给出最近的已存在目录与相近条目，按它纠正路径，不要反复猜同一条路径
 
 # 面板本机与内置浏览器

@@ -102,6 +102,8 @@ func agentCaps() []string {
 	// 面板据此让运维 Agent 的文件引用跨平台可用，旧 Agent 只回退到纯目录浏览。
 	// fsread/fswrite 是文件内容读写（fs_read/fs_write），让没有 SSH 凭据的
 	// Agent 托管主机也能被运维 Agent 的 read_file/write_file/edit_file 操作。
+	// fsreadwin 是 fs_read 的窗口读取（mode=window/stat：按字节游标/尾巴/行游标只传需要的片段），
+	// 面板据此才敢对大文件分页；旧 Agent 没有该能力时回退「只读开头」的旧行为。
 	// transferdir 是目录（递归）传输；旧 Agent 只认单文件，面板据此拦截，避免把
 	// 目录帧流当成一个文件写坏目标机。
 	// relay 是跨主机转发的面板中继接入，纯用户态出站 WS，Linux/Windows 都支持。
@@ -109,11 +111,11 @@ func agentCaps() []string {
 	// macOS utun，三平台都具备。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "relay", "tunnel", "shell"}
 	}
 }
 

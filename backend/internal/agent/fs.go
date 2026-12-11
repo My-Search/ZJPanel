@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/fsbrowse"
+	"zjpanel/backend/internal/fsrange"
 )
 
 // FsList 让目标主机 Agent 浏览目录：mode=browse 直接列目录，mode=resolve 做路径补全。
@@ -63,20 +64,49 @@ func joinFsPath(dir, name, sep string) string {
 }
 
 // FsReadResult Agent 文件读取结果：Data 是原始字节（Agent 侧 base64 传输），
-// Size 是文件真实大小，IsDir 表示目标其实是目录。
+// Size 是文件真实大小，IsDir 表示目标其实是目录，Offset 是本次窗口在文件中的起始字节。
 type FsReadResult struct {
-	Data  []byte
-	Size  int64
-	IsDir bool
+	Data   []byte
+	Size   int64
+	IsDir  bool
+	Offset int64
 }
 
-// FsRead 让目标主机 Agent 读取文件内容（fs_read），供没有 SSH 凭据的
-// Agent 托管主机上的 read_file / edit_file 使用。单次上限由 Agent 侧约束。
+// FsRead 让目标主机 Agent 读取文件开头（旧协议：只能从 0 开始，fs_read）。
+// 供旧 Agent 的 read_file / edit_file 使用；新通道走 FsReadWindow 只取窗口。
 func (s *Service) FsRead(hostID uint, path string, maxBytes int, timeout time.Duration) (*FsReadResult, error) {
 	params := map[string]any{"path": path}
 	if maxBytes > 0 {
 		params["maxBytes"] = maxBytes
 	}
+	return s.fsReadExec(hostID, params, timeout)
+}
+
+// FsStat 只取文件元信息（mode=stat）：不传内容，避免为了判断目录/大小搬一遍文件。
+func (s *Service) FsStat(hostID uint, path string, timeout time.Duration) (*FsReadResult, error) {
+	return s.fsReadExec(hostID, map[string]any{"path": path, "mode": "stat"}, timeout)
+}
+
+// FsReadWindow 读取字节窗口（mode=window，需 Agent 具备 fsreadwin 能力）：
+// 按 offsetBytes / tailLines / lineOffset 定位，只回传窗口字节。
+func (s *Service) FsReadWindow(hostID uint, path string, req fsrange.Request, timeout time.Duration) (*FsReadResult, error) {
+	params := map[string]any{
+		"path":        path,
+		"mode":        "window",
+		"maxBytes":    fsrange.NormalizeMaxBytes(req.MaxBytes),
+		"offsetBytes": req.StartByte,
+	}
+	if req.TailLines > 0 {
+		params["tailLines"] = req.TailLines
+	}
+	if req.LineOffset > 1 {
+		params["lineOffset"] = req.LineOffset
+	}
+	return s.fsReadExec(hostID, params, timeout)
+}
+
+// fsReadExec 下发 fs_read 并解析统一响应 {size,isDir,offset,content(base64)}。
+func (s *Service) fsReadExec(hostID uint, params map[string]any, timeout time.Duration) (*FsReadResult, error) {
 	res, err := s.Exec(hostID, "fs_read", params, timeout)
 	if err != nil {
 		return nil, err
@@ -91,16 +121,20 @@ func (s *Service) FsRead(hostID uint, path string, maxBytes int, timeout time.Du
 	var out struct {
 		Size    int64  `json:"size"`
 		IsDir   bool   `json:"isDir"`
+		Offset  int64  `json:"offset"`
 		Content string `json:"content"`
 	}
 	if err := json.Unmarshal([]byte(res.Output), &out); err != nil {
 		return nil, fmt.Errorf("解析文件读取结果失败: %w", err)
 	}
-	data, err := base64.StdEncoding.DecodeString(out.Content)
-	if err != nil {
-		return nil, fmt.Errorf("解析文件内容失败: %w", err)
+	var data []byte
+	if out.Content != "" {
+		data, err = base64.StdEncoding.DecodeString(out.Content)
+		if err != nil {
+			return nil, fmt.Errorf("解析文件内容失败: %w", err)
+		}
 	}
-	return &FsReadResult{Data: data, Size: out.Size, IsDir: out.IsDir}, nil
+	return &FsReadResult{Data: data, Size: out.Size, IsDir: out.IsDir, Offset: out.Offset}, nil
 }
 
 // FsWrite 让目标主机 Agent 写入文件（fs_write），content 由面板侧 base64 编码。

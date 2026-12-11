@@ -623,24 +623,27 @@ export const api: OpsAgentAPI = reactive({
   async sendMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
     // silent：由调用方统一提示（会话刚好开始运行时自动改走排队，不必先弹一条报错）
     await post(`/api/opsagent/sessions/${id}/messages`, { message, attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
-    await api.fetchMessages(id)
+    // 只补新增行：整页回补（afterId=0）要重下最近 200 条（含工具结果/引用快照，可能数 MB），
+    // 慢链路下会把发送按钮的转圈拖到十几秒，而新消息早已由 WS message 帧落地。
+    await api.fetchMessages(id, latestMessageId(id))
   },
   /** 排队发送：会话运行中也不打断当前任务，消息持久化在服务端，当前任务结束后由后端逐条发送。 */
   async enqueueMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
     await post(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'queue', attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
-    // WS 帧可能丢（断连/后台），显式回补消息与队列，保证界面立即反映
-    await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
+    // 入队不产生消息行（出队时才转成 user 消息），无需回补消息；排队表的变更由 WS queue 帧
+    // 在 HTTP 响应之前就推送到了，这里只做一次轻量兜底（WS 断连时补齐），且不阻塞发送完成。
+    void api.fetchQueue(id)
   },
   /** 立即发送：运行中打断当前一轮，消息优先下发（当前工具调用完成后生效）。 */
   async interruptSend(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
     const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/messages`, { message, mode: 'interrupt', attachmentIds: attachmentIds || [], references: references || [] }, { silent: true })
-    await Promise.all([api.fetchMessages(id), api.fetchQueue(id)])
+    await Promise.all([api.fetchMessages(id, latestMessageId(id)), api.fetchQueue(id)])
     return r
   },
   /** 某条排队消息改为立即发送（运行中会打断当前任务）。 */
   async promoteQueued(id: number, itemId: number) {
     const r = await post<{ interrupted?: boolean }>(`/api/opsagent/sessions/${id}/queue/${itemId}/promote`, {}, { silent: true })
-    await Promise.all([api.fetchQueue(id), api.fetchMessages(id)])
+    await Promise.all([api.fetchQueue(id), api.fetchMessages(id, latestMessageId(id))])
     return r
   },
   async removeQueued(id: number, itemId: number) {
@@ -919,6 +922,13 @@ const missingFetch = new Set<number>()
 
 // 各会话消息回补请求序号：并发全量请求只允许最后一次落地，避免旧快照覆盖新消息。
 const msgFetchSeq: Record<number, number> = {}
+
+// 最近一条已加载消息 id（增量回补游标）：发送/确认/回答之后只会新增行，按它做增量即可；
+// 取 0（会话没加载过）时仍走整页回补，行为与旧逻辑一致。
+function latestMessageId(sessionID: number): number {
+  const rows = api.messages[sessionID]
+  return rows && rows.length ? rows[rows.length - 1].id : 0
+}
 
 // 会话状态/新增帧的防抖列表刷新：状态转移会改变三组排序，本地改 status 只是不重排，
 // 统一重拉列表保持分组正确；limit 保持已加载条数，避免已点过「加载更多」的列表塌回第一页。
