@@ -27,6 +27,8 @@
   "hosts.invalid_id": "Invalid host ID",
   "hosts.agent_offline_browse": "Host Agent is offline; cannot browse directories",
   "hosts.agent_too_old_browse": "Host Agent version is too old to browse directories; upgrade the Agent first",
+  "hosts.agent_offline_processes": "Host Agent is offline; cannot read the process list",
+  "hosts.agent_too_old_processes": "Host Agent version is too old to list processes; upgrade the Agent first",
   "hosts.browse_failed": "Failed to browse directory",
   "hosts.check_failed": "Host check failed",
   "hosts.firewall_state_failed": "Failed to load host firewall state",

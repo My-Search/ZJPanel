@@ -134,6 +134,18 @@
             </div>
           </a-tab-pane>
 
+          <a-tab-pane key="processes">
+            <template #tab><ProfileOutlined /><span class="tab-text">{{ t('monitor.process.title') }}</span></template>
+            <div class="pane">
+              <ProcessTable
+                :host-id="current.local ? undefined : current.id"
+                :active="tab === 'processes'"
+                :os="current.os"
+                :refresh-ms="5000"
+              />
+            </div>
+          </a-tab-pane>
+
           <a-tab-pane key="defense">
             <template #tab><SafetyCertificateOutlined /><span class="tab-text">{{ t('hosts.list.tabDefense') }}</span></template>
             <div class="pane defense-pane">
@@ -525,12 +537,14 @@ import {
   DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
   CodeOutlined, SettingOutlined, ClockCircleOutlined, ArrowRightOutlined, SendOutlined,
   LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined, ApartmentOutlined,
+  ProfileOutlined,
 } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
 import InstallCommandBox from '../components/InstallCommandBox.vue'
+import ProcessTable from '../components/ProcessTable.vue'
 import MeshPanel from './MeshPage.vue'
 import { get, getQuiet, post, put, del, wsTopic } from '../api'
 import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtVer } from '../utils/format'

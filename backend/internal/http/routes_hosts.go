@@ -500,6 +500,29 @@ func (s *Server) registerHostRoutes() {
 		c.JSON(http.StatusOK, gin.H{"metrics": s.Agent.LatestMetrics(idParam(c)), "online": s.Agent.Online(idParam(c))})
 	})
 
+	// 进程列表：服务端排序/过滤/分页，Agent 侧采集；旧 Agent 无 processes 能力位时明确提示升级。
+	g.GET("/:id/processes", func(c *gin.Context) {
+		id := idParam(c)
+		if id == 0 {
+			fail(c, http.StatusBadRequest, "hosts.invalid_id", nil)
+			return
+		}
+		if !s.Agent.Online(id) {
+			fail(c, http.StatusBadRequest, "hosts.agent_offline_processes", nil)
+			return
+		}
+		if !s.Agent.Supports(id, "processes") {
+			fail(c, http.StatusBadRequest, "hosts.agent_too_old_processes", nil)
+			return
+		}
+		list, err := s.Agent.Processes(id, processQuery(c), 20*time.Second)
+		if err != nil {
+			failErr(c, http.StatusBadGateway, "monitor.process_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, list)
+	})
+
 	g.GET("/:id/events", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 		c.JSON(http.StatusOK, localizeHostEvents(s.Agent.RecentEvents(idParam(c), limit), localeOf(c)))

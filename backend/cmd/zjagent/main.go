@@ -473,6 +473,8 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 	case "metrics":
 		b, _ := json.Marshal(collect())
 		return true, string(b)
+	case "processes":
+		return processesCmd(p)
 	case "list_ports":
 		b, _ := json.Marshal(collectPorts())
 		return true, string(b)

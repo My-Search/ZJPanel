@@ -27,6 +27,8 @@
   "hosts.invalid_id": "无效的主机 ID",
   "hosts.agent_offline_browse": "主机 Agent 离线，无法浏览目录",
   "hosts.agent_too_old_browse": "主机 Agent 版本过旧，不支持目录浏览，请先升级 Agent",
+  "hosts.agent_offline_processes": "主机 Agent 离线，无法获取进程列表",
+  "hosts.agent_too_old_processes": "主机 Agent 版本过旧，不支持进程列表，请先升级 Agent",
   "hosts.browse_failed": "浏览目录失败",
   "hosts.check_failed": "主机检查失败",
   "hosts.firewall_state_failed": "获取主机防火墙状态失败",

@@ -45,7 +45,7 @@ Go + Vue 3 编写的自托管服务器面板：**nginx 站点管理、SSL 自动
 | **请求地图** | access log 增量解析 + GeoLite2 城市级聚合 + 实时地图；可选真实拦截指定地区/国家 |
 | **WAF** | 日志聚合、攻击判定（扫描 / CC / 爆破 / 站点失血 / 地区突变）、内核层 L4 指标、IP 与国家封禁、CC 限速、观察与 dry-run 模式 |
 | **WAF 规则引擎** | 对 URI / 查询串 / UA / Referer 做内容检测：libinjection SQLi/XSS、命令执行、路径穿越、webshell、扫描器 UA、自定义正则与累犯阶梯封禁 |
-| **监控** | CPU / 内存 / 负载 / 网络实时（WebSocket）+ 磁盘用量，历史采样 30 天 |
+| **监控** | CPU / 内存 / 负载 / 网络实时（WebSocket）+ 磁盘用量，历史采样 30 天；进程列表（htop 风格，按 CPU/内存排序、可搜索），本机与各 Agent 主机都支持 |
 | **数据库** | 内置插件：MySQL/MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、Redis、MongoDB —— 库表浏览、DDL、行级编辑、SQL 控制台 |
 | **Cloudflare** | 内置插件：域名、DNS 记录、Workers 只读视图 + 六个 MCP 工具；可选继承 Cloudflare 官方 MCP |
 | **Agent浏览器** | 面板容器自带无头 Chromium，AI 通过 `browser_admin` 驱动，无需外部浏览器或扩展 |

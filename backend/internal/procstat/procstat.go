@@ -1,0 +1,363 @@
+// Package procstat 采集进程列表（htop/top 口径），面板本机与 Agent 主机共用。
+//
+// 设计要点：
+//   - CPU% 用「两次采集之间的 CPU 时间差 / 墙钟差」计算，单核满载 = 100%，
+//     因此多线程进程可能超过 100%（与 htop 一致）；首次见到的进程用自启动以来的
+//     平均值兜底，第二次采集起即为实时值。
+//   - 只读采样，不提供结束进程能力；采集本身在调用方按需触发。
+//   - 容器内默认只能看到容器自身进程（PID 命名空间隔离），通过 /proc/self/status
+//     的 NSpid 层数识别并回传 PIDNamespaceIsolated，供 UI 提示开启 pid: host。
+package procstat
+
+import (
+	"context"
+	"os"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/mem"
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+// Info 单个进程的展示信息。
+type Info struct {
+	PID       int32   `json:"pid"`
+	PPID      int32   `json:"ppid"`
+	Name      string  `json:"name"`
+	Cmdline   string  `json:"cmdline"`
+	User      string  `json:"user"`
+	State     string  `json:"state"`
+	CPU       float64 `json:"cpu"`    // 单核 100% 口径，可 >100
+	MemPct    float64 `json:"memPct"` // RSS / 物理内存
+	RSS       uint64  `json:"rss"`
+	Threads   int32   `json:"threads"`
+	StartedAt int64   `json:"startedAt"` // 毫秒时间戳，0 表示未知
+}
+
+// Query 排序/过滤/分页参数。服务端执行，避免大列表整包下发。
+type Query struct {
+	Sort   string // cpu | mem | pid | name，默认 cpu
+	Desc   bool   // 默认 true
+	Limit  int    // 默认 200，上限 1000
+	Search string // 匹配进程名 / 命令行 / PID / 用户，忽略大小写
+}
+
+// List 一次采集结果。
+type List struct {
+	Processes            []Info    `json:"processes"`
+	CPUCount             int       `json:"cpuCount"`
+	MemTotal             uint64    `json:"memTotal"`
+	Total                int       `json:"total"` // 过滤后的进程数
+	All                  int       `json:"all"`   // 本次可见的进程总数
+	UpdatedAt            time.Time `json:"updatedAt"`
+	PIDNamespaceIsolated bool      `json:"pidNamespaceIsolated"`
+}
+
+// Collector 持有上一次采样的 CPU 时间，用于计算两次采样之间的 CPU 占用。
+// 并发安全；同一份 Collector 应被长期复用，否则 CPU% 每次都会退化为生命周期平均值。
+type Collector struct {
+	mu      sync.Mutex
+	prev    map[int32]cpuSample
+	lastAt  time.Time
+	visible bool // 可见的宿主机进程（容器 + pid: host 时为 true）
+
+	cachedAt  time.Time
+	cached    []Info // 最近一次真正采样的完整结果（含 CPU%）
+	cachedCPU int
+	cachedMem uint64
+}
+
+// cacheTTL 两次真正采样的最小间隔：短时间内的排序/搜索切换或多端轮询复用同一份
+// 采样，避免用 0.1s 的窗口算 CPU%（会让所有进程显示 0%），也省掉重复遍历 /proc。
+const cacheTTL = 800 * time.Millisecond
+
+type cpuSample struct {
+	cpuTime   float64 // User+System+Nice，单位秒
+	startedAt int64   // 毫秒，用于识别 PID 复用
+}
+
+func NewCollector() *Collector {
+	return &Collector{prev: map[int32]cpuSample{}, visible: !pidNamespaceIsolated()}
+}
+
+// Collect 采集并按 Query 返回。ctx 只约束一次采集，不跨调用保存。
+func (c *Collector) Collect(ctx context.Context, q Query) (*List, error) {
+	q = normalizeQuery(q)
+	now := time.Now()
+
+	c.mu.Lock()
+	if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < cacheTTL {
+		cached, at, cores, memTotal, visible := c.cached, c.cachedAt, c.cachedCPU, c.cachedMem, c.visible
+		c.mu.Unlock()
+		return buildList(cached, q, at, cores, memTotal, visible), nil
+	}
+	prev := c.prev
+	prevAt := c.lastAt
+	visible := c.visible
+	c.mu.Unlock()
+
+	// 长时间空闲后（页面重新打开）：上一个采样点已经太远，差分得到的是「平均值」
+	// 或 0，直接当没有历史，让所有进程走生命周期平均值兜底。
+	if !prevAt.IsZero() && now.Sub(prevAt) > 120*time.Second {
+		prev = map[int32]cpuSample{}
+		prevAt = time.Time{}
+	}
+
+	numCPU := runtime.NumCPU()
+	memTotal := uint64(0)
+	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
+		memTotal = vm.Total
+	}
+
+	procs, err := process.ProcessesWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	wall := now.Sub(prevAt).Seconds()
+	fresh := prevAt.IsZero() // 首次采样：不差分，用生命周期平均值兜底
+	next := make(map[int32]cpuSample, len(procs))
+	all := make([]Info, 0, len(procs))
+
+	for _, p := range procs {
+		pid := p.Pid
+		if pid <= 0 {
+			continue
+		}
+		info := Info{PID: pid}
+
+		if name, err := p.Name(); err == nil {
+			info.Name = name
+		}
+		if cmd, err := p.Cmdline(); err == nil {
+			info.Cmdline = trimRunes(cmd, 200)
+		}
+		if info.Name == "" && info.Cmdline == "" {
+			continue // 已退出的进程（/proc 目录刚消失）不值得展示
+		}
+		if ppid, err := p.Ppid(); err == nil {
+			info.PPID = ppid
+		}
+		info.User = processUser(p)
+		if st, err := p.Status(); err == nil && len(st) > 0 {
+			info.State = st[0]
+		}
+		info.Threads = processThreads(p)
+		if ct, err := p.CreateTime(); err == nil && ct > 0 {
+			info.StartedAt = ct
+		}
+		if mi, err := p.MemoryInfo(); err == nil && mi != nil {
+			info.RSS = mi.RSS
+			if memTotal > 0 {
+				info.MemPct = round1(float64(mi.RSS) / float64(memTotal) * 100)
+			}
+		}
+		if info.MemPct == 0 {
+			if pct, err := p.MemoryPercent(); err == nil {
+				info.MemPct = round1(float64(pct))
+			}
+		}
+
+		var cpuTime float64
+		if ts, err := p.Times(); err == nil && ts != nil {
+			cpuTime = ts.User + ts.System + ts.Nice
+		}
+		next[pid] = cpuSample{cpuTime: cpuTime, startedAt: info.StartedAt}
+
+		if old, ok := prev[pid]; ok && old.startedAt == info.StartedAt {
+			if !fresh && cpuTime >= old.cpuTime {
+				// 不除以核心数：单核跑满 = 100%，与 htop 一致（多线程进程可 >100%）。
+				info.CPU = round1((cpuTime - old.cpuTime) / wall * 100)
+			}
+		} else if info.StartedAt > 0 {
+			// 首次见到的进程：用自启动以来的平均负载兜底，避免出现 0% 的假象。
+			if life := now.UnixMilli() - info.StartedAt; life > 1000 {
+				info.CPU = round1(cpuTime / (float64(life) / 1000) * 100)
+			}
+		}
+
+		all = append(all, info)
+	}
+
+	c.mu.Lock()
+	c.prev = next
+	c.lastAt = now
+	c.cached = all
+	c.cachedAt = now
+	c.cachedCPU = numCPU
+	c.cachedMem = memTotal
+	c.mu.Unlock()
+
+	return buildList(all, q, now, numCPU, memTotal, visible), nil
+}
+
+// buildList 在采样结果上做过滤/排序/截断。每次都复制切片：缓存结果会被多个
+// 请求并发读取，排序不能原地改缓存。
+func buildList(all []Info, q Query, at time.Time, cores int, memTotal uint64, visible bool) *List {
+	matched := make([]Info, 0, len(all))
+	for _, p := range all {
+		if q.Search == "" || p.matches(q.Search) {
+			matched = append(matched, p)
+		}
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		c := compare(matched[i], matched[j], q.Sort)
+		if q.Desc {
+			return c > 0
+		}
+		return c < 0
+	})
+
+	total := len(matched)
+	if len(matched) > q.Limit {
+		matched = matched[:q.Limit]
+	}
+
+	return &List{
+		Processes:            matched,
+		CPUCount:             cores,
+		MemTotal:             memTotal,
+		Total:                total,
+		All:                  len(all),
+		UpdatedAt:            at,
+		PIDNamespaceIsolated: !visible,
+	}
+}
+
+func normalizeQuery(q Query) Query {
+	switch q.Sort {
+	case "cpu", "mem", "pid", "name":
+	default:
+		q.Sort = "cpu"
+	}
+	if q.Limit <= 0 {
+		q.Limit = 200
+	}
+	if q.Limit > 1000 {
+		q.Limit = 1000
+	}
+	q.Search = strings.ToLower(strings.TrimSpace(q.Search))
+	return q
+}
+
+func (p Info) matches(s string) bool {
+	if strings.Contains(strings.ToLower(p.Name), s) ||
+		strings.Contains(strings.ToLower(p.Cmdline), s) ||
+		strings.Contains(strings.ToLower(p.User), s) {
+		return true
+	}
+	return strings.Contains(strconv.Itoa(int(p.PID)), s)
+}
+
+func compare(a, b Info, key string) int {
+	switch key {
+	case "mem":
+		if a.RSS != b.RSS {
+			return cmpUint(a.RSS, b.RSS)
+		}
+		return cmpFloat(a.CPU, b.CPU)
+	case "pid":
+		return cmpInt(int64(a.PID), int64(b.PID))
+	case "name":
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmpInt(int64(a.PID), int64(b.PID))
+	default: // cpu
+		if a.CPU != b.CPU {
+			return cmpFloat(a.CPU, b.CPU)
+		}
+		return cmpUint(a.RSS, b.RSS)
+	}
+}
+
+func cmpInt(a, b int64) int {
+	switch {
+	case a > b:
+		return 1
+	case a < b:
+		return -1
+	default:
+		return 0
+	}
+}
+
+func cmpUint(a, b uint64) int {
+	switch {
+	case a > b:
+		return 1
+	case a < b:
+		return -1
+	default:
+		return 0
+	}
+}
+
+func cmpFloat(a, b float64) int {
+	switch {
+	case a > b:
+		return 1
+	case a < b:
+		return -1
+	default:
+		return 0
+	}
+}
+
+func round1(v float64) float64 {
+	return float64(int64(v*10+0.5)) / 10
+}
+
+// trimRunes 按字符截断，避免把 UTF-8 序列截断成乱码。
+func trimRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+// processThreads 返回线程数。Windows 上 gopsutil 的 NumThreads 每次都会枚举
+// 全系统线程（353 个进程实测 4.2s），与轮询不相容，故 Windows 不采集（前端显示 -）。
+func processThreads(p *process.Process) int32 {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	n, _ := p.NumThreads()
+	return n
+}
+
+// processUser 返回进程所属用户。Windows 上 gopsutil 的 Username 会对每个进程
+// 调 LookupAccount 解析 SID（域环境可达上百毫秒），几百个进程能拖到秒级，与
+// 轮询节奏不相容，因此 Windows 上不解析用户（后续如需可按 SID 缓存映射）。
+func processUser(p *process.Process) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	user, _ := p.Username()
+	return user
+}
+
+// pidNamespaceIsolated 判断当前进程是否处在 PID 命名空间的子层。
+// /proc/self/status 的 NSpid 每多一层代表多一层 PID namespace：
+// 宿主机（或容器开启 pid: host）只有一层，容器默认是两层。
+func pidNamespaceIsolated() bool {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return false // 非 Linux 或 /proc 不可用：按可见处理
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "NSpid:") {
+			continue
+		}
+		return len(strings.Fields(strings.TrimPrefix(line, "NSpid:"))) > 1
+	}
+	return false
+}

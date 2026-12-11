@@ -66,5 +66,6 @@
   "settings.timezone_invalid": "面板时区无效（需 IANA 时区名，如 Asia/Shanghai）",
   "settings.save_failed": "保存设置失败",
   "notify.settings_save_failed": "保存通知设置失败",
+  "monitor.process_failed": "读取进程列表失败",
   "notify.test_failed": "发送测试邮件失败"
 }

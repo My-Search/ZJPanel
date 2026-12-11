@@ -19,6 +19,10 @@
       </a-descriptions>
       <a-empty v-else :image-style="{ height: '48px' }" :description="t('monitor.disk.empty')" style="padding: 12px 0" />
     </a-card>
+
+    <a-card :title="t('monitor.process.title')" size="small" style="margin-top: 12px" :body-style="{ padding: '10px 12px' }">
+      <ProcessTable :active="pageActive" :refresh-ms="3000" :os="snap.os" />
+    </a-card>
   </a-card>
   </a-spin>
 </template>
@@ -29,11 +33,14 @@ import { useI18n } from 'vue-i18n'
 import { intlLocale } from '../i18n'
 import { timezoneOption } from '../utils/timezone'
 import { get, wsTopic, fmtBytes } from '../api'
+import ProcessTable from '../components/ProcessTable.vue'
 
 const { t } = useI18n()
 
 const snap = ref<any>({})
 const loading = ref(true)
+// keep-alive 切走后暂停进程表轮询（图表 WS 同时也断开）
+const pageActive = ref(true)
 const cpuBox = ref<HTMLElement | null>(null)
 const memBox = ref<HTMLElement | null>(null)
 const netBox = ref<HTMLElement | null>(null)
@@ -98,17 +105,19 @@ onMounted(async () => {
 // 实时流：激活即连，切走断开（v1.0.6 语义，不随标签页隐藏断开）
 let stopWs: (() => void) | null = null
 onActivated(() => { stopWs = wsTopic('metrics', (m) => update(m)) })
-onDeactivated(() => { stopWs?.(); stopWs = null })
+onDeactivated(() => { stopWs?.(); stopWs = null; pageActive.value = false })
 
 // 保活切回：RO 在 DOM 脱离/回归文档期间可能不触发（离开时已按 0 尺寸收缩），
 // 双 rAF 等布局完成后再恢复一次画布尺寸
 onActivated(() => {
+  pageActive.value = true
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const box = cpuBox.value
     if (box && box.clientWidth > 0) charts.forEach(c => c.resize())
   }))
 })
 onUnmounted(() => {
+  pageActive.value = false
   stopWs?.()
   resizeObserver?.disconnect(); resizeObserver = null
   charts.forEach(c => c?.dispose()); charts = []

@@ -109,11 +109,11 @@ func agentCaps() []string {
 	// macOS utun，三平台都具备。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
-		return []string{"metrics", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
-		return []string{"metrics", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fswrite", "upgrade", "relay", "tunnel", "shell"}
 	}
 }
 

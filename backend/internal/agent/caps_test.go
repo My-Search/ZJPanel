@@ -3,8 +3,8 @@ package agent
 import "testing"
 
 func TestSupportsCaps(t *testing.T) {
-	linuxNew := []string{"metrics", "transfer", "browse", "upgrade", "defense", "audit", "firewall", "portfwd", "shell"}
-	if !supportsCaps("linux", linuxNew, "transfer") || !supportsCaps("linux", linuxNew, "firewall") {
+	linuxNew := []string{"metrics", "processes", "transfer", "browse", "upgrade", "defense", "audit", "firewall", "portfwd", "shell"}
+	if !supportsCaps("linux", linuxNew, "transfer") || !supportsCaps("linux", linuxNew, "firewall") || !supportsCaps("linux", linuxNew, "processes") {
 		t.Fatal("新版 Linux Agent 应支持全部能力")
 	}
 	winNew := []string{"metrics", "transfer", "browse", "upgrade", "portfwd", "shell"}
@@ -18,7 +18,7 @@ func TestSupportsCaps(t *testing.T) {
 		t.Fatal("Windows/macOS 不应具备 Linux 特权能力")
 	}
 	// 旧版 Agent 无 caps：Linux 保留 legacy 能力，但不支持 transfer/shell。
-	if !supportsCaps("linux", nil, "defense") || supportsCaps("linux", nil, "transfer") || supportsCaps("linux", nil, "shell") || supportsCaps("linux", nil, "fsresolve") {
+	if !supportsCaps("linux", nil, "defense") || supportsCaps("linux", nil, "transfer") || supportsCaps("linux", nil, "shell") || supportsCaps("linux", nil, "fsresolve") || supportsCaps("linux", nil, "processes") {
 		t.Fatal("旧版 Linux Agent 的 legacy 能力判断错误")
 	}
 	if supportsCaps("windows", nil, "defense") {

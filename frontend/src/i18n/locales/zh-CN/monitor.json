@@ -9,6 +9,27 @@
       "memory": "内存 %",
       "network": "网络 KB/s（上行）",
       "load": "负载 Load1"
+    },
+    "process": {
+      "title": "进程",
+      "search": "搜索进程名 / 命令行 / PID / 用户",
+      "autoRefresh": "自动刷新",
+      "refresh": "刷新",
+      "pid": "PID",
+      "name": "进程",
+      "user": "用户",
+      "state": "状态",
+      "cpu": "CPU %",
+      "memory": "内存",
+      "threads": "线程",
+      "startedAt": "启动时间",
+      "summary": "共 {all} 个进程 · {cores} 核 · 更新于 {time}",
+      "filtered": "匹配 {total} 个，显示前 {shown} 个",
+      "limited": "显示前 {shown} 个",
+      "empty": "没有匹配的进程",
+      "loadFailed": "进程列表加载失败",
+      "coreHint": "CPU% 按单核 100% 计算（与 htop 一致），多线程进程可超过 100%。",
+      "containerHint": "当前运行在容器内，只能看到容器内进程。如需查看宿主机全部进程，请在 docker-compose.yml 的 zjpanel 服务下添加 pid: host 并重建容器。"
     }
   }
 }

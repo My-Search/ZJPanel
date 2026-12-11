@@ -9,6 +9,27 @@
       "memory": "Memory %",
       "network": "Network KB/s (upload)",
       "load": "Load Load1"
+    },
+    "process": {
+      "title": "Processes",
+      "search": "Search by name / command line / PID / user",
+      "autoRefresh": "Auto refresh",
+      "refresh": "Refresh",
+      "pid": "PID",
+      "name": "Process",
+      "user": "User",
+      "state": "State",
+      "cpu": "CPU %",
+      "memory": "Memory",
+      "threads": "Threads",
+      "startedAt": "Started",
+      "summary": "{all} processes · {cores} cores · updated {time}",
+      "filtered": "{total} matched, showing first {shown}",
+      "limited": "showing first {shown}",
+      "empty": "No matching processes",
+      "loadFailed": "Failed to load the process list",
+      "coreHint": "CPU% is per core (100% = one core, like htop); multi-threaded processes can exceed 100%.",
+      "containerHint": "Running inside a container: only container processes are visible. To see all host processes, add pid: host to the zjpanel service in docker-compose.yml and recreate the container."
     }
   }
 }

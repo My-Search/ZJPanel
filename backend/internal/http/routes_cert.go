@@ -13,6 +13,7 @@ import (
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/procstat"
 )
 
 // ===================== 指标 =====================
@@ -26,6 +27,25 @@ func (s *Server) registerMetricsRoutes() {
 	g.GET("/history", func(c *gin.Context) {
 		c.JSON(http.StatusOK, s.Metrics.History(intParam(c.DefaultQuery("hours", "24"))))
 	})
+	g.GET("/processes", func(c *gin.Context) {
+		list, err := s.Metrics.Processes(processQuery(c))
+		if err != nil {
+			failErr(c, http.StatusInternalServerError, "monitor.process_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, list)
+	})
+}
+
+// processQuery 解析进程列表的排序/过滤参数（本机与 Agent 主机共用）。
+// 排序在服务端完成，前端只提交当前列与搜索词，避免整包大列表下发。
+func processQuery(c *gin.Context) procstat.Query {
+	return procstat.Query{
+		Sort:   c.DefaultQuery("sort", "cpu"),
+		Desc:   c.DefaultQuery("order", "desc") != "asc",
+		Limit:  intParam(c.DefaultQuery("limit", "200")),
+		Search: c.Query("q"),
+	}
 }
 
 // ===================== 请求地图 =====================

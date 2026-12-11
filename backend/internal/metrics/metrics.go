@@ -10,38 +10,39 @@ import (
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
-	"github.com/shirou/gopsutil/v4/host"
 
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/procstat"
 	"zjpanel/backend/internal/ws"
 )
 
 // Service 服务器指标：gopsutil 快照 + 周期采样入库（默认 60s，保留 30 天）+ WS 推送。
 
 type Snapshot struct {
-	Time    time.Time `json:"time"`
-	CPU     float64   `json:"cpu"`
-	MemUsed uint64    `json:"memUsed"`
-	MemTotal uint64   `json:"memTotal"`
-	MemPct  float64   `json:"memPct"`
-	SwapUsed uint64   `json:"swapUsed"`
-	SwapTotal uint64  `json:"swapTotal"`
-	Load1   float64   `json:"load1"`
-	Load5   float64   `json:"load5"`
-	Load15  float64   `json:"load15"`
-	NetIn   uint64    `json:"netIn"`  // 累计
-	NetOut  uint64    `json:"netOut"`
-	NetRateIn  float64 `json:"netRateIn"`  // B/s
-	NetRateOut float64 `json:"netRateOut"`
-	Disks   []Disk    `json:"disks"`
-	Uptime  uint64    `json:"uptime"`
-	OS      string    `json:"os"`
-	Hostname string   `json:"hostname"`
+	Time       time.Time `json:"time"`
+	CPU        float64   `json:"cpu"`
+	MemUsed    uint64    `json:"memUsed"`
+	MemTotal   uint64    `json:"memTotal"`
+	MemPct     float64   `json:"memPct"`
+	SwapUsed   uint64    `json:"swapUsed"`
+	SwapTotal  uint64    `json:"swapTotal"`
+	Load1      float64   `json:"load1"`
+	Load5      float64   `json:"load5"`
+	Load15     float64   `json:"load15"`
+	NetIn      uint64    `json:"netIn"` // 累计
+	NetOut     uint64    `json:"netOut"`
+	NetRateIn  float64   `json:"netRateIn"` // B/s
+	NetRateOut float64   `json:"netRateOut"`
+	Disks      []Disk    `json:"disks"`
+	Uptime     uint64    `json:"uptime"`
+	OS         string    `json:"os"`
+	Hostname   string    `json:"hostname"`
 }
 
 type Disk struct {
@@ -58,6 +59,7 @@ type Service struct {
 	mu      sync.RWMutex
 	last    *Snapshot
 	lastAt  time.Time
+	proc    *procstat.Collector
 	lastNet struct {
 		in, out uint64
 		t       time.Time
@@ -67,7 +69,7 @@ type Service struct {
 }
 
 func New(db *gorm.DB, hub *ws.Hub) *Service {
-	return &Service{db: db, hub: hub, stop: make(chan struct{})}
+	return &Service{db: db, hub: hub, stop: make(chan struct{}), proc: procstat.NewCollector()}
 }
 
 func (s *Service) Close() { s.once.Do(func() { close(s.stop) }) }
@@ -197,6 +199,12 @@ func (s *Service) Snapshot() *Snapshot {
 		}
 	}
 	return snap
+}
+
+// Processes 按需采集进程列表。不并入 3s 的 WS 广播：进程枚举比读 /proc/meminfo
+// 贵得多，只有真正打开监控页/主机进程页时才需要。
+func (s *Service) Processes(q procstat.Query) (*procstat.List, error) {
+	return s.proc.Collect(context2(), q)
 }
 
 // History 历史采样（hours 小时内）。
