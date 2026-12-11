@@ -80,11 +80,28 @@
       "sendNow": "立即发送",
       "sendNowConfirm": "立即发送这条排队消息？运行中将打断当前任务（当前工具调用结束后生效）",
       "sendNowTitle": "立即发送这条排队消息",
+      "edit": "编辑",
+      "editTitle": "收回输入框编辑（会取消这条排队）",
+      "editFailed": "收回排队消息失败",
       "cancel": "取消这条排队",
       "cancelFailed": "取消失败",
       "promoted": "已打断当前任务，正在发送该条排队消息",
       "enqueued": "会话刚开始运行，消息已加入排队",
       "enqueueFailed": "排队失败"
+    },
+    "draft": {
+      "count": "暂存 {n} 条",
+      "tip": "已存服务端 · 换电脑也能看到，点 ↵ 回到输入框继续编辑",
+      "restore": "回到输入框",
+      "restoreTitle": "回到输入框继续编辑（输入框已有内容会自动进暂存）",
+      "restoreFailed": "恢复暂存失败",
+      "deleteTitle": "删除这条暂存",
+      "deleteFailed": "删除暂存失败",
+      "save": "暂存",
+      "saveTitle": "把当前输入暂存起来（存服务端，可在任意设备继续编辑）",
+      "saved": "已暂存，可稍后回到输入框继续编辑",
+      "saveFailed": "暂存失败",
+      "autoStashed": "输入框原内容已移入暂存"
     },
     "attach": {
       "add": "添加附件（文件/图片，也可直接粘贴）",

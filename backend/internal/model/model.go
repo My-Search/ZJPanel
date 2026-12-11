@@ -529,6 +529,19 @@ type OpsAgentQueueItem struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
+// OpsAgentDraft 会话暂存区：放输入框里来不及发送、或被「编辑排队消息」换下来的内容。
+// 存服务端而不是浏览器 localStorage：换一台电脑打开同一个会话也能看到并点回输入框继续编辑。
+// 按会话归属（与附件一致）：排队消息里的图片/文件只能回到原来那个会话。
+type OpsAgentDraft struct {
+	ID          uint                    `gorm:"primaryKey" json:"id"`
+	SessionID   uint                    `gorm:"index" json:"sessionId"`
+	Content     string                  `gorm:"type:text" json:"content"`
+	Attachments []OpsAgentAttachmentRef `gorm:"serializer:json;type:text" json:"attachments,omitempty"`
+	References  []OpsAgentRef           `gorm:"serializer:json;type:text" json:"references,omitempty"`
+	CreatedAt   time.Time               `json:"createdAt"`
+	UpdatedAt   time.Time               `json:"updatedAt"`
+}
+
 // OpsAgentMemory 智能体持久记忆：跨会话生效。Scope=global 全局事实 / host 主机事实（RefID=主机ID）。
 type OpsAgentMemory struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`

@@ -20,6 +20,14 @@ import (
 	"zjpanel/backend/internal/opsagent"
 )
 
+// stashReq 「暂存 / 收回排队项」的请求体：message 是当前输入框里的内容（可以为空），
+// 非空时后端会先把它存进暂存区再执行操作，避免直接覆盖用户已经敲了一半的内容。
+type stashReq struct {
+	Message       string              `json:"message"`
+	AttachmentIDs []uint              `json:"attachmentIds"`
+	References    []model.OpsAgentRef `json:"references"`
+}
+
 // registerOpsAgentRoutes AI 运维智能体：会话 CRUD / 消息与确认 / 模型与 Agent 配置 / 记忆管理。
 // 会话的执行在后端 runner（页面刷新不中断）；前端经 WS 主题 opsagent 收消息与状态帧。
 func (s *Server) registerOpsAgentRoutes() {
@@ -292,6 +300,84 @@ func (s *Server) registerOpsAgentRoutes() {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	// ---- 暂存区（服务端持久化，换电脑也能看到）：放输入框里来不及发的草稿 ----
+	// 编辑排队消息 / 点回暂存时，输入框里已有的内容会由后端在同一事务里存进暂存区，
+	// 因此不需要弹「将覆盖输入框内容」的确认框，两边内容都不会丢。
+	g.GET("/sessions/:id/drafts", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"items": s.OpsAgent.ListDrafts(idParam(c))})
+	})
+	g.POST("/sessions/:id/drafts", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		var req stashReq
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		d, err := s.OpsAgent.SaveDraft(idParam(c), req.Message, req.AttachmentIDs, req.References)
+		if err != nil {
+			failErr(c, http.StatusBadRequest, "opsagent.draft_save_failed", err)
+			return
+		}
+		if d == nil {
+			fail(c, http.StatusBadRequest, "opsagent.draft_empty", nil)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "draft": d})
+	})
+	g.DELETE("/sessions/:id/drafts/:draftId", func(c *gin.Context) {
+		draftID, err := strconv.ParseUint(c.Param("draftId"), 10, 64)
+		if err != nil || draftID == 0 {
+			fail(c, http.StatusBadRequest, "opsagent.invalid_draft_id", nil)
+			return
+		}
+		if err := s.OpsAgent.DeleteDraft(idParam(c), uint(draftID)); err != nil {
+			failErr(c, http.StatusBadRequest, "opsagent.draft_delete_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	g.POST("/sessions/:id/drafts/:draftId/restore", func(c *gin.Context) {
+		draftID, err := strconv.ParseUint(c.Param("draftId"), 10, 64)
+		if err != nil || draftID == 0 {
+			fail(c, http.StatusBadRequest, "opsagent.invalid_draft_id", nil)
+			return
+		}
+		var req stashReq
+		if c.Request.ContentLength != 0 {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+			if err := c.ShouldBindJSON(&req); err != nil {
+				fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+				return
+			}
+		}
+		draft, stashed, err := s.OpsAgent.RestoreDraft(idParam(c), uint(draftID), req.Message, req.AttachmentIDs, req.References)
+		if err != nil {
+			failErr(c, http.StatusBadRequest, "opsagent.draft_restore_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "draft": draft, "stashed": stashed})
+	})
+	g.POST("/sessions/:id/queue/:itemId/recall", func(c *gin.Context) {
+		itemID, err := strconv.ParseUint(c.Param("itemId"), 10, 64)
+		if err != nil || itemID == 0 {
+			fail(c, http.StatusBadRequest, "opsagent.invalid_queue_item_id", nil)
+			return
+		}
+		var req stashReq
+		if c.Request.ContentLength != 0 {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+			if err := c.ShouldBindJSON(&req); err != nil {
+				fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+				return
+			}
+		}
+		item, stashed, err := s.OpsAgent.RecallQueued(idParam(c), uint(itemID), req.Message, req.AttachmentIDs, req.References)
+		if err != nil {
+			failErr(c, http.StatusBadRequest, "opsagent.recall_queue_failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "item": item, "stashed": stashed})
 	})
 	// 一键全部已读（左栏菜单）：返回写入的服务端时间，前端据此回写 viewedAt（本地时钟不可靠）。
 	// 路径放在 group 根而不是 /sessions/read-all：Gin 的 /sessions/:id 通配与静态段同级会冲突。

@@ -214,6 +214,26 @@ export interface OpsQueueItem {
   createdAt: string
 }
 
+// 暂存区草稿：输入框里来不及发送、或被「编辑排队消息」换下来的内容。
+// 存服务端（换一台电脑打开同一会话也能看到并点回输入框），按会话归属（附件随会话）。
+export interface OpsDraft {
+  id: number
+  sessionId: number
+  content: string
+  attachments?: OpsAttachment[]
+  references?: OpsRef[]
+  createdAt: string
+  updatedAt: string
+}
+
+// 换下输入框内容时一起提交的「暂存」载荷：编辑排队项 / 点回暂存前把输入框现有内容带过去，
+// 由后端在同一事务里先落暂存再执行操作，避免覆盖用户敲了一半的内容。
+export interface OpsComposerStash {
+  message: string
+  attachmentIds?: number[]
+  references?: OpsRef[]
+}
+
 // 会话任务清单（内置 todo_write 工具维护）
 export type OpsTodoStatus = 'pending' | 'in_progress' | 'completed'
 export interface OpsTodo { id: string; content: string; status: OpsTodoStatus }
@@ -342,6 +362,7 @@ export interface OpsAgentAPI {
   messages: Record<number, OpsMessage[]>
   msgHasOlder: Record<number, boolean> // 该会话是否还有更早消息可翻
   queues: Record<number, OpsQueueItem[]> // 各会话的服务端排队消息（刷新/后台不丢）
+  drafts: Record<number, OpsDraft[]> // 各会话的暂存草稿（服务端持久化，换电脑可见）
   todos: Record<number, OpsTodo[]>
   context: Record<number, OpsContextUsage> // 各会话上下文用量（WS context 帧 / 会话详情回填）
   running: number // 运行中/待确认会话数（顶栏角标）
@@ -373,6 +394,11 @@ export interface OpsAgentAPI {
   interruptSend(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]): Promise<{ interrupted?: boolean }>
   promoteQueued(id: number, itemId: number): Promise<{ interrupted?: boolean }>
   removeQueued(id: number, itemId: number): Promise<void>
+  recallQueued(id: number, itemId: number, stash?: OpsComposerStash): Promise<{ item: OpsQueueItem; stashed?: OpsDraft }>
+  fetchDrafts(id: number): Promise<void>
+  saveDraft(id: number, stash: OpsComposerStash): Promise<OpsDraft>
+  deleteDraft(id: number, draftId: number): Promise<void>
+  restoreDraft(id: number, draftId: number, stash?: OpsComposerStash): Promise<{ draft: OpsDraft; stashed?: OpsDraft }>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
   setSessionEffort(id: number, effort: string): Promise<string>
   confirm(id: number, approve: boolean): Promise<void>
@@ -402,6 +428,13 @@ export interface OpsAgentAPI {
   onWsFrame(frame: any): void
 }
 
+// 暂存请求体统一补全字段：message 可为空（只有附件/引用也能暂存），数组缺省补空。
+const stashBody = (s?: OpsComposerStash) => ({
+  message: s?.message || '',
+  attachmentIds: s?.attachmentIds || [],
+  references: s?.references || [],
+})
+
 export const api: OpsAgentAPI = reactive({
   open: false,
   sessions: [] as OpsSession[],
@@ -411,6 +444,7 @@ export const api: OpsAgentAPI = reactive({
   messages: {} as Record<number, OpsMessage[]>,
   msgHasOlder: {} as Record<number, boolean>,
   queues: {} as Record<number, OpsQueueItem[]>,
+  drafts: {} as Record<number, OpsDraft[]>,
   todos: {} as Record<number, OpsTodo[]>,
   context: {} as Record<number, OpsContextUsage>,
   running: 0,
@@ -514,6 +548,12 @@ export const api: OpsAgentAPI = reactive({
       api.queues[id] = r.items || []
     } catch { /* ignore：队列回填失败不阻塞主流程，WS 后续帧会补齐 */ }
   },
+  async fetchDrafts(id: number) {
+    try {
+      const r = await get<{ items: OpsDraft[] }>(`/api/opsagent/sessions/${id}/drafts`)
+      api.drafts[id] = r.items || []
+    } catch { /* ignore：暂存回填失败不阻塞主流程，WS 后续帧会补齐 */ }
+  },
   async fetchTodos(id: number) {
     try {
       const r = await get<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
@@ -535,6 +575,7 @@ export const api: OpsAgentAPI = reactive({
     if (id == null) return
     if (!api.messages[id]) void api.fetchMessages(id)
     void api.fetchQueue(id)       // 刷新/重开后回填服务端排队消息
+    void api.fetchDrafts(id)      // 暂存区（服务端持久化）
     void api.fetchTodos(id)       // 任务清单
     void api.fetchJobs(id)        // 后台命令（输入框上方状态条）
     void api.fetchSessionDetail(id) // 回填上下文用量等详情字段
@@ -606,6 +647,31 @@ export const api: OpsAgentAPI = reactive({
     await del(`/api/opsagent/sessions/${id}/queue/${itemId}`, { silent: true })
     await api.fetchQueue(id)
   },
+  /**
+   * 把排队消息收回输入框（编辑）：后端同一事务里删掉排队项、把当前输入框内容存进暂存，
+   * 所以不会覆盖丢掉已经在写的内容。
+   */
+  async recallQueued(id: number, itemId: number, stash?: OpsComposerStash) {
+    const r = await post<{ item: OpsQueueItem; stashed?: OpsDraft }>(`/api/opsagent/sessions/${id}/queue/${itemId}/recall`, stashBody(stash), { silent: true })
+    await Promise.all([api.fetchQueue(id), api.fetchDrafts(id)])
+    return r
+  },
+  /** 把输入框内容存进服务端暂存区（换电脑也能看到、点回输入框继续编辑）。 */
+  async saveDraft(id: number, stash: OpsComposerStash) {
+    const r = await post<{ draft: OpsDraft }>(`/api/opsagent/sessions/${id}/drafts`, stashBody(stash), { silent: true })
+    await api.fetchDrafts(id)
+    return r.draft
+  },
+  async deleteDraft(id: number, draftId: number) {
+    await del(`/api/opsagent/sessions/${id}/drafts/${draftId}`, { silent: true })
+    await api.fetchDrafts(id)
+  },
+  /** 点回暂存：删除这条暂存并带回内容；输入框里已有的内容由后端先存进暂存区。 */
+  async restoreDraft(id: number, draftId: number, stash?: OpsComposerStash) {
+    const r = await post<{ draft: OpsDraft; stashed?: OpsDraft }>(`/api/opsagent/sessions/${id}/drafts/${draftId}/restore`, stashBody(stash), { silent: true })
+    await api.fetchDrafts(id)
+    return r
+  },
   async setSessionMode(id: number, mode: OpsMode) {
     await put(`/api/opsagent/sessions/${id}/mode`, { defenseMode: mode })
     const s = api.sessions.find(x => x.id === id)
@@ -670,6 +736,7 @@ export const api: OpsAgentAPI = reactive({
     delete api.msgHasOlder[id]
     delete api.todos[id]
     delete api.queues[id]
+    delete api.drafts[id]
     delete api.jobs[id]
     delete api.context[id]
     delete msgFetchSeq[id]
@@ -794,6 +861,9 @@ export const api: OpsAgentAPI = reactive({
     } else if (frame.type === 'queue' && frame.sessionId != null) {
       // 排队变更（入队/出队/删除/提升）：服务端为准整表替换，刷新/后台期间也不会错位
       api.queues[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
+    } else if (frame.type === 'drafts' && frame.sessionId != null) {
+      // 暂存区变更（暂存/恢复/删除）：另一台电脑上的操作也会实时同步过来
+      api.drafts[frame.sessionId] = Array.isArray(frame.items) ? frame.items : []
     } else if (frame.type === 'todo' && frame.sessionId != null) {
       api.todos[frame.sessionId] = Array.isArray(frame.todos) ? frame.todos : []
     } else if (frame.type === 'jobs' && frame.sessionId != null) {

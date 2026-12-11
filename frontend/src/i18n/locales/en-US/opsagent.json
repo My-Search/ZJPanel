@@ -80,11 +80,28 @@
       "sendNow": "Send now",
       "sendNowConfirm": "Send this queued message now? This interrupts the running task (effective after the current tool call finishes)",
       "sendNowTitle": "Send this queued message now",
+      "edit": "Edit",
+      "editTitle": "Take back to the input box for editing (removes it from the queue)",
+      "editFailed": "Failed to recall the queued message",
       "cancel": "Cancel this queued item",
       "cancelFailed": "Failed to cancel",
       "promoted": "Interrupted the current task; sending this queued message now",
       "enqueued": "The session just started running; your message was queued",
       "enqueueFailed": "Failed to queue the message"
+    },
+    "draft": {
+      "count": "{n} stashed",
+      "tip": "Stored on the server · visible on any device; click ↵ to continue editing",
+      "restore": "Back to input",
+      "restoreTitle": "Restore to the input box (any text already there moves to stash)",
+      "restoreFailed": "Failed to restore the stashed text",
+      "deleteTitle": "Delete this stashed text",
+      "deleteFailed": "Failed to delete the stashed text",
+      "save": "Stash",
+      "saveTitle": "Stash the current input on the server to continue from any device",
+      "saved": "Stashed. Restore it to the input box later",
+      "saveFailed": "Failed to stash the input",
+      "autoStashed": "The previous input was moved to stash"
     },
     "attach": {
       "add": "Add attachments (files or images; you can also paste them)",

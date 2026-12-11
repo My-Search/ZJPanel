@@ -1364,6 +1364,7 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	for _, c := range children {
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentMessage{})
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentQueueItem{})
+		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentDraft{})
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentFileChange{})
 		s.db.Where("session_id = ?", c.ID).Delete(&model.OpsAgentJob{})
 		s.DeleteSessionAttachments(c.ID)
@@ -1371,6 +1372,7 @@ func (s *Service) DeleteSession(sessionID uint) error {
 	}
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentMessage{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentQueueItem{})
+	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentDraft{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentFileChange{})
 	s.db.Where("session_id = ?", sessionID).Delete(&model.OpsAgentJob{})
 	s.DeleteSessionAttachments(sessionID)

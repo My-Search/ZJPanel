@@ -267,8 +267,42 @@
                 >
                   <button type="button" class="om-queue-act" :title="t('opsagent.queue.sendNowTitle')"><ThunderboltOutlined /></button>
                 </a-popconfirm>
+                <a-tooltip :title="t('opsagent.queue.editTitle')">
+                  <button type="button" class="om-queue-act" @click="editQueued(q)"><EditOutlined /></button>
+                </a-tooltip>
                 <a-tooltip :title="t('opsagent.queue.cancel')">
                   <button type="button" class="om-queue-act del" @click="removeQueued(q)"><CloseOutlined /></button>
+                </a-tooltip>
+              </div>
+            </div>
+          </div>
+          <!-- 暂存区：内容存服务端（换一台电脑打开同一会话也能看到）。
+               编辑排队消息 / 点回暂存时，输入框里已经写了的内容会自动换到这里，所以不需要覆盖确认框 -->
+          <div v-if="curDrafts.length" class="om-queue om-drafts">
+            <div class="om-queue-head">
+              <SaveOutlined class="om-queue-icon om-draft-icon" />
+              <span class="om-queue-title">{{ t('opsagent.draft.count', { n: curDrafts.length }) }}</span>
+              <span class="om-queue-tip">{{ t('opsagent.draft.tip') }}</span>
+            </div>
+            <div class="om-queue-list">
+              <div v-for="d in curDrafts" :key="d.id" class="om-queue-item">
+                <img
+                  v-if="d.attachments?.length && isImageAttachment(d.attachments[0])"
+                  class="om-queue-thumb"
+                  :src="attachmentUrl(d.attachments[0].id, true)"
+                  :alt="d.attachments[0].name"
+                  @click="previewAttachment(d.attachments[0])"
+                />
+                <span class="om-queue-text" :title="draftText(d)">
+                  {{ draftText(d) }}
+                  <span v-if="d.attachments?.length" class="om-queue-attach">· {{ isImageAttachment(d.attachments[0]) ? t('opsagent.queue.imageCount', { n: d.attachments.length }) : t('opsagent.queue.fileCount', { n: d.attachments.length }) }}</span>
+                  <span v-if="d.references?.length" class="om-queue-attach">· {{ t('opsagent.queue.refCount', { n: d.references.length }) }}</span>
+                </span>
+                <a-tooltip :title="t('opsagent.draft.restoreTitle')">
+                  <button type="button" class="om-queue-act" @click="restoreDraftItem(d)"><EnterOutlined /></button>
+                </a-tooltip>
+                <a-tooltip :title="t('opsagent.draft.deleteTitle')">
+                  <button type="button" class="om-queue-act del" @click="removeDraft(d)"><CloseOutlined /></button>
                 </a-tooltip>
               </div>
             </div>
@@ -344,6 +378,12 @@
             <a-tooltip :title="t('opsagent.attach.add')">
               <button type="button" class="om-plus om-attach-btn" :disabled="uploading > 0" @click="pickFiles">
                 <PaperClipOutlined />
+              </button>
+            </a-tooltip>
+            <!-- 暂存：把当前输入存到服务端（换电脑也能找到并继续编辑），并清空输入框 -->
+            <a-tooltip :title="t('opsagent.draft.saveTitle')">
+              <button type="button" class="om-plus om-draft-btn" :disabled="!composerDirty || sending" @click="stashComposer">
+                <SaveOutlined />
               </button>
             </a-tooltip>
             <!-- 防御模式：会话级授权级别，新建时选、空闲时可切换（运行中锁定） -->
@@ -572,13 +612,13 @@ import {
   MenuFoldOutlined, MenuUnfoldOutlined, DownOutlined, CheckOutlined, LockOutlined,
   UnorderedListOutlined, CheckCircleOutlined, ClockCircleOutlined, ToolOutlined,
   ThunderboltOutlined, PaperClipOutlined, DownloadOutlined, FileOutlined, MoreOutlined, RiseOutlined,
-  AppstoreOutlined, GlobalOutlined, FolderOpenOutlined,
+  AppstoreOutlined, GlobalOutlined, FolderOpenOutlined, EditOutlined, EnterOutlined, SaveOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { fmtDateTime, fmtNumber } from '../utils/format'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsDraft, type OpsComposerStash, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -630,6 +670,8 @@ const composerAttachments = ref<OpsAttachment[]>([])
 const uploading = ref(0)
 const fileInput = ref<HTMLInputElement | null>(null)
 const canSend = computed(() => !!input.value.trim() || composerAttachments.value.length > 0)
+// 暂存按钮可用性：有文字、附件或 @ 引用任一即可存进暂存区
+const composerDirty = computed(() => !!input.value.trim() || composerAttachments.value.length > 0 || composerRefs.value.length > 0)
 
 // ---- 资源引用（@ 应用/网站/主机/文件/目录）----
 // 交互：输入框打 @ 打开选择器；@ 后的文字实时过滤应用/网站/主机；
@@ -903,6 +945,9 @@ const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId)
 const curTodos = computed(() => (ops.currentId != null ? ops.todos[ops.currentId] || [] : []))
 // ---- 排队消息：运行中继续输入 → 服务端排队，当前任务结束后逐条发送 ----
 const curQueue = computed(() => (ops.currentId != null ? ops.queues[ops.currentId] || [] : []))
+// ---- 暂存区：服务端持久化（换电脑也能看到），点「回到输入框」继续编辑 ----
+const curDrafts = computed(() => (ops.currentId != null ? ops.drafts[ops.currentId] || [] : []))
+const draftText = (d: OpsDraft) => d.content || t('opsagent.queue.attachmentTitle')
 // 当前会话的后台命令任务（host_exec 超时转后台后由后端推送整表）。
 const curJobs = computed(() => (ops.currentId != null ? ops.jobs[ops.currentId] || [] : []))
 async function onCancelBackgroundJob(job: OpsJob) {
@@ -1481,13 +1526,80 @@ async function removeQueued(q: OpsQueueItem) {
   }
 }
 
+// ---- 暂存区 / 编辑排队消息 ----
+// 把输入框当前内容整理成暂存载荷；完全为空时返回 undefined（后端也拒绝空暂存）。
+function composerStash(): OpsComposerStash | undefined {
+  const text = input.value.trim()
+  const attachmentIds = composerAttachments.value.map(a => a.id)
+  const references = composerRefs.value.slice()
+  if (!text && !attachmentIds.length && !references.length) return undefined
+  return { message: text, attachmentIds, references }
+}
+// 把排队项/暂存项整体放回输入框：文字、附件、@ 引用一起恢复
+function applyToComposer(src: { content?: string; attachments?: OpsAttachment[]; references?: OpsRef[] }) {
+  input.value = src.content || ''
+  composerAttachments.value = (src.attachments || []).slice()
+  composerRefs.value = (src.references || []).slice()
+  closeRefPickerSilently()
+  void nextTick(() => {
+    taRef.value?.focus()
+    onContentChanged()
+  })
+}
+// 编辑排队消息：取消这条排队并带回输入框；输入框已有内容由后端先存进暂存区，不覆盖不弹框
+async function editQueued(q: OpsQueueItem) {
+  if (ops.currentId == null) return
+  try {
+    const r = await ops.recallQueued(ops.currentId, q.id, composerStash())
+    applyToComposer(r.item)
+    if (r.stashed) message.info(t('opsagent.draft.autoStashed'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.queue.editFailed'))
+  }
+}
+// 把当前输入存进暂存区并清空输入框（服务端保存，换电脑也能看到）
+async function stashComposer() {
+  if (ops.currentId == null) return
+  const stash = composerStash()
+  if (!stash) return
+  try {
+    await ops.saveDraft(ops.currentId, stash)
+    input.value = ''
+    clearAttachments()
+    clearRefs()
+    closeRefPickerSilently()
+    message.success(t('opsagent.draft.saved'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.draft.saveFailed'))
+  }
+}
+// 暂存项回到输入框：这条暂存被清掉，输入框已有内容自动进暂存
+async function restoreDraftItem(d: OpsDraft) {
+  if (ops.currentId == null) return
+  try {
+    const r = await ops.restoreDraft(ops.currentId, d.id, composerStash())
+    applyToComposer(r.draft)
+    if (r.stashed) message.info(t('opsagent.draft.autoStashed'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.draft.restoreFailed'))
+  }
+}
+async function removeDraft(d: OpsDraft) {
+  if (ops.currentId == null) return
+  try {
+    await ops.deleteDraft(ops.currentId, d.id)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.draft.deleteFailed'))
+  }
+}
+
 async function openWorkbench() {
   ops.open = true
   await Promise.all([ops.fetchSessions(), ops.loadSettings(), loadHosts()])
   if (ops.currentId == null && ops.sessions.length) ops.selectSession(ops.sessions[0].id)
   // 会话在后台持续运行：重开工作台先全量回补当前会话（覆盖关闭/断连期间的缺帧），再贴底
   if (ops.currentId != null) {
-    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchJobs(ops.currentId)]) } catch { /* ignore */ }
+    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId)]) } catch { /* ignore */ }
   }
   resetToBottom()
 }
@@ -1659,7 +1771,7 @@ let hiddenAt = 0
 async function resyncToLatest() {
   try {
     const tasks: Promise<unknown>[] = [ops.fetchSessions()]
-    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchJobs(ops.currentId))
+    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId))
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
   resetToBottom()
@@ -1970,6 +2082,12 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
 }
 .om-queue-act:hover { color: #1677ff; background: rgba(22,119,255,.14); }
 .om-queue-act.del:hover { color: #ef4444; background: rgba(239,68,68,.14); }
+/* 暂存区：沿用排队区骨架，用琥珀色区分（暂存 = 稍后继续编辑，不是待发送） */
+.om-drafts { background: rgba(217,119,6,.05); }
+.om-drafts .om-queue-item { background: rgba(217,119,6,.09); }
+.om-drafts .om-queue-act:hover { color: #d97706; background: rgba(217,119,6,.16); }
+.om-draft-icon { color: #d97706; }
+.om-draft-btn { color: #d97706; }
 .om-composer-bar { display: flex; align-items: center; gap: 2px; padding: 5px 10px 9px 8px; flex-wrap: wrap; row-gap: 6px; }
 
 /* 左下工具行：幽灵「+」图标 + 胶囊下拉，图标/文字/箭头紧贴成组（参考 Claude 输入框） */

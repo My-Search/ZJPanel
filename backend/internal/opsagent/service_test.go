@@ -41,7 +41,7 @@ func testDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 			_ = sqlDB.Close() // Windows 下先关闭文件句柄，t.TempDir 清理才不会报占用
 		}
 	})
-	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.OpsAgentJob{}, &model.Setting{}, &model.Site{}, &model.ComposeProject{}, &model.SshHost{}, &model.AuditLog{}); err != nil {
+	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentDraft{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.OpsAgentJob{}, &model.Setting{}, &model.Site{}, &model.ComposeProject{}, &model.SshHost{}, &model.AuditLog{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	return db
