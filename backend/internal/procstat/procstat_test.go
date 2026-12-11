@@ -43,6 +43,37 @@ func TestCompareAndFilter(t *testing.T) {
 	}
 }
 
+// TestIsolatedFromPIDNamespace 覆盖容器内三种信号与「宿主机直跑」的负例。
+func TestIsolatedFromPIDNamespace(t *testing.T) {
+	const hostStatus = "Name:\tzjpanel\nPid:\t4242\nNSpid:\t4242\n"
+	cases := []struct {
+		name     string
+		pid      int
+		status   string
+		pid1Comm string
+		selfName string
+		want     bool
+	}{
+		// 容器默认：面板就是 PID 1，NSpid 只有一层（容器自己挂的 procfs）
+		{"container as pid1", 1, "NSpid:\t1\n", "zjpanel", "zjpanel", true},
+		// PID 1 是 tini，面板是子进程，NSpid 仍单层
+		{"tini as init", 37, "NSpid:\t37\n", "tini", "zjpanel", true},
+		// /proc 由宿主机挂载：NSpid 多层
+		{"nested nspid", 37, "NSpid:\t37\t28471\n", "systemd", "zjpanel", true},
+		// 宿主机直跑
+		{"host systemd", 4242, hostStatus, "systemd", "zjpanel", false},
+		// 容器 init 是别的进程名（如 supervisord）且不在代理名单：不误报
+		{"unknown init", 4242, hostStatus, "supervisord", "zjpanel", false},
+		// 读不到 /proc/1（Windows 或受限）：不报
+		{"no proc", 4242, "", "", "zjpanel", false},
+	}
+	for _, c := range cases {
+		if got := isolatedFromPIDNamespace(c.pid, c.status, c.pid1Comm, c.selfName); got != c.want {
+			t.Errorf("%s: 期望 %v，实际 %v", c.name, c.want, got)
+		}
+	}
+}
+
 // TestCollect 真机采样：不依赖平台内部实现，只验证列表结构、分页与按自身 PID 过滤。
 func TestCollect(t *testing.T) {
 	c := NewCollector()

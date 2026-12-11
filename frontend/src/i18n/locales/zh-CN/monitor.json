@@ -29,7 +29,7 @@
       "empty": "没有匹配的进程",
       "loadFailed": "进程列表加载失败",
       "coreHint": "CPU% 按单核 100% 计算（与 htop 一致），多线程进程可超过 100%。",
-      "containerHint": "当前运行在容器内，只能看到容器内进程。如需查看宿主机全部进程，请在 docker-compose.yml 的 zjpanel 服务下添加 pid: host 并重建容器。"
+      "containerHint": "当前运行在容器内，只能看到容器自身的进程。要看到宿主机全部进程：在 docker-compose.yml 的 zjpanel 服务下加 pid: host，再执行 docker compose up -d --force-recreate 重建容器（仅此一次，之后正常更新即可）。"
     }
   }
 }

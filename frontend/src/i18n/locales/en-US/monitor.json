@@ -29,7 +29,7 @@
       "empty": "No matching processes",
       "loadFailed": "Failed to load the process list",
       "coreHint": "CPU% is per core (100% = one core, like htop); multi-threaded processes can exceed 100%.",
-      "containerHint": "Running inside a container: only container processes are visible. To see all host processes, add pid: host to the zjpanel service in docker-compose.yml and recreate the container."
+      "containerHint": "Running inside a container: only container processes are visible. To see all host processes, add pid: host to the zjpanel service in docker-compose.yml, then run docker compose up -d --force-recreate (a one-time change; regular updates work afterwards)."
     }
   }
 }

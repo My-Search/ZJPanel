@@ -12,6 +12,7 @@ package procstat
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -345,19 +346,52 @@ func processUser(p *process.Process) string {
 	return user
 }
 
-// pidNamespaceIsolated 判断当前进程是否处在 PID 命名空间的子层。
-// /proc/self/status 的 NSpid 每多一层代表多一层 PID namespace：
-// 宿主机（或容器开启 pid: host）只有一层，容器默认是两层。
+// pidNamespaceIsolated 判断当前进程是否只能看到自己所在的 PID 命名空间
+// （容器默认私有 PID ns，进程列表里看不到宿主机其它进程）。
+//
+// 不能只靠 NSpid：容器内的 /proc 由容器自身挂载，左端就是容器根命名空间，
+// NSpid 只列一层；实测容器里 PID 1 就是面板自己，而 NSpid 仍然只有一个值。
+// 三路信号任一成立即判定隔离：
+//  1. 自身就是 PID 1（容器 init 直接跑面板）；
+//  2. NSpid 列出多层（宿主机挂载 procfs / 嵌套命名空间）；
+//  3. /proc/1 是容器 init 代理（tini/dumb-init/… 或就是面板自己的进程名）。
 func pidNamespaceIsolated() bool {
-	b, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		return false // 非 Linux 或 /proc 不可用：按可见处理
+	selfName := ""
+	if exe, err := os.Executable(); err == nil {
+		selfName = filepath.Base(exe)
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.HasPrefix(line, "NSpid:") {
-			continue
+	return isolatedFromPIDNamespace(os.Getpid(), readFileText("/proc/self/status"), readFileText("/proc/1/comm"), selfName)
+}
+
+// initProxies 常见容器 init 代理：出现即说明 /proc/1 位于容器的 PID 命名空间。
+var initProxies = map[string]bool{
+	"tini": true, "dumb-init": true, "docker-init": true,
+	"catatonit": true, "podman-init": true, "s6-svscan": true,
+}
+
+func isolatedFromPIDNamespace(pid int, status, pid1Comm, selfName string) bool {
+	if pid == 1 {
+		return true
+	}
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "NSpid:") && len(strings.Fields(strings.TrimPrefix(line, "NSpid:"))) > 1 {
+			return true
 		}
-		return len(strings.Fields(strings.TrimPrefix(line, "NSpid:"))) > 1
 	}
-	return false
+	comm := strings.TrimSpace(pid1Comm)
+	if comm == "" {
+		return false // 读不到 /proc/1（非 Linux / 权限受限）：按可见处理
+	}
+	if initProxies[comm] {
+		return true
+	}
+	return selfName != "" && comm == selfName
+}
+
+func readFileText(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
