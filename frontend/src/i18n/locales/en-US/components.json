@@ -40,6 +40,7 @@
     "fileBrowser": {
       "titleFile": "Select a file",
       "titleAny": "Select a file or directory",
+      "titleLocate": "File location",
       "empty": "Empty directory",
       "parent": ".. (parent directory)",
       "enter": "Enter",

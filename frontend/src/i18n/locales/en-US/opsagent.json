@@ -121,6 +121,15 @@
       "continueTitle": "Resume the unfinished task (no input needed)",
       "continueFailed": "Failed to continue"
     },
+    "file": {
+      "openTip": "Locate in file manager (right-click to switch host)",
+      "pickTitle": "Which host owns this path?",
+      "defaultTag": "Session host",
+      "unavailable": "Unavailable",
+      "noHost": "No available host to locate this file",
+      "hostUnavailable": "Host \"{name}\" is offline and has no SSH, cannot locate the file",
+      "locateTitle": "File location (read-only)"
+    },
     "mode": {
       "observe": "Observe only",
       "observeHint": "Analysis + notifications + suggestions",

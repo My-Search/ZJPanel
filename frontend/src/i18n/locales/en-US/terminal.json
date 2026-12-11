@@ -53,6 +53,7 @@
     },
     "file": {
       "uploadRelease": "Release to upload to {path}",
+      "locateMiss": "{path} was not found in this directory (deleted or renamed?)",
       "root": "Root",
       "pathEdit": "Go to path",
       "pathEnter": "Press Enter to jump",

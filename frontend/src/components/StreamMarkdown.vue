@@ -7,7 +7,7 @@
     - 新块淡入（CSS 动画只作用于尾块元素首挂载，DOM 文本一次到位、只动透明度）；
     - 代码块带语言标签 + 复制按钮（事件委托），外链新窗口打开；渲染异常降级纯文本。
   -->
-  <div class="om-md" @click="onRootClick">
+  <div class="om-md" @click="onRootClick" @contextmenu="onRootContext">
     <div
       v-for="(html, i) in rendered"
       :key="i"
@@ -26,7 +26,13 @@ import hljs from 'highlight.js/lib/common'
 import { copyText } from '../utils/clipboard'
 
 const { t } = useI18n()
-const props = withDefaults(defineProps<{ text: string; streaming?: boolean }>(), { streaming: false })
+const props = withDefaults(defineProps<{ text: string; streaming?: boolean; fileLinks?: boolean }>(), {
+  streaming: false,
+  fileLinks: false,
+})
+const emit = defineEmits<{
+  file: [payload: { path: string; host: string; x: number; y: number; force?: boolean }]
+}>()
 
 // ---- markdown-it 实例：static（带高亮）与 streaming（纯转义，流式中不高亮） ----
 
@@ -70,23 +76,166 @@ mdStream.renderer.rules.fence = fenceRenderer(false)
 enhanceLinks(mdStatic)
 enhanceLinks(mdStream)
 
+// ---- 文件路径链接化：把正文里的绝对路径变成可点击的「文件定位」入口 ----
+//
+// 约定（由运维 Agent 系统提示词要求）：提到某台主机上的路径时写成「主机名:/绝对路径」，
+// 前端优先用它定位到对应主机；未声明主机的裸路径由工作台按会话主机处理。
+// 只在正文/行内代码里识别，围栏代码块与已有链接内部一律不动，避免误伤命令与 URL。
+
+interface FileRef { start: number; end: number; path: string; host: string }
+
+const HOST_PATH_RE = /(#?[\w.@\-\u4e00-\u9fa5]{2,64}):(\/[^\s<>"'“”‘’]+)/gu
+const WIN_PATH_RE = /([A-Za-z]:[\\/][^\s<>"'“”‘’]+)/g
+const POSIX_PATH_RE = /\/(?:[\w.@~+\-\u4e00-\u9fa5]+\/)+[\w.@~+\-\u4e00-\u9fa5]*/g
+// 这些前缀是 URL / 协议，不是主机名（如 https://…）
+const SCHEME_HOSTS = new Set(['http', 'https', 'ftp', 'ftps', 'ssh', 'sftp', 'file', 'mailto', 'tel', 'ws', 'wss'])
+
+/** 去掉路径末尾的句读与不配对的右括号（中文语境下最常见） */
+function trimPathTail(p: string): string {
+  let s = p
+  for (;;) {
+    const last = s[s.length - 1]
+    if (!last) return s
+    if ('.,;:!?、，。；：！？'.includes(last)) { s = s.slice(0, -1); continue }
+    const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{', '”': '“', '’': '‘', '»': '«' }
+    const open = pairs[last]
+    if (open) {
+      const opens = s.split(open).length - 1
+      const closes = s.split(last).length - 1
+      if (closes > opens) { s = s.slice(0, -1); continue }
+    }
+    return s
+  }
+}
+
+/** 扫描一段纯文本里的文件路径，重叠时保留靠前的（主机声明优先于裸路径） */
+function scanFileRefs(text: string): FileRef[] {
+  const refs: FileRef[] = []
+  for (const m of text.matchAll(HOST_PATH_RE)) {
+    // 前缀必须是独立单词：避免从 https:// 中间截出一段当成主机名
+    if (m.index! > 0 && /[\w.:@/\-]/.test(text[m.index! - 1])) continue
+    const host = m[1]
+    if (SCHEME_HOSTS.has(host.toLowerCase())) continue
+    const path = trimPathTail(m[2])
+    if (path.length < 2) continue
+    refs.push({ start: m.index!, end: m.index! + host.length + 1 + path.length, path, host })
+  }
+  for (const m of text.matchAll(WIN_PATH_RE)) {
+    // x:/ 这种单字母开头基本是 URL 协议（https://），真正的盘符路径后面不会紧跟第二个斜杠
+    if (m.index! > 0 && /[\w.:/]/.test(text[m.index! - 1])) continue
+    if (m[1][2] === '/' && m[1][3] === '/') continue
+    const path = trimPathTail(m[1])
+    if (path.length < 4) continue
+    refs.push({ start: m.index!, end: m.index! + path.length, path, host: '' })
+  }
+  for (const m of text.matchAll(POSIX_PATH_RE)) {
+    const start = m.index!
+    // 路径前面不能紧跟着单词字符或分隔符，否则只是更长 token 的一截（如 URL）
+    if (start > 0 && /[\w.:/~\-]/.test(text[start - 1])) continue
+    const path = trimPathTail(m[0])
+    if (path.length < 4) continue
+    refs.push({ start, end: start + path.length, path, host: '' })
+  }
+  refs.sort((a, b) => a.start - b.start || b.end - a.end)
+  const kept: FileRef[] = []
+  for (const r of refs) {
+    if (kept.some(k => r.start < k.end && r.end > k.start)) continue
+    kept.push(r)
+  }
+  return kept
+}
+
+// 给两个实例都挂一条 core 规则：只在 env.fileLinks 为真时改写行内文本
+function installFileLinkRule(md: MD) {
+  md.core.ruler.push('om_file_links', (state: any) => {
+    if (!state.env?.fileLinks) return
+    const tip = String(state.env?.fileLinkTitle || '')
+    for (const tok of state.tokens) {
+      if (tok.type !== 'inline' || !tok.children) continue
+      const out: any[] = []
+      let linkDepth = 0
+      for (const child of tok.children) {
+        if (child.type === 'link_open') { linkDepth++; out.push(child); continue }
+        if (child.type === 'link_close') { linkDepth--; out.push(child); continue }
+        if (linkDepth > 0) { out.push(child); continue }
+        if (child.type === 'text') { out.push(...splitTextToken(state, child, tip)); continue }
+        if (child.type === 'code_inline') {
+          // 行内代码只有整体就是一个路径时才变成链接（避免把整段命令变成入口）
+          const body = String(child.content || '').trim()
+          const refs = scanFileRefs(body)
+          if (refs.length === 1 && refs[0].start === 0 && refs[0].end === body.length) {
+            out.push(anchorToken(state, refs[0], tip))
+          } else {
+            out.push(child)
+          }
+          continue
+        }
+        out.push(child)
+      }
+      tok.children = out
+    }
+  })
+}
+
+function splitTextToken(state: any, child: any, tip: string): any[] {
+  const text = String(child.content || '')
+  const refs = scanFileRefs(text)
+  if (!refs.length) return [child]
+  const out: any[] = []
+  let cur = 0
+  for (const r of refs) {
+    if (r.start > cur) {
+      const tk = new state.Token('text', '', 0)
+      tk.content = text.slice(cur, r.start)
+      out.push(tk)
+    }
+    out.push(anchorToken(state, r, tip))
+    cur = r.end
+  }
+  if (cur < text.length) {
+    const tk = new state.Token('text', '', 0)
+    tk.content = text.slice(cur)
+    out.push(tk)
+  }
+  return out
+}
+
+function anchorToken(state: any, r: FileRef, tip: string): any {
+  const esc = mdStatic.utils.escapeHtml
+  const label = r.host ? `${r.host}:${r.path}` : r.path
+  const tk = new state.Token('file_link', '', 0)
+  tk.content = `<a class="om-file-link" href="#" data-om-file-path="${esc(r.path)}" data-om-file-host="${esc(r.host)}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(label)}</a>`
+  return tk
+}
+
+mdStatic.renderer.rules.file_link = (tokens: any[], idx: number) => tokens[idx].content
+mdStream.renderer.rules.file_link = (tokens: any[], idx: number) => tokens[idx].content
+installFileLinkRule(mdStatic)
+installFileLinkRule(mdStream)
+
 // ---- 块级缓存：已完成块按文本 memo，避免每帧全量重渲（O(delta) 渲染成本） ----
 
 const blockCache = new Map<string, string>()
 const BLOCK_CACHE_MAX = 400
 
 function renderStaticBlock(block: string): string {
-  const cached = blockCache.get(block)
+  const key = `${props.fileLinks ? '1' : '0'}|${block}`
+  const cached = blockCache.get(key)
   if (cached !== undefined) return cached
   let html: string
   try {
-    html = mdStatic.render(block)
+    html = mdStatic.render(block, renderEnv())
   } catch {
     html = `<pre class="om-md-raw">${mdStatic.utils.escapeHtml(block)}</pre>`
   }
   if (blockCache.size >= BLOCK_CACHE_MAX) blockCache.clear()
-  blockCache.set(block, html)
+  blockCache.set(key, html)
   return html
+}
+
+/** 渲染环境：决定是否把路径变成文件定位链接（缓存 key 已包含该开关） */
+function renderEnv() {
+  return { fileLinks: props.fileLinks, fileLinkTitle: props.fileLinks ? t('opsagent.file.openTip') : '' }
 }
 
 // ---- 切块：空行分块，围栏代码块保持整体 ----
@@ -161,7 +310,7 @@ function remendTail(block: string): string {
 
 function renderTailBlock(block: string): string {
   try {
-    return mdStream.render(remendTail(block))
+    return mdStream.render(remendTail(block), renderEnv())
   } catch {
     return `<pre class="om-md-raw">${mdStream.utils.escapeHtml(block)}</pre>`
   }
@@ -176,6 +325,17 @@ const rendered = computed<string[]>(() => {
 })
 
 function onRootClick(e: MouseEvent) {
+  const link = (e.target as HTMLElement).closest?.('[data-om-file-path]') as HTMLElement | null
+  if (link && props.fileLinks) {
+    e.preventDefault()
+    emit('file', {
+      path: link.dataset.omFilePath || '',
+      host: link.dataset.omFileHost || '',
+      x: e.clientX,
+      y: e.clientY,
+    })
+    return
+  }
   const btn = (e.target as HTMLElement).closest?.('[data-om-copy]') as HTMLElement | null
   if (!btn) return
   const code = btn.closest('.om-code')?.querySelector('pre code')?.textContent ?? ''
@@ -183,6 +343,20 @@ function onRootClick(e: MouseEvent) {
     if (!ok) return
     btn.textContent = t('common.copied')
     setTimeout(() => { btn.textContent = t('common.copy') }, 1200)
+  })
+}
+
+/** 右键路径：跳过 Agent 声明的主机，手动选主机（切换用） */
+function onRootContext(e: MouseEvent) {
+  const link = (e.target as HTMLElement).closest?.('[data-om-file-path]') as HTMLElement | null
+  if (!link || !props.fileLinks) return
+  e.preventDefault()
+  emit('file', {
+    path: link.dataset.omFilePath || '',
+    host: link.dataset.omFileHost || '',
+    x: e.clientX,
+    y: e.clientY,
+    force: true,
   })
 }
 </script>
@@ -212,6 +386,13 @@ function onRootClick(e: MouseEvent) {
   font-size: 0.92em; color: #c2410c;
 }
 html[data-theme='dark'] .om-md :not(pre) > code { color: #fca5a5; }
+/* 文件路径链接：可点击的「在文件管理中定位」入口 */
+.om-md .om-file-link {
+  color: #1677ff; cursor: pointer; text-decoration: none;
+  border-bottom: 1px dashed rgba(22, 119, 255, 0.45);
+}
+.om-md .om-file-link:hover { background: rgba(22, 119, 255, 0.1); border-bottom-color: #1677ff; }
+.om-md :not(pre) > code.om-file-link { color: #1677ff; border-bottom: 1px dashed rgba(22, 119, 255, 0.45); }
 .om-md table { border-collapse: collapse; margin: 0.6em 0; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; }
 .om-md th, .om-md td { border: 1px solid var(--border-card, rgba(128, 128, 128, 0.25)); padding: 5px 10px; text-align: left; }
 .om-md th { background: rgba(128, 128, 128, 0.08); font-weight: 600; }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,12 +30,15 @@ import (
 // 文本读取有字节/行数上限并支持 offset/limit，避免把超大日志一次性灌给模型。
 
 const (
-	maxTextReadBytes = 1 << 20 // 文本单次最多读 1MB
-	defaultTextBytes = 256 << 10
-	maxWriteBytes    = 2 << 20 // 单次写入内容上限 2MB
-	maxEditBytes     = 4 << 20 // edit_file 可编辑文件上限 4MB（整文件载入内存做精确替换）
-	defaultTextLimit = 2000
-	maxTextReadLines = 5000
+	dirListMaxEntries  = 100     // read_file 读目录时最多返回的条目数
+	dirListMaxBytes    = 6000    // 目录清单 JSON 上限：工具结果 8000 字会硬截断，不能把 JSON 腰斩
+	missingPathHintMax = 15      // 路径不存在时提示里最多列出的同级条目
+	maxTextReadBytes   = 1 << 20 // 文本单次最多读 1MB
+	defaultTextBytes   = 256 << 10
+	maxWriteBytes      = 2 << 20 // 单次写入内容上限 2MB
+	maxEditBytes       = 4 << 20 // edit_file 可编辑文件上限 4MB（整文件载入内存做精确替换）
+	defaultTextLimit   = 2000
+	maxTextReadLines   = 5000
 )
 
 // ReadFileSchema read_file 的 MCP InputSchema。
@@ -42,7 +46,7 @@ func ReadFileSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path": map[string]any{"type": "string", "description": "文件绝对路径；本机或 hostId 指定主机上的路径"},
+			"path": map[string]any{"type": "string", "description": "文件或目录的绝对路径；本机或 hostId 指定主机上的路径。传目录时返回该目录的条目清单（Windows 没有 ls/glob，用它逐级确认路径）"},
 			"url":  map[string]any{"type": "string", "description": "图片 URL（http/https），与 path 二选一"},
 			"hostId": map[string]any{"type": "integer",
 				"description": "可选：SSH 主机 ID；不填=面板本机（会话已绑定主机时默认该主机）。读取指定机器上的文件时必须带此参数"},
@@ -195,10 +199,17 @@ func (s *Service) ToolReadFile(args map[string]any) (*mcp.ToolResult, error) {
 
 	data, size, isDir, err := s.readFilePath(hostID, filePath, MaxImageInputBytes)
 	if err != nil {
+		// 失败时补充「最近存在的上级目录 + 相近条目」：Windows 的原始错误模型无法据此纠正路径，
+		// 只要不是权限问题就能靠这份清单改名再读，避免反复猜同一条路径。
+		if shouldSuggestPath(err) {
+			if hint := s.missingPathHint(hostID, filePath); hint != "" {
+				return nil, fmt.Errorf("%w%s", err, hint)
+			}
+		}
 		return nil, err
 	}
 	if isDir {
-		return nil, fmt.Errorf("目标是一个目录，不是文件: %s", filePath)
+		return s.readDirResult(hostID, filePath), nil
 	}
 	if im := detectImageMime(data, imageMimeByExt(filePath)); im != "" {
 		return s.readImageData(filePath, hostID, data)
@@ -398,15 +409,12 @@ func (s *Service) readFilePath(hostID uint, filePath string, max int) ([]byte, i
 }
 
 // readLocalFile 读面板本机（或内置「本机」伪主机）文件。
+// 先 Stat 再打开：目录不进入 Open，read_file 传目录时会转成条目清单，
+// 而不是在不同平台上得到「打不开/是个目录」两种不一致的错误。
 func readLocalFile(filePath string, max int) ([]byte, int64, bool, error) {
-	f, err := os.Open(filePath)
+	st, err := os.Stat(filePath)
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, 0, false, err
 	}
 	if st.IsDir() {
 		return nil, 0, true, nil
@@ -417,6 +425,11 @@ func readLocalFile(filePath string, max int) ([]byte, int64, bool, error) {
 	if st.Size() > MaxImageInputBytes {
 		return nil, 0, false, fmt.Errorf("文件超过 %dMB，请先确认是否确需读取", MaxImageInputBytes/1024/1024)
 	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
+	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
@@ -432,14 +445,10 @@ func (s *Service) readRemoteFile(host *model.SshHost, filePath string, max int) 
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("连接主机 #%d 失败: %w", host.ID, err)
 	}
-	f, err := cli.Open(sftpHostPath(host, filePath))
+	// SFTP 打开目录会直接失败，先 Stat 才能把「目录」作为正常结果回给调用方（转成条目清单）。
+	st, err := cli.Stat(sftpHostPath(host, filePath))
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, 0, false, err
 	}
 	if st.IsDir() {
 		return nil, 0, true, nil
@@ -447,11 +456,205 @@ func (s *Service) readRemoteFile(host *model.SshHost, filePath string, max int) 
 	if st.Size() > MaxImageInputBytes {
 		return nil, 0, false, fmt.Errorf("远端文件超过 %dMB，请先确认是否确需读取", MaxImageInputBytes/1024/1024)
 	}
+	f, err := cli.Open(sftpHostPath(host, filePath))
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
+	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("读取失败: %w", err)
 	}
 	return data, st.Size(), false, nil
+}
+
+// ---- 目录读取（read_file 传目录时返回条目清单） ----
+
+// dirEntryOut 目录条目：模型的「列目录」入口，带完整路径便于确认后直接再次 read_file。
+type dirEntryOut struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"isDir,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+	ModTime string `json:"modTime,omitempty"`
+}
+
+// readDirOutput read_file 读取目录的结果。Windows/macOS 上没有 ls/glob，模型只能靠
+// read_file 读目录逐级确认路径，所以 total/truncated 必须明确，否则模型会把截断结果当成全部。
+type readDirOutput struct {
+	OK        bool          `json:"ok"`
+	Path      string        `json:"path"`
+	HostID    uint          `json:"hostId,omitempty"`
+	IsDir     bool          `json:"isDir"`
+	Total     int           `json:"total"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Entries   []dirEntryOut `json:"entries"`
+}
+
+// readDirResult 把目录条目编码为紧凑 JSON。工具结果文本有 8000 字硬截断，
+// 超长目录若直接序列化会被截成半截 JSON（长路径/中文名尤为明显），
+// 这里按字节逐步收缩条目数，宁可少给几条也不能给出无效 JSON。
+func (s *Service) readDirResult(hostID uint, dir string) *mcp.ToolResult {
+	entries, err := s.listDirEntries(hostID, dir)
+	if err != nil {
+		return &mcp.ToolResult{
+			Content: []mcp.Content{{Type: "text", Text: string(mustJSON(map[string]any{
+				"ok": false, "path": dir, "error": "无法读取目录: " + err.Error(),
+			}))}},
+			IsError: true,
+		}
+	}
+	out := readDirOutput{OK: true, Path: dir, HostID: hostID, IsDir: true, Total: len(entries)}
+	keep := len(entries)
+	if keep > dirListMaxEntries {
+		keep = dirListMaxEntries
+	}
+	for {
+		out.Entries = entries[:keep]
+		out.Truncated = keep < len(entries)
+		if keep == 0 || len(mustJSON(out)) <= dirListMaxBytes {
+			return jsonResult(out)
+		}
+		next := keep * 3 / 4
+		if next >= keep {
+			next = keep - 1
+		}
+		keep = next
+	}
+}
+
+// listDirEntries 列出目录条目（已按目录优先排序，三条通道语义一致）。
+func (s *Service) listDirEntries(hostID uint, dir string) ([]dirEntryOut, error) {
+	list, err := s.listDirForTool(hostID, dir)
+	if err != nil {
+		return nil, err
+	}
+	// 本机 os.ReadDir 只按名字排序，Agent/SFTP 的返回顺序也各不相同；
+	// 这里统一成「目录在前、同类按名称」，三条通道给模型的就是同一种视图。
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].IsDir != list[j].IsDir {
+			return list[i].IsDir
+		}
+		return list[i].Name < list[j].Name
+	})
+	out := make([]dirEntryOut, 0, len(list))
+	for _, e := range list {
+		out = append(out, dirEntryOut{Name: e.Name, Path: e.Path, IsDir: e.IsDir, Size: e.Size, ModTime: e.ModTime})
+	}
+	return out, nil
+}
+
+// listDirForTool 按主机类型列目录：面板本机 os.ReadDir、在线 Agent fs_list(browse)、
+// 其余回退 SFTP；与资源选择器（ListRefDirs/readHostDir）共用同一套通道，不另起一套路径规则。
+func (s *Service) listDirForTool(hostID uint, dir string) ([]refDirEntry, error) {
+	if hostID > 0 {
+		host, err := s.refHost(hostID)
+		if err != nil {
+			return nil, err
+		}
+		if !host.Local {
+			return s.readHostDir(host, dir)
+		}
+	}
+	return readLocalRefDir(dir)
+}
+
+// missingPathHint 读取失败时的纠错提示：往上找到最近存在的目录并列出条目，
+// 让模型能按真实名字改写路径，而不是对一条 Windows 原始错误反复猜同一条路径。
+// 权限类错误同样会命中此提示，但列目录成功本身已排除「父目录不存在」。
+func (s *Service) missingPathHint(hostID uint, filePath string) string {
+	dir := parentHostDir(filePath)
+	var entries []dirEntryOut
+	var err error
+	for i := 0; i < 8 && dir != "" && dir != "."; i++ {
+		if entries, err = s.listDirEntries(hostID, dir); err == nil {
+			break
+		}
+		next := parentHostDir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+	if err != nil || dir == "" || dir == "." {
+		return ""
+	}
+	missing := strings.Trim(strings.TrimPrefix(filePath, dir), `/\`)
+	if missing == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n路径中「%s」在主机上不存在（最近的已存在目录：%s）。该目录下：", missing, dir)
+	show := entries
+	if len(show) > missingPathHintMax {
+		show = show[:missingPathHintMax]
+	}
+	if len(show) == 0 {
+		b.WriteString("（空目录）")
+	}
+	for _, e := range show {
+		b.WriteString("\n  - ")
+		b.WriteString(e.Name)
+		if e.IsDir {
+			b.WriteString("/")
+		}
+	}
+	if len(entries) > len(show) {
+		fmt.Fprintf(&b, "\n  …共 %d 个条目", len(entries))
+	}
+	if sims := similarDirNames(baseNameAny(missing), entries); len(sims) > 0 {
+		fmt.Fprintf(&b, "\n相近名称：%s", strings.Join(sims, "、"))
+	}
+	b.WriteString("\n下一步：把该目录路径传给 read_file 可拿到完整条目清单，确认准确名称后再读取。")
+	return b.String()
+}
+
+// baseNameAny 取路径最后一段，同时兼容 / 与 \（本机与对端可能不同平台）。
+func baseNameAny(p string) string {
+	p = strings.TrimRight(p, `/\`)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+// similarDirNames 前缀/包含匹配（不区分大小写）给出相近条目，最多 5 个。
+func similarDirNames(name string, entries []dirEntryOut) []string {
+	q := strings.ToLower(strings.TrimSpace(name))
+	if q == "" {
+		return nil
+	}
+	out := make([]string, 0, 5)
+	for _, e := range entries {
+		n := strings.ToLower(e.Name)
+		if !strings.HasPrefix(n, q) && !strings.HasPrefix(q, n) && !strings.Contains(n, q) {
+			continue
+		}
+		label := e.Name
+		if e.IsDir {
+			label += "/"
+		}
+		out = append(out, label)
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
+}
+
+// shouldSuggestPath 通道类失败（无凭据/Agent 离线/通道未初始化）不是路径问题，
+// 再列一遍目录只会白白等一次超时，直接不附加提示。
+func shouldSuggestPath(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, k := range []string{"未配置 SSH 凭据", "未初始化", "版本过旧", "不在线"} {
+		if strings.Contains(msg, k) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) readImageData(filePath string, hostID uint, data []byte) (*mcp.ToolResult, error) {

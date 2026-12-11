@@ -121,6 +121,15 @@
       "continueTitle": "继续上次未完成的任务（无需输入内容）",
       "continueFailed": "继续失败"
     },
+    "file": {
+      "openTip": "在文件管理中定位（右键可切换主机）",
+      "pickTitle": "在哪个主机上打开这个路径？",
+      "defaultTag": "会话主机",
+      "unavailable": "不可用",
+      "noHost": "暂无可用的主机，无法定位文件",
+      "hostUnavailable": "主机「{name}」当前离线且没有 SSH，无法定位文件",
+      "locateTitle": "文件定位（只读）"
+    },
     "mode": {
       "observe": "仅观察",
       "observeHint": "分析 + 通知 + 建议",

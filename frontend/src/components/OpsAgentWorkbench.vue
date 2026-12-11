@@ -13,7 +13,7 @@
     centered
     wrap-class-name="ops-workbench"
     :mask-closable="true"
-    :keyboard="!refPickerOpen"
+    :keyboard="!refPickerOpen && !filePick"
   >
     <template #title>
       <div class="owm-title">
@@ -174,7 +174,7 @@
                 </div>
                 <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
                 <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
-                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" @edit="onEdit" />
+                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" @edit="onEdit" @open-file="onOpenFile" />
               </template>
               <!-- 等待首 token / 工具间隙的思考占位 -->
               <div v-if="projection.showThinking" class="om-thinking">
@@ -532,6 +532,33 @@
         </div>
       </section>
     </div>
+
+    <!-- 文件定位：Agent 未声明主机时先选主机（默认本次会话记住的主机），避开遮罩后按主机能力打开 -->
+    <Teleport to="body">
+      <div v-if="filePick" class="om-fpick-mask" @click="closeFilePick"></div>
+      <div v-if="filePick" class="om-fpick" :style="filePickStyle" role="dialog" @click.stop>
+        <div class="om-fpick-title">{{ t('opsagent.file.pickTitle') }}</div>
+        <div class="om-fpick-path" :title="filePick.path">{{ filePick.path }}</div>
+        <div class="om-fpick-list">
+          <button
+            v-for="h in filePickHosts" :key="h.id" type="button" class="om-fpick-item"
+            :class="{ 'is-default': h.id === filePickDefault, 'is-off': !canLocate(h) }"
+            @click="chooseFileHost(h)"
+          >
+            <CloudServerOutlined class="om-fpick-ico" />
+            <span class="om-fpick-name">{{ h.name }}</span>
+            <span v-if="h.id === filePickDefault" class="om-fpick-tag">{{ t('opsagent.file.defaultTag') }}</span>
+            <span v-if="!canLocate(h)" class="om-fpick-off">{{ t('opsagent.file.unavailable') }}</span>
+          </button>
+        </div>
+        <div v-if="!filePickHosts.length" class="om-fpick-empty">{{ t('opsagent.file.noHost') }}</div>
+      </div>
+    </Teleport>
+    <!-- 纯 Agent 主机/本机没有终端文件管理：用只读目录浏览定位（受 Agent fileRoots 约束） -->
+    <FileBrowserModal
+      v-model:open="locateOpen" :host-id="locateHostId" :initial-path="locatePath" locate
+      :title="t('opsagent.file.locateTitle')"
+    />
   </a-modal>
 </template>
 
@@ -549,6 +576,7 @@ import {
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { fmtDateTime, fmtNumber } from '../utils/format'
 import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
@@ -561,10 +589,12 @@ import OpsRefPicker from './opsagent/OpsRefPicker.vue'
 import OpsAskCard from './opsagent/OpsAskCard.vue'
 import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
 import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
+import FileBrowserModal from './FileBrowserModal.vue'
 import { isPending, summaryCount, fmtArgs, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
 const { t } = useI18n()
+const router = useRouter()
 const input = ref('')
 // 新会话的草稿选择（防御模式/绑定主机/思考强度）：localStorage 持久化，页面刷新后重开仍能回显上次所选
 const DRAFT_KEY = 'zj.opsagent.composer'
@@ -585,7 +615,10 @@ watch([newMode, hostId, newEffort, effortPicked], () => {
     effort: effortPicked.value ? newEffort.value : '', picked: effortPicked.value,
   }))
 })
-const hosts = ref<{ id: number; name: string }[]>([])
+// 主机元信息：authType/local/online 决定路径能用哪种文件定位方式
+// （SSH 主机 → 终端文件管理；纯 Agent 主机/本机 → 只读目录定位）
+interface HostMeta { id: number; name: string; authType: string; local: boolean; online: boolean }
+const hosts = ref<HostMeta[]>([])
 const sending = ref(false)
 const taRef = ref<HTMLTextAreaElement | null>(null)
 const isMobile = ref(window.innerWidth < 768)
@@ -1467,8 +1500,119 @@ async function loadHosts() {
       id: h.id,
       // 名称由后端按界面语言本地化（内置本机为默认名，用户改名后补「本机」标记）。
       name: h.name,
+      authType: String(h.authType || ''),
+      local: !!h.local,
+      online: !!h.online,
     }))
   } catch { /* ignore */ }
+}
+
+// ---- 文件定位：消息里的路径 → 文件管理 ----
+//
+// Agent 在回复里用「主机名:/路径」声明了主机时直接打开；没声明则按本次会话记住的主机（默认会话绑定主机）
+// 打开；可用主机多于一个时先弹小型主机选择层，选择结果在本会话内记住，后续再点直接用。
+const FILE_HOST_KEY = 'zj.opsagent.fileHost'
+const isSshHost = (h: HostMeta) => !h.local && (h.authType === 'password' || h.authType === 'key')
+// 能定位的主机：SSH（终端文件管理）、本机（面板本机）、Agent 在线（只读浏览）
+const canLocate = (h: HostMeta) => h.local || isSshHost(h) || h.online
+const locatableHosts = () => hosts.value.filter(canLocate)
+
+const filePick = ref<{ path: string; x: number; y: number } | null>(null)
+const filePickHosts = ref<HostMeta[]>([])
+const filePickDefault = ref(0)
+const filePickStyle = computed(() => {
+  const p = filePick.value
+  if (!p) return {}
+  const w = 268
+  const h = Math.min(360, 96 + (filePickHosts.value.length || 1) * 38)
+  return {
+    left: `${Math.max(8, Math.min(p.x + 10, window.innerWidth - w - 8))}px`,
+    top: `${Math.max(8, Math.min(p.y + 10, window.innerHeight - h - 8))}px`,
+    width: `${w}px`,
+  }
+})
+
+const locateOpen = ref(false)
+const locateHostId = ref<number | null>(null)
+const locatePath = ref('')
+
+function closeFilePick() {
+  filePick.value = null
+}
+// Esc 只收选择层，不连带关闭工作台（弹框 keyboard 已临时禁用）
+function onFilePickKey(e: KeyboardEvent) { if (e.key === 'Escape') closeFilePick() }
+watch(filePick, v => {
+  if (v) window.addEventListener('keydown', onFilePickKey)
+  else window.removeEventListener('keydown', onFilePickKey)
+})
+onUnmounted(() => window.removeEventListener('keydown', onFilePickKey))
+
+/** 会话里记住的文件定位主机 > 会话绑定主机 > 新建草稿主机 > 第一个可用主机 */
+function defaultFileHostId(): number {
+  const usable = locatableHosts()
+  if (ops.currentId != null) {
+    const saved = Number(localStorage.getItem(`${FILE_HOST_KEY}.${ops.currentId}`))
+    if (saved > 0 && usable.some(h => h.id === saved)) return saved
+  }
+  const sid = curSession.value?.hostId ?? hostId.value
+  if (sid && usable.some(h => h.id === sid)) return sid
+  return usable[0]?.id ?? 0
+}
+
+function resolveDeclaredHost(raw: string): HostMeta | null {
+  const v = (raw || '').trim()
+  if (!v) return null
+  const idMatch = /^#?(\d+)$/.exec(v)
+  if (idMatch) return hosts.value.find(h => h.id === Number(idMatch[1])) ?? null
+  const lower = v.toLowerCase()
+  return hosts.value.find(h => h.name.trim().toLowerCase() === lower) ?? null
+}
+
+function rememberFileHost(h: HostMeta) {
+  if (ops.currentId != null) localStorage.setItem(`${FILE_HOST_KEY}.${ops.currentId}`, String(h.id))
+}
+
+/** 打开路径：SSH 主机进入终端页文件管理，其余主机用只读目录定位（避免误导为“什么也没发生”） */
+function openFileOn(h: HostMeta, path: string) {
+  if (!canLocate(h)) {
+    message.warning(t('opsagent.file.hostUnavailable', { name: h.name }))
+    return
+  }
+  rememberFileHost(h)
+  if (isSshHost(h)) {
+    filePick.value = null
+    ops.open = false
+    void router.push({ path: '/terminal', query: { host: String(h.id), fm: '1', path } })
+    return
+  }
+  // 纯 Agent 主机 / 面板本机：终端文件管理不支持，退回只读目录定位
+  locateHostId.value = h.local ? null : h.id
+  locatePath.value = path
+  locateOpen.value = true
+  filePick.value = null
+}
+
+function chooseFileHost(h: HostMeta) { openFileOn(h, filePick.value?.path || '') }
+
+// 工作台关闭时同步收掉选择层，避免遮罩残留
+watch(() => ops.open, v => { if (!v) filePick.value = null })
+
+function onOpenFile(ev: { path: string; host: string; x: number; y: number; force?: boolean }) {
+  if (!ev.path) return
+  // 右键：忽略 Agent 声明的主机，强制让用户选（切换主机用）
+  const declared = ev.force ? null : resolveDeclaredHost(ev.host)
+  if (declared) { openFileOn(declared, ev.path); return }
+  const candidates = locatableHosts()
+  if (!candidates.length) { message.warning(t('opsagent.file.noHost')); return }
+  // 只要求唯一可用主机且它就是会话主机（或未绑定主机）时直接打开；否则先选，避免默默开错机器
+  const sessionHostId = curSession.value?.hostId ?? hostId.value
+  const only = candidates.length === 1 ? candidates[0] : null
+  if (only && !ev.force && (!sessionHostId || only.id === sessionHostId)) { openFileOn(only, ev.path); return }
+  const def = defaultFileHostId()
+  // 列出全部主机（不可用的置灰）：让用户看到“为什么打不开”，而不是它在列表里凭空消失
+  filePickHosts.value = hosts.value
+  filePickDefault.value = def && candidates.some(h => h.id === def) ? def : candidates[0].id
+  filePick.value = { path: ev.path, x: ev.x, y: ev.y }
 }
 
 // ---- 时间线滚动联动 ----
@@ -2078,6 +2222,33 @@ html[data-theme='dark'] .om-tools-count { color: #93c5fd; background: rgba(96, 1
 .om-pill-menu .ant-menu-item:hover,
 .om-pill-menu .ant-dropdown-menu-item:hover { background: rgba(128,128,128,.14) !important; }
 .om-host-menu { max-height: 300px; overflow-y: auto; min-width: 180px; }
+/* 文件定位主机选择：轻量确认层（不打断会话阅读，选完即走） */
+.om-fpick-mask { position: fixed; inset: 0; z-index: 1200; background: transparent; }
+.om-fpick {
+  position: fixed; z-index: 1201; box-sizing: border-box; padding: 10px;
+  border: 1px solid var(--border-card); border-radius: 10px; background: var(--surface-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.om-fpick-title { font-size: 12px; color: var(--color-slate); margin-bottom: 6px; }
+.om-fpick-path {
+  font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--color-ink);
+  padding: 5px 8px; margin-bottom: 8px; border-radius: 6px; background: rgba(128, 128, 128, 0.1);
+  word-break: break-all; max-height: 66px; overflow-y: auto;
+}
+.om-fpick-list { display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow-y: auto; }
+.om-fpick-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; text-align: left;
+  border: none; border-radius: 6px; background: transparent; color: var(--color-ink);
+  font-size: 13px; cursor: pointer;
+}
+.om-fpick-item:hover { background: rgba(22, 119, 255, 0.1); }
+.om-fpick-item.is-default { background: rgba(22, 119, 255, 0.08); }
+.om-fpick-item.is-off { opacity: 0.55; }
+.om-fpick-ico { color: #f59e0b; }
+.om-fpick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.om-fpick-tag { font-size: 11px; color: #1677ff; background: rgba(22, 119, 255, 0.12); border-radius: 4px; padding: 0 5px; }
+.om-fpick-off { font-size: 11px; color: var(--color-slate); }
+.om-fpick-empty { font-size: 12px; color: var(--color-slate); padding: 6px 8px; }
 .om-pill-menu .om-host-none { color: var(--color-slate, #94a3b8); }
 /* 思考强度菜单：中文名 + 原始 reasoning_effort 值 */
 .om-pill-menu .om-effort-opt { display: flex; align-items: baseline; gap: 8px; }

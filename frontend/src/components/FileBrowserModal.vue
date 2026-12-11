@@ -16,7 +16,7 @@
     </a-breadcrumb>
     <a-alert v-if="error" type="warning" show-icon :message="error" style="margin-bottom: 10px" />
     <a-spin :spinning="loading">
-      <div class="fb-list">
+      <div class="fb-list" ref="listRef">
         <div v-if="!entries.length && !loading && !error" class="dim" style="padding: 16px; text-align: center">{{ t('components.fileBrowser.empty') }}</div>
         <div v-if="upTarget" class="fb-item" @click="browse(upTarget)">
           <ArrowUpOutlined />
@@ -52,11 +52,11 @@
     <div class="fb-foot">
       <span class="dim fb-current">{{ t('components.fileBrowser.current', { path: currentPath }) }}</span>
       <a-space>
-        <a-button @click="close">{{ t('common.cancel') }}</a-button>
+        <a-button @click="close">{{ locate ? t('common.close') : t('common.cancel') }}</a-button>
         <!-- antd 的禁用按钮不派发鼠标事件，tooltip 需要外层 span 才能触发 -->
         <a-tooltip :title="confirmDisabledTip">
           <span style="display: inline-block">
-            <a-button type="primary" :disabled="!!confirmDisabledTip" @click="confirmPick">{{ confirmLabel }}</a-button>
+            <a-button v-if="!locate" type="primary" :disabled="!!confirmDisabledTip" @click="confirmPick">{{ confirmLabel }}</a-button>
           </span>
         </a-tooltip>
       </a-space>
@@ -72,7 +72,7 @@
 // mode：
 //   file —— 只能选文件，未选中时「确定」禁用（避免点了没反应）；
 //   any  —— 选中文件回传文件完整路径，未选文件时回传当前目录（目录传输/目标目录都用它）。
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getQuiet, fmtBytes } from '../api'
 import { FolderOutlined, FileOutlined, ArrowUpOutlined } from '@ant-design/icons-vue'
@@ -84,9 +84,15 @@ const props = withDefaults(defineProps<{
   mode?: 'file' | 'any'
   title?: string
   hostId?: number | null
+  // locate：只读定位模式——打开后直接定位到 initialPath（文件高亮、目录展开），
+  // 不提供「确定」按钮（真正的文件操作在终端文件管理里）。
+  locate?: boolean
+  initialPath?: string
 }>(), {
   mode: 'file',
   hostId: null,
+  locate: false,
+  initialPath: '',
 })
 const emit = defineEmits<{
   (e: 'update:open', v: boolean): void
@@ -114,7 +120,9 @@ const rootLabel = computed(() => {
 const manualPlaceholder = computed(() =>
   props.hostId ? t('components.fileBrowser.placeholderHost') : t('components.fileBrowser.placeholderLocal')
 )
-const defaultTitle = computed(() => (props.mode === 'file' ? t('components.fileBrowser.titleFile') : t('components.fileBrowser.titleAny')))
+const defaultTitle = computed(() => props.locate
+  ? t('components.fileBrowser.titleLocate')
+  : (props.mode === 'file' ? t('components.fileBrowser.titleFile') : t('components.fileBrowser.titleAny')))
 
 // 上级目录：越过可浏览起点（Windows 盘符 / Agent fileRoots）就不显示，
 // 否则点上去只会得到一个「目录不在允许范围内」的错误。
@@ -220,8 +228,33 @@ const useManualPath = () => {
 
 const close = () => emit('update:open', false)
 
-// 每次打开从起点重新开始，避免上次的深层路径让用户迷失
-watch(() => props.open, (v) => {
+const listRef = ref<HTMLElement | null>(null)
+
+/** 定位到指定路径：目录直接展开；文件则停在父目录并选中、滚动到可见 */
+const locateTarget = async (raw: string) => {
+  const clean = String(raw || '').trim().replace(/[\\/]+$/, '')
+  if (!clean) { await browse(''); return }
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  let parent = idx > 0 ? clean.slice(0, idx) : (clean.startsWith('/') ? '/' : clean.slice(0, 3))
+  if (parent.length === 2 && parent[1] === ':') parent += '\\'
+  const base = idx > 0 ? clean.slice(idx + 1) : clean
+  await browse(parent)
+  if (error.value) return
+  const hit = entries.value.find((e: any) => e.name === base)
+  if (hit?.isDir) { await browse(clean); return }
+  if (hit) {
+    selected.value = base
+    manualPath.value = joinPath(parent, base)
+    await nextTick()
+    listRef.value?.querySelector('.fb-item.selected')?.scrollIntoView({ block: 'nearest' })
+    return
+  }
+  // 父目录里没有同名条目：当作目录展开，让后端给出真实错误（权限/不存在等）
+  await browse(clean)
+}
+
+// 每次打开：有初始路径就定位过去，否则从起点重新开始，避免上次的深层路径让用户迷失
+watch(() => [props.open, props.initialPath] as const, ([v]) => {
   if (v) {
     error.value = ''
     selected.value = ''
@@ -230,7 +263,8 @@ watch(() => props.open, (v) => {
     truncated.value = false
     roots.value = []
     sep.value = '/'
-    browse('')
+    if (props.initialPath) void locateTarget(props.initialPath)
+    else void browse('')
   }
 })
 </script>

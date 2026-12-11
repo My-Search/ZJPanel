@@ -523,7 +523,7 @@ func (s *Server) registerMCPTools() {
 	// 三个工具成功结果统一为紧凑 JSON，便于模型和前端直接消费。
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "read_file",
-		Description: "读取文件：文本按行分页，图片按路径或 URL 读取并压缩；返回紧凑 JSON（文本含 range/content，图片含尺寸）",
+		Description: "读取文件：文本按行分页，图片按路径或 URL 读取并压缩；path 传目录时返回该目录的条目清单（Windows/macOS 没有 ls，用它列目录）；返回紧凑 JSON（文本含 range/content，图片含尺寸，目录含 entries）",
 		InputSchema: opsagent.ReadFileSchema(),
 		RichHandler: s.OpsAgent.ToolReadFile,
 		Owner:       "core",

@@ -40,6 +40,7 @@
     "fileBrowser": {
       "titleFile": "选择文件",
       "titleAny": "选择文件或目录",
+      "titleLocate": "文件定位",
       "empty": "空目录",
       "parent": "..（上级目录）",
       "enter": "进入",

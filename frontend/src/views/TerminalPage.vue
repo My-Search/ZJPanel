@@ -41,7 +41,7 @@
       <template v-if="fileOpen && tabs.length">
         <div class="fm-divider" @pointerdown="startDividerDrag" :title="t('terminal.dividerTip')"></div>
         <div class="fm-side" :style="fmSideStyle">
-          <TermFilePanel :host-id="activeHostId" />
+          <TermFilePanel :host-id="activeHostId" :initial-path="fmInitialPath" :initial-seq="fmSeq" :initial-host-id="fmHostId" />
         </div>
       </template>
     </div>
@@ -546,6 +546,10 @@ const activeSshTab = computed(() => {
 const activeHostId = computed(() => activeSshTab.value?.hostId ?? null)
 
 const fileOpen = ref(localStorage.getItem('zj.term.fm') === '1')
+// 外部跳转定位（Agent 消息里的路径）：initialPath 交给文件面板定位，fmSeq 递增保证同一路径重复点击也生效
+const fmInitialPath = ref('')
+const fmHostId = ref<number | null>(null)
+const fmSeq = ref(0)
 const panelW = ref(Number(localStorage.getItem('zj.term.fm.w')) || 460)
 const toggleFilePanel = () => {
   fileOpen.value = !fileOpen.value
@@ -627,17 +631,34 @@ const testHost = async (h: any) => {
 }
 
 // 主机页 → 终端：?host=<id> 自动打开 SSH，?local=1 打开本地 Shell
+// Agent 消息 → 终端：额外带 fm=1&path=<绝对路径>，打开右侧文件管理并定位（文件高亮/目录展开）
 const openFromQuery = async () => {
   const qHost = route.query.host ? String(route.query.host) : ''
   const qLocal = route.query.local === '1'
-  const key = qLocal ? 'local' : qHost
+  const qFm = route.query.fm === '1'
+  const qPath = route.query.path ? String(route.query.path) : ''
+  const key = (qLocal ? 'local' : qHost) + (qFm ? `:fm:${qPath}` : '')
   if (!key || autoOpened.value === key) return
   autoOpened.value = key
+  if (qFm) {
+    fileOpen.value = true
+    localStorage.setItem('zj.term.fm', '1')
+  }
   if (qLocal) { await newLocal(); return }
   const id = Number(qHost)
   if (!id) return
   const h = hosts.value.find(x => x.id === id)
-  if (h) await newSsh(h)
+  if (!h) return
+  // 同一主机已有会话标签：直接复用，否则新开一个 SSH 标签
+  const existing = tabs.value.find(t => t.hostId === id)
+  if (existing) { activeTab.value = existing.id; setTimeout(() => fitAll(), 80) }
+  else await newSsh(h)
+  if (qFm) {
+    fmInitialPath.value = qPath
+    fmHostId.value = id
+    fmSeq.value++
+    setTimeout(() => fitAll(), 120)
+  }
 }
 
 onMounted(async () => {
@@ -647,8 +668,7 @@ onMounted(async () => {
   await openFromQuery()
 })
 
-watch(() => route.query.host, () => { autoOpened.value = ''; openFromQuery() })
-watch(() => route.query.local, () => { autoOpened.value = ''; openFromQuery() })
+watch(() => [route.query.host, route.query.local, route.query.fm, route.query.path], () => { autoOpened.value = ''; void openFromQuery() })
 
 // 保活生命周期：终端 WS 会话保持不断（切走仍输出）；仅窗口 resize 监听随激活/停用增删，
 // 激活时重排尺寸（keep-alive 恢复时容器尺寸可能已变化）

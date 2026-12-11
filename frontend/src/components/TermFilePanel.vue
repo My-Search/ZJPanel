@@ -1,5 +1,5 @@
 <template>
-  <div class="fm-panel">
+  <div ref="panelRef" class="fm-panel">
     <template v-if="hostId">
       <!-- ============ 列表视图 ============ -->
       <div v-if="!editing" class="fm-list"
@@ -81,13 +81,20 @@
 
         <div class="fm-table">
           <a-table :data-source="visibleEntries" :columns="cols" size="small" row-key="name" :pagination="false"
-            :loading="loading" :custom-row="rowOps" table-layout="fixed">
+            :loading="loading" :custom-row="rowOps" :row-class-name="rowClass" table-layout="fixed">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
                 <span class="fm-name" :title="record.perm ? `${record.name} · ${record.perm}` : record.name">
                   <FolderOutlined v-if="record.isDir" class="fm-ic-dir" />
                   <FileOutlined v-else class="fm-ic-file" />
-                  <span class="fm-name-text">{{ record.name }}</span>
+                  <span class="fm-name-main">
+                    <span class="fm-name-text">{{ record.name }}</span>
+                    <!-- 窄面板收起大小/时间两列，改为名称下方的小字，信息不丢且不会横向溢出 -->
+                    <span v-if="compact" class="fm-meta"
+                      :title="`${record.isDir ? '—' : fmtBytes(record.size)} · ${fmtModTime(record.modTime)}`">
+                      {{ record.isDir ? '—' : fmtBytes(record.size) }} · {{ fmtModTime(record.modTime) }}
+                    </span>
+                  </span>
                 </span>
               </template>
               <template v-else-if="column.key === 'size'">
@@ -95,7 +102,7 @@
                 <template v-else>{{ fmtBytes(record.size) }}</template>
               </template>
               <template v-else-if="column.key === 'modTime'">
-                {{ fmtModTime(record.modTime) }}
+                <span :title="fmtModTime(record.modTime)">{{ fmtModClock(record.modTime) }}</span>
               </template>
               <template v-else-if="column.key === 'act'">
                 <a-dropdown :trigger="['click']">
@@ -170,11 +177,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, post, upload } from '../api'
-import { fmtBytes, fmtDateTime } from '../utils/format'
+import { fmtBytes, fmtDateTime, fmtShortClock } from '../utils/format'
 import {
   ArrowUpOutlined, ReloadOutlined, EyeOutlined, EyeInvisibleOutlined, FileAddOutlined,
   FolderAddOutlined, UploadOutlined, FolderOutlined, FileOutlined, MoreOutlined,
@@ -184,11 +191,27 @@ import AceEditor from './AceEditor.vue'
 
 interface FEntry { name: string; size: number; perm: string; mode: string; modTime: string; isDir: boolean }
 
-const props = defineProps<{ hostId: number | null }>()
+const props = defineProps<{ hostId: number | null; initialPath?: string; initialSeq?: number; initialHostId?: number | null }>()
 const { t } = useI18n()
+
+const panelRef = ref<HTMLElement | null>(null)
+// 面板可用宽度：文件面板可拖宽（最窄 320px），窄窗口下还会整栏覆盖，
+// 列布局必须跟着实际宽度走，否则固定列宽会把最右侧「操作」列挤出可视区。
+const panelW = ref(999) // 初次测量前按宽布局渲染，避免闪一下
+const compact = computed(() => panelW.value < 380)
+let panelRo: ResizeObserver | null = null
+const measure = () => { if (panelRef.value) panelW.value = panelRef.value.clientWidth }
+onMounted(() => {
+  measure()
+  panelRo = new ResizeObserver(measure)
+  if (panelRef.value) panelRo.observe(panelRef.value)
+})
+onUnmounted(() => { panelRo?.disconnect(); panelRo = null })
 
 const path = ref('/')
 const entries = ref<FEntry[]>([])
+// 外部跳转（Agent 消息入口）指定要定位的条目：进入所在目录后高亮并滚动到可见
+const highlight = ref('')
 const loading = ref(false)
 const showHidden = ref(false)
 const pathEditing = ref(false)
@@ -225,12 +248,20 @@ const startPathEdit = async () => { pathInput.value = path.value; pathEditing.va
 // ---- 列表 ----
 // 目录恒排前，其次按所点列排序
 const cmpDir = (a: FEntry, b: FEntry) => (b.isDir ? 1 : 0) - (a.isDir ? 1 : 0)
-const cols = computed(() => [
-  { title: t('common.name'), key: 'name', sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.name.localeCompare(b.name) },
-  { title: t('terminal.file.size'), key: 'size', width: 88, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.size - b.size },
-  { title: t('terminal.file.modified'), key: 'modTime', width: 122, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.modTime.localeCompare(b.modTime) },
-  { key: 'act', width: 48 },
-])
+const cols = computed(() => {
+  const name = {
+    title: t('common.name'), key: 'name',
+    sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.name.localeCompare(b.name),
+  }
+  // 窄面板只留「名称（大小/时间并入名称行）+ 操作」，永不横向溢出
+  if (compact.value) return [name, { key: 'act', width: 44 } as const]
+  return [
+    name,
+    { title: t('terminal.file.size'), key: 'size', width: 76, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.size - b.size },
+    { title: t('terminal.file.modified'), key: 'modTime', width: 100, align: 'right' as const, sorter: (a: FEntry, b: FEntry) => cmpDir(a, b) || a.modTime.localeCompare(b.modTime) },
+    { key: 'act', width: 44 },
+  ]
+})
 
 const visibleEntries = computed(() =>
   showHidden.value ? entries.value : entries.value.filter(e => !e.name.startsWith('.')))
@@ -241,16 +272,65 @@ const load = async () => {
   try {
     const r = await get<{ entries: FEntry[] }>(api('/list'), { path: path.value })
     entries.value = r.entries || []
+    // 刷新后目标条目已被删/改名：保留高亮会误导，直接清掉
+    if (highlight.value && !entries.value.some(e => e.name === highlight.value)) highlight.value = ''
   } catch { /* 错误提示由 axios 拦截器统一弹出 */ }
   loading.value = false
 }
 
 const nav = (p: string) => {
   path.value = p || '/'
+  highlight.value = ''
   pathEditing.value = false
   load()
 }
-watch(() => props.hostId, () => { editing.value = null; nav('/') }, { immediate: true })
+
+// ---- 外部路径定位（Agent 消息里的路径 → 终端文件管理） ----
+// 先列父目录：同名条目是目录就进入，是文件就停在父目录并高亮选中，随后滚动到可见。
+const locate = async (raw: string) => {
+  const clean = String(raw || '').trim().replace(/\/+$/, '')
+  if (!clean || clean === '/') { nav('/'); return }
+  const parent = parentPath(clean)
+  const base = clean.split('/').filter(Boolean).pop() || ''
+  loading.value = true
+  try {
+    const r = await get<{ entries: FEntry[] }>(api('/list'), { path: parent })
+    const hit = (r.entries || []).find(e => e.name === base)
+    if (hit?.isDir) { loading.value = false; nav(clean); return }
+    path.value = parent
+    pathEditing.value = false
+    entries.value = r.entries || []
+    highlight.value = hit ? base : ''
+    loading.value = false
+    await nextTick()
+    document.querySelector('.fm-table .fm-row-hit')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!hit) {
+      // 父目录列表里没找到（目录过大被截断/刚好被删除）：按目录再打开一次，让真实结果说话
+      message.warning(t('terminal.file.locateMiss', { path: clean }))
+      nav(clean)
+    }
+  } catch {
+    // 父目录读不了（权限/不存在）：退回当作目录打开，把真实错误交给拦截器
+    loading.value = false
+    nav(clean)
+  }
+}
+
+const rowClass = (rec: FEntry) => (rec.name === highlight.value ? 'fm-row-hit' : '')
+
+// 初始定位只对指定主机生效：之后用户手动切到其它 SSH 标签时从根目录开始，不用旧路径误导
+const applyInitial = () => {
+  if (!props.hostId) return
+  if (!props.initialPath || (props.initialHostId && props.initialHostId !== props.hostId)) { nav('/'); return }
+  void locate(props.initialPath)
+}
+
+watch(() => props.hostId, () => { editing.value = null; applyInitial() }, { immediate: true })
+// 已在本主机时再次从外部定位：序号变化即重新定位（同一路径可重复点）
+watch(() => props.initialSeq, () => {
+  if (!props.hostId) return
+  if (props.initialPath && (!props.initialHostId || props.initialHostId === props.hostId)) void locate(props.initialPath)
+})
 
 // rowOps: 双击进入目录 / 打开文件
 const rowOps = (rec: FEntry) => ({
@@ -513,6 +593,9 @@ const readAllEntries = (reader: FileSystemDirectoryReader): Promise<FileSystemEn
 // ---- 格式化 ----
 // 远端 modTime 理论上可解析；异常字符串原样返回，避免显示 Invalid Date
 const fmtModTime = (s: string) => (isNaN(new Date(s).getTime()) ? s : fmtDateTime(s))
+// 列内用紧凑时钟（月-日 时:分），完整时间放 title：
+// 完整格式约需 130px，会把最右侧操作列挤出可视区
+const fmtModClock = (s: string) => (isNaN(new Date(s).getTime()) ? s : fmtShortClock(s))
 // 供内嵌终端工具栏直接触发上传：打开当前目录的文件选择器
 defineExpose({ pickFiles })
 </script>
@@ -576,16 +659,27 @@ defineExpose({ pickFiles })
 @keyframes fm-spin { to { transform: rotate(360deg); } }
 
 .fm-table { flex: 1; min-height: 0; overflow: auto; }
-/* 面板可拖窄到 320px，固定列会挤掉名称列：给表格一个下限宽度，
-   窄屏时改为横向滚动，而不是把文件名压成三个字 */
-.fm-table :deep(.ant-table-content > table) { min-width: 420px; }
+/* 面板最窄可到 320px：表格只给一个很小的下限宽度，宽度不足由列布局切换承担
+   （见 compact），避免横向滚动把最右侧「操作」列挡在可视区外 */
+.fm-table :deep(.ant-table-content > table) { min-width: 260px; }
 /* 固定布局下长文件名不再挤压大小/时间列；整行 pointer，双击进入 */
 .fm-table :deep(.ant-table-tbody > tr.ant-table-row) { cursor: pointer; }
 .fm-table :deep(.ant-table-tbody > tr > td),
 .fm-table :deep(.ant-table-thead > tr > th) { white-space: nowrap; }
+/* 操作列只有一个 ⋯ 按钮：收紧内边距，保证窄面板下按钮不被单元格挤掉 */
+.fm-table :deep(.ant-table-tbody > tr > td:last-child),
+.fm-table :deep(.ant-table-thead > tr > th:last-child) { padding-left: 4px; padding-right: 4px; }
 .fm-table :deep(.ant-table-tbody > tr:hover > td) { background: rgba(128, 128, 128, .13); }
+/* 外部路径定位命中行：高亮 + 一次闪动，告诉用户“就是这一行” */
+.fm-table :deep(.ant-table-tbody > tr.fm-row-hit > td) { background: rgba(22, 119, 255, .16) !important; }
+.fm-table :deep(.ant-table-tbody > tr.fm-row-hit .fm-name-text) { color: var(--color-action-blue, #1677ff); font-weight: 600; }
+.fm-table :deep(.ant-table-tbody > tr.fm-row-hit) { animation: fmRowHit 1.1s ease; }
+@keyframes fmRowHit { 0% { box-shadow: inset 0 0 0 2px rgba(22, 119, 255, .55); } 100% { box-shadow: inset 0 0 0 0 rgba(22, 119, 255, 0); } }
 .fm-name { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+.fm-name-main { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
 .fm-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 窄面板下并入名称行的大小/时间小字：整行仍单行截断，不撑破列宽 */
+.fm-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-slate); font-size: 11px; font-variant-numeric: tabular-nums; }
 .fm-ic-dir { flex: none; color: var(--color-warning, #faad14); }
 .fm-ic-file { flex: none; color: var(--color-slate); }
 .fm-editor-bar { gap: 8px; display: flex; align-items: center; }

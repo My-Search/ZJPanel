@@ -87,7 +87,7 @@
               :streaming="reasoningLive(row)"
               :duration-ms="rowDuration(row)"
             />
-            <StreamMarkdown v-if="row.content" :text="row.content" />
+            <StreamMarkdown v-if="row.content" :text="row.content" file-links @file="emit('open-file', $event)" />
           </div>
           <template v-else-if="askOf(row)">
             <!-- 挂起中的提问由工作台底部问答卡渲染；完成后在轨迹里显示紧凑 Q&A -->
@@ -108,7 +108,7 @@
         :streaming="reasoningLive(turn.final)"
         :duration-ms="rowDuration(turn.final)"
       />
-      <StreamMarkdown :text="turn.final.content" :streaming="isStreaming(turn.final)" />
+      <StreamMarkdown :text="turn.final.content" :streaming="isStreaming(turn.final)" file-links @file="emit('open-file', $event)" />
       <!-- 回答操作：复制 / 分叉 / 回退（流式输出中隐藏，避免对半截内容操作） -->
       <div v-if="!isStreaming(turn.final)" class="om-turn-acts final">
         <a-tooltip :title="t('opsagentui.turnGroup.copyAnswer')">
@@ -162,7 +162,7 @@ import OpsAskSummary from './OpsAskSummary.vue'
 const { t } = useI18n()
 const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean }>()
 // 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
-const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage] }>()
+const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage]; 'open-file': [payload: { path: string; host: string; x: number; y: number; force?: boolean }] }>()
 const busy = computed(() => !!props.busy)
 // 最后一条消息之后没有可截断的内容，回退按钮对它没有意义，直接不显示。
 const canRewind = (id: number) => !props.lastId || id < props.lastId

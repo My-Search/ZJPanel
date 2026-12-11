@@ -13,6 +13,7 @@ import (
 
 	"zjpanel/backend/internal/fsbrowse"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/paneltz"
 	sftpsvc "zjpanel/backend/internal/sftp"
 )
 
@@ -78,10 +79,11 @@ type RefDirListing struct {
 }
 
 type refDirEntry struct {
-	Name  string
-	Path  string
-	IsDir bool
-	Size  int64
+	Name    string
+	Path    string
+	IsDir   bool
+	Size    int64
+	ModTime string // 面板时区的 "2006-01-02 15:04"；未知为空
 }
 
 // SearchRefs 资源选择器搜索：应用按名称/目录、网站按域名、主机按名称/地址模糊匹配。
@@ -762,7 +764,7 @@ func (s *Service) readHostDir(host *model.SshHost, dir string) ([]refDirEntry, e
 		}
 		out := make([]refDirEntry, 0, len(res.Entries))
 		for _, e := range res.Entries {
-			out = append(out, refDirEntry{Name: e.Name, Path: e.Path, IsDir: e.IsDir, Size: e.Size})
+			out = append(out, refDirEntry{Name: e.Name, Path: e.Path, IsDir: e.IsDir, Size: e.Size, ModTime: e.ModTime})
 		}
 		return out, nil
 	}
@@ -789,6 +791,7 @@ func (s *Service) readHostDir(host *model.SshHost, dir string) ([]refDirEntry, e
 		for _, e := range list {
 			entries = append(entries, refDirEntry{
 				Name: e.Name, Path: path.Join(dir, e.Name), IsDir: e.IsDir, Size: e.Size,
+				ModTime: fmtEntryModTime(e.ModTime),
 			})
 		}
 		ch <- result{entries: entries}
@@ -799,6 +802,14 @@ func (s *Service) readHostDir(host *model.SshHost, dir string) ([]refDirEntry, e
 	case <-time.After(8 * time.Second):
 		return nil, fmt.Errorf("读取超时")
 	}
+}
+
+// fmtEntryModTime 统一按面板时区展示目录条目时间；未知时间不回传，避免输出 0001-01-01。
+func fmtEntryModTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(paneltz.Current()).Format("2006-01-02 15:04")
 }
 
 func readLocalRefDir(dir string) ([]refDirEntry, error) {
@@ -814,6 +825,7 @@ func readLocalRefDir(dir string) ([]refDirEntry, error) {
 		}
 		out = append(out, refDirEntry{
 			Name: de.Name(), Path: filepath.Join(dir, de.Name()), IsDir: de.IsDir(), Size: info.Size(),
+			ModTime: fmtEntryModTime(info.ModTime()),
 		})
 	}
 	return out, nil
