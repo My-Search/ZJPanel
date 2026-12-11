@@ -72,13 +72,13 @@
             </a-button>
           </a-space>
           <a-alert v-if="restarting" type="info" show-icon :message="restartingMessage" />
-          <!-- 上次更新的真实结果（状态文件跨重启保留）：失败必须看得见原因，成功提示重新登录 -->
+          <!-- 上次更新的真实结果（状态文件跨重启保留）：失败必须看得见原因 -->
           <a-alert v-else-if="updateState?.state === 'failed'" type="error" show-icon closable
             :message="t('settings.update.failedAlert', { error: updateState.error || '—' })"
             :description="t('settings.update.failedHint')" @close="ackUpdateState" />
           <a-alert v-else-if="updateState?.state === 'done'" type="success" show-icon closable
             :message="t('settings.update.doneAlert', { version: fmtVer(updateState.version || updateState.target || '') })"
-            :description="t('settings.update.doneRelogin')" @close="ackUpdateState" />
+            @close="ackUpdateState" />
           <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
             :message="info.updateAvailable
               ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })

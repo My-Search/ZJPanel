@@ -75,8 +75,7 @@
       "applyFailed": "发起更新失败，请稍后重试",
       "failedAlert": "更新失败：{error}",
       "failedHint": "旧版本仍在运行。请确认网络/镜像仓库可访问后重试，或在宿主机执行 ./update.sh。",
-      "doneAlert": "已更新到 {version}",
-      "doneRelogin": "面板重启会重置登录会话，请重新登录后继续使用。"
+      "doneAlert": "已更新到 {version}"
     },
     "maintenance": {
       "save": "保存模板",

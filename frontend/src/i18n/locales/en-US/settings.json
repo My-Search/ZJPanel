@@ -75,8 +75,7 @@
       "applyFailed": "Could not start the update. Try again later",
       "failedAlert": "Update failed: {error}",
       "failedHint": "The old version is still running. Make sure the network and image registry are reachable, then retry, or run ./update.sh on the host.",
-      "doneAlert": "Updated to {version}",
-      "doneRelogin": "Restarting the panel resets login sessions. Please sign in again to continue."
+      "doneAlert": "Updated to {version}"
     },
     "maintenance": {
       "save": "Save template",
