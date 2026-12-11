@@ -42,6 +42,7 @@ func collect() agentproto.Metrics {
 	m.Conns = len(conns)
 	m.SSHSessions = countSSHConns(conns)
 	m.Ports = portsFromConns(conns)
+	m.NetIn, m.NetOut = collectNet()
 	if root := systemRoot(); root != "" {
 		if u, err := disk.Usage(root); err == nil {
 			m.DiskTotal, m.DiskUsed = u.Total, u.Used
@@ -52,6 +53,23 @@ func collect() agentproto.Metrics {
 
 func collectPorts() []agentproto.Port {
 	return portsFromConns(panelConnections())
+}
+
+// collectNet 汇总全部非环回网卡的累计收发字节（与面板「走势监控」口径一致）。
+func collectNet() (in, out uint64) {
+	stats, err := gnet.IOCounters(true)
+	if err != nil {
+		return 0, 0
+	}
+	for _, s := range stats {
+		// Windows 叫 "Loopback"，macOS 叫 "lo0"；前缀判断兼容全部。
+		if strings.HasPrefix(strings.ToLower(s.Name), "lo") {
+			continue
+		}
+		in += s.BytesRecv
+		out += s.BytesSent
+	}
+	return in, out
 }
 
 func systemRoot() string {

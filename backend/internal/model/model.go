@@ -366,6 +366,25 @@ type MetricSample struct {
 	Load1    float64   `json:"load1"`
 }
 
+// HostMetricSample Agent 主机指标历史采样，供主机概览的「走势监控」曲线使用。
+// 采样来源是 Agent 每 15s 一次的心跳指标；保留 24 小时，每个服务器每小时清理一次。
+type HostMetricSample struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	HostID    uint      `gorm:"index:idx_host_metric_time,priority:1" json:"hostId"`
+	Time      time.Time `gorm:"index:idx_host_metric_time,priority:2" json:"time"`
+	CPU       float64   `json:"cpu"`
+	MemUsed   uint64    `json:"memUsed"`
+	MemTotal  uint64    `json:"memTotal"`
+	DiskUsed  uint64    `json:"diskUsed"`
+	DiskTotal uint64    `json:"diskTotal"`
+	Load1     float64   `json:"load1"`
+	Conns     int       `json:"conns"`
+	// NetIn/NetOut 为累计字节（与 Agent 上报一致）；速率由接口差分后下发，
+	// 落库保留累计值，避免采样间隔变化时历史速率失真。
+	NetIn  uint64 `json:"netIn"`
+	NetOut uint64 `json:"netOut"`
+}
+
 // AuditLog 审计日志。Action 保持稳定机器 token（落库语言中立）；
 // ActionLabel 是读取时按当前语言填充的展示标签，不落库。
 type AuditLog struct {

@@ -30,6 +30,7 @@
       <span>{{ summary }}</span>
       <span class="pt-hint">{{ t('monitor.process.coreHint') }}</span>
     </div>
+    <div v-if="!narrow && !netSupported" class="pt-hint pt-nethint">{{ t('monitor.process.netUnavailable') }}</div>
 
     <a-table
       :data-source="rows"
@@ -38,7 +39,7 @@
       size="small"
       :loading="loading && !rows.length"
       :pagination="false"
-      :scroll="{ x: narrow ? 420 : 900, y: 360 }"
+      :scroll="{ x: narrow ? 420 : 1120, y: 360 }"
       :locale="{ emptyText: t('monitor.process.empty') }"
       @change="onTableChange"
     >
@@ -55,6 +56,18 @@
         <template v-else-if="column.key === 'mem'">
           <div class="pt-mem">{{ fmtBytes(record.rss) }}</div>
           <div class="pt-mempct">{{ (record.memPct || 0).toFixed(1) }}%</div>
+        </template>
+        <template v-else-if="column.key === 'net'">
+          <div class="pt-io">
+            <span class="pt-up">↑ {{ fmtRate(record.netOut) }}</span>
+            <span class="pt-down">↓ {{ fmtRate(record.netIn) }}</span>
+          </div>
+        </template>
+        <template v-else-if="column.key === 'disk'">
+          <div class="pt-io">
+            <span>{{ t('monitor.process.diskRead') }} {{ fmtRate(record.diskRead) }}</span>
+            <span>{{ t('monitor.process.diskWrite') }} {{ fmtRate(record.diskWrite) }}</span>
+          </div>
         </template>
         <template v-else-if="column.key === 'user'">
           {{ record.user || '-' }}
@@ -94,13 +107,14 @@ const loading = ref(false)
 const manualBusy = ref(false)
 const errMsg = ref('')
 const pidIsolated = ref(false)
+const netSupported = ref(true)
 const all = ref(0)
 const total = ref(0)
 const cores = ref(0)
 const updatedAt = ref<number>(0)
 const search = ref('')
 const autoRefresh = ref(true)
-const sortKey = ref<'cpu' | 'mem' | 'pid' | 'name'>('cpu')
+const sortKey = ref<'cpu' | 'mem' | 'net' | 'disk' | 'pid' | 'name'>('cpu')
 const sortOrder = ref<'ascend' | 'descend'>('descend')
 const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 // Windows 上 gopsutil 的 Username/NumThreads/Status 开销大或不可用，后端不采集，
@@ -140,6 +154,11 @@ const columns = computed<any[]>(() => {
     { title: t('monitor.process.memory'), dataIndex: 'rss', key: 'mem', width: 120, align: 'right', sorter: true, sortOrder: orderOf('mem') },
   ]
   if (narrow.value) return cols
+  // 网速列只在采样器支持时出现（Linux inet_diag、Windows ETW 需管理员、macOS nettop）
+  if (netSupported.value) {
+    cols.push({ title: t('monitor.process.net'), key: 'net', width: 148, align: 'right', sorter: true, sortOrder: orderOf('net') })
+  }
+  cols.push({ title: t('monitor.process.disk'), key: 'disk', width: 148, align: 'right', sorter: true, sortOrder: orderOf('disk') })
   if (isWindows.value) {
     return cols.concat([
       { title: t('monitor.process.startedAt'), dataIndex: 'startedAt', key: 'startedAt', width: 150 },
@@ -154,6 +173,7 @@ const columns = computed<any[]>(() => {
 })
 
 const fmtCPU = (v: number) => `${(v || 0).toFixed(1)}%`
+const fmtRate = (v: number) => `${fmtBytes(v || 0)}/s`
 
 const load = async (manual = false) => {
   if (busy && !manual) return
@@ -172,6 +192,7 @@ const load = async (manual = false) => {
     })
     if (seq !== reqSeq) return // 排序/搜索切换后，旧请求的结果直接丢弃
     rows.value = data?.processes || []
+    netSupported.value = data?.netSupported === true
     all.value = data?.all ?? rows.value.length
     total.value = data?.total ?? rows.value.length
     cores.value = data?.cpuCount ?? 0
@@ -199,7 +220,7 @@ const onTableChange = (_page: any, _filters: any, sorter: any) => {
     nextKey = 'cpu'
     nextOrder = 'descend'
   }
-  if (!['cpu', 'mem', 'pid', 'name'].includes(nextKey)) nextKey = 'cpu'
+  if (!['cpu', 'mem', 'net', 'disk', 'pid', 'name'].includes(nextKey)) nextKey = 'cpu'
   if (nextKey === sortKey.value && nextOrder === sortOrder.value) return
   sortKey.value = nextKey
   sortOrder.value = nextOrder
@@ -221,6 +242,7 @@ watch(
   () => {
     rows.value = []
     all.value = total.value = 0
+    netSupported.value = true
     errMsg.value = ''
     if (props.active) load(true)
   },
@@ -260,6 +282,10 @@ onBeforeUnmount(() => {
 .pt-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-cmd { font-size: 11px; color: var(--ant-color-text-tertiary, #999); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-hot { color: #ef4444; }
+.pt-io { display: flex; flex-direction: column; line-height: 1.2; font-size: 12px; }
+.pt-up { color: #10b981; }
+.pt-down { color: #3b82f6; }
+.pt-nethint { margin: -4px 2px 8px; font-size: 11px; }
 .pt-mem { line-height: 1.15; }
 .pt-mempct { font-size: 11px; color: var(--ant-color-text-tertiary, #999); }
 </style>

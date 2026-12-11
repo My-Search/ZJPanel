@@ -151,6 +151,11 @@ type Service struct {
 
 	// tunnelStatus 隧道状态回报回调（由 boot 注入 mesh 服务）。
 	tunnelStatus TunnelStatusHook
+
+	// 主机指标历史：Agent 心跳里 15s 采一行的节流状态与上次清理时间。
+	sampleMu sync.Mutex
+	sampleAt map[uint]time.Time
+	pruneAt  time.Time
 }
 
 // tunnelMTU 隧道 MTU，与 mesh 包保持一致（1420）。
@@ -170,6 +175,7 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		transfers:    map[uint]*transferSession{},
 		tickets:      map[string]transferTicket{},
 		shells:       map[string]*ShellStream{},
+		sampleAt:     map[uint]time.Time{},
 	}
 	s.failStaleTransfers()
 	return s
@@ -686,7 +692,7 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 	}
 	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
 	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" &&
-		cap != "fsresolve" && cap != "fsread" && cap != "fswrite" && cap != "processes"
+		cap != "fsresolve" && cap != "fsread" && cap != "fsreadwin" && cap != "fswrite" && cap != "processes"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。
@@ -721,6 +727,7 @@ func (s *Service) onHeartbeat(hostID uint, msg map[string]any) {
 		s.mu.Lock()
 		s.metrics[hostID] = &m
 		s.mu.Unlock()
+		s.recordMetricsSample(hostID, &m)
 	}
 }
 

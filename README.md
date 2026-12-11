@@ -45,7 +45,7 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 | **Request map** | Incremental access-log parsing + GeoLite2 city-level aggregation, live map; optional real blocking of regions/countries |
 | **WAF** | Access-log aggregation, attack detection (scan/CC/brute force/site bleeding/region spikes), L4 kernel metrics, IP/country bans, CC rate limit, observe + dry-run modes |
 | **WAF rule engine** | Content-level checks on URI/query/UA/referer: libinjection SQLi/XSS, command injection, path traversal, webshell, scanner UA, custom regex, escalating bans |
-| **Monitoring** | Live CPU/memory/load/network over WebSocket, disk usage, 30-day history; htop-style process list (sort by CPU/memory, searchable) for the panel host and every Agent host |
+| **Monitoring** | Per-host overview: live CPU/memory/disk/network with 15-minute trend charts built from stored Agent samples. An htop-style process list lives in each host's Process tab, now including per-process upload/download rate (Linux `inet_diag`, Windows ETW, macOS `nettop`) and disk read/write rate, sortable and searchable |
 | **Databases** | Built-in plugin: MySQL/MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Redis, MongoDB — browse, DDL, row editing, SQL console |
 | **Cloudflare** | Built-in plugin: zones, DNS records, Workers read-only view, plus six MCP tools; optionally inherits the official Cloudflare MCP |
 | **Browser** | Built-in headless Chromium in the panel container, driven by the AI agent through `browser_admin` — no external browser or extension |

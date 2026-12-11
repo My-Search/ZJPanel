@@ -109,7 +109,10 @@
                 <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.connections') }}</div><div class="stat-value">{{ m.conns ?? '-' }}<span class="unit">/ {{ m.sshSessions ?? '-' }}</span></div><div class="stat-sub">{{ t('hosts.overview.uptime', { uptime: uptimeText }) }}</div></a-card></a-col>
               </a-row>
               <div v-if="!current.local" class="overview-meta">
-                {{ t('hosts.overview.meta', { time: m.t ? fmtDateTime(m.t) : t('hosts.overview.waitingReport') }) }}
+                <span>{{ t('hosts.overview.meta', { time: m.t ? fmtDateTime(m.t) : t('hosts.overview.waitingReport') }) }}</span>
+                <a-button type="link" size="small" class="trend-btn" @click="trendOpen = true">
+                  <LineChartOutlined /> {{ t('hosts.overview.trend') }}
+                </a-button>
               </div>
 
               <a-row :gutter="12" style="margin-top: 12px">
@@ -547,6 +550,8 @@
 
     <!-- 跨主机文件传输（面板中转，不开入站端口） -->
     <HostTransfer v-model:open="transferOpen" :hosts="hosts" @changed="load" />
+    <!-- 走势监控：最近 15 分钟历史采样（_host_metric_samples） -->
+    <HostTrendModal v-model:open="trendOpen" :host-id="current?.id" :host-name="current?.name" />
   </div>
 </template>
 
@@ -558,7 +563,7 @@ import {
   DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
   CodeOutlined, SettingOutlined, ClockCircleOutlined, ArrowRightOutlined, SendOutlined,
   LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined, ApartmentOutlined,
-  ProfileOutlined,
+  ProfileOutlined, LineChartOutlined,
 } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import HostFirewall from '../components/HostFirewall.vue'
@@ -566,6 +571,7 @@ import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
 import InstallCommandBox from '../components/InstallCommandBox.vue'
 import ProcessTable from '../components/ProcessTable.vue'
+import HostTrendModal from '../components/HostTrendModal.vue'
 import MeshPanel from './MeshPage.vue'
 import { get, getQuiet, post, put, del, wsTopic } from '../api'
 import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtVer } from '../utils/format'
@@ -598,6 +604,7 @@ const hosts = ref<any[]>([])
 const current = ref<any>(null)
 const kw = ref('')
 const tab = ref('overview')
+const trendOpen = ref(false)
 // 刷新/从菜单返回时回到上次的主机与标签：终端会话按主机常驻，恢复后直接 attach
 const HOST_KEY = 'zj.hosts.current'
 const TAB_KEY = 'zj.hosts.tab'
@@ -945,6 +952,7 @@ const select = async (h: any, userClick = false) => {
   current.value = h
   localStorage.setItem(HOST_KEY, String(h.id))
   tab.value = 'overview'
+  trendOpen.value = false
   edit.name = h.name
   edit.group = h.group || ''
   resetDefense()
@@ -1359,12 +1367,9 @@ watch(tab, (v) => {
 .add-host-btn { width: 100%; height: 42px; font-size: 14px; font-weight: 600; border-radius: 10px; }
 .transfer-btn, .mesh-btn { height: 36px; width: 100%; border-radius: 10px; padding: 0 6px; }
 .transfer-btn :deep(.anticon), .mesh-btn :deep(.anticon) { margin-inline-end: 4px; }
-.mesh-btn { border-color: var(--color-action-blue); color: var(--color-corporate-blue); }
-/* 选中态是主色实底：文字必须转白，否则蓝字压蓝底几乎不可读。
-   antd 的 .ant-btn-primary 与 .mesh-btn 特异性相同，必须叠加提升才压得住。 */
-.mesh-btn.ant-btn.ant-btn-primary,
-.mesh-btn.ant-btn.ant-btn-primary:hover,
-.mesh-btn.ant-btn.ant-btn-primary:focus { color: #fff; }
+/* 「跨主机传输」与「虚拟组网」未选中时保持同一默认外观，
+   只有进入组网视图时组网按钮才切成主色实底（:type="primary"）。 */
+
 /* 组网视图：内容自己撑开，卡片不再限高滚动 */
 .mesh-detail { overflow-y: auto; }
 .mesh-detail :deep(.ant-card-body) { min-height: 100%; }
@@ -1437,7 +1442,8 @@ watch(tab, (v) => {
 .stat-value { font-size: 24px; font-weight: 600; line-height: 1.25; color: var(--color-ink); }
 .unit { font-size: 12px; font-weight: 400; color: var(--color-slate); margin-left: 3px; }
 .stat-sub { font-size: 12px; color: var(--color-slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.overview-meta { margin-top: 8px; font-size: 12px; color: var(--color-slate); }
+.overview-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--color-slate); }
+.overview-meta .trend-btn { padding: 0 2px; height: auto; font-size: 12px; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .def-panel {

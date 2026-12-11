@@ -86,7 +86,7 @@
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
-import { get, getQuiet, put, fmtVer } from '../api'
+import { get, getQuiet, put, fmtVer, wsTopic } from '../api'
 import { browserLocale, currentLocale, hasLocaleOverride, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
 import { browserTimezone, setPanelTimezone, storeTimezoneMirror } from '../utils/timezone'
@@ -120,12 +120,13 @@ const navVisible = ref(false)
 let navBarTimer: any = null
 let idleTimer: any = null
 let idlePrefetchStopped = false
+let stopPluginMenuWs: (() => void) | undefined
 
 const stopIdlePrefetch = () => { idlePrefetchStopped = true; clearTimeout(idleTimer) }
 
 // 首屏稳定后按空闲逐页预热主菜单 chunk：点击时模块已在内存里，路由不再等网络。
 // 2G/3G/省流量模式只预热轻量页，重页面留给菜单 hover；快速网络后台预热全量。
-const IDLE_ROUTES = ['/dashboard', '/apps', '/hosts', '/certs', '/map', '/monitor', '/waf', '/mcp', '/plugins']
+const IDLE_ROUTES = ['/dashboard', '/apps', '/hosts', '/certs', '/map', '/waf', '/mcp', '/plugins']
 const scheduleIdlePrefetch = () => {
   const conn: any = (navigator as any).connection
   if (conn?.saveData) return
@@ -143,7 +144,7 @@ const scheduleIdlePrefetch = () => {
 // keep-alive 白名单：组件名需与页面文件名一致（SFC 默认继承文件名，但 vite 插件已显式注入 name）
 const cachedViews = [
   'AppsPage', 'Dashboard', 'NginxConf', 'TerminalPage', 'HostsPage', 'CertsPage',
-  'MapPage', 'MonitorPage', 'McpPage', 'PluginsPage', 'SettingsPage', 'WafPage',
+  'MapPage', 'McpPage', 'PluginsPage', 'SettingsPage', 'WafPage',
 ]
 
 const mq = window.matchMedia('(max-width: 767px)')
@@ -154,7 +155,7 @@ const themeLabel = computed(() => t(`layout.theme.${ui.mode}`))
 const selected = computed(() => {
   const p = pendingPath.value || route.path
   // WAF 只有一个菜单项：/waf 与旧地址 /waf/rules、/security 都归到它
-  const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/terminal', '/certs', '/map', '/monitor', '/waf', '/security', '/mcp', '/plugins', '/settings']
+  const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/terminal', '/certs', '/map', '/waf', '/security', '/mcp', '/plugins', '/settings']
     .find(k => p.startsWith(k))
   if (hit) return [hit]
   const pm = p.match(/^\/plugin\/([^/]+)/)
@@ -254,6 +255,12 @@ onMounted(() => {
   syncLocalePreference()
   syncTimezonePreference()
   menus.load()
+  // 插件菜单角标（如 Agent 浏览器已打开标签页数）：增量推送，不重拉整份菜单；
+  // 断线重连后补拉一次，避免连接期间的变化丢失。
+  stopPluginMenuWs = wsTopic('plugin-menu', (msg: any) => {
+    if (!msg?.pluginId) return
+    menus.applyBadge(String(msg.pluginId), Number(msg.badge) || 0)
+  }, false, { onOpen: (reconnected) => { if (reconnected) menus.load(true) } })
   useNotify().fetchUnread()
   scheduleIdlePrefetch()
   removeNavBefore = router.beforeEach((to, from) => {
@@ -278,6 +285,7 @@ onUnmounted(() => {
   removeNavBefore?.()
   removeNavAfter?.()
   stopIdlePrefetch()
+  stopPluginMenuWs?.()
   clearTimeout(navBarTimer)
 })
 </script>

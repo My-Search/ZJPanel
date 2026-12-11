@@ -372,6 +372,7 @@ func (s *Server) registerHostRoutes() {
 		}
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
 		_ = s.db.Where("host_id = ?", id).Delete(&model.AgentBootstrap{}).Error
+		_ = s.db.Where("host_id = ?", id).Delete(&model.HostMetricSample{}).Error
 		// 删掉的主机把组网地址腾出来给新主机时，隧道地址索引必须立刻失效，
 		// 否则包会继续按旧映射往已删除的主机 ID 转发（只会被丢弃）。
 		if s.Mesh != nil {
@@ -506,6 +507,8 @@ func (s *Server) registerHostRoutes() {
 		//    或在新机器上执行旧机器的待办动作。
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
 		_ = s.db.Where("host_id = ? AND status = ?", id, "queued").Delete(&model.AgentCommand{}).Error
+		// 走势监控的历史采样属于旧机器，新机器从零开始统计。
+		_ = s.db.Where("host_id = ?", id).Delete(&model.HostMetricSample{}).Error
 		if s.Mesh != nil {
 			s.Mesh.ResetIndex()
 		}
@@ -564,6 +567,15 @@ func (s *Server) registerHostRoutes() {
 
 	g.GET("/:id/metrics", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"metrics": s.Agent.LatestMetrics(idParam(c)), "online": s.Agent.Online(idParam(c))})
+	})
+
+	// 指标历史（主机概览的「走势监控」）：Agent 心跳 15s 一行，默认最近 15 分钟。
+	g.GET("/:id/metrics/history", func(c *gin.Context) {
+		id := idParam(c)
+		c.JSON(http.StatusOK, gin.H{
+			"samples": s.Agent.MetricsHistory(id, intParam(c.DefaultQuery("minutes", "15"))),
+			"online":  s.Agent.Online(id),
+		})
 	})
 
 	// 进程列表：服务端排序/过滤/分页，Agent 侧采集；旧 Agent 无 processes 能力位时明确提示升级。

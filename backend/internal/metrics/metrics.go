@@ -72,7 +72,12 @@ func New(db *gorm.DB, hub *ws.Hub) *Service {
 	return &Service{db: db, hub: hub, stop: make(chan struct{}), proc: procstat.NewCollector()}
 }
 
-func (s *Service) Close() { s.once.Do(func() { close(s.stop) }) }
+func (s *Service) Close() {
+	s.once.Do(func() {
+		close(s.stop)
+		s.proc.Close()
+	})
+}
 
 // Start 启动采样与 WS 推送循环。
 // 实时快照循环（3s）：无人订阅 metrics WS 时完全跳过采集（历史采样由入库循环独立负责，

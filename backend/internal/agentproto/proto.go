@@ -26,7 +26,11 @@ type Metrics struct {
 	Conns        int       `json:"conns"`
 	SSHSessions  int       `json:"sshSessions"`
 	CPU          float64   `json:"cpu"` // 0~100，由 Agent 侧采样差值计算
-	Ports        []Port    `json:"ports"`
+	// NetIn/NetOut 是主机全部非环回网卡的累计收发字节（自开机），面板据此算速率
+	// 并落历史；旧版 Agent 不填这两个字段，面板按 0 处理（走势图不画网络线）。
+	NetIn  uint64 `json:"netIn"`
+	NetOut uint64 `json:"netOut"`
+	Ports  []Port `json:"ports"`
 }
 
 // Port 监听端口。

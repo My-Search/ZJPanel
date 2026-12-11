@@ -17,9 +17,9 @@ services:
     container_name: zjpanel
     restart: unless-stopped
     network_mode: host # Linux：nginx 直接监听宿主机 80/443，面板 9000；反代 compose 服务用 127.0.0.1:端口
-    # 共享宿主机 PID 命名空间：监控页/主机详情页的进程列表默认只能看到容器自身进程，
-    # pid: host 后与宿主机 htop/top 一致（面板已挂 docker.sock 与 NET_ADMIN，本容器即高权限容器，
-    # 该选项不引入新的越权面；旧部署没加时页面会提示如何补上）。
+    # 共享宿主机 PID 命名空间：进程页已不再依赖它（进程只看 Agent 主机），
+    # 但 panelself 的 netns 兜底与本机进程数据仍靠它；面板已挂 docker.sock 与 NET_ADMIN，
+    # 本容器即高权限容器，该选项不引入新的越权面，保持开启。
     pid: host
     # 前置云防火墙：host 网络下直接操作宿主 netns，需 NET_ADMIN 才能管理 inet zjpanel 表。
     # 没有该权限时面板会提示「本机防火墙不可用」，其余功能不受影响。

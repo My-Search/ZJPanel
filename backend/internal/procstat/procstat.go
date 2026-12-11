@@ -4,6 +4,9 @@
 //   - CPU% 用「两次采集之间的 CPU 时间差 / 墙钟差」计算，单核满载 = 100%，
 //     因此多线程进程可能超过 100%（与 htop 一致）；首次见到的进程用自启动以来的
 //     平均值兜底，第二次采集起即为实时值。
+//   - 网络上下行与磁盘读写同样是「两次采集之间的字节差 / 墙钟差」；网络字节由平台
+//     采样器提供（Linux inet_diag / Windows ETW / macOS nettop），磁盘读写走各平台
+//     进程 I/O 计数器。两者都按 PID 累计，差分在 Collector 内完成。
 //   - 只读采样，不提供结束进程能力；采集本身在调用方按需触发。
 //   - 容器内默认只能看到容器自身进程（PID 命名空间隔离），通过 /proc/self/status
 //     的 NSpid 层数识别并回传 PIDNamespaceIsolated，供 UI 提示开启 pid: host。
@@ -11,6 +14,7 @@ package procstat
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,11 +41,15 @@ type Info struct {
 	RSS       uint64  `json:"rss"`
 	Threads   int32   `json:"threads"`
 	StartedAt int64   `json:"startedAt"` // 毫秒时间戳，0 表示未知
+	NetIn     float64 `json:"netIn"`     // 下载速率 B/s（接收）
+	NetOut    float64 `json:"netOut"`    // 上传速率 B/s（发送）
+	DiskRead  float64 `json:"diskRead"`  // 磁盘读速率 B/s（文件 I/O）
+	DiskWrite float64 `json:"diskWrite"` // 磁盘写速率 B/s（文件 I/O）
 }
 
 // Query 排序/过滤/分页参数。服务端执行，避免大列表整包下发。
 type Query struct {
-	Sort   string // cpu | mem | pid | name，默认 cpu
+	Sort   string // cpu | mem | net | disk | pid | name，默认 cpu
 	Desc   bool   // 默认 true
 	Limit  int    // 默认 200，上限 1000
 	Search string // 匹配进程名 / 命令行 / PID / 用户，忽略大小写
@@ -56,6 +64,9 @@ type List struct {
 	All                  int       `json:"all"`   // 本次可见的进程总数
 	UpdatedAt            time.Time `json:"updatedAt"`
 	PIDNamespaceIsolated bool      `json:"pidNamespaceIsolated"`
+	// NetSupported 为 false 时前端不展示网速列（当前环境拿不到按进程的网络字节，
+	// 例如非 root 运行、Windows 未以管理员/服务身份启动）。磁盘读写列始终可用。
+	NetSupported bool `json:"netSupported"`
 }
 
 // Collector 持有上一次采样的 CPU 时间，用于计算两次采样之间的 CPU 占用。
@@ -63,13 +74,18 @@ type List struct {
 type Collector struct {
 	mu      sync.Mutex
 	prev    map[int32]cpuSample
+	prevNet map[int32]netSample
+	prevIO  map[int32]ioSample
 	lastAt  time.Time
 	visible bool // 可见的宿主机进程（容器 + pid: host 时为 true）
+	net     netSampler
+	closers []func()
 
-	cachedAt  time.Time
-	cached    []Info // 最近一次真正采样的完整结果（含 CPU%）
-	cachedCPU int
-	cachedMem uint64
+	cachedAt    time.Time
+	cached      []Info // 最近一次真正采样的完整结果（含 CPU%）
+	cachedCPU   int
+	cachedMem   uint64
+	cachedNetOK bool
 }
 
 // cacheTTL 两次真正采样的最小间隔：短时间内的排序/搜索切换或多端轮询复用同一份
@@ -81,8 +97,29 @@ type cpuSample struct {
 	startedAt int64   // 毫秒，用于识别 PID 复用
 }
 
+// netSample 进程累计网络字节（采样器会话内单调递增）。
+type netSample struct {
+	in, out   uint64
+	startedAt int64 // 毫秒，用于识别 PID 复用
+}
+
+// ioSample 进程累计磁盘读写字节。
+type ioSample struct {
+	read, write uint64
+	startedAt   int64
+}
+
 func NewCollector() *Collector {
-	return &Collector{prev: map[int32]cpuSample{}, visible: !pidNamespaceIsolated()}
+	c := &Collector{prev: map[int32]cpuSample{}, visible: !pidNamespaceIsolated()}
+	c.net = newNetSampler()
+	return c
+}
+
+// Close 释放平台采样器（Windows ETW 会话、macOS 子进程等）。
+func (c *Collector) Close() {
+	if c.net != nil {
+		c.net.Close()
+	}
 }
 
 // Collect 采集并按 Query 返回。ctx 只约束一次采集，不跨调用保存。
@@ -92,11 +129,13 @@ func (c *Collector) Collect(ctx context.Context, q Query) (*List, error) {
 
 	c.mu.Lock()
 	if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < cacheTTL {
-		cached, at, cores, memTotal, visible := c.cached, c.cachedAt, c.cachedCPU, c.cachedMem, c.visible
+		cached, at, cores, memTotal, visible, supported := c.cached, c.cachedAt, c.cachedCPU, c.cachedMem, c.visible, c.cachedNetOK
 		c.mu.Unlock()
-		return buildList(cached, q, at, cores, memTotal, visible), nil
+		return buildList(cached, q, at, cores, memTotal, visible, supported), nil
 	}
 	prev := c.prev
+	prevNet := c.prevNet
+	prevIO := c.prevIO
 	prevAt := c.lastAt
 	visible := c.visible
 	c.mu.Unlock()
@@ -105,6 +144,8 @@ func (c *Collector) Collect(ctx context.Context, q Query) (*List, error) {
 	// 或 0，直接当没有历史，让所有进程走生命周期平均值兜底。
 	if !prevAt.IsZero() && now.Sub(prevAt) > 120*time.Second {
 		prev = map[int32]cpuSample{}
+		prevNet = map[int32]netSample{}
+		prevIO = map[int32]ioSample{}
 		prevAt = time.Time{}
 	}
 
@@ -122,6 +163,8 @@ func (c *Collector) Collect(ctx context.Context, q Query) (*List, error) {
 	wall := now.Sub(prevAt).Seconds()
 	fresh := prevAt.IsZero() // 首次采样：不差分，用生命周期平均值兜底
 	next := make(map[int32]cpuSample, len(procs))
+	nextIO := make(map[int32]ioSample, len(procs))
+	pids := make([]int32, 0, len(procs))
 	all := make([]Info, 0, len(procs))
 
 	for _, p := range procs {
@@ -181,24 +224,61 @@ func (c *Collector) Collect(ctx context.Context, q Query) (*List, error) {
 			}
 		}
 
+		// 磁盘读写：进程 I/O 计数器（Linux /proc/pid/io、Windows IO_COUNTERS、macOS rusage）。
+		// 首次见到时同样用生命周期均值兜底，避免刚打开页面全为 0。
+		if rd, wr, ok := processIO(p); ok {
+			nextIO[pid] = ioSample{read: rd, write: wr, startedAt: info.StartedAt}
+			if old, ok := prevIO[pid]; ok && old.startedAt == info.StartedAt {
+				if !fresh && rd >= old.read && wr >= old.write {
+					info.DiskRead = math.Round(float64(rd-old.read) / wall)
+					info.DiskWrite = math.Round(float64(wr-old.write) / wall)
+				}
+			} else if life := now.UnixMilli() - info.StartedAt; info.StartedAt > 0 && life > 1000 {
+				info.DiskRead = math.Round(float64(rd) / (float64(life) / 1000))
+				info.DiskWrite = math.Round(float64(wr) / (float64(life) / 1000))
+			}
+		}
+
 		all = append(all, info)
+		pids = append(pids, pid)
+	}
+
+	// 网络字节由平台采样器统一累积后按 PID 下发；差分与速率换算在 Collector 统一做。
+	netNow, netOK := c.sampleNet(pids)
+	nextNet := make(map[int32]netSample, len(all))
+	for i := range all {
+		info := &all[i]
+		cur, ok := netNow[info.PID]
+		if !ok {
+			continue
+		}
+		nextNet[info.PID] = netSample{in: cur.in, out: cur.out, startedAt: info.StartedAt}
+		if old, ok := prevNet[info.PID]; ok && old.startedAt == info.StartedAt {
+			if !fresh && cur.in >= old.in && cur.out >= old.out {
+				info.NetIn = math.Round(float64(cur.in-old.in) / wall)
+				info.NetOut = math.Round(float64(cur.out-old.out) / wall)
+			}
+		}
 	}
 
 	c.mu.Lock()
 	c.prev = next
+	c.prevNet = nextNet
+	c.prevIO = nextIO
 	c.lastAt = now
 	c.cached = all
 	c.cachedAt = now
 	c.cachedCPU = numCPU
 	c.cachedMem = memTotal
+	c.cachedNetOK = netOK
 	c.mu.Unlock()
 
-	return buildList(all, q, now, numCPU, memTotal, visible), nil
+	return buildList(all, q, now, numCPU, memTotal, visible, netOK), nil
 }
 
 // buildList 在采样结果上做过滤/排序/截断。每次都复制切片：缓存结果会被多个
 // 请求并发读取，排序不能原地改缓存。
-func buildList(all []Info, q Query, at time.Time, cores int, memTotal uint64, visible bool) *List {
+func buildList(all []Info, q Query, at time.Time, cores int, memTotal uint64, visible, netOK bool) *List {
 	matched := make([]Info, 0, len(all))
 	for _, p := range all {
 		if q.Search == "" || p.matches(q.Search) {
@@ -226,12 +306,13 @@ func buildList(all []Info, q Query, at time.Time, cores int, memTotal uint64, vi
 		All:                  len(all),
 		UpdatedAt:            at,
 		PIDNamespaceIsolated: !visible,
+		NetSupported:         netOK,
 	}
 }
 
 func normalizeQuery(q Query) Query {
 	switch q.Sort {
-	case "cpu", "mem", "pid", "name":
+	case "cpu", "mem", "net", "disk", "pid", "name":
 	default:
 		q.Sort = "cpu"
 	}
@@ -259,6 +340,16 @@ func compare(a, b Info, key string) int {
 	case "mem":
 		if a.RSS != b.RSS {
 			return cmpUint(a.RSS, b.RSS)
+		}
+		return cmpFloat(a.CPU, b.CPU)
+	case "net":
+		if a.NetIn+a.NetOut != b.NetIn+b.NetOut {
+			return cmpFloat(a.NetIn+a.NetOut, b.NetIn+b.NetOut)
+		}
+		return cmpFloat(a.CPU, b.CPU)
+	case "disk":
+		if a.DiskRead+a.DiskWrite != b.DiskRead+b.DiskWrite {
+			return cmpFloat(a.DiskRead+a.DiskWrite, b.DiskRead+b.DiskWrite)
 		}
 		return cmpFloat(a.CPU, b.CPU)
 	case "pid":
@@ -394,4 +485,35 @@ func readFileText(path string) string {
 		return ""
 	}
 	return string(b)
+}
+
+// ---- 平台采样器 ----
+
+// netCounter 平台采样器给出的累计收发字节（自采样器首次观测起）。
+type netCounter struct{ in, out uint64 }
+
+// netSampler 是平台级「按进程累计网络字节」采样器：Linux 读内核 inet_diag，
+// Windows 消费 ETW Kernel-Network 事件，macOS 采样 nettop。
+// Sample 需并发安全（多请求可能同时触发采集）；pids 是本轮可见进程，用于清理已退出进程。
+type netSampler interface {
+	// Sample 返回每个进程的累计收发字节；supported=false 表示当前环境无法提供。
+	Sample(pids []int32) (map[int32]netCounter, bool)
+	Close()
+}
+
+func (c *Collector) sampleNet(pids []int32) (map[int32]netCounter, bool) {
+	if c.net == nil {
+		return nil, false
+	}
+	return c.net.Sample(pids)
+}
+
+// processIO 读取进程累计的磁盘读写字节（各平台进程 I/O 计数器）。
+// 无权限或进程刚好退出时返回 ok=false，对应列留空而不是报错。
+func processIO(p *process.Process) (read, write uint64, ok bool) {
+	io, err := p.IOCounters()
+	if err != nil || io == nil {
+		return 0, 0, false
+	}
+	return io.ReadBytes, io.WriteBytes, true
 }

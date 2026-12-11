@@ -53,7 +53,36 @@ func collect() agentproto.Metrics {
 	m.SSHSessions = countSSH()
 	m.DiskTotal, m.DiskUsed = diskUsage("/")
 	m.CPU = cpuPercent()
+	m.NetIn, m.NetOut = collectNet()
 	return m
+}
+
+// collectNet 汇总 /proc/net/dev 里全部非环回网卡的累计收发字节。
+// 与「走势监控」的接口速率口径一致：只看物理/虚拟网卡，不计 lo。
+func collectNet() (in, out uint64) {
+	b, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return 0, 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		i := strings.IndexByte(line, ':')
+		if i <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(line[:i])
+		if name == "" || name == "lo" {
+			continue
+		}
+		f := strings.Fields(line[i+1:])
+		if len(f) < 9 {
+			continue
+		}
+		rx, _ := strconv.ParseUint(f[0], 10, 64)
+		tx, _ := strconv.ParseUint(f[8], 10, 64)
+		in += rx
+		out += tx
+	}
+	return in, out
 }
 
 func collectPorts() []agentproto.Port {

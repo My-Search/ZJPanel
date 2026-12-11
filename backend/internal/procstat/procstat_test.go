@@ -34,11 +34,11 @@ func TestCompareAndFilter(t *testing.T) {
 	if !a.matches("1") || !a.matches("alpha") {
 		t.Fatal("PID/名称匹配错误")
 	}
-	lst := buildList([]Info{a, b}, Query{Sort: "cpu", Desc: true, Limit: 10, Search: "beta"}, time.Now(), 1, 0, true)
+	lst := buildList([]Info{a, b}, Query{Sort: "cpu", Desc: true, Limit: 10, Search: "beta"}, time.Now(), 1, 0, true, true)
 	if lst.Total != 1 || lst.All != 2 || len(lst.Processes) != 1 || lst.Processes[0].Name != "beta" {
 		t.Fatalf("搜索过滤错误: %+v", lst)
 	}
-	if empty := buildList([]Info{a, b}, Query{Sort: "cpu", Desc: true, Limit: 10, Search: "不存在"}, time.Now(), 1, 0, true); empty.Total != 0 {
+	if empty := buildList([]Info{a, b}, Query{Sort: "cpu", Desc: true, Limit: 10, Search: "不存在"}, time.Now(), 1, 0, true, true); empty.Total != 0 {
 		t.Fatal("无匹配时 total 应为 0")
 	}
 }
@@ -102,13 +102,21 @@ func TestCollect(t *testing.T) {
 		t.Fatalf("二次采集失败: %v", err)
 	}
 	found := false
+	var selfInfo Info
 	for _, p := range filtered.Processes {
 		if p.PID == self {
 			found = true
+			selfInfo = p
 			break
 		}
 	}
 	if !found {
 		t.Fatalf("按自身 PID %d 搜索不到进程", self)
 	}
+	// 速率字段只能是非负值；磁盘读写走各平台进程 I/O 计数器，Windows/macOS/Linux 都应可采。
+	if selfInfo.NetIn < 0 || selfInfo.NetOut < 0 || selfInfo.DiskRead < 0 || selfInfo.DiskWrite < 0 {
+		t.Fatalf("速率出现负值: %+v", selfInfo)
+	}
+	t.Logf("self=%d netSupported=%v netIn=%.0fB/s netOut=%.0fB/s diskRead=%.0fB/s diskWrite=%.0fB/s",
+		self, filtered.NetSupported, selfInfo.NetIn, selfInfo.NetOut, selfInfo.DiskRead, selfInfo.DiskWrite)
 }
