@@ -1,11 +1,11 @@
-//go:build linux
-
 package procstat
 
 import (
 	"encoding/binary"
 	"testing"
 )
+
+// 这些报文解析与平台无关（Linux 采样器与单测共用），因此在所有平台都跑。
 
 func TestParseSocketLink(t *testing.T) {
 	if ino, ok := parseSocketLink("socket:[123456]"); !ok || ino != 123456 {
@@ -29,6 +29,34 @@ func buildDiagMsg(inode uint32, sent, recv uint64) []byte {
 	binary.LittleEndian.PutUint64(info[tcpInfoAckedOff:], sent)
 	binary.LittleEndian.PutUint64(info[tcpInfoRecvOff:], recv)
 	return msg
+}
+
+// buildNLMsg 按内核 struct nlmsghdr 打包：长度 u32@0、类型 u16@4、flags u16@6。
+func buildNLMsg(msgType uint16, payload []byte) []byte {
+	msg := make([]byte, 16+len(payload))
+	binary.LittleEndian.PutUint32(msg[0:], uint32(len(msg)))
+	binary.LittleEndian.PutUint16(msg[4:], msgType)
+	copy(msg[16:], payload)
+	return msg
+}
+
+func TestBuildDiagRequest(t *testing.T) {
+	req := buildDiagRequest(10, 6) // AF_INET6 + IPPROTO_TCP
+	if got := binary.LittleEndian.Uint32(req[0:]); int(got) != len(req) {
+		t.Fatalf("nlmsg_len = %d, want %d", got, len(req))
+	}
+	if got := binary.LittleEndian.Uint16(req[4:]); got != sockDiagByFamily {
+		t.Fatalf("nlmsg_type = %d, want %d", got, sockDiagByFamily)
+	}
+	if got := binary.LittleEndian.Uint16(req[6:]); got != nlFlagRequest|nlFlagDump {
+		t.Fatalf("nlmsg_flags = %#x, want %#x", got, nlFlagRequest|nlFlagDump)
+	}
+	if req[16] != 10 || req[17] != 6 || req[18] != idiagExtInfo {
+		t.Fatalf("inet_diag_req_v2 头字段错误: family=%d proto=%d ext=%d", req[16], req[17], req[18])
+	}
+	if got := binary.LittleEndian.Uint32(req[20:]); got != 0xFFFFFFFF {
+		t.Fatalf("idiag_states = %#x, want 全状态", got)
+	}
 }
 
 func TestParseDiagMsg(t *testing.T) {
@@ -55,14 +83,9 @@ func TestParseDiagMsg(t *testing.T) {
 }
 
 func TestParseDiagDump(t *testing.T) {
-	inner := buildDiagMsg(9, 10, 20)
-	nlmsg := make([]byte, 16+len(inner))
-	binary.LittleEndian.PutUint32(nlmsg[0:], uint32(len(nlmsg)))
-	binary.LittleEndian.PutUint16(nlmsg[4:], sockDiagByFamily)
-	copy(nlmsg[16:], inner)
-
+	msg := buildNLMsg(sockDiagByFamily, buildDiagMsg(9, 10, 20))
 	var got []tcpSocket
-	done, err := parseDiagDump(nlmsg, &got)
+	done, err := parseDiagDump(msg, &got)
 	if err != nil || done {
 		t.Fatalf("解析异常: done=%v err=%v", done, err)
 	}
@@ -70,11 +93,15 @@ func TestParseDiagDump(t *testing.T) {
 		t.Fatalf("消息聚合错误: %+v", got)
 	}
 
-	// NLMSG_DONE 后结束
-	doneMsg := make([]byte, 16)
-	binary.LittleEndian.PutUint32(doneMsg[0:], 16)
-	binary.LittleEndian.PutUint16(doneMsg[4:], nlmsgDone)
-	if done, _ := parseDiagDump(doneMsg, &got); !done {
-		t.Fatal("NLMSG_DONE 应结束本轮 dump")
+	// 多条消息连续到达：同一帧里两个套接字都要收下。
+	two := append(append([]byte{}, msg...), buildNLMsg(sockDiagByFamily, buildDiagMsg(10, 30, 40))...)
+	got = got[:0]
+	if _, err := parseDiagDump(two, &got); err != nil || len(got) != 2 {
+		t.Fatalf("同帧多消息解析失败: len=%d err=%v", len(got), err)
+	}
+
+	// NLMSG_DONE 结束本轮 dump
+	if done, err := parseDiagDump(buildNLMsg(nlmsgDone, nil), &got); !done || err != nil {
+		t.Fatalf("NLMSG_DONE 应结束本轮: done=%v err=%v", done, err)
 	}
 }

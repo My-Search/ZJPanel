@@ -3,7 +3,6 @@
 package procstat
 
 import (
-	"encoding/binary"
 	"errors"
 	"os"
 	"strconv"
@@ -22,29 +21,7 @@ import (
 //
 // 只覆盖 TCP：UDP 没有内核字节计数器。容器/非 root 下 dump 或 /proc/<pid>/fd 可能
 // 不可读，此时返回 supported=false，前端不展示网速列。
-
-const (
-	netlinkSockDiag  = 4  // NETLINK_SOCK_DIAG
-	sockDiagByFamily = 20 // SOCK_DIAG_BY_FAMILY
-	nlmsgDone        = 3
-	nlmsgError       = 2
-
-	inetDiagInfo = 2      // INET_DIAG_INFO 属性类型
-	idiagExtInfo = 1 << 2 // idiag_ext 位掩码：带上 INFO 属性
-
-	diagMsgLen = 72 // struct inet_diag_msg
-
-	// struct tcp_info 里累计字节字段的偏移（内核 4.2+ 稳定）：前 8 字节基础字段，
-	// 24 个 u32 之后是 pacing_rate/max_pacing_rate，再接 bytes_acked/bytes_received。
-	tcpInfoAckedOff = 120
-	tcpInfoRecvOff  = 128
-	tcpInfoMinLen   = 136
-)
-
-type tcpSocket struct {
-	inode      uint32
-	sent, recv uint64
-}
+// 报文结构（nlmsghdr / inet_diag_msg / tcp_info）的解析在 diag_parse.go。
 
 type linuxNetSampler struct {
 	mu   sync.Mutex
@@ -118,21 +95,6 @@ func socketOwners(pids []int32) map[uint32]int32 {
 	return owners
 }
 
-// parseSocketLink 解析 "socket:[12345]" 形式的 /proc fd 链接。
-func parseSocketLink(link string) (uint32, bool) {
-	if len(link) < 10 || link[0] != 's' {
-		return 0, false
-	}
-	if link[:8] != "socket:[" || link[len(link)-1] != ']' {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(link[8:len(link)-1], 10, 32)
-	if err != nil {
-		return 0, false
-	}
-	return uint32(n), true
-}
-
 // dumpTcpSockets 一次 dump IPv4 + IPv6 的全部 TCP 套接字。
 func dumpTcpSockets() ([]tcpSocket, error) {
 	out := make([]tcpSocket, 0, 128)
@@ -165,16 +127,9 @@ func dumpDiagFamily(family uint8) ([]tcpSocket, error) {
 		return nil, err
 	}
 
-	// struct inet_diag_req_v2：family/protocol/ext/states + 全零 sockid（dump 全部）。
-	req := make([]byte, 16+56)
-	binary.LittleEndian.PutUint32(req[0:], uint32(len(req)))
-	binary.LittleEndian.PutUint16(req[4:], sockDiagByFamily)
-	binary.LittleEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
-	binary.LittleEndian.PutUint32(req[8:], 1) // seq
-	req[16] = family
-	req[17] = unix.IPPROTO_TCP
-	req[18] = idiagExtInfo
-	binary.LittleEndian.PutUint32(req[20:], 0xFFFFFFFF) // idiag_states：全部状态
+	// nlmsghdr(16) + struct inet_diag_req_v2(56)：family/protocol/ext/states + 全零 sockid。
+	// 长度 u32@0、类型 u16@4、flags u16@6、seq u32@8，与内核 nlmsghdr 一致。
+	req := buildDiagRequest(family, unix.IPPROTO_TCP)
 
 	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
@@ -198,62 +153,4 @@ func dumpDiagFamily(family uint8) ([]tcpSocket, error) {
 			return socks, nil
 		}
 	}
-}
-
-// parseDiagDump 解析一帧 netlink 数据，追加套接字；done 表示收到 NLMSG_DONE。
-func parseDiagDump(buf []byte, out *[]tcpSocket) (done bool, err error) {
-	for len(buf) >= 16 {
-		msgLen := int(binary.LittleEndian.Uint16(buf[0:]))
-		msgType := binary.LittleEndian.Uint16(buf[2:])
-		if msgLen < 16 || msgLen > len(buf) {
-			return true, nil // 长度异常：结束本轮
-		}
-		payload := buf[16:msgLen]
-		switch msgType {
-		case nlmsgDone:
-			return true, nil
-		case nlmsgError:
-			return true, errors.New("inet_diag: netlink error")
-		case sockDiagByFamily:
-			if sk, ok := parseDiagMsg(payload); ok {
-				*out = append(*out, sk)
-			}
-		}
-		next := (msgLen + 3) &^ 3 // 4 字节对齐
-		if next > len(buf) {
-			break
-		}
-		buf = buf[next:]
-	}
-	return false, nil
-}
-
-func parseDiagMsg(payload []byte) (tcpSocket, bool) {
-	if len(payload) < diagMsgLen {
-		return tcpSocket{}, false
-	}
-	inode := binary.LittleEndian.Uint32(payload[68:])
-	if inode == 0 {
-		return tcpSocket{}, false
-	}
-	attrs := payload[diagMsgLen:]
-	for len(attrs) >= 4 {
-		alen := int(binary.LittleEndian.Uint16(attrs[0:]))
-		atype := binary.LittleEndian.Uint16(attrs[2:])
-		if alen < 4 || alen > len(attrs) {
-			break
-		}
-		if atype == inetDiagInfo && alen-4 >= tcpInfoMinLen {
-			info := attrs[4:alen]
-			sent := binary.LittleEndian.Uint64(info[tcpInfoAckedOff:])
-			recv := binary.LittleEndian.Uint64(info[tcpInfoRecvOff:])
-			return tcpSocket{inode: inode, sent: sent, recv: recv}, true
-		}
-		next := (alen + 3) &^ 3
-		if next > len(attrs) {
-			break
-		}
-		attrs = attrs[next:]
-	}
-	return tcpSocket{}, false
 }
