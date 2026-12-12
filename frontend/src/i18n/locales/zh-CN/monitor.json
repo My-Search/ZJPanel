@@ -26,6 +26,7 @@
       "diskRead": "读",
       "diskWrite": "写",
       "netUnavailable": "当前无法统计按进程网速：Linux 需可读 /proc 与 inet_diag，Windows 面板需以管理员启动，旧版 Agent 需先升级。",
+      "scrollHint": "左右滑动查看完整列（网速、磁盘读写、用户等）",
       "threads": "线程",
       "startedAt": "启动时间",
       "summary": "共 {all} 个进程 · {cores} 核 · 更新于 {time}",
