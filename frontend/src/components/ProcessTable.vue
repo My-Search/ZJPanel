@@ -31,7 +31,6 @@
       <span class="pt-hint">{{ t('monitor.process.coreHint') }}</span>
     </div>
     <div v-if="!netSupported" class="pt-hint pt-nethint">{{ t('monitor.process.netUnavailable') }}</div>
-    <div v-if="narrow" class="pt-hint pt-nethint">{{ t('monitor.process.scrollHint') }}</div>
 
     <a-table
       :data-source="rows"
@@ -40,7 +39,7 @@
       size="small"
       :loading="loading && !rows.length"
       :pagination="false"
-      :scroll="{ x: narrow ? 620 : 1120, y: 360 }"
+      :scroll="{ x: narrow ? 460 : 1120, y: 360 }"
       :locale="{ emptyText: t('monitor.process.empty') }"
       @change="onTableChange"
     >
@@ -49,6 +48,16 @@
           <div class="pt-name">{{ record.name || '-' }}</div>
           <div v-if="record.cmdline && record.cmdline !== record.name" class="pt-cmd" :title="record.cmdline">
             {{ record.cmdline }}
+          </div>
+          <!-- 窄屏：手机宽度放不下 6 列（放进去只能横向滚动、容易被当成没数据），
+               改为在进程名下方紧凑展示网速与磁盘读写，所有数据一眼可读 -->
+          <div v-if="narrow && hasRates(record)" class="pt-rates">
+            <template v-if="netSupported">
+              <span class="pt-up">↑ {{ fmtRate(record.netOut) }}</span>
+              <span class="pt-down">↓ {{ fmtRate(record.netIn) }}</span>
+            </template>
+            <span class="pt-disk">{{ t('monitor.process.diskRead') }} {{ fmtRate(record.diskRead) }}</span>
+            <span class="pt-disk">{{ t('monitor.process.diskWrite') }} {{ fmtRate(record.diskWrite) }}</span>
           </div>
         </template>
         <template v-else-if="column.key === 'cpu'">
@@ -148,23 +157,20 @@ const orderOf = (key: string) =>
   sortKey.value === key ? (sortOrder.value === 'descend' ? 'descend' : 'ascend') : null
 
 const columns = computed<any[]>(() => {
-  // 移动端也要能看到新增的网速/磁盘列（表格可横向滚动）：技术列只压缩宽度，
-  // 不隐藏数据；「用户/状态/线程/启动时间」这类补充信息在窄屏才省略。
-  const w = narrow.value
-    ? { pid: 68, cpu: 76, mem: 96, io: 112 }
-    : { pid: 80, cpu: 92, mem: 120, io: 148 }
   const cols: any[] = [
-    { title: t('monitor.process.pid'), dataIndex: 'pid', key: 'pid', width: w.pid, sorter: true, sortOrder: orderOf('pid') },
+    { title: t('monitor.process.pid'), dataIndex: 'pid', key: 'pid', width: 80, sorter: true, sortOrder: orderOf('pid') },
     { title: t('monitor.process.name'), dataIndex: 'name', key: 'name', sorter: true, sortOrder: orderOf('name'), ellipsis: true },
-    { title: t('monitor.process.cpu'), dataIndex: 'cpu', key: 'cpu', width: w.cpu, align: 'right', sorter: true, sortOrder: orderOf('cpu') },
-    { title: t('monitor.process.memory'), dataIndex: 'rss', key: 'mem', width: w.mem, align: 'right', sorter: true, sortOrder: orderOf('mem') },
+    { title: t('monitor.process.cpu'), dataIndex: 'cpu', key: 'cpu', width: 92, align: 'right', sorter: true, sortOrder: orderOf('cpu') },
+    { title: t('monitor.process.memory'), dataIndex: 'rss', key: 'mem', width: 120, align: 'right', sorter: true, sortOrder: orderOf('mem') },
   ]
+  // 窄屏：网速/磁盘读写不单独成列（手机一屏放不下 6 列），在名称单元格内联展示，
+  // 数据照样看得到；按速率排序只在宽屏可用。
+  if (narrow.value) return cols
   // 网速列只在采样器支持时出现（Linux inet_diag、Windows ETW 需管理员、macOS nettop）
   if (netSupported.value) {
-    cols.push({ title: t('monitor.process.net'), key: 'net', width: w.io, align: 'right', sorter: true, sortOrder: orderOf('net') })
+    cols.push({ title: t('monitor.process.net'), key: 'net', width: 148, align: 'right', sorter: true, sortOrder: orderOf('net') })
   }
-  cols.push({ title: t('monitor.process.disk'), key: 'disk', width: w.io, align: 'right', sorter: true, sortOrder: orderOf('disk') })
-  if (narrow.value) return cols
+  cols.push({ title: t('monitor.process.disk'), key: 'disk', width: 148, align: 'right', sorter: true, sortOrder: orderOf('disk') })
   if (isWindows.value) {
     return cols.concat([
       { title: t('monitor.process.startedAt'), dataIndex: 'startedAt', key: 'startedAt', width: 150 },
@@ -179,6 +185,10 @@ const columns = computed<any[]>(() => {
 })
 
 const fmtCPU = (v: number) => `${(v || 0).toFixed(1)}%`
+// 窄屏内联速率：四项全为 0 的进程不渲染这一行，避免绝大多数空闲进程把表格撕裂。
+const hasRates = (r: any) =>
+  (!!netSupported.value && ((r.netIn || 0) > 0 || (r.netOut || 0) > 0)) ||
+  (r.diskRead || 0) > 0 || (r.diskWrite || 0) > 0
 const fmtRate = (v: number) => `${fmtBytes(v || 0)}/s`
 
 const load = async (manual = false) => {
@@ -289,6 +299,9 @@ onBeforeUnmount(() => {
 .pt-cmd { font-size: 11px; color: var(--ant-color-text-tertiary, #999); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-hot { color: #ef4444; }
 .pt-io { display: flex; flex-direction: column; line-height: 1.2; font-size: 12px; }
+.pt-rates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; font-size: 11px; line-height: 1.35; color: var(--ant-color-text-tertiary, #999); }
+.pt-rates .pt-up, .pt-rates .pt-down { font-variant-numeric: tabular-nums; }
+.pt-disk { color: var(--ant-color-text-tertiary, #999); }
 .pt-up { color: #10b981; }
 .pt-down { color: #3b82f6; }
 .pt-nethint { margin: -4px 2px 8px; font-size: 11px; }

@@ -26,7 +26,6 @@
       "diskRead": "R",
       "diskWrite": "W",
       "netUnavailable": "Per-process network rate is unavailable: Linux needs readable /proc + inet_diag, the Windows panel must run as Administrator, and an old Agent must be upgraded first.",
-      "scrollHint": "Swipe sideways to see network and disk rates",
       "threads": "Threads",
       "startedAt": "Started",
       "summary": "{all} processes · {cores} cores · updated {time}",
