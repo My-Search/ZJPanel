@@ -24,7 +24,8 @@
       "project": "项目：",
       "command": "命令：",
       "target": "执行位置：",
-      "notify": "通知："
+      "notify": "通知：",
+      "onBusy": "并发："
     },
     "copySecret": "复制 Secret",
     "copyUrl": "复制 URL",
@@ -53,11 +54,24 @@
     },
     "status": {
       "running": "运行中",
+      "queued": "排队中",
       "success": "成功",
       "failed": "失败",
       "timeout": "超时",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "skipped": "已跳过"
     },
+    "onBusy": {
+      "replace": "打断当前执行（默认）",
+      "skip": "跳过本次触发",
+      "queue": "排队等待执行"
+    },
+    "onBusyShort": {
+      "replace": "打断",
+      "skip": "跳过",
+      "queue": "排队"
+    },
+    "queuedCount": "排队 {n}",
     "editor": {
       "newTitle": "新建 Hook",
       "editTitle": "编辑 Hook · {id}",
@@ -70,6 +84,8 @@
       "targetReselect": "{name}，请重新选择",
       "secretLabel": "Secret（留空自动生成；编辑留空沿用旧值）",
       "secretPlaceholder": "自动生成",
+      "onBusyLabel": "已有执行进行中时，后来的触发",
+      "onBusyHelp": "打断：先停掉正在跑的部署，等它退出再执行新的（默认）；跳过：忽略本次触发；排队：一个接一个按顺序执行（每 Hook 最多排 20 个，超出按跳过处理）。",
       "enabled": "启用",
       "cancel": "取消",
       "save": "保存"
@@ -81,6 +97,8 @@
       "metaStart": "开始 {time}",
       "duration": "用时 {duration}",
       "runningFor": "已运行 {duration}",
+      "queued": "排队等待执行…",
+      "dequeue": "取消排队",
       "connecting": "连接实时输出…",
       "streaming": "实时输出中…",
       "pollFallback": "实时连接中断，已切换轮询",
@@ -110,7 +128,9 @@
       "saved": "已保存",
       "deleted": "已删除",
       "hostInvalid": "关联主机已删除或未配置 SSH 凭据，请重新选择执行主机",
-      "alreadyRunning": "该 Hook 已有执行在进行中，请等完成后再试",
+      "skipped": "已有执行在进行中，本次触发已跳过",
+      "interrupted": "已打断正在执行的部署，新的执行已启动",
+      "queued": "已加入排队，等待前面的执行结束",
       "runEnded": "执行已结束",
       "stopFailed": "停止请求失败"
     },

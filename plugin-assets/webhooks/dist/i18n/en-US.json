@@ -24,7 +24,8 @@
       "project": "Project: ",
       "command": "Command: ",
       "target": "Target: ",
-      "notify": "Notification: "
+      "notify": "Notification: ",
+      "onBusy": "Concurrency: "
     },
     "copySecret": "Copy Secret",
     "copyUrl": "Copy URL",
@@ -53,11 +54,24 @@
     },
     "status": {
       "running": "Running",
+      "queued": "Queued",
       "success": "Success",
       "failed": "Failed",
       "timeout": "Timeout",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "skipped": "Skipped"
     },
+    "onBusy": {
+      "replace": "Interrupt the running execution (default)",
+      "skip": "Skip this trigger",
+      "queue": "Queue and run in order"
+    },
+    "onBusyShort": {
+      "replace": "Interrupt",
+      "skip": "Skip",
+      "queue": "Queue"
+    },
+    "queuedCount": "Queued {n}",
     "editor": {
       "newTitle": "New Hook",
       "editTitle": "Edit Hook · {id}",
@@ -70,6 +84,8 @@
       "targetReselect": "{name}, please choose again",
       "secretLabel": "Secret (leave blank to auto-generate; when editing, blank keeps the current value)",
       "secretPlaceholder": "Auto-generated",
+      "onBusyLabel": "When an execution is already running, a new trigger should",
+      "onBusyHelp": "Interrupt: stop the running deploy and start the new one after it exits (default); Skip: ignore this trigger; Queue: run one after another (up to 20 per hook, extra triggers are skipped).",
       "enabled": "Enabled",
       "cancel": "Cancel",
       "save": "Save"
@@ -81,6 +97,8 @@
       "metaStart": "Started {time}",
       "duration": "Took {duration}",
       "runningFor": "Running for {duration}",
+      "queued": "Waiting in queue…",
+      "dequeue": "Leave queue",
       "connecting": "Connecting to live output…",
       "streaming": "Streaming live output…",
       "pollFallback": "Live connection lost; switched to polling",
@@ -110,7 +128,9 @@
       "saved": "Saved",
       "deleted": "Deleted",
       "hostInvalid": "The linked host was deleted or has no SSH credentials; please choose another execution host",
-      "alreadyRunning": "This Hook is already running; please wait for it to finish",
+      "skipped": "Already running, this trigger was skipped",
+      "interrupted": "The running deploy was interrupted; the new execution started",
+      "queued": "Queued behind the current execution",
       "runEnded": "Execution already ended",
       "stopFailed": "Stop request failed"
     },
