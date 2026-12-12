@@ -425,9 +425,10 @@ type OpsAgentSession struct {
 	// ---- 子代理（subagent）会话关联 ----
 	// ParentID 非空表示这是子代理会话：不出现在会话列表、不占父会话并发槽位；
 	// 默认后台执行，完成后以通知消息唤醒父会话；详情页通过 sessionId 直接读消息。
-	ParentID         *uint  `gorm:"index" json:"parentId,omitempty"`
-	ParentToolCallID string `gorm:"size:64" json:"parentToolCallId,omitempty"`
-	SubAgentType     string `gorm:"size:32" json:"subAgentType,omitempty"`
+	ParentID            *uint  `gorm:"index" json:"parentId,omitempty"`
+	ParentToolCallID    string `gorm:"size:64" json:"parentToolCallId,omitempty"`
+	ParentToolMessageID uint   `gorm:"index;not null;default:0" json:"-"` // 可跨批复用 callId；用父工具行定位这次派生。
+	SubAgentType        string `gorm:"size:32" json:"subAgentType,omitempty"`
 	// Result 子代理最终报告：完成通知/subagent_wait 直接读取，避免再查消息表。
 	Result string `gorm:"type:text" json:"-"`
 	// 子代理用量快照（通知卡片展示）。
@@ -517,6 +518,7 @@ type OpsAgentMessage struct {
 	Role        string                  `gorm:"size:16;index:idx_ops_msg_session" json:"role"`
 	Content     string                  `gorm:"type:text" json:"content"`
 	Reasoning   string                  `gorm:"type:text" json:"reasoning,omitempty"`
+	ToolBatchID uint                    `gorm:"index;not null;default:0" json:"toolBatchId,omitempty"` // 工具行所属的 assistant 行；旧记录为 0。
 	ToolName    string                  `gorm:"size:128" json:"toolName,omitempty"`
 	ToolArgs    string                  `gorm:"type:text" json:"toolArgs,omitempty"`
 	Meta        string                  `gorm:"type:text" json:"meta,omitempty"`

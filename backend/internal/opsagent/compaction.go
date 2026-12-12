@@ -102,13 +102,15 @@ func estimateMessagesTokens(msgs []llm.Message) int {
 // 巨长单条消息不成障碍：序列化按行截断，预算按序列化后体积计。
 // 返回 0 表示无可安全压缩的前缀。
 func pickCompactBoundary(rows []model.OpsAgentMessage) int {
+	return compactBoundary(rows, 1500)
+}
+
+func compactBoundary(rows []model.OpsAgentMessage, minWorthTokens int) int {
 	if len(rows) < 4 {
 		return 0
 	}
-	const (
-		minWorthTokens  = 1500
-		maxSummaryChars = 100_000
-	)
+	const maxSummaryChars = 100_000
+	blocked := batchInteriorCuts(rows)
 	worth, chars, boundary := 0, 0, 0
 	safeCut := func(role string) bool {
 		return role == "user" || role == "event" || role == "assistant"
@@ -123,11 +125,52 @@ func pickCompactBoundary(rows []model.OpsAgentMessage) int {
 			break
 		}
 		cut := i + 1
-		if safeCut(rows[cut].Role) && worth >= minWorthTokens {
+		if rows[i].Role != "summary" && safeCut(rows[cut].Role) && !blocked[cut] && worth >= minWorthTokens {
 			boundary = cut
 		}
 	}
 	return boundary
+}
+
+// 标记声明与最后一个匹配结果之间的物理切点，包括夹在旧批次里的用户消息或事件。
+func batchInteriorCuts(rows []model.OpsAgentMessage) []bool {
+	blocked := make([]bool, len(rows)+1)
+	for first := 0; first < len(rows); first++ {
+		if rows[first].Role != "assistant" {
+			continue
+		}
+		calls := metaToolCalls(rows[first].Meta)
+		if len(calls) == 0 {
+			continue
+		}
+		wanted := make(map[string]string, len(calls))
+		seen := map[string]bool{}
+		for _, c := range calls {
+			wanted[c.ID] = c.Name
+		}
+		last := first
+		next := first + 1
+		for ; next < len(rows) && rows[next].Role != "assistant"; next++ {
+			r := rows[next]
+			if r.Role != "tool" || (r.ToolBatchID != 0 && r.ToolBatchID != rows[first].ID) {
+				continue
+			}
+			key := metaString(r.Meta, "callId")
+			if name, ok := wanted[key]; ok && (name == r.ToolName || r.ToolName == "") {
+				last = next
+				seen[key] = true
+			}
+		}
+		// 缺行的旧批次在下一次 assistant 声明前不能提前断开，尤其不能在分页末尾猜它结束了。
+		if len(seen) < len(wanted) {
+			last = next - 1
+		}
+		for cut := first + 1; cut <= last; cut++ {
+			blocked[cut] = true
+		}
+		first = next - 1
+	}
+	return blocked
 }
 
 // serializeRow 单行序列化（每行截断，控制摘要调用自身的体积）。
@@ -156,7 +199,7 @@ func serializeRow(r *model.OpsAgentMessage) string {
 			line += fmt.Sprintf("（附件 %d 个）", len(r.Attachments))
 		}
 	case "summary":
-		line = "[既有摘要] " + r.Content
+		return "[既有摘要] " + r.Content
 	}
 	return trunc(strings.TrimSpace(line), 800)
 }
@@ -164,18 +207,14 @@ func serializeRow(r *model.OpsAgentMessage) string {
 // serializeRows 把待压缩消息序列化成摘要输入文本。
 func serializeRows(rows []model.OpsAgentMessage, upto int) string {
 	var b strings.Builder
-	for i := 0; i < upto && i < len(rows); i++ {
-		line := serializeRow(&rows[i])
+	for _, row := range projectToolHistory(rows[:upto]) {
+		line := serializeRow(&row)
 		if line == "" {
 			continue
 		}
 		fmt.Fprintf(&b, "%s\n", line)
 	}
-	out := b.String()
-	if len(out) > 120_000 { // 摘要输入体积兜底（约 3 万 token 量级）
-		out = out[len(out)-120_000:]
-	}
-	return out
+	return b.String()
 }
 
 // compactContext 执行一次压缩：序列化较早前缀 → LLM 摘要 → 插入摘要行（标记范围）。
@@ -185,9 +224,16 @@ func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Contex
 	if boundary <= 0 {
 		return false, fmt.Errorf("没有可安全压缩的对话段（切点必须落在 user/event/assistant 行之前）")
 	}
+	_, err := s.summarizePrefix(sess, ctx, cfg, rows, boundary)
+	return err == nil, err
+}
+
+// 只接收从可信摘要开始、没有被尾部窗口截断的连续前缀。
+func (s *Service) summarizePrefix(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage, boundary int) (summaryAnchor, error) {
+	var a summaryAnchor
 	text := serializeRows(rows, boundary)
 	if strings.TrimSpace(text) == "" {
-		return false, fmt.Errorf("待压缩内容为空")
+		return a, fmt.Errorf("待压缩内容为空")
 	}
 	prompt := "以下是一段 AI 运维智能体与用户的对话记录。请把它压缩成一份要点摘要，供后续对话作为历史上下文使用。必须保留：\n" +
 		"1. 用户明确的指令、偏好与交代过的事项；\n" +
@@ -198,17 +244,22 @@ func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Contex
 
 	resp, err := s.llm.Chat(ctx, cfg, []llm.Message{{Role: "user", Content: prompt}}, nil)
 	if err != nil {
-		return false, err // 重试已由 llm.Chat 内部完成；仍失败 → 放弃压缩，不动数据
+		return a, err // 重试已由 llm.Chat 内部完成；仍失败 → 放弃压缩，不动数据
 	}
 	summary := strings.TrimSpace(resp.Content)
 	if summary == "" {
-		return false, fmt.Errorf("摘要为空")
+		return a, fmt.Errorf("摘要为空")
 	}
-	lastID := rows[boundary-1].ID
-	meta, _ := json.Marshal(map[string]any{"toId": lastID, "count": boundary})
+	a.summaryCoverage = summaryCoverage{ToID: rows[boundary-1].ID, Count: uint(boundary), Continuous: true}
+	if rows[0].Role == "summary" {
+		a.Count += metaInt(rows[0].Meta, "count")
+		a.Count--
+	}
+	meta, _ := json.Marshal(a.summaryCoverage)
 	row := s.addMessage(sess.ID, "summary", trunc(summary, 4000), string(meta), "", "")
 	if row.ID == 0 {
-		return false, fmt.Errorf("摘要落库失败")
+		return a, fmt.Errorf("摘要落库失败")
 	}
-	return true, nil
+	a.row = *row
+	return a, nil
 }

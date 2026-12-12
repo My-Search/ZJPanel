@@ -57,7 +57,10 @@
     "loadOlderFailed": "Failed to load earlier messages",
     "summary": "Earlier context compacted ({n} messages) · Summary injected into model context",
     "confirm": {
-      "pending": "Pending action · In \"Confirm before execution\" mode, mutating actions require manual approval",
+      "pending": "Approve this action?",
+      "identity": "Call {callId} · Message #{messageId}",
+      "argsHint": "Sensitive values are hidden. Long or unreadable arguments are abbreviated.",
+      "submitFailed": "Could not submit your decision. Check the current approval before trying again.",
       "decline": "Decline",
       "approve": "Approve and run"
     },

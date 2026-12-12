@@ -192,18 +192,19 @@
 
         <!-- ask_user：Agent 结构化提问（回答后同一轮工具调用继续执行） -->
         <OpsAskCard
-          v-if="pendingAsk && curSession?.status === 'waiting_confirm'" :key="pendingAsk.callId"
+          v-if="!approvalCards.length && pendingAsk && curSession?.status === 'waiting_confirm'" :key="pendingAsk.callId"
           :questions="pendingAsk.questions" :busy="asking"
           @submit="onAskSubmit" @decline="onAskDecline"
         />
         <!-- confirm 模式：待确认操作卡片 -->
-        <div v-else-if="pendingMsg && curSession?.status === 'waiting_confirm'" class="om-confirm">
+        <div v-for="card in approvalCards" :key="card.messageId" class="om-confirm">
           <div class="om-confirm-title"><ExclamationCircleOutlined /> {{ t('opsagent.confirm.pending') }}</div>
-          <div class="om-confirm-tool"><span class="om-confirm-name">{{ pendingMsg.toolName }}</span> <span class="om-confirm-args1">{{ fmtArgs(pendingMsg.toolArgs) }}</span></div>
-          <pre class="om-confirm-args">{{ prettyArgs(pendingMsg.toolArgs) }}</pre>
+          <div class="om-confirm-tool"><span class="om-confirm-name">{{ card.toolName }}</span> <span class="om-confirm-args1">{{ t('opsagent.confirm.identity', { callId: card.callId, messageId: card.messageId }) }}</span></div>
+          <pre class="om-confirm-args">{{ prettyArgs(card.toolArgs) }}</pre>
+          <small>{{ t('opsagent.confirm.argsHint') }}</small>
           <div class="om-confirm-actions">
-            <a-button size="small" @click="ops.confirm(curSession!.id, false)">{{ t('opsagent.confirm.decline') }}</a-button>
-            <a-button size="small" type="primary" danger @click="ops.confirm(curSession!.id, true)">{{ t('opsagent.confirm.approve') }}</a-button>
+            <a-button size="small" :disabled="deciding" @click="decide(card, false, $event)">{{ t('opsagent.confirm.decline') }}</a-button>
+            <a-button size="small" type="primary" danger :disabled="deciding" @click="decide(card, true, $event)">{{ t('opsagent.confirm.approve') }}</a-button>
           </div>
         </div>
 
@@ -620,7 +621,7 @@ import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { fmtDateTime, fmtNumber } from '../utils/format'
-import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsDraft, type OpsComposerStash, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
+import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsApproval, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsDraft, type OpsComposerStash, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
 import { wsTopic, get, http, fmtBytes } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
@@ -632,7 +633,7 @@ import OpsAskCard from './opsagent/OpsAskCard.vue'
 import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
 import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
 import FileBrowserModal from './FileBrowserModal.vue'
-import { isPending, summaryCount, fmtArgs, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
+import { isPending, summaryCount, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
 const { t } = useI18n()
@@ -1244,10 +1245,26 @@ async function loadTools() {
 }
 watch(toolsOpen, open => { if (open) void loadTools() })
 watch([curMode, () => ops.currentId], () => { if (toolsOpen.value) void loadTools() })
-const pendingMsg = computed(() => curMessages.value.find(m => m.role === 'tool' && isPending(m)) || null)
-// ask_user 挂起卡片：与 confirm 共用 waiting_confirm 状态，用工具行 meta.ask 区分。
+// 用 keyed v-for 绑定本次渲染的卡对象；点击回调不再读取可能已切换的 currentId / 活动卡。
+const approvalCards = computed(() => {
+  const card = ops.currentId == null ? null : ops.approvals[ops.currentId]
+  return card ? [card] : []
+})
+const deciding = ref(false)
+async function decide(card: OpsApproval, approve: boolean, event: MouseEvent) {
+  if (deciding.value || event.detail > 1) return
+  deciding.value = true
+  try {
+    await ops.confirm(card, approve)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.confirm.submitFailed'))
+  } finally {
+    deciding.value = false
+  }
+}
+// ask_user 独立于操作审批，后台任务或其他历史 pending 行不能遮住真正的提问。
 const pendingAsk = computed(() => {
-  const m = pendingMsg.value
+  const m = curMessages.value.find(m => m.role === 'tool' && isPending(m) && askOf(m))
   if (!m) return null
   const ask = askOf(m)
   const callId = String(metaObj(m).callId || '')

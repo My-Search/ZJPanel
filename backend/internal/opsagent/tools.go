@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -342,6 +343,10 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 	detail += fmt.Sprintf(" ms=%d isError=%t args=%s",
 		time.Since(started).Milliseconds(), err != nil || (res != nil && res.IsError), auditArgSummary(args))
 	s.audit("opsagent.tool.call", detail)
+	// 只有「调用方停止等待」才无法判断目标状态；处理器自己返回的取消错误仍是明确失败。
+	if errors.Is(err, errToolWaitEnded) {
+		return unknownToolOutcome(err)
+	}
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
@@ -357,8 +362,9 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 	return s.outcomeFromResultLimit(sess, tool.Name, res, maxText)
 }
 
-// callTool 带超时与 panic 隔离地执行面板 MCP 工具。
-// Handler 没有 context 参数，无法真正取消；超时/停止后会话继续收尾，后台 goroutine 自行结束。
+var errToolWaitEnded = errors.New("tool wait ended")
+
+// callTool 隔离工具异常；调用方停止等待不等于目标已经停止执行。
 func (s *Service) callTool(ctx context.Context, tool *mcp.Tool, args map[string]any) (*mcp.ToolResult, error) {
 	type outcome struct {
 		res *mcp.ToolResult
@@ -384,9 +390,9 @@ func (s *Service) callTool(ctx context.Context, tool *mcp.Tool, args map[string]
 	case out := <-ch:
 		return out.res, out.err
 	case <-ctx.Done():
-		return nil, fmt.Errorf("工具执行已停止: %w", ctx.Err())
+		return nil, fmt.Errorf("%w: %w", errToolWaitEnded, ctx.Err())
 	case <-timeoutC:
-		return nil, fmt.Errorf("工具执行超时（%s），已放弃本次调用", toolCallTimeout)
+		return nil, fmt.Errorf("%w: %w (%s)", errToolWaitEnded, context.DeadlineExceeded, toolCallTimeout)
 	}
 }
 

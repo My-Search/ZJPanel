@@ -82,13 +82,17 @@ func TestConfirmRejectRestoresRunningAndRejectsStaleApproval(t *testing.T) {
 	}
 	waitSessionStatus(t, s, sess.ID, func(x *model.OpsAgentSession) bool { return x.Status == "waiting_confirm" }, 5*time.Second)
 
-	if err := s.Confirm(sess.ID, false); err != nil {
+	card := s.ActiveApproval(sess.ID)
+	if card == nil {
+		t.Fatal("等待确认时应返回活动卡片")
+	}
+	if err := s.Confirm(sess.ID, card.CallID, card.MessageID, false); err != nil {
 		t.Fatalf("拒绝失败: %v", err)
 	}
 	waitSessionStatus(t, s, sess.ID, func(x *model.OpsAgentSession) bool { return x.Status != "waiting_confirm" }, 2*time.Second)
 
 	// 拒绝后若还能成功确认，迟到批准会被下一个动作消费——这里必须直接拒绝。
-	if err := s.Confirm(sess.ID, true); err == nil {
+	if err := s.Confirm(sess.ID, card.CallID, card.MessageID, true); err == nil {
 		t.Fatal("拒绝后会话不应再接受确认请求")
 	}
 	waitSessionStatus(t, s, sess.ID, func(x *model.OpsAgentSession) bool { return x.Status == "idle" }, 5*time.Second)
@@ -143,7 +147,7 @@ func TestSessionRowsUsesLatestSummaryWindow(t *testing.T) {
 	if err := s.db.Create(&sess).Error; err != nil {
 		t.Fatal(err)
 	}
-	mkUsers := func(from, to int) {
+	mkUsers := func(from, to int) uint {
 		rows := make([]model.OpsAgentMessage, 0, to-from+1)
 		for i := from; i <= to; i++ {
 			rows = append(rows, model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: fmt.Sprintf("m%d", i)})
@@ -151,19 +155,20 @@ func TestSessionRowsUsesLatestSummaryWindow(t *testing.T) {
 		if err := s.db.CreateInBatches(rows, 100).Error; err != nil {
 			t.Fatal(err)
 		}
+		return rows[len(rows)-1].ID
 	}
-	mkSummary := func(toID int, content string) {
-		meta := fmt.Sprintf(`{"toId":%d,"count":%d}`, toID, toID)
+	mkSummary := func(toID uint, count int, content string) {
+		meta := fmt.Sprintf(`{"toId":%d,"count":%d,"continuous":true}`, toID, count)
 		if err := s.db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "summary", Content: content, Meta: meta}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	mkUsers(1, 450)
-	mkSummary(450, "旧摘要")
-	mkUsers(451, 470)
-	mkSummary(470, "新摘要")
-	mkUsers(471, 475)
+	mkSummary(mkUsers(1, 450), 450, "旧摘要")
+	boundary := mkUsers(451, 470)
+	mkUsers(471, 473) // 先于新摘要落库，但不在它覆盖的 toId 范围内。
+	mkSummary(boundary, 470, "新摘要")
+	mkUsers(474, 475)
 
 	rows := s.sessionRows(sess.ID)
 	if len(rows) != 6 {
@@ -186,9 +191,9 @@ func TestSessionRowsUsesLatestSummaryWindow(t *testing.T) {
 	if msgs[1].Role != "system" || !strings.Contains(msgs[1].Content, "新摘要") {
 		t.Fatalf("最新摘要未注入上下文: %+v", msgs[1])
 	}
-	for _, m := range msgs[2:] {
-		if strings.Contains(m.Content, "m1") || strings.Contains(m.Content, "旧摘要") {
-			t.Fatalf("已归档内容不应再次进入上下文: %+v", m)
+	for i, m := range msgs[2:] {
+		if want := fmt.Sprintf("m%d", 471+i); m.Role != "user" || m.Content != want {
+			t.Fatalf("边界后第 %d 条应为 %s，实际 %+v", i+1, want, m)
 		}
 	}
 }

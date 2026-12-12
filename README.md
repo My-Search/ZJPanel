@@ -50,7 +50,7 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 | **Cloudflare** | Built-in plugin: zones, DNS records, Workers read-only view, plus six MCP tools; optionally inherits the official Cloudflare MCP |
 | **Browser** | Built-in headless Chromium in the panel container, driven by the AI agent through `browser_admin` — no external browser or extension |
 | **MCP** | One `/mcp` endpoint (Streamable HTTP + API key); core domain tools and plugin tools grouped under `plugin:<id>` via `expand_tools`/`call_tool` |
-| **AI ops agent** | Server-side sessions, streaming output, queued messages, `@`-resources, image/file attachments, sub-agents, scheduled inspections, context compaction, message fork/rewind, external MCP |
+| **AI ops agent** | Server-side sessions, streaming output, queued messages, `@`-resources, image/file attachments, sub-agents, scheduled inspections, context compaction, message fork/rewind, external MCP; approval cards are bound to the exact call (callId + messageId), tool batches are committed before dispatch, and interrupted runs settle from evidence instead of replaying |
 | **Plugins** | One SDK for built-in and external plugins: menus, routes, cron, events, MCP tools, cert providers; zip install, yaegi interpreted |
 | **Backup & restore** | Database/certs/policies/plugin data/nginx configs/compose apps → age encryption → WebDAV/Google Drive/OneDrive, retention and background restore |
 | **Updates** | In-app one-click update with durable state machine (image mode for containers, binary replacement otherwise) plus `update.sh` on the host |

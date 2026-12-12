@@ -57,7 +57,10 @@
     "loadOlderFailed": "加载更早消息失败",
     "summary": "早期上下文已压缩（{n} 条）· 摘要已注入模型上下文",
     "confirm": {
-      "pending": "待确认操作 · 「执行前确认」模式下处置操作需人工放行",
+      "pending": "是否允许执行这项操作？",
+      "identity": "调用 {callId} · 消息 #{messageId}",
+      "argsHint": "敏感值已隐藏；超长或无法解析的参数会省略。",
+      "submitFailed": "未能提交审批，请核对当前审批卡后再试。",
       "decline": "拒绝",
       "approve": "确认执行"
     },

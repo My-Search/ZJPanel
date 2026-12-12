@@ -152,7 +152,7 @@ func TestInterruptSendQueuesPriorityAndCancels(t *testing.T) {
 	}
 	s.db.Model(sess).Update("status", "running")
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1)}
+	run := &sessionRun{cancel: cancel}
 	s.runs[sess.ID] = run
 	defer func() {
 		cancel()

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 )
 
@@ -57,6 +58,38 @@ func newBackgroundTestService(t *testing.T) *Service {
 	return &Service{db: testDBFile(t), runs: map[uint]*sessionRun{}, jobs: map[uint]*commandJob{}}
 }
 
+// 直测 handler 时也要经过与 runner 相同的登记、领取边界。
+func dispatchedHandlerCall(t *testing.T, s *Service, sessionID uint, raw llm.ToolCall) registeredCall {
+	t.Helper()
+	call := testRegisteredCall(t, s, sessionID, raw)
+	if err := s.dispatchCall(call); err != nil {
+		t.Fatal(err)
+	}
+	return call
+}
+
+// 在已登记行的非空结果回写处断开，dispatching 和独立的任务表仍可正常落盘。
+func rejectHandlerResult(t *testing.T, s *Service, call registeredCall) {
+	t.Helper()
+	if err := s.db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_handler_result BEFORE UPDATE OF content ON ops_agent_messages
+		WHEN NEW.id = %d AND NEW.content <> '' BEGIN SELECT RAISE(ABORT, 'result unavailable'); END`, call.RowID)).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 一条调用即使跨过等待/后台/故障边界，也只能有原先登记的一行。
+func onlyHandlerRow(t *testing.T, s *Service, call registeredCall) model.OpsAgentMessage {
+	t.Helper()
+	var rows []model.OpsAgentMessage
+	if err := s.db.Where("session_id = ? AND role = ? AND tool_name = ?", call.SessionID, "tool", call.Name).Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != call.RowID || rows[0].ToolBatchID != call.BatchID {
+		t.Fatalf("工具结果没有唯一复用登记行 row=%d batch=%d: %+v", call.RowID, call.BatchID, rows)
+	}
+	return rows[0]
+}
+
 func mustHost(t *testing.T, s *Service, id uint, name string) {
 	t.Helper()
 	host := model.SshHost{ID: id, Name: name, Host: "127.0.0.1", Port: 22, Username: "root", AuthType: "password", Local: false}
@@ -73,33 +106,88 @@ func TestHostExecPendingHasNoOutput(t *testing.T) {
 	if err := s.db.Create(&parent).Error; err != nil {
 		t.Fatal(err)
 	}
-	s.startProcess = func(host model.SshHost, command string) (commandProcess, error) {
-		return newFakeCommandProcess(600*time.Millisecond, "done\n", 0), nil
-	}
+	proc := &fakeCommandProcess{buf: &outputBuffer{}, done: make(chan struct{}), stopped: make(chan struct{})}
+	t.Cleanup(proc.stop)
+	s.startProcess = func(host model.SshHost, command string) (commandProcess, error) { return proc, nil }
+	call := dispatchedHandlerCall(t, s, parent.ID, llmCall("call_wait", "host_exec", `{"hostId":9,"command":"sleep 1","timeoutSec":5}`))
 	done := make(chan bool, 1)
 	go func() {
-		done <- s.execHostExec(parent.ID, &parent, context.Background(),
-			llmCall("call_wait", "host_exec", `{"hostId":9,"command":"sleep 1","timeoutSec":5}`))
+		done <- s.execHostExec(parent.ID, &parent, context.Background(), call)
 	}()
 	waitFor(t, 2*time.Second, func() bool {
-		var row model.OpsAgentMessage
-		if s.db.Where("session_id = ? AND tool_name = ?", parent.ID, "host_exec").First(&row).Error != nil {
-			return false
-		}
-		if row.Content != "" {
-			t.Fatalf("命令尚未返回时工具行不应有输出: %q", row.Content)
-		}
-		return strings.Contains(row.Meta, `"pending":true`)
+		var count int64
+		return s.db.Model(&model.OpsAgentJob{}).Where("tool_message_id = ? AND status = ?", call.RowID, "running").Count(&count).Error == nil && count == 1
 	})
+	row := onlyHandlerRow(t, s, call)
+	if row.Content != "" || row.Meta != metaPhaseJSON(call.ID, "dispatching", true) {
+		t.Fatalf("命令尚未返回时工具行不应有输出: %q / %s", row.Content, row.Meta)
+	}
+	_, _ = proc.buf.Write([]byte("done\n"))
+	close(proc.done)
 	if stop := <-done; stop {
 		t.Fatal("命令正常完成不应终止会话")
 	}
-	var row model.OpsAgentMessage
-	if err := s.db.Where("session_id = ? AND tool_name = ?", parent.ID, "host_exec").First(&row).Error; err != nil {
-		t.Fatal(err)
+	var jobs int64
+	if err := s.db.Model(&model.OpsAgentJob{}).Where("tool_message_id = ?", call.RowID).Count(&jobs).Error; err != nil || jobs != 0 {
+		t.Fatalf("前台结果写回后应删除任务行: count=%d err=%v", jobs, err)
 	}
+	row = onlyHandlerRow(t, s, call)
 	if !strings.Contains(row.Content, "done") || strings.Contains(row.Content, "命令执行中") {
 		t.Fatalf("完成后的工具行输出不符: %s", row.Content)
+	}
+}
+
+func TestHostExecResultWriteFailureKeepsCompletedJob(t *testing.T) {
+	s := newBackgroundTestService(t)
+	parent := model.OpsAgentSession{Status: "running", Source: "manual", DefenseMode: ModeAuto}
+	if err := s.db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	mustHost(t, s, 9, "test-host")
+	call := dispatchedHandlerCall(t, s, parent.ID, llmCall("once", "host_exec", `{"hostId":9,"command":"echo done"}`))
+	rejectHandlerResult(t, s, call)
+	starts := 0
+	s.startProcess = func(model.SshHost, string) (commandProcess, error) {
+		starts++
+		return newFakeCommandProcess(0, "done", 0), nil
+	}
+	if !s.execHostExec(parent.ID, &parent, context.Background(), call) || starts != 1 {
+		t.Fatalf("结果落库失败必须停止，命令只能启动一次: starts=%d", starts)
+	}
+	var job model.OpsAgentJob
+	if err := s.db.Where("tool_message_id = ?", call.RowID).First(&job).Error; err != nil || job.Background ||
+		job.Status != "completed" || job.Output != "done" || job.ToolCallID != call.ID {
+		t.Fatalf("回写失败不能丢失前台执行证据: job=%+v err=%v", job, err)
+	}
+	row := onlyHandlerRow(t, s, call)
+	if row.Meta != metaPhaseJSON(call.ID, "dispatching", true) || row.Content != "" {
+		t.Fatalf("回写失败不能变成未执行或虚构结果: %+v", row)
+	}
+	if err := s.dispatchCall(call); err == nil {
+		t.Fatal("已执行的调用不能再次领取")
+	}
+}
+
+func TestAwaitResultWriteFailureKeepsNotification(t *testing.T) {
+	s := newBackgroundTestService(t)
+	parent := model.OpsAgentSession{Status: "running", Source: "manual", DefenseMode: ModeAuto}
+	if err := s.db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := model.OpsAgentJob{SessionID: parent.ID, Kind: "command", Background: true, Status: "completed", Output: "done"}
+	if err := s.db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	call := dispatchedHandlerCall(t, s, parent.ID, llmCall("wait", "await", `{}`))
+	rejectHandlerResult(t, s, call)
+	if !s.execAwait(parent.ID, &parent, context.Background(), call) {
+		t.Fatal("等待结果回写失败不能继续会话")
+	}
+	if row := onlyHandlerRow(t, s, call); row.Meta != metaPhaseJSON(call.ID, "dispatching", true) {
+		t.Fatalf("等待回写失败不能丢失分派状态: %+v", row)
+	}
+	if n := s.drainCommandNotices(parent.ID); n != 1 {
+		t.Fatalf("等待结果未持久化不能吞掉完成通知: count=%d", n)
 	}
 }
 
@@ -117,7 +205,7 @@ func TestHostExecBackgroundThenAwait(t *testing.T) {
 		}
 		return newFakeCommandProcess(1800*time.Millisecond, "hello\n", 0), nil
 	}
-	call := llmCall("call_host_exec", "host_exec", `{"hostId":7,"command":"echo hello","timeoutSec":1}`)
+	call := dispatchedHandlerCall(t, s, parent.ID, llmCall("call_host_exec", "host_exec", `{"hostId":7,"command":"echo hello","timeoutSec":1}`))
 	if stop := s.execHostExec(parent.ID, &parent, context.Background(), call); stop {
 		t.Fatal("转后台不应终止会话")
 	}
@@ -133,12 +221,12 @@ func TestHostExecBackgroundThenAwait(t *testing.T) {
 	if err := s.db.Where("session_id = ?", parent.ID).First(&job).Error; err != nil {
 		t.Fatalf("未登记后台任务: %v", err)
 	}
-	if !job.Background || job.Status != "running" {
+	if !job.Background || job.Status != "running" || job.ToolMessageID != call.RowID || job.ToolCallID != call.ID {
 		t.Fatalf("后台任务状态不符: %+v", job)
 	}
-	awaitCall := llmCall("call_await", "await", mustJSONTest(map[string]any{
+	awaitCall := dispatchedHandlerCall(t, s, parent.ID, llmCall("call_await", "await", mustJSONTest(map[string]any{
 		"targets": []string{fmt.Sprintf("cmd:%d", job.ID)}, "timeoutSec": 6,
-	}))
+	})))
 	if stop := s.execAwait(parent.ID, &parent, context.Background(), awaitCall); stop {
 		t.Fatal("await 正常返回不应终止会话")
 	}
@@ -179,7 +267,7 @@ func TestCancelBackgroundJob(t *testing.T) {
 	s.startProcess = func(host model.SshHost, command string) (commandProcess, error) {
 		return newFakeCommandProcess(10*time.Second, "should not finish\n", 0), nil
 	}
-	call := llmCall("call_host_exec", "host_exec", `{"hostId":8,"command":"sleep 100","timeoutSec":1}`)
+	call := dispatchedHandlerCall(t, s, parent.ID, llmCall("call_host_exec", "host_exec", `{"hostId":8,"command":"sleep 100","timeoutSec":1}`))
 	if stop := s.execHostExec(parent.ID, &parent, context.Background(), call); stop {
 		t.Fatal("转后台不应终止会话")
 	}

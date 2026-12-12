@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 )
 
@@ -17,8 +16,7 @@ import (
 // 与 confirm 门控共用会话状态 waiting_confirm：
 //   - 两者都是「runner 在等用户」；前端按 pending 工具行的 meta 区分渲染确认卡 / 提问卡。
 //   - 一次性只允许一个在途 ask（run.pendingAsk），迟到回答按 callId 丢弃。
-//   - 面板重启时 Start() 会把 waiting_confirm 会话标为 interrupted、pending 行标为未执行，
-//     提问随之失效；用户发消息/点继续即可重新开始。
+//   - 面板重启时在途问题失效；用户发消息/点继续即可重新开始。
 
 const (
 	askMaxQuestions = 4
@@ -121,67 +119,62 @@ func AskQuestionsFromArguments(arguments string) ([]AskQuestion, error) {
 	return out, nil
 }
 
-// execAsk 执行 ask_user：先落一条 pending 工具行，挂起等待 HTTP 回答，再把结果写回该行。
-// 返回 stop=true 表示会话应终止（用户停止/取消）。
-func (s *Service) execAsk(id uint, sess *model.OpsAgentSession, ctx context.Context, run *sessionRun, call llm.ToolCall) bool {
+// execAsk 在已登记的工具行展示问题，回答、跳过、超时和取消均回写同一行。
+func (s *Service) execAsk(id uint, sess *model.OpsAgentSession, ctx context.Context, run *sessionRun, call registeredCall) bool {
 	if isBackgroundSession(sess) || sess.ParentID != nil {
-		row := s.addMessage(id, "tool", "错误: 后台会话/子代理不能向用户提问", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 后台会话/子代理不能向用户提问", metaToolJSON(call.ID))
 	}
 	questions, err := AskQuestionsFromArguments(call.Arguments)
 	if err != nil {
-		row := s.addMessage(id, "tool", "错误: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
 	}
 	if run.askCh == nil {
-		row := s.addMessage(id, "tool", "错误: 提问通道未初始化，请重试", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 提问通道未初始化，请重试", metaToolJSON(call.ID))
 	}
 	drainAsk(run.askCh)
-	row := s.addMessage(id, "tool", "等待用户回答问题…", metaAskJSON(call.ID, questions, nil, false, true), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.finish(id, "error", "提问落库失败，已停止会话")
+	if stop := s.writeCallOrStop(call, "等待用户回答问题…", metaAskJSON(call.ID, questions, nil, false, true)); stop {
 		return true
 	}
-	s.setStatus(id, "waiting_confirm", "")
 	run.mu.Lock()
-	run.pendingAsk = &pendingAsk{CallID: call.ID, RowID: row.ID, Questions: questions}
+	run.pendingAsk = &pendingAsk{CallID: call.ID, RowID: call.RowID, Questions: questions}
 	run.mu.Unlock()
-	clearPending := func() {
-		run.mu.Lock()
-		run.pendingAsk = nil
-		run.mu.Unlock()
-	}
+	s.setStatus(id, "waiting_confirm", "")
 	timer := time.NewTimer(askWaitTimeout)
 	defer timer.Stop()
+	var content string
+	var answers map[string]string
+	var declined, interrupted bool
 	for {
 		select {
 		case reply := <-run.askCh:
 			if reply.CallID != call.ID {
 				continue // 迟到的上一题回答：丢弃
 			}
-			clearPending()
-			s.setStatus(id, "running", "")
-			answers := reply.Answers
-			declined := reply.Action == "decline"
-			if declined {
-				s.updateMessage(row.ID, "用户跳过了提问，未提供答案。", metaAskJSON(call.ID, questions, nil, true, false))
-				return false
+			if reply.Action == "decline" {
+				declined, content = true, "用户跳过了提问，未提供答案。"
+			} else {
+				answers = reply.Answers
+				content = formatAskAnswers(questions, answers)
 			}
-			s.updateMessage(row.ID, formatAskAnswers(questions, answers), metaAskJSON(call.ID, questions, answers, false, false))
-			return false
 		case <-timer.C:
-			clearPending()
-			s.updateMessage(row.ID, "等待用户回答超时，未提供答案。", metaAskJSON(call.ID, questions, nil, true, false))
-			s.setStatus(id, "running", "")
-			return false
+			declined, content = true, "等待用户回答超时，未提供答案。"
 		case <-ctx.Done():
-			clearPending()
-			s.updateMessage(row.ID, "（会话已停止，问题未回答）", metaAskJSON(call.ID, questions, nil, true, false))
-			s.finish(id, "interrupted", "已手动停止")
-			return true
+			declined, interrupted, content = true, true, "（会话已停止，问题未回答）"
 		}
+		break
 	}
+	run.mu.Lock()
+	run.pendingAsk = nil
+	run.mu.Unlock()
+	if stop := s.writeCallOrStop(call, content, metaAskJSON(call.ID, questions, answers, declined, false)); stop {
+		return true
+	}
+	if interrupted {
+		s.finish(id, "interrupted", "已手动停止")
+		return true
+	}
+	s.setStatus(id, "running", "")
+	return false
 }
 
 // AnswerAsk 用户提交提问的回答（HTTP 入口）。callId 必须与当前挂起提问一致。
@@ -254,6 +247,7 @@ func metaAskJSON(callID string, questions []AskQuestion, answers map[string]stri
 	m := map[string]any{"callId": callID, "ask": ask}
 	if pending {
 		m["pending"] = true
+		m["phase"] = "dispatching"
 	}
 	b, _ := json.Marshal(m)
 	return string(b)

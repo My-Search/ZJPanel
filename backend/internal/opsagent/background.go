@@ -31,7 +31,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/terminal"
 )
@@ -198,6 +197,7 @@ func (s *Service) startSSHProcess(host model.SshHost, command string) (commandPr
 // commandJob 一个后台命令任务的运行句柄与状态快照。
 type commandJob struct {
 	svc        *Service
+	call       registeredCall
 	proc       commandProcess
 	done       chan struct{}
 	finishOnce sync.Once
@@ -223,7 +223,7 @@ func (j *commandJob) viewLocked() JobView {
 
 // startCommandJob 启动命令并把任务登记进内存表。调用前已经创建好工具消息行，
 // 任务状态变化（转后台/完成/终止）会回写这一行。
-func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHost, command, shell string, waitSec int, toolRowID uint, callID string) (*commandJob, error) {
+func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHost, command, shell string, call registeredCall) (*commandJob, error) {
 	if s.runningCommandJobCount(sess.ID) >= maxRunningCommandJobs {
 		return nil, fmt.Errorf("本会话后台命令已达上限（%d），请等已有命令完成或终止", maxRunningCommandJobs)
 	}
@@ -235,13 +235,13 @@ func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHos
 	row := model.OpsAgentJob{
 		SessionID: sess.ID, Kind: "command", HostID: host.ID, HostName: host.Name,
 		Command: command, Status: "running", StartedAt: now, UpdatedAt: now,
-		ToolMessageID: toolRowID, ToolCallID: callID,
+		ToolMessageID: call.RowID, ToolCallID: call.ID,
 	}
 	if err := s.db.Create(&row).Error; err != nil {
 		proc.stop()
 		return nil, fmt.Errorf("后台任务落库失败: %w", err)
 	}
-	job := &commandJob{svc: s, proc: proc, done: make(chan struct{}), row: row}
+	job := &commandJob{svc: s, call: call, proc: proc, done: make(chan struct{}), row: row}
 	s.registerCommandJob(job)
 	go s.runCommandJob(job)
 	return job, nil
@@ -284,8 +284,6 @@ func (j *commandJob) finish(exit int, runErr error) {
 		j.row.UpdatedAt = now
 		background := j.row.Background
 		jobID := j.row.ID
-		toolRow := j.row.ToolMessageID
-		callID := j.row.ToolCallID
 		sessionID := j.row.SessionID
 		view := j.viewLocked()
 		j.svc.db.Model(&model.OpsAgentJob{}).Where("id = ?", j.row.ID).
@@ -295,22 +293,26 @@ func (j *commandJob) finish(exit int, runErr error) {
 			})
 		j.mu.Unlock()
 
-		if background && toolRow > 0 {
-			j.svc.updateMessage(toolRow, formatCommandFinalText(view, true), metaJobJSON(callID, view, false))
+		if background {
+			j.writeBackgroundResult(view)
 		}
 		j.svc.unregisterCommandJob(jobID)
 		if background {
 			j.svc.broadcastJobs(sessionID)
 			j.svc.pruneSessionJobs(sessionID)
-		} else {
-			// 前台等待期内正常结束的命令没有后台语义，删掉任务行避免每次 host_exec 都堆积。
-			j.svc.db.Where("id = ?", jobID).Delete(&model.OpsAgentJob{})
 		}
 		close(j.done)
 		if background {
 			j.svc.wakeParentForBackground(sessionID)
 		}
 	})
+}
+
+// 命令转后台后 runner 可能已在处理新的调用；这里只回写原工具行，失败时保留独立的任务结果。
+func (j *commandJob) writeBackgroundResult(view JobView) {
+	if err := j.svc.writeCall(j.call, formatCommandFinalText(view, true), metaJobJSON(j.call.ID, view, false)); err != nil {
+		slog.Error("后台命令结果回写失败", "job", view.ID, "row", j.call.RowID, "err", err)
+	}
 }
 
 // cancel 把运行中的命令置为 cancelled 并终止进程。返回是否真的终止了一个运行中任务。
@@ -328,17 +330,13 @@ func (j *commandJob) cancel(reason string) bool {
 	j.row.NotifiedAt = &now
 	j.row.UpdatedAt = now
 	view := j.viewLocked()
-	toolRow := j.row.ToolMessageID
-	callID := j.row.ToolCallID
 	sessionID := j.row.SessionID
 	j.svc.db.Model(&model.OpsAgentJob{}).Where("id = ?", j.row.ID).
 		Updates(map[string]any{
 			"status": "cancelled", "output": j.row.Output, "error": reason,
 			"finished_at": &now, "notified_at": &now, "updated_at": now,
 		})
-	if toolRow > 0 {
-		j.svc.updateMessage(toolRow, formatCommandFinalText(view, true), metaJobJSON(callID, view, false))
-	}
+	j.writeBackgroundResult(view)
 	j.mu.Unlock()
 	if j.proc != nil {
 		j.proc.stop()
@@ -386,12 +384,12 @@ func (s *Service) runningCommandJobCount(sessionID uint) int {
 // backgroundOrFinish 前台等待到期/被中断时的原子决策：
 // 任务仍 running → 标记转后台（不终止进程），返回 finished=false；
 // 任务恰好已经结束 → 返回最终快照，finished=true。
-func (s *Service) backgroundOrFinish(job *commandJob, waitSec int, interrupted bool) (JobView, bool) {
+func (s *Service) backgroundOrFinish(job *commandJob, waitSec int, interrupted bool) (JobView, bool, error) {
 	job.mu.Lock()
 	if job.row.Status != "running" {
 		view := job.viewLocked()
 		job.mu.Unlock()
-		return view, true
+		return view, true, nil
 	}
 	now := time.Now()
 	job.row.Background = true
@@ -399,24 +397,29 @@ func (s *Service) backgroundOrFinish(job *commandJob, waitSec int, interrupted b
 	job.row.Output = job.proc.output().snapshot()
 	job.row.UpdatedAt = now
 	view := job.viewLocked()
-	toolRow := job.row.ToolMessageID
-	callID := job.row.ToolCallID
 	sessionID := job.row.SessionID
-	s.db.Model(&model.OpsAgentJob{}).Where("id = ?", job.row.ID).
+	err := s.db.Model(&model.OpsAgentJob{}).Where("id = ?", job.row.ID).
 		Updates(map[string]any{
 			"background": true, "blocking_wait_sec": waitSec, "output": job.row.Output, "updated_at": now,
-		})
-	if toolRow > 0 {
-		s.updateMessage(toolRow, formatCommandBackgroundText(view, interrupted), metaJobJSON(callID, view, true))
+		}).Error
+	if err == nil {
+		err = s.writeCall(job.call, formatCommandBackgroundText(view, interrupted), metaJobJSON(job.call.ID, view, true))
 	}
 	job.mu.Unlock()
 	s.broadcastJobs(sessionID)
-	return view, false
+	return view, false, err
 }
 
-// execHostExec host_exec 的会话执行入口：自己创建工具行（含前台等待阶段的 pending 行），
-// 超时转后台后即时返回回执；后台完成时由任务 goroutine 回写最终输出。
-func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall) bool {
+// writeCallOrStop 在 runner 内调用：工具结果未可靠落库就停止派发，不重跑工具。
+func (s *Service) writeCallOrStop(call registeredCall, content, meta string) bool {
+	if err := s.writeCall(call, content, meta); err != nil {
+		return s.batchFailed(call.SessionID, err)
+	}
+	return false
+}
+
+// execHostExec 复用已领取的工具行。超时转后台时返回回执，后台完成后仍回写同一行。
+func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context.Context, call registeredCall) bool {
 	var in struct {
 		HostID     uint   `json:"hostId"`
 		Command    string `json:"command"`
@@ -424,8 +427,7 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		TimeoutSec int    `json:"timeoutSec"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &in); err != nil {
-		row := s.addMessage(id, "tool", "错误: 参数不是合法 JSON", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 参数不是合法 JSON", metaToolJSON(call.ID))
 	}
 	command := strings.TrimSpace(in.Command)
 	hostID := in.HostID
@@ -433,8 +435,7 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		hostID = *sess.HostID
 	}
 	if hostID == 0 || command == "" {
-		row := s.addMessage(id, "tool", "错误: hostId 与 command 必填", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: hostId 与 command 必填", metaToolJSON(call.ID))
 	}
 	waitSec := in.TimeoutSec
 	if waitSec <= 0 {
@@ -447,50 +448,46 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		waitSec = 1
 	}
 	if sess.DefenseMode == ModeObserve {
-		row := s.addMessage(id, "tool", observeBlocked, metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, observeBlocked, metaToolJSON(call.ID))
 	}
 	var host model.SshHost
 	if err := s.db.First(&host, hostID).Error; err != nil {
-		row := s.addMessage(id, "tool", "错误: 主机不存在", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 主机不存在", metaToolJSON(call.ID))
 	}
 	// 执行通道由 startHostProcess 选路：内置本机在面板进程内执行，Agent 托管主机
 	// 走 Agent 的 exec 流（不需要 SSH 凭据），其余主机走 SSH。这里不再按凭据拦截。
 
-	// 执行期间只保留 pending 状态（前端显示 spinner），不写任何占位“输出”：
-	// 工具尚未返回，写文案会让用户误以为命令已经返回或已转后台。
-	// 只有正常完成、失败、或真正超时转后台时才回写工具行内容。
-	row := s.addMessage(id, "tool", "", metaPendingJSON(call.ID), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.finish(id, "error", "工具结果落库失败，已停止会话")
-		return true
-	}
-	job, err := s.startCommandJob(sess, host, command, in.Shell, waitSec, row.ID, call.ID)
+	// dispatchCall 已写入空内容的 dispatching 行：前台等待时只显示 spinner，不提前写输出。
+	job, err := s.startCommandJob(sess, host, command, in.Shell, call)
 	if err != nil {
-		s.updateMessage(row.ID, "错误: "+err.Error(), metaToolJSON(call.ID))
-		return false
+		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
 	}
 	s.audit("opsagent.host_exec", fmt.Sprintf("host=%d wait=%ds cmd=%s", hostID, waitSec, trunc(command, 200)))
 	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
 	defer timer.Stop()
+	var view JobView
+	var finished, interrupted bool
 	select {
 	case <-job.done:
-		view := job.snapshotView()
-		s.updateMessage(row.ID, formatCommandFinalText(view, false), metaJobJSON(call.ID, view, false))
-		return false
+		view, finished = job.snapshotView(), true
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	interrupted := ctx.Err() != nil
-	view, finished := s.backgroundOrFinish(job, waitSec, interrupted)
+	if !finished {
+		interrupted = ctx.Err() != nil
+		view, finished, err = s.backgroundOrFinish(job, waitSec, interrupted)
+		if err != nil {
+			return s.batchFailed(id, err)
+		}
+	}
 	if finished {
-		s.updateMessage(row.ID, formatCommandFinalText(view, false), metaJobJSON(call.ID, view, false))
-		if interrupted {
-			s.finish(id, "interrupted", "已手动停止")
+		if stop := s.writeCallOrStop(call, formatCommandFinalText(view, false), metaJobJSON(call.ID, view, false)); stop {
 			return true
 		}
-		return false
+		// 前台任务先留着供恢复使用；工具行已收到最终结果才清理。
+		if err := s.db.Delete(&model.OpsAgentJob{}, view.ID).Error; err != nil {
+			slog.Warn("前台命令结果已回写，任务行清理失败", "job", view.ID, "err", err)
+		}
 	}
 	if interrupted {
 		s.finish(id, "interrupted", "已手动停止")
@@ -655,7 +652,7 @@ func (s *Service) broadcastJobs(sessionID uint) {
 func (s *Service) pruneSessionJobs(sessionID uint) {
 	var ids []uint
 	s.db.Model(&model.OpsAgentJob{}).
-		Where("session_id = ? AND status <> ?", sessionID, "running").
+		Where("session_id = ? AND background = ? AND status <> ?", sessionID, true, "running").
 		Order("id desc").Offset(50).Pluck("id", &ids)
 	if len(ids) > 0 {
 		s.db.Where("id IN ?", ids).Delete(&model.OpsAgentJob{})
@@ -1088,20 +1085,18 @@ func formatBackgroundStates(states []backgroundState, timedOut bool, timeout tim
 
 // execAwait 等待后台命令 / 子代理（可混合）。旧 subagent_wait 作为别名保留：
 // 不传 targets 时只等待运行中的子代理，而新 await 等待本会话全部后台任务。
-func (s *Service) execAwait(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall) bool {
+func (s *Service) execAwait(id uint, sess *model.OpsAgentSession, ctx context.Context, call registeredCall) bool {
 	var in struct {
 		Targets    []string `json:"targets"`
 		SessionIDs []uint   `json:"sessionIds"`
 		TimeoutSec int      `json:"timeoutSec"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &in); err != nil {
-		row := s.addMessage(id, "tool", "错误: 参数不是合法 JSON", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 参数不是合法 JSON", metaToolJSON(call.ID))
 	}
 	targets, err := parseBackgroundTargets(in.Targets)
 	if err != nil {
-		row := s.addMessage(id, "tool", "错误: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
 	}
 	for _, subID := range in.SessionIDs {
 		if subID > 0 {
@@ -1123,30 +1118,24 @@ func (s *Service) execAwait(id uint, sess *model.OpsAgentSession, ctx context.Co
 			targets = append(targets, t)
 		}
 		if len(targets) == 0 {
-			row := s.addMessage(id, "tool", "当前没有运行中的后台任务；可用 subagent_list 查看子代理，或直接结束本轮。",
-				metaToolJSON(call.ID), call.Name, call.Arguments)
-			return row.ID == 0
+			return s.writeCallOrStop(call, "当前没有运行中的后台任务；可用 subagent_list 查看子代理，或直接结束本轮。", metaToolJSON(call.ID))
 		}
 	}
 	if err := s.validateBackgroundTargets(id, targets); err != nil {
-		row := s.addMessage(id, "tool", "错误: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
 	}
 
-	// 与 host_exec 一致：await 未返回前不写占位输出，只保留 pending spinner。
-	row := s.addMessage(id, "tool", "", metaPendingJSON(call.ID), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.finish(id, "error", "等待结果落库失败，已停止会话")
+	// dispatchCall 已持久化等待阶段，直到有了结果才回写该行。
+	timeout := time.Duration(timeoutSec) * time.Second
+	states, timedOut := s.waitBackgroundTargets(ctx, id, targets, timeout)
+	if ctx.Err() != nil {
+		s.writeCallOrStop(call, "（会话已停止，不再等待后台任务）", metaToolJSON(call.ID))
 		return true
 	}
-	states, timedOut := s.waitBackgroundTargets(ctx, id, targets, time.Duration(timeoutSec)*time.Second)
-	if ctx.Err() != nil {
-		s.updateMessage(row.ID, "（会话已停止，不再等待后台任务）", metaToolJSON(call.ID))
+	if stop := s.writeCallOrStop(call, trunc(formatBackgroundStates(states, timedOut, timeout), 30000), metaToolJSON(call.ID)); stop {
 		return true
 	}
 	s.markBackgroundTargetsNotified(id, states)
-	s.updateMessage(row.ID, trunc(formatBackgroundStates(states, timedOut, time.Duration(timeoutSec)*time.Second), 30000),
-		metaToolJSON(call.ID))
 	return false
 }
 

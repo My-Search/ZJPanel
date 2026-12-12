@@ -127,6 +127,15 @@ export interface OpsRef {
   label: string
 }
 
+// 只来自服务端的活动审批；展示与提交使用同一份不可变身份，不从消息列表推算。
+export interface OpsApproval {
+  readonly sessionId: number
+  readonly callId: string
+  readonly messageId: number
+  readonly toolName: string
+  readonly toolArgs: string
+}
+
 // ask_user 挂起卡片的数据（来自工具行 meta.ask）。
 export interface OpsAskOption { label: string; description?: string }
 export interface OpsAskQuestion {
@@ -401,7 +410,8 @@ export interface OpsAgentAPI {
   restoreDraft(id: number, draftId: number, stash?: OpsComposerStash): Promise<{ draft: OpsDraft; stashed?: OpsDraft }>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
   setSessionEffort(id: number, effort: string): Promise<string>
-  confirm(id: number, approve: boolean): Promise<void>
+  approvals: Record<number, OpsApproval | null>
+  confirm(card: OpsApproval, approve: boolean): Promise<void>
   answerAsk(id: number, callId: string, action: 'accept' | 'decline', answers: Record<string, string>): Promise<void>
   stop(id: number): Promise<void>
   rewind(id: number, messageId: number): Promise<OpsRewindResult>
@@ -582,8 +592,11 @@ export const api: OpsAgentAPI = reactive({
     void api.markViewed(id)         // 打开即已查看（完成后未查看的分组排序依据）
   },
   async fetchSessionDetail(id: number) {
+    const seq = nextApprovalSeq(id)
     try {
       const d = await get<any>(`/api/opsagent/sessions/${id}`)
+      // 请求发出后若有审批帧或更新的详情请求，迟到的快照不能复活旧卡。
+      if (approvalSeq[id] === seq) setApproval(id, d?.activeApproval)
       // 上下文用量单独存 map：列表刷新整表替换 sessions 时不会被抹掉
       if (d && d.contextLimit > 0) {
         api.context[id] = { tokens: d.contextTokens || 0, limit: d.contextLimit }
@@ -688,9 +701,17 @@ export const api: OpsAgentAPI = reactive({
     if (s) s.reasoningEffort = applied
     return applied
   },
-  async confirm(id: number, approve: boolean) {
-    await post(`/api/opsagent/sessions/${id}/confirm`, { approve })
-    await api.fetchMessages(id)
+  approvals: {} as Record<number, OpsApproval | null>,
+  async confirm({ sessionId, callId, messageId }: OpsApproval, approve: boolean) {
+    // 身份在点击时已固定。即使 WS 已送来下一张卡，整个操作也只 POST 这一次。
+    try {
+      await post(`/api/opsagent/sessions/${sessionId}/confirm`, { callId, messageId, approve }, { silent: true })
+    } finally {
+      // 网络错误时不能猜测是否已执行；撤下本卡，只用 GET 校准，不清除已经到达的新卡。
+      const current = api.approvals[sessionId]
+      if (current?.messageId === messageId && current.callId === callId) api.approvals[sessionId] = null
+      void api.fetchSessionDetail(sessionId)
+    }
   },
   /** ask_user 回答：submit=accept（answers 按问题文本键控）；skip=decline。 */
   async answerAsk(id: number, callId: string, action: 'accept' | 'decline', answers: Record<string, string>) {
@@ -742,6 +763,8 @@ export const api: OpsAgentAPI = reactive({
     delete api.drafts[id]
     delete api.jobs[id]
     delete api.context[id]
+    delete api.approvals[id]
+    delete approvalSeq[id]
     delete msgFetchSeq[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
@@ -822,7 +845,10 @@ export const api: OpsAgentAPI = reactive({
    */
   onWsFrame(frame: any) {
     if (!frame || !frame.type) return
-    if (frame.type === 'message' && frame.sessionId != null && frame.message) {
+    if (frame.type === 'approval' && frame.sessionId != null) {
+      nextApprovalSeq(frame.sessionId)
+      setApproval(frame.sessionId, frame.activeApproval)
+    } else if (frame.type === 'message' && frame.sessionId != null && frame.message) {
       const id: number = frame.sessionId
       const cur = api.messages[id] || []
       const map = new Map(cur.map(m => [m.id, m]))
@@ -919,6 +945,15 @@ let loadingMore = false
 
 // delta 帧发现行缺失时防重复全量修复的会话集合（fetch 进行中标记）
 const missingFetch = new Set<number>()
+
+// 详情快照和 WS 共享每会话序号，避免跨请求覆盖；旧服务端及无身份帧一律不提供审批。
+const approvalSeq: Record<number, number> = {}
+const nextApprovalSeq = (id: number) => (approvalSeq[id] = (approvalSeq[id] || 0) + 1)
+function setApproval(id: number, card?: OpsApproval | null) {
+  api.approvals[id] = card?.sessionId === id && Number.isSafeInteger(card.messageId) && card.messageId > 0 &&
+    typeof card.callId === 'string' && !!card.callId.trim() && typeof card.toolName === 'string' && !!card.toolName &&
+    typeof card.toolArgs === 'string' ? card : null
+}
 
 // 各会话消息回补请求序号：并发全量请求只允许最后一次落地，避免旧快照覆盖新消息。
 const msgFetchSeq: Record<number, number> = {}

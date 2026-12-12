@@ -22,66 +22,42 @@ func TestEstimateTextTokens(t *testing.T) {
 	}
 }
 
-// 切点必须落在 user/event 上且不超目标；配对 assistant(tool_calls)+tool 不能被切断。
 func TestPickCompactBoundary(t *testing.T) {
-	mk := func(role, content string) model.OpsAgentMessage {
-		return model.OpsAgentMessage{Role: role, Content: content}
-	}
-	rows := []model.OpsAgentMessage{
-		mk("user", strings.Repeat("早", 200)),  // ~201
-		mk("assistant", "收到"),                 // ~11
-		mk("tool", strings.Repeat("t", 300)),  // ~84
-		mk("assistant", "查看站点"),               // ~35（带 toolCalls）
-		mk("user", strings.Repeat("中", 1600)), // ~1601 ← 合法切点（累积 ~1930）
-		mk("assistant", "结论"),
-		mk("user", "最新问题一"),
-		mk("assistant", "完成"),
-	}
-	rows[3].Meta = metaToolCallsJSON([]llm.ToolCall{{ID: "c1", Name: "list_sites"}})
-
-	// user 行（索引 4）处得到边界 5：token 收益够、序列化体积在预算内、尾部剩 3 行
-	b := pickCompactBoundary(rows)
-	if b != 5 {
-		t.Fatalf("边界=5 期望，实际 %d", b)
-	}
-	// 巨长单条消息：在它自身（user 行）即形成切点——只压缩这一条，收益最大、丢失最小
-	giant := []model.OpsAgentMessage{
-		mk("user", strings.Repeat("巨", 20000)), // 估算 ~20000 tok
-		mk("assistant", "收到"),
-		mk("tool", "结果"),
-		mk("user", strings.Repeat("后", 100)),
-		mk("assistant", "结论"),
-	}
-	if got := pickCompactBoundary(giant); got != 1 {
-		t.Fatalf("巨长行切点=1 期望，实际 %d", got)
-	}
-	// 行数太少 → 0
-	if got := pickCompactBoundary(rows[:2]); got != 0 {
-		t.Fatalf("不足 4 行应无边界，实际 %d", got)
+	for _, role := range []string{"user", "event"} {
+		t.Run(role, func(t *testing.T) {
+			rows := []model.OpsAgentMessage{
+				{Role: "user", Content: strings.Repeat("早", 20000)},
+				{Role: "assistant", Content: "已结束上一轮"},
+				{Role: role, Content: "只检查，不修改"},
+				{Role: "assistant", Meta: metaToolCallsJSON([]llm.ToolCall{llmCall("c1", "list_sites", "{}")})},
+				{Role: "tool", Meta: metaToolJSON("c1"), Content: "站点在线"},
+			}
+			if got := pickCompactBoundary(rows); got != 2 {
+				t.Fatalf("希望从最近的 %s 消息起完整保留本轮，实际切点 %d", role, got)
+			}
+			if got := pickCompactBoundary(rows[:2]); got != 0 {
+				t.Fatalf("不足 4 行不能压缩，实际切点 %d", got)
+			}
+		})
 	}
 }
 
+// 一个用户回合也应能推进压缩。机械地只留三行会切进并行工具批次，
+// 必须回退到声明这三个调用的 assistant，而不是留下孤立的第二、三个结果。
 func TestPickCompactBoundaryToolBatchCut(t *testing.T) {
-	mk := func(role, content string) model.OpsAgentMessage {
-		return model.OpsAgentMessage{Role: role, Content: content}
-	}
 	rows := []model.OpsAgentMessage{
-		mk("summary", "旧摘要（内容很长但不计入新增收益）"),
-		mk("assistant", "调用工具"),
-		mk("tool", strings.Repeat("a", 400)),
-		mk("tool", strings.Repeat("b", 400)),
-		mk("assistant", "再调用工具"),
-		mk("tool", strings.Repeat("c", 8000)),
-		mk("assistant", "最终回答"),
-		mk("tool", "尾部工具"),
-		mk("assistant", "收尾"),
+		{Role: "user", Content: "排查站点"},
+		{Role: "assistant", Meta: metaToolCallsJSON([]llm.ToolCall{llmCall("c1", "list_sites", "{}")})},
+		{Role: "tool", Meta: metaToolJSON("c1"), Content: strings.Repeat("站", 2000)},
+		{Role: "assistant", Meta: metaToolCallsJSON([]llm.ToolCall{
+			llmCall("c2", "status", "{}"), llmCall("c3", "logs", "{}"), llmCall("c4", "metrics", "{}"),
+		})},
+		{Role: "tool", Meta: metaToolJSON("c2"), Content: "状态"},
+		{Role: "tool", Meta: metaToolJSON("c3"), Content: "日志"},
+		{Role: "tool", Meta: metaToolJSON("c4"), Content: "指标"},
 	}
-	b := pickCompactBoundary(rows)
-	if b != 6 {
-		t.Fatalf("应在工具批次前的 assistant 行切分，得到 %d 期望 6", b)
-	}
-	if rows[b].Role != "assistant" {
-		t.Fatalf("切点后应是 assistant 行，实际 %s", rows[b].Role)
+	if b := pickCompactBoundary(rows); b != 3 {
+		t.Fatalf("单轮内应压缩第一个已完成批次，完整保留后三个工具结果及其声明，实际切点 %d", b)
 	}
 }
 
@@ -109,7 +85,7 @@ func TestBuildContextSkipsSummarizedRange(t *testing.T) {
 	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "第一条（将被压缩）"}) // id=1
 	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant", Content: "好的"})   // id=2
 	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "summary", Content: "摘要：用户问过 X",
-		Meta: `{"toId":2,"count":2}`}) // id=3
+		Meta: `{"toId":2,"count":2,"continuous":true}`}) // id=3
 	db.Create(&model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: "最新问题"}) // id=4
 
 	msgs := s.buildContext(&sess, nil, nil)

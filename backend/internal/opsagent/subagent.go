@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"zjpanel/backend/internal/buildinfo"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/paneltz"
@@ -215,9 +218,9 @@ func metaSubAgentJSON(callID string, info subAgentInfo, pending bool) string {
 	m := map[string]any{"callId": callID, "subagent": info}
 	if pending {
 		m["pending"] = true
-		// 与重启残留的 pending 区分：后台子代理运行中，父会话下一轮仍会读到 launch receipt
-		// （buildContext 不能把它替换成「面板重启未执行」）。Start() 仍会按 pending 清理重启残留。
+		// 子会话已建立，父会话下一轮仍需能读到后台启动回执。
 		m["pendingActive"] = true
+		m["phase"] = "dispatching"
 	}
 	b, _ := json.Marshal(m)
 	return string(b)
@@ -229,99 +232,65 @@ func metaSubAgentNoticeJSON(info subAgentInfo) string {
 }
 
 // execSubAgent 执行 subagent 工具：默认后台派发；显式 run_in_background=false 时同步等待。
-func (s *Service) execSubAgent(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall) bool {
+func (s *Service) execSubAgent(id uint, sess *model.OpsAgentSession, ctx context.Context, call registeredCall) bool {
 	if sess.ParentID != nil {
-		row := s.addMessage(id, "tool", "错误: 子代理不能再派生子代理", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: 子代理不能再派生子代理", metaToolJSON(call.ID))
 	}
 	args, err := parseSubAgentArgs(call.Arguments)
 	if err != nil {
-		row := s.addMessage(id, "tool", "错误: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
+	}
+	if !s.acquireSubAgentSlot() {
+		return s.writeCallOrStop(call, fmt.Sprintf("错误: 同时运行的子代理已达上限（%d），请等已有子代理完成后再派发", maxSubAgentConcurrent), metaToolJSON(call.ID))
+	}
+	child, err := s.createSubAgentSession(sess, call, args)
+	if err != nil {
+		s.releaseSubAgentSlot()
+		return s.batchFailed(id, err)
+	}
+	launchText := fmt.Sprintf("子代理「%s」运行中，完成后自动返回报告…", args.Description)
+	if args.RunInBackground {
+		launchText = fmt.Sprintf("【子代理已后台启动】id=%d 类型=%s 任务=%s\n"+
+			"它在后台运行，完成后会以子代理完成通知唤醒你并附上报告；期间你可以继续派发其它子代理或做别的工作。\n"+
+			"需要立刻等待结果时调用 await（targets=[\"sub:%d\"]，也可与后台命令混合等待）；用 subagent_list 查看当前子代理状态。",
+			child.ID, args.Type, args.Description, child.ID)
+	}
+	info := subAgentInfoFromSession(child)
+	if err := s.writeCall(call, launchText, metaSubAgentJSON(call.ID, info, true)); err != nil {
+		s.releaseSubAgentSlot()
+		s.setChildFinished(child, "error", i18n.L("opsagent.batch_failed", nil), subAgentRunResult{})
+		return s.batchFailed(id, err)
+	}
+
+	handBack := func(res subAgentRunResult) error {
+		info := subAgentInfoFromSession(child)
+		return s.writeCall(call, formatSubAgentHandback(args, info, res.Report, res.Err), metaSubAgentJSON(call.ID, info, false))
 	}
 	if args.RunInBackground {
-		return s.launchSubAgentBackground(id, sess, call, args)
-	}
-	return s.execSubAgentSync(id, sess, ctx, call, args)
-}
-
-func (s *Service) launchSubAgentBackground(id uint, sess *model.OpsAgentSession, call llm.ToolCall, args subAgentArgs) bool {
-	if !s.acquireSubAgentSlot() {
-		row := s.addMessage(id, "tool", fmt.Sprintf("错误: 同时运行的子代理已达上限（%d），请等已有子代理完成后再派发", maxSubAgentConcurrent), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
-	child, err := s.createSubAgentSession(sess, call.ID, args)
-	if err != nil {
-		s.releaseSubAgentSlot()
-		row := s.addMessage(id, "tool", "错误: 创建子代理会话失败: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
-	info := subAgentInfo{SessionID: child.ID, Type: args.Type, Description: args.Description, Status: "running"}
-	launchText := fmt.Sprintf("【子代理已后台启动】id=%d 类型=%s 任务=%s\n"+
-		"它在后台运行，完成后会以子代理完成通知唤醒你并附上报告；期间你可以继续派发其它子代理或做别的工作。\n"+
-		"需要立刻等待结果时调用 await（targets=[\"sub:%d\"]，也可与后台命令混合等待）；用 subagent_list 查看当前子代理状态。",
-		child.ID, args.Type, args.Description, child.ID)
-	row := s.addMessage(id, "tool", launchText, metaSubAgentJSON(call.ID, info, true), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.releaseSubAgentSlot()
-		s.setChildFinished(child, "error", "父工具行落库失败", subAgentRunResult{})
-		s.finish(id, "error", "子代理工具行落库失败，已停止会话")
-		return true
-	}
-
-	bgCtx, cancel := context.WithTimeout(context.Background(), maxSubAgentDuration)
-	s.registerSubAgentTask(child.ID, id, cancel)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("子代理异常退出", "child", child.ID, "parent", id, "panic", r)
-				s.setChildFinished(child, "error", fmt.Sprintf("子代理内部异常: %v", r), subAgentRunResult{})
-				s.updateChildParentRow(row.ID, call.ID, child, "子代理内部异常，已终止")
+		bgCtx, cancel := context.WithTimeout(context.Background(), maxSubAgentDuration)
+		s.registerSubAgentTask(child.ID, id, cancel)
+		go func() {
+			defer func() {
+				cancel()
+				s.unregisterSubAgentTask(child.ID)
+				s.releaseSubAgentSlot()
+				s.wakeSubAgentParent(id)
+			}()
+			res := s.runSubAgent(bgCtx, sess, child, args)
+			// 父 runner 可已结束；回执失败不能吞掉独立持久化的完成通知，也不能重跑子任务。
+			if err := handBack(res); err != nil {
+				slog.Error("后台子代理报告回写父工具行失败", "child", child.ID, "parent", id, "err", err)
 			}
-			cancel()
-			s.unregisterSubAgentTask(child.ID)
-			s.releaseSubAgentSlot()
-			s.wakeSubAgentParent(id)
 		}()
-		res := s.runSubAgent(bgCtx, sess, child, args)
-		info := subAgentInfoFromSession(child)
-		doneText := fmt.Sprintf("【子代理已完成】id=%d 状态=%s tokens=%d 工具=%d 耗时=%.1fs；完整报告已回写本工具行（await 可直接领取）。",
-			child.ID, info.Status, info.Tokens, info.ToolUses, float64(info.DurationMs)/1000)
-		if res.Err != nil {
-			doneText = fmt.Sprintf("【子代理已结束】id=%d 状态=%s 错误=%s；请结合完成通知中的报告处理。",
-				child.ID, info.Status, sanitizeInline(res.Err.Error()))
-		}
-		s.updateMessage(row.ID, doneText, metaSubAgentJSON(call.ID, info, false))
-	}()
-	return false
-}
-
-func (s *Service) execSubAgentSync(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall, args subAgentArgs) bool {
-	if !s.acquireSubAgentSlot() {
-		row := s.addMessage(id, "tool", fmt.Sprintf("错误: 同时运行的子代理已达上限（%d），请稍后重试", maxSubAgentConcurrent), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
+		return false
 	}
+
 	defer s.releaseSubAgentSlot()
-	info := subAgentInfo{Type: args.Type, Description: args.Description, Status: "running"}
-	child, err := s.createSubAgentSession(sess, call.ID, args)
-	if err != nil {
-		row := s.addMessage(id, "tool", "错误: 创建子代理会话失败: "+err.Error(), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
-	info.SessionID = child.ID
-	row := s.addMessage(id, "tool", fmt.Sprintf("子代理「%s」运行中，完成后自动返回报告…", args.Description),
-		metaSubAgentJSON(call.ID, info, true), call.Name, call.Arguments)
-	if row.ID == 0 {
-		s.setChildFinished(child, "error", "父工具行落库失败", subAgentRunResult{})
-		s.finish(id, "error", "子代理工具行落库失败，已停止会话")
-		return true
-	}
-
 	subCtx, cancel := context.WithTimeout(ctx, maxSubAgentDuration)
 	defer cancel()
-	res := s.runSubAgent(subCtx, sess, child, args)
-	info = subAgentInfoFromSession(child)
-	s.updateMessage(row.ID, formatSubAgentHandback(args, info, res.Report, res.Err), metaSubAgentJSON(call.ID, info, false))
+	if err := handBack(s.runSubAgent(subCtx, sess, child, args)); err != nil {
+		return s.batchFailed(id, err)
+	}
 	if ctx.Err() != nil {
 		s.finish(id, "interrupted", "已手动停止")
 		return true
@@ -329,25 +298,24 @@ func (s *Service) execSubAgentSync(id uint, sess *model.OpsAgentSession, ctx con
 	return false
 }
 
-func (s *Service) updateChildParentRow(rowID uint, callID string, child *model.OpsAgentSession, content string) {
-	info := subAgentInfoFromSession(child)
-	s.updateMessage(rowID, content, metaSubAgentJSON(callID, info, false))
-}
-
-func (s *Service) createSubAgentSession(parent *model.OpsAgentSession, callID string, args subAgentArgs) (*model.OpsAgentSession, error) {
+func (s *Service) createSubAgentSession(parent *model.OpsAgentSession, call registeredCall, args subAgentArgs) (*model.OpsAgentSession, error) {
 	pid := parent.ID
 	child := model.OpsAgentSession{
 		Title: trunc("子代理: "+args.Description, 80), Source: "subagent", Status: "running",
 		DefenseMode: ModeObserve, HostID: parent.HostID,
-		ParentID: &pid, ParentToolCallID: trunc(callID, 64), SubAgentType: args.Type,
+		ParentID: &pid, ParentToolCallID: trunc(call.ID, 64), ParentToolMessageID: call.RowID, SubAgentType: args.Type,
 	}
-	if err := s.db.Create(&child).Error; err != nil {
+	prompt := model.OpsAgentMessage{Role: "user", Content: args.Prompt}
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&child).Error; err != nil {
+			return err
+		}
+		prompt.SessionID = child.ID
+		return tx.Create(&prompt).Error
+	}); err != nil {
 		return nil, err
 	}
-	if row := s.addMessage(child.ID, "user", args.Prompt, "", "", ""); row.ID == 0 {
-		s.setChildFinished(&child, "error", "子代理提示词落库失败", subAgentRunResult{})
-		return nil, fmt.Errorf("子代理提示词落库失败")
-	}
+	s.broadcastMessage(&prompt)
 	return &child, nil
 }
 
@@ -359,9 +327,8 @@ type subAgentRunResult struct {
 	Err        error
 }
 
-func (s *Service) runSubAgent(ctx context.Context, parent, child *model.OpsAgentSession, args subAgentArgs) subAgentRunResult {
+func (s *Service) runSubAgent(ctx context.Context, parent, child *model.OpsAgentSession, args subAgentArgs) (res subAgentRunResult) {
 	started := time.Now()
-	res := subAgentRunResult{}
 	lastContent := ""
 	finish := func(status, errMsg string) subAgentRunResult {
 		res.DurationMs = time.Since(started).Milliseconds()
@@ -380,6 +347,20 @@ func (s *Service) runSubAgent(ctx context.Context, parent, child *model.OpsAgent
 		}
 		s.setChildFinished(child, status, errMsg, res)
 		return res
+	}
+	var activeBatch uint
+	defer func() {
+		s.settleOnExit(child.ID, activeBatch)
+		if r := recover(); r != nil {
+			slog.Error("子代理异常退出", "child", child.ID, "parent", parent.ID, "panic", r)
+			res.Err = fmt.Errorf("子代理内部异常: %v", r)
+			res = finish("error", res.Err.Error())
+		}
+	}()
+	writeFailed := func(err error) subAgentRunResult {
+		slog.Error("子代理记录写入失败，已停止分派", "child", child.ID, "err", err)
+		res.Err = fmt.Errorf("%s", i18n.L("opsagent.batch_failed", nil))
+		return finish("error", res.Err.Error())
 	}
 	cfg, err := s.LLMDetail()
 	if err != nil {
@@ -420,37 +401,41 @@ func (s *Service) runSubAgent(ctx context.Context, parent, child *model.OpsAgent
 		if len(calls) > maxSubAgentCallsPerRound {
 			calls = calls[:maxSubAgentCallsPerRound]
 		}
-		meta := ""
-		if len(calls) > 0 {
-			meta = metaToolCallsJSON(calls)
-		}
-		s.addMessage(child.ID, "assistant", resp.Content, meta, "", "")
-		am := llm.Message{Role: "assistant", Content: resp.Content}
-		if len(calls) > 0 {
-			am.ToolCalls = calls
-		}
-		msgs = append(msgs, am)
 		if len(calls) == 0 {
+			if row := s.addMessage(child.ID, "assistant", resp.Content, "", "", ""); row.ID == 0 {
+				return writeFailed(fmt.Errorf("子代理最终回复未写入"))
+			}
 			lastText = strings.TrimSpace(resp.Content)
 			completed = true
 			break
 		}
-		for _, call := range calls {
+		batch, err := s.registerToolBatch(child.ID, 0, resp.Content, "", calls)
+		if err != nil {
+			return writeFailed(err)
+		}
+		activeBatch = batch[0].BatchID
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: calls})
+		for _, call := range batch {
 			if ctx.Err() != nil {
 				res.Err = fmt.Errorf("子代理已停止")
-				res.Report = lastContent
 				return finish("interrupted", "会话已停止")
 			}
 			var out toolOutcome
 			if !s.subAgentToolAllowed(args.Type, call.Name) {
-				out = toolOutcome{Text: "错误: 子代理不可使用工具 " + call.Name}
+				out.Text = "错误: 子代理不可使用工具 " + call.Name
 			} else {
-				out = s.dispatchRich(ctx, child, call)
+				if err := s.dispatchCall(call); err != nil {
+					return writeFailed(err)
+				}
+				out = s.dispatchRich(ctx, child, call.ToolCall)
 			}
-			s.addMessage(child.ID, "tool", out.Text, metaToolJSON(call.ID), call.Name, call.Arguments)
+			if err := s.writeOutcome(call, out); err != nil {
+				return writeFailed(err)
+			}
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: call.ID, Content: out.Text})
 			res.ToolUses++
 		}
+		activeBatch = 0
 	}
 	if lastText == "" {
 		switch {
@@ -575,7 +560,7 @@ func (s *Service) hasPendingSubAgentNotices(parentID uint) bool {
 }
 
 // drainSubAgentNotices 父 runner 在轮次边界调用：把已完成的子代理通知领取并写成 event 消息。
-// 领取（parent_notified_at）先于落库，多 runner/多次 drain 不会重复；落库失败回滚领取标记。
+// 领取标记与事件一起提交：失败或重启后仍可领取，不会出现已领取却没有报告的窗口。
 func (s *Service) drainSubAgentNotices(parentID uint) int {
 	s.subAgentNoticeMu.Lock()
 	defer s.subAgentNoticeMu.Unlock()
@@ -587,20 +572,23 @@ func (s *Service) drainSubAgentNotices(parentID uint) int {
 	inserted := 0
 	for i := range children {
 		child := &children[i]
-		now := time.Now()
-		claim := s.db.Model(&model.OpsAgentSession{}).
-			Where("id = ? AND parent_notified_at IS NULL", child.ID).
-			Update("parent_notified_at", now)
-		if claim.Error != nil || claim.RowsAffected == 0 {
-			continue
-		}
 		info := subAgentInfoFromSession(child)
-		row := s.addMessage(parentID, "event", formatSubAgentNotice(child, info), metaSubAgentNoticeJSON(info), "", "")
-		if row.ID == 0 {
-			s.db.Model(&model.OpsAgentSession{}).Where("id = ?", child.ID).Update("parent_notified_at", nil)
+		row := model.OpsAgentMessage{SessionID: parentID, Role: "event", Content: formatSubAgentNotice(child, info), Meta: metaSubAgentNoticeJSON(info)}
+		if err := s.db.Transaction(func(tx *gorm.DB) error {
+			claim := tx.Model(&model.OpsAgentSession{}).Where("id = ? AND parent_notified_at IS NULL", child.ID).
+				Update("parent_notified_at", time.Now())
+			if claim.Error != nil || claim.RowsAffected == 0 {
+				return claim.Error
+			}
+			return tx.Create(&row).Error
+		}); err != nil {
+			slog.Error("子代理完成通知写入失败，保留待领取状态", "child", child.ID, "parent", parentID, "err", err)
 			continue
 		}
-		inserted++
+		if row.ID != 0 {
+			s.broadcastMessage(&row)
+			inserted++
+		}
 	}
 	return inserted
 }
@@ -688,12 +676,11 @@ func (s *Service) sweepSubAgents() {
 		}
 	}
 	var noticeParents []uint
-	_ = s.db.Raw(`SELECT DISTINCT parent_id FROM ops_agent_sessions
-		WHERE parent_id IS NOT NULL AND status IN (?,?,?) AND parent_notified_at IS NULL`,
-		"idle", "error", "interrupted").Scan(&noticeParents).Error
-	_ = s.db.Raw(`SELECT DISTINCT session_id FROM ops_agent_jobs
-		WHERE background = ? AND status IN (?,?,?,?) AND notified_at IS NULL`,
-		true, "completed", "failed", "cancelled", "interrupted").Scan(&noticeParents).Error
+	_ = s.db.Raw(`SELECT parent_id FROM ops_agent_sessions
+		WHERE parent_id IS NOT NULL AND status IN ? AND parent_notified_at IS NULL
+		UNION SELECT session_id FROM ops_agent_jobs
+		WHERE background = ? AND status IN ? AND notified_at IS NULL`,
+		terminalSubAgentStatuses, true, terminalCommandStatuses).Scan(&noticeParents).Error
 	for _, pid := range noticeParents {
 		s.wakeParentForBackground(pid)
 	}
@@ -702,7 +689,7 @@ func (s *Service) sweepSubAgents() {
 // ===================== await(subagent_wait 兼容别名) / subagent_list =====================
 
 // execSubAgentWait 旧 subagent_wait 兼容别名：统一走 await 的混合等待实现。
-func (s *Service) execSubAgentWait(id uint, sess *model.OpsAgentSession, ctx context.Context, call llm.ToolCall) bool {
+func (s *Service) execSubAgentWait(id uint, sess *model.OpsAgentSession, ctx context.Context, call registeredCall) bool {
 	return s.execAwait(id, sess, ctx, call)
 }
 

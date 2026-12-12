@@ -181,6 +181,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			"defenseMode": sess.DefenseMode, "reasoningEffort": sess.ReasoningEffort, "hostId": sess.HostID, "error": sess.Error,
 			"createdAt": sess.CreatedAt, "updatedAt": sess.UpdatedAt, "viewedAt": sess.ViewedAt,
 			"contextTokens": tokens, "contextLimit": limit, "todos": opsagent.ParseTodos(sess.Todos),
+			"activeApproval": s.OpsAgent.ActiveApproval(sess.ID),
 		})
 	})
 	// 标记已查看：前端打开会话 / 正查看的会话收到终态帧时调用，支撑「完成未查看」分组排序。
@@ -402,6 +403,10 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		res, err := s.OpsAgent.RewindSession(idParam(c), req.MessageID)
 		if err != nil {
+			if coded, ok := i18n.Coded(err); ok {
+				fail(c, http.StatusBadRequest, coded.Code, gin.H(coded.Params))
+				return
+			}
 			failErr(c, http.StatusBadRequest, "opsagent.rewind_failed", err)
 			return
 		}
@@ -419,6 +424,10 @@ func (s *Server) registerOpsAgentRoutes() {
 		}
 		sess, err := s.OpsAgent.ForkSession(idParam(c), req.MessageID, req.Title)
 		if err != nil {
+			if coded, ok := i18n.Coded(err); ok {
+				fail(c, http.StatusBadRequest, coded.Code, gin.H(coded.Params))
+				return
+			}
 			failErr(c, http.StatusBadRequest, "opsagent.fork_failed", err)
 			return
 		}
@@ -426,11 +435,18 @@ func (s *Server) registerOpsAgentRoutes() {
 	})
 	g.POST("/sessions/:id/confirm", func(c *gin.Context) {
 		var req struct {
-			Approve bool `json:"approve"`
+			CallID    string `json:"callId"`
+			MessageID uint   `json:"messageId"`
+			Approve   *bool  `json:"approve"` // false 是明确拒绝，缺失/null 则不作决定。
 		}
-		_ = c.ShouldBindJSON(&req)
-		if err := s.OpsAgent.Confirm(idParam(c), req.Approve); err != nil {
-			failErr(c, http.StatusBadRequest, "opsagent.confirm_failed", err)
+		sid, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
+		dec := json.NewDecoder(c.Request.Body)
+		if err != nil || sid == 0 || dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(req.CallID) == "" || req.MessageID == 0 || req.Approve == nil {
+			fail(c, http.StatusBadRequest, "opsagent.approval_identity_required", nil)
+			return
+		}
+		if err := s.OpsAgent.Confirm(uint(sid), req.CallID, req.MessageID, *req.Approve); err != nil {
+			fail(c, http.StatusConflict, "opsagent.approval_inactive", nil)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})

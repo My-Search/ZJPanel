@@ -50,7 +50,7 @@ Go + Vue 3 编写的自托管服务器面板：**nginx 站点管理、SSL 自动
 | **Cloudflare** | 内置插件：域名、DNS 记录、Workers 只读视图 + 六个 MCP 工具；可选继承 Cloudflare 官方 MCP |
 | **Agent浏览器** | 面板容器自带无头 Chromium，AI 通过 `browser_admin` 驱动，无需外部浏览器或扩展 |
 | **MCP** | 唯一 `/mcp` 端点（Streamable HTTP + API Key）；插件工具收纳在 `plugin:<id>` 组，经 `expand_tools` / `call_tool` 调用 |
-| **AI 运维智能体** | 服务端会话、流式输出、排队发送、`@` 资源引用、图片/文件附件、子代理、定时巡检、上下文压缩、消息分叉与回退、外部 MCP |
+| **AI 运维智能体** | 服务端会话、流式输出、排队发送、`@` 资源引用、图片/文件附件、子代理、定时巡检、上下文压缩、消息分叉与回退、外部 MCP；审批卡绑定具体调用（callId + messageId），工具批次先登记后分派，中断恢复按证据结算、不重放操作 |
 | **插件** | 内置与外部插件同一 SDK：菜单、路由、cron、事件、MCP 工具、证书服务商；zip 安装，yaegi 解释执行 |
 | **备份与恢复** | 打包数据库/证书/策略/插件数据/nginx 配置/compose 应用 → age 加密 → WebDAV / Google Drive / OneDrive；保留份数与后台恢复 |
 | **更新** | 面板一键更新（容器走镜像式，直跑走二进制替换）带落盘状态机；宿主机另有 `update.sh` |

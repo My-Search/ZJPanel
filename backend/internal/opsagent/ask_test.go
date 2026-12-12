@@ -61,23 +61,27 @@ func TestExecAskAnswerFlow(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	run := &sessionRun{cancel: cancel, confirmCh: make(chan confirmReply, 1), askCh: make(chan askReply, 1)}
+	run := &sessionRun{cancel: cancel, askCh: make(chan askReply, 1)}
 	s.runs[sess.ID] = run
-	call := llm.ToolCall{
+	call := dispatchedHandlerCall(t, s, sess.ID, llm.ToolCall{
 		ID: "call-ask-1", Name: "ask_user",
 		Arguments: `{"questions":[{"question":"选择哪种方式？","header":"方式","options":[
 			{"label":"A 方案","description":"快"},
 			{"label":"B 方案","description":"稳"}
 		]}]}`,
-	}
+	})
 	done := make(chan bool, 1)
 	go func() { done <- s.execAsk(sess.ID, &sess, ctx, run, call) }()
 
 	waitFor(t, 3*time.Second, func() bool {
-		var row model.OpsAgentMessage
-		return db.Where("session_id = ? AND tool_name = ?", sess.ID, "ask_user").First(&row).Error == nil &&
-			strings.Contains(row.Meta, `"pending":true`)
+		current, err := s.GetSession(sess.ID)
+		return err == nil && current.Status == "waiting_confirm"
 	})
+	var pending model.OpsAgentMessage
+	if err := db.First(&pending, call.RowID).Error; err != nil || !strings.Contains(pending.Meta, `"ask"`) ||
+		!strings.Contains(pending.Meta, `"pending":true`) || metaString(pending.Meta, "phase") != "dispatching" {
+		t.Fatalf("原工具行缺少等待中的问题: meta=%q err=%v", pending.Meta, err)
+	}
 	if err := s.AnswerAsk(sess.ID, "call-ask-1", "accept", map[string]string{"选择哪种方式？": "A 方案"}); err != nil {
 		t.Fatalf("回答失败: %v", err)
 	}
@@ -89,15 +93,50 @@ func TestExecAskAnswerFlow(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("execAsk 未返回")
 	}
-	var row model.OpsAgentMessage
-	if err := db.Where("session_id = ? AND tool_name = ?", sess.ID, "ask_user").First(&row).Error; err != nil {
-		t.Fatal(err)
-	}
+	row := onlyHandlerRow(t, s, call)
 	if !strings.Contains(row.Content, "A 方案") || strings.Contains(row.Meta, `"pending":true`) {
 		t.Fatalf("回答结果未写回: content=%q meta=%q", row.Content, row.Meta)
 	}
 	if !strings.Contains(row.Meta, `"answers"`) {
 		t.Fatalf("meta 缺少 answers: %s", row.Meta)
+	}
+}
+
+func TestExecAskResultWriteFailureStopsSession(t *testing.T) {
+	s := newBackgroundTestService(t)
+	sess := model.OpsAgentSession{Status: "running", Source: "manual", DefenseMode: ModeObserve}
+	if err := s.db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	call := dispatchedHandlerCall(t, s, sess.ID, llmCall("ask", "ask_user", `{"questions":[{"question":"A or B?","options":[{"label":"A"},{"label":"B"}]}]}`))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run := &sessionRun{askCh: make(chan askReply, 1)}
+	s.runs[sess.ID] = run
+	done := make(chan bool, 1)
+	go func() { done <- s.execAsk(sess.ID, &sess, ctx, run, call) }()
+	waitFor(t, 3*time.Second, func() bool {
+		current, err := s.GetSession(sess.ID)
+		return err == nil && current.Status == "waiting_confirm"
+	})
+	rejectHandlerResult(t, s, call)
+	if err := s.AnswerAsk(sess.ID, call.ID, "accept", map[string]string{"A or B?": "A"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case stop := <-done:
+		if !stop {
+			t.Fatal("回答结果回写失败不能继续会话")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("回答后 handler 没有终止")
+	}
+	if current, err := s.GetSession(sess.ID); err != nil || current.Status != "error" {
+		t.Fatalf("回答写失败不能将会话恢复为运行中: session=%+v err=%v", current, err)
+	}
+	row := onlyHandlerRow(t, s, call)
+	if run.pendingAsk != nil || !strings.Contains(row.Meta, `"questions"`) || strings.Contains(row.Meta, `"answers"`) {
+		t.Fatalf("不能留下可应答句柄或伪造已持久化的答案: %+v", row)
 	}
 }
 

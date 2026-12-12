@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/paneltz"
@@ -55,25 +58,20 @@ type RewindResult struct {
 
 // recordFileChange 记录一次成功的写/编辑操作（完整参数，不做截断/脱敏）。
 // 只记录真正写入成功的调用：失败的调用没有产生文件变更，回退时列出来只会误导。
-func (s *Service) recordFileChange(sessionID, messageID uint, call llm.ToolCall) {
-	if call.Name != "write_file" && call.Name != "edit_file" {
-		return
-	}
+func recordFileChange(tx *gorm.DB, sessionID, messageID uint, call llm.ToolCall) error {
 	var args map[string]any
-	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
-		return
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+		return err
 	}
 	path, _ := args["path"].(string)
 	if strings.TrimSpace(path) == "" {
-		return
+		return fmt.Errorf("文件变更缺少路径")
 	}
 	rec := model.OpsAgentFileChange{
 		SessionID: sessionID, ToolMessageID: messageID, Tool: call.Name,
 		Path: trunc(path, 1000), HostID: uint(numOf(args["hostId"])), Arguments: call.Arguments,
 	}
-	if err := s.db.Create(&rec).Error; err != nil {
-		slog.Warn("记录文件变更失败", "session", sessionID, "path", path, "err", err)
-	}
+	return tx.Create(&rec).Error
 }
 
 // listFileChangesAfter 取回退点之后的文件变更（按执行顺序）。
@@ -110,7 +108,7 @@ func (s *Service) RewindSession(sessionID, messageID uint) (*RewindResult, error
 		if t.Role == noteRole {
 			return nil, fmt.Errorf("不能回退到回退清单本身")
 		}
-		if err := validateCutPoint(&t); err != nil {
+		if err := s.validateCutPoint(sessionID, &t); err != nil {
 			return nil, err
 		}
 		target = &t
@@ -209,12 +207,48 @@ func (s *Service) RewindSession(sessionID, messageID uint) (*RewindResult, error
 }
 
 // validateCutPoint 校验切点可用于截断/分叉：切点之后的内容会被丢弃，切点本身保留。
-// 带 tool_calls 的 assistant 行不能作为切点——它的工具结果行在切点之后，会被一并删掉，
-// 下一轮 buildContext 就会产生「assistant(tool_calls) 后没有 tool 消息」的非法对话，
-// OpenAI 兼容网关会直接 400。UI 上回退按钮只出现在用户气泡和最终回答上，这里是兜底。
-func validateCutPoint(row *model.OpsAgentMessage) error {
+// 带 tool_calls 的 assistant 行不能作为切点——它的工具结果行在切点之后，会被一并删掉；
+// 工具行只有在整批结果都已保留（即它是最后一个结果）时才能切，否则同样留下半批。
+// 半批在模型投影里虽能补「未知」，但用户会丢失本可保留的结果，没有理由允许。
+func (s *Service) validateCutPoint(sessionID uint, row *model.OpsAgentMessage) error {
 	if row.Role == "assistant" && len(metaToolCalls(row.Meta)) > 0 {
-		return fmt.Errorf("该消息包含工具调用，回退会把工具结果截断；请选择这条回答之后的用户消息，或它之前的位置")
+		return i18n.E("opsagent.partial_batch_cut", nil)
+	}
+	if row.Role != "tool" {
+		return nil
+	}
+	var assistant model.OpsAgentMessage
+	if row.ToolBatchID != 0 {
+		if err := s.db.First(&assistant, row.ToolBatchID).Error; err != nil || assistant.Role != "assistant" {
+			return nil
+		}
+	} else if err := s.db.Where("session_id = ? AND role = ? AND id < ?", sessionID, "assistant", row.ID).
+		Order("id desc").First(&assistant).Error; err != nil {
+		return nil
+	}
+	calls := metaToolCalls(assistant.Meta)
+	if len(calls) == 0 {
+		return nil
+	}
+	wanted := make(map[string]bool, len(calls))
+	for _, c := range calls {
+		wanted[c.ID] = true
+	}
+	var later []model.OpsAgentMessage
+	if err := s.db.Where("session_id = ? AND id > ?", sessionID, row.ID).Order("id asc").Find(&later).Error; err != nil {
+		return err
+	}
+	for i := range later {
+		r := &later[i]
+		if r.Role == "assistant" || r.Role == "summary" {
+			break // 下一条声明开始新批次
+		}
+		if r.Role != "tool" || (r.ToolBatchID != 0 && r.ToolBatchID != assistant.ID) {
+			continue
+		}
+		if wanted[metaString(r.Meta, "callId")] {
+			return i18n.E("opsagent.partial_batch_cut", nil)
+		}
 	}
 	return nil
 }
@@ -328,7 +362,7 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 	if err := s.db.Where("id = ? AND session_id = ?", messageID, sessionID).First(&target).Error; err != nil {
 		return nil, fmt.Errorf("分叉目标消息不存在")
 	}
-	if err := validateCutPoint(&target); err != nil {
+	if err := s.validateCutPoint(sessionID, &target); err != nil {
 		return nil, err
 	}
 	if title = strings.TrimSpace(title); title == "" {
@@ -365,10 +399,15 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 			}
 			refs = append(refs, a)
 		}
+		meta, content := forkRowMeta(&r, sessionID, msgIDMap)
 		row := model.OpsAgentMessage{
-			SessionID: dst.ID, Role: r.Role, Content: r.Content, Reasoning: r.Reasoning,
-			ToolName: r.ToolName, ToolArgs: r.ToolArgs, Meta: r.Meta,
+			SessionID: dst.ID, Role: r.Role, Content: content, Reasoning: r.Reasoning,
+			ToolName: r.ToolName, ToolArgs: r.ToolArgs, Meta: meta,
 			Attachments: refs, References: r.References, ReferenceContext: r.ReferenceContext, CreatedAt: r.CreatedAt,
+		}
+		// 新批次归属必须指向副本里的 assistant 行，否则投影会把结果当孤儿丢掉。
+		if r.ToolBatchID != 0 {
+			row.ToolBatchID = msgIDMap[r.ToolBatchID]
 		}
 		if err := s.db.Create(&row).Error; err != nil {
 			slog.Warn("分叉消息复制失败", "session", dst.ID, "err", err)
@@ -390,6 +429,45 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 	s.audit("opsagent.session.fork", fmt.Sprintf("from=%d to=%d target=%d messages=%d", sessionID, dst.ID, messageID, len(rows)))
 	s.broadcast(map[string]any{"type": "session", "session": dst})
 	return &dst, nil
+}
+
+// forkRowMeta 把复制行里的会话内引用（摘要 toId、批次 ID 存于字段）重映射到新会话。
+// 仍在运行的后台任务回执只保留静态快照：分叉不接管源会话的任务，也不能永远显示等待。
+func forkRowMeta(r *model.OpsAgentMessage, srcSession uint, msgIDMap map[uint]uint) (string, string) {
+	m := metaMap(r.Meta)
+	if m == nil {
+		return r.Meta, r.Content
+	}
+	content := r.Content
+	if toID := uint(numOf(m["toId"])); toID != 0 {
+		if nid, ok := msgIDMap[toID]; ok {
+			m["toId"] = nid
+		} else {
+			delete(m, "toId") // 边界消息未复制成功：宁可让摘要失效重算，也不指向其他会话
+		}
+	}
+	if r.Role == "tool" && metaBool(r.Meta, "pending") {
+		active := metaBool(r.Meta, "pendingActive")
+		conclusion := ""
+		if !active {
+			conclusion = pendingConclusion([]model.OpsAgentMessage{*r})
+		}
+		delete(m, "pending")
+		delete(m, "pendingActive")
+		delete(m, "phase")
+		m["forkReceipt"] = true
+		m["sourceSessionId"] = srcSession
+		if active {
+			content = i18n.L("opsagent.history_fork_receipt", map[string]any{"sessionId": srcSession}) + "\n\n" + content
+		} else {
+			content = conclusion
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return r.Meta, r.Content
+	}
+	return string(b), content
 }
 
 // copyAttachmentsToSession 把消息引用到的附件实体复制到目标会话目录，返回旧 ID → 新 ID。

@@ -56,7 +56,11 @@ func TestSubAgentEndToEnd(t *testing.T) {
 		ID: "sub-call-1", Name: "subagent",
 		Arguments: `{"description":"检查知识库","prompt":"检索 nginx 相关知识并给出结论","subagent_type":"general-purpose","run_in_background":false}`,
 	}
-	if stop := s.execSubAgent(parent.ID, &parent, context.Background(), call); stop {
+	registered := testRegisteredCall(t, s, parent.ID, call)
+	if err := s.dispatchCall(registered); err != nil {
+		t.Fatal(err)
+	}
+	if stop := s.execSubAgent(parent.ID, &parent, context.Background(), registered); stop {
 		t.Fatal("子代理正常完成不应终止父会话")
 	}
 	var row model.OpsAgentMessage
@@ -73,13 +77,16 @@ func TestSubAgentEndToEnd(t *testing.T) {
 	if err := db.Where("parent_id = ?", parent.ID).First(&child).Error; err != nil {
 		t.Fatalf("未创建子会话: %v", err)
 	}
-	if child.SubAgentType != SubAgentGeneral || child.Status != "idle" {
+	if child.SubAgentType != SubAgentGeneral || child.Status != "idle" || child.ParentToolMessageID != registered.RowID || row.ID != registered.RowID {
 		t.Fatalf("子会话字段不符: %+v", child)
 	}
 	var childMsgs []model.OpsAgentMessage
 	db.Where("session_id = ?", child.ID).Order("id asc").Find(&childMsgs)
 	if len(childMsgs) != 4 { // user + assistant(tool call) + tool + assistant(final)
 		t.Fatalf("子会话消息数不符: %d", len(childMsgs))
+	}
+	if childMsgs[1].Role != "assistant" || childMsgs[2].ToolBatchID != childMsgs[1].ID || childMsgs[2].ToolName != "kb_search" || childMsgs[2].Meta != metaToolJSON("c1") {
+		t.Fatalf("子会话的工具行没有在原批次定稿: %+v", childMsgs)
 	}
 	if !strings.Contains(childMsgs[len(childMsgs)-1].Content, "结论：知识库可正常检索") {
 		t.Fatalf("子会话最终回答不符: %s", childMsgs[len(childMsgs)-1].Content)
@@ -207,8 +214,9 @@ func TestSubAgentBackgroundNudgeAndAwait(t *testing.T) {
 	if err := db.Where("session_id = ? AND tool_name = ?", parent.ID, "subagent").First(&toolRow).Error; err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(toolRow.Meta, `"pending":true`) || !strings.Contains(toolRow.Meta, `"status":"completed"`) {
-		t.Fatalf("父工具行未更新为完成: %s", toolRow.Meta)
+	if strings.Contains(toolRow.Meta, `"pending":true`) || !strings.Contains(toolRow.Meta, `"status":"completed"`) ||
+		child.ParentToolMessageID != toolRow.ID || !strings.Contains(toolRow.Content, child.Result) {
+		t.Fatalf("后台报告未回写原父工具行: %+v", toolRow)
 	}
 	// await 已领取结果，不应再插一条 <subagent_notification> 重复通知。
 	var notices int64
@@ -261,7 +269,11 @@ func TestSubAgentWaitAndList(t *testing.T) {
 		ID: "call-wait", Name: "subagent_wait",
 		Arguments: mustJSONTest(map[string]any{"sessionIds": []uint{fast.ID, slow.ID}, "timeoutSec": 3}),
 	}
-	if stop := s.execSubAgentWait(parent.ID, &parent, context.Background(), call); stop {
+	registered := testRegisteredCall(t, s, parent.ID, call)
+	if err := s.dispatchCall(registered); err != nil {
+		t.Fatal(err)
+	}
+	if stop := s.execSubAgentWait(parent.ID, &parent, context.Background(), registered); stop {
 		t.Fatal("正常等待不应终止会话")
 	}
 	var row model.OpsAgentMessage
