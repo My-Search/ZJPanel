@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/shellexec"
 )
 
@@ -28,6 +30,13 @@ import (
 // 超时即本地收尾：主机侧进程树已由 Agent 自己终止（断连时 Agent 会 closeAllExecs），
 // 面板不能因为收不到最后一帧就把任务永远挂在 running。
 const execCancelAckTimeout = 15 * time.Second
+
+// execDrainGrace 命令退出后等待「输出排空」的宽限期。
+//
+// 管道解耦后 Wait 不再顺带等输出，若立刻收尾，调用方读到的可能是「命令成功但
+// 输出为空」。命令退出时它写过的数据最多还剩一个管道缓冲（64KB），排空在毫秒级
+// 完成；后台子进程可能仍持有写端导致永远等不到 EOF，所以只等有界宽限期。
+const execDrainGrace = 500 * time.Millisecond
 
 // startHostProcess 按通道选路启动命令。shell 为空表示各通道的平台默认外壳，
 // 可选 bash/sh（Unix、Windows 上需有 Git Bash）/powershell（仅 Windows）。
@@ -186,11 +195,28 @@ func startLocalCommandProcess(command, shell string) (commandProcess, error) {
 	}
 	p := &localCommandProcess{cmd: cmd, buf: &outputBuffer{}, done: make(chan struct{})}
 	// stdout/stderr 合并到同一个有界缓冲（Write 带互斥），与 Agent/SSH 通道形态一致。
-	cmd.Stdout = p.buf
-	cmd.Stderr = p.buf
+	//
+	// 这里必须用自建管道 + 独立排空协程，不能直接把 p.buf 赋给 cmd.Stdout：
+	// os/exec 在 Stdout 是 io.Writer（非 *os.File）时会自建管道，而 cmd.Wait 会
+	// 等管道读到 EOF 才返回。命令里若有后台子进程（`sleep 100 &`、`nohup x &`、
+	// 守护脚本），它们继承了管道写端且不会退出 ⇒ 命令本体早已结束，Wait 却一直
+	// 阻塞到子进程退出，表现为 host_exec 卡住直到超时。
+	// 自建管道后由我们决定何时停止读取：Wait 只等命令本体，排空协程在写端全部
+	// 关闭（含后台子进程退出）时自然结束，两者互不阻塞。
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("创建输出管道失败: %w", err)
+	}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
 		return nil, fmt.Errorf("启动命令失败: %w", err)
 	}
+	// 父进程必须立刻关掉写端：否则即使命令退出，排空协程也永远等不到 EOF。
+	_ = pw.Close()
+	drainStop, drainDone := pkg.DrainPipe(pr, p.buf)
 	go func() {
 		err := cmd.Wait()
 		code, errMsg := 0, ""
@@ -202,6 +228,15 @@ func startLocalCommandProcess(command, shell string) (commandProcess, error) {
 				code = -1
 				errMsg = err.Error()
 			}
+		}
+		// 等排空协程把已产生的输出收进缓冲再收尾：管道解耦后 Wait 不再顺带等
+		// 输出，若立刻 finish，调用方读到的可能是「命令成功但输出为空」。
+		// 后台子进程可能仍持有写端，所以只等有界宽限期，超时后停止转发
+		// （读取继续，避免子进程被 SIGPIPE 杀掉或阻塞在满管道上）。
+		select {
+		case <-drainDone:
+		case <-time.After(execDrainGrace):
+			drainStop()
 		}
 		p.finish(code, errMsg)
 	}()

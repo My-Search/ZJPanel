@@ -11,10 +11,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
+	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/shellexec"
 )
 
@@ -25,6 +28,14 @@ const maxExecSessions = 16
 // execOutputChunk 单帧输出上限（base64 后约 43KB），远低于 WS 读限制，
 // 既避免一条 16MB 的命令输出把面板的连接内存打爆，也保证输出能及时前进。
 const execOutputChunk = 32 * 1024
+
+// execDrainGrace 命令退出后等待「输出排空」的宽限期。
+//
+// 管道解耦后 Wait 不再顺带等输出，若立刻回 exec_exit，面板可能先收到退出帧、
+// 后收到 exec_output，表现为「命令成功但输出为空」。命令退出时它写过的数据最多
+// 还剩一个管道缓冲（64KB），排空在毫秒级完成；后台子进程可能仍持有写端导致
+// 永远等不到 EOF，所以只等有界宽限期。
+const execDrainGrace = 500 * time.Millisecond
 
 // agentExecSession 一条运行中的命令。kill 幂等：取消与断连清理可能同时发生。
 type agentExecSession struct {
@@ -67,17 +78,35 @@ func (c *client) execStart(msg map[string]any) {
 	}
 	// stdout/stderr 合并成同一路：SSH 路径也是合并输出，模型看到的形态保持一致。
 	// 同一个 writer 内串行化，跨流顺序不会错乱。
-	cmd.Stdout = &execOutputWriter{c: c, id: id}
-	cmd.Stderr = cmd.Stdout
+	//
+	// 必须用自建管道 + 独立排空协程，不能直接把 writer 赋给 cmd.Stdout：
+	// os/exec 在 Stdout 是 io.Writer（非 *os.File）时会自建管道，而 cmd.Wait 会
+	// 等管道读到 EOF 才返回。命令里若有后台子进程（`sleep 100 &`、`nohup x &`、
+	// 守护脚本），它们继承了管道写端且不会退出 ⇒ 命令本体早已结束，Wait 却一直
+	// 阻塞到子进程退出，面板侧表现为 host_exec 卡住直到超时。
+	// 自建管道后 Wait 只等命令本体，排空协程在写端全部关闭时自然结束。
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		c.sendExecExit(id, -1, "创建输出管道失败: "+err.Error())
+		return
+	}
+	out := &execOutputWriter{c: c, id: id}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
 		c.sendExecExit(id, -1, "启动命令失败: "+err.Error())
 		return
 	}
+	// 父进程必须立刻关掉写端：否则即使命令退出，排空协程也永远等不到 EOF。
+	_ = pw.Close()
 	sess := &agentExecSession{id: id, cmd: cmd}
 	c.execMu.Lock()
 	c.execs[id] = sess
 	c.execMu.Unlock()
 
+	drainStop, drainDone := pkg.DrainPipe(pr, out)
 	go func() {
 		err := cmd.Wait()
 		code, errMsg := 0, ""
@@ -89,6 +118,17 @@ func (c *client) execStart(msg map[string]any) {
 				code = -1
 				errMsg = err.Error()
 			}
+		}
+		// 等排空协程把已产生的输出发完再回 exec_exit：管道解耦后 Wait 不再
+		// 顺带等输出，若直接回退出帧，面板会先收到 exec_exit、后收到 exec_output，
+		// 表现为「命令成功但输出为空」。命令退出时它写过的数据最多还剩一个管道
+		// 缓冲（64KB），排空在毫秒级完成；后台子进程可能仍持有写端导致永远等不到
+		// EOF，所以只等有界宽限期，超时后停止转发（读取继续，避免子进程被 SIGPIPE
+		// 杀掉或阻塞在满管道上）。
+		select {
+		case <-drainDone:
+		case <-time.After(execDrainGrace):
+			drainStop()
 		}
 		c.execMu.Lock()
 		if c.execs != nil && c.execs[id] == sess {
