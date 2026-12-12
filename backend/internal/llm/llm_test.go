@@ -122,6 +122,34 @@ func TestContextLengthErrorNoRetry(t *testing.T) {
 	}
 }
 
+// 413 一定代表请求体超过服务端上限：即使报错没有关键词，也必须按上下文超限处理，
+// 否则调用方不会压缩，用户只会反复看到「模型服务返回 413」。
+func TestPayloadTooLargeIsContextOverflow(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n++
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"error":{"message":"request entity too large"}}`))
+		}))
+		c := NewClient()
+		cfg := Config{BaseURL: srv.URL, Model: "m"}
+		var err error
+		if stream {
+			_, err = c.ChatStream(context.Background(), cfg, []Message{{Role: "user", Content: "hi"}}, nil, nil)
+		} else {
+			_, err = c.Chat(context.Background(), cfg, []Message{{Role: "user", Content: "hi"}}, nil)
+		}
+		srv.Close()
+		if !errors.Is(err, ErrContextLength) {
+			t.Fatalf("stream=%t: 413 应归类为 ErrContextLength: %v", stream, err)
+		}
+		if n != 1 {
+			t.Fatalf("stream=%t: 超限错误不应重试，实际请求 %d 次", stream, n)
+		}
+	}
+}
+
 // 各家网关的「超窗」文案差异很大：识别不到就不会触发压缩，用户只会看到通用报错。
 func TestIsContextLengthErrorVariants(t *testing.T) {
 	for _, msg := range []string{

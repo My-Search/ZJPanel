@@ -180,24 +180,24 @@ func (s *Service) prepareWindow(ctx context.Context, sess *model.OpsAgentSession
 		if !overflow && !a.stale {
 			return rows, nil
 		}
-		boundary := compactBoundary(rows, 0, s.summaryInputBudget())
-		if boundary == 0 {
+		plan, ok := s.planSummary(rows, 0)
+		if !ok {
 			// 窗口开头可能是上一批的悬空工具结果（投影时本来就会被丢弃），
 			// 先去掉它们再找切点，避免因一条孤儿结果让整个会话永久无法继续。
 			if len(rows) > 0 && rows[0].Role == "tool" {
 				for len(rows) > 0 && rows[0].Role == "tool" {
 					rows = rows[1:]
 				}
-				boundary = compactBoundary(rows, 0, s.summaryInputBudget())
+				plan, ok = s.planSummary(rows, 0)
 			}
 		}
-		if boundary == 0 {
+		if !ok {
 			if !overflow {
 				return rows, nil // 剩余内容太少，直接以原文发送，绝不跳过
 			}
 			return nil, fmt.Errorf("无法在消息窗口内找到完整工具批次的边界")
 		}
-		next, err := s.compactPrefix(sess, ctx, cfg, rows, boundary)
+		next, err := s.compactPrefix(sess, ctx, cfg, rows, plan)
 		if err != nil {
 			return nil, err
 		}

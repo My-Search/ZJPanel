@@ -52,7 +52,7 @@ const (
 	maxCtxMessages         = 400    // 送入模型的最大消息条数（安全兜底；常规控制靠上下文压缩）
 	maxToolCallsPerTurn    = 20     // 单轮模型响应最多执行的工具调用数（防止一次响应展开成海量工具调用）
 	compactionTriggerRows  = 300    // 消息行数达到该值也触发压缩（避免短消息长会话被 400 行硬截断后丢失早期上下文）
-	maxCompactionsPerRound = 4      // 单轮最多连续压缩次数（超出窗口很多时一次压不够）
+	maxCompactionsPerRound = 6      // 单轮最多连续压缩次数（超大历史需要多轮才能降到目标水位）
 	defaultContextTokens   = 300000 // 模型上下文窗口默认值（设置页可改）
 	eventDedupeEvery       = 10 * time.Minute
 	streamFlushWindow      = 100 * time.Millisecond // 流式增量合并窗口（delta 帧节流）
@@ -1525,6 +1525,8 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			return
 		}
 		limit := s.contextLimit()
+		threshold := compactionThresholdTokens(limit)
+		target := compactionTargetTokens(limit)
 		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec, isBackgroundSession(sess)))
 		// 真实请求 = 消息 + 工具表；工具表能占几万 token，漏算会让压缩总是慢半拍。
 		toolsTokens := estimateToolsTokens(tools)
@@ -1532,12 +1534,13 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			return estimateMessagesTokens(messages) + toolsTokens
 		}
 
+		// 触发：行数兜底（防止 400 行窗口硬截断丢早期上下文）或 token 越过分级阈值。
 		needCompact := len(rows) > compactionTriggerRows
-		if limit > 0 && requestTokens()*100 > limit*compactionTriggerPct {
+		if threshold > 0 && requestTokens() > threshold {
 			needCompact = true
 		}
 		if needCompact {
-			// 一次压缩只消掉一段；超出窗口很多时必须连续压到阈值以下，
+			// 一次压缩只消掉一段；超出窗口很多时必须连续压到目标水位以下，
 			// 否则下一轮请求注定被模型拒绝，白等一次超时。
 			for i := 0; i < maxCompactionsPerRound; i++ {
 				ok, cerr := s.compactContext(sess, ctx, cfg, rows)
@@ -1550,7 +1553,9 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 				if !loadHistory() {
 					return
 				}
-				if len(rows) <= compactionTriggerRows && (limit <= 0 || requestTokens()*100 <= limit*compactionTriggerPct) {
+				// 目标水位（阈值的75%）而不是刚好卡在阈值上：否则下一轮立刻再次触发，
+				// 形成「压完就压」的抖动。
+				if len(rows) <= compactionTriggerRows && (target <= 0 || requestTokens() <= target) {
 					break
 				}
 			}
@@ -2101,13 +2106,17 @@ func (s *Service) buildContext(sess *model.OpsAgentSession, hosts []model.SshHos
 
 func (s *Service) buildContextFromRows(sess *model.OpsAgentSession, hosts []model.SshHost, siteDomains []string, rawRows []model.OpsAgentMessage) []llm.Message {
 	rows := projectToolHistory(rawRows)
+	// Prune 是请求视图层的可逆裁剪：只裁较旧的工具输出，库里原文、界面与导出都不变。
+	// 占用达到触发阈值的 90% 才启用，平时无感。
+	limit := s.contextLimit()
+	rows = pruneRequestView(rows, limit)
 	memories := s.relatedMemories(sess)
 	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPromptLocalized(s.reg, i18n.LastSeen()))}}
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
 	// 先收集，等这一批 tool 结果全部结束后补一条 user 图片消息，兼容性更好。
 	var pendingToolImages []llm.Part
 	// 单条消息预算只读一次配置：400 条消息逐条查 Setting 会把每轮上下文构建变成几百次 SQL。
-	inlineBudget := s.inlineMessageBudget()
+	inlineBudget := inlineMessageBudgetFor(limit)
 	flushToolImages := func() {
 		if len(pendingToolImages) == 0 {
 			return

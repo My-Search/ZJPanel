@@ -368,12 +368,12 @@ func (c *Client) callOnce(ctx context.Context, cfg Config, req chatRequest) (Mes
 				msg = msg[:300]
 			}
 		}
-		// 上下文超限：不同厂商报错措辞不一，按关键词识别（400/413）。
+		// 上下文超限：不同厂商报错措辞不一，按关键词识别（400）。
+		// 413 无条件视为请求体过大（已超服务端/模型上限），必须压缩后重试。
 		// 不做普通重试——调用方应压缩上下文后重试。
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
-			if isContextLengthError(msg) {
-				return Message{}, false, fmt.Errorf("%w: %s", ErrContextLength, msg)
-			}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge ||
+			(resp.StatusCode == http.StatusBadRequest && isContextLengthError(msg)) {
+			return Message{}, false, fmt.Errorf("%w: %s", ErrContextLength, msg)
 		}
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 		return Message{}, retryable, fmt.Errorf("模型服务返回 %d: %s", resp.StatusCode, msg)
@@ -474,6 +474,11 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 		lastErr = err
 		if ctx.Err() != nil {
 			return Message{}, ctx.Err()
+		}
+		// 上下文超限：降级非流式也只会同样超限，直接交给调用方压缩，
+		// 别再白白多发一次大请求。
+		if errors.Is(err, ErrContextLength) {
+			return Message{}, err
 		}
 		if !retryable {
 			// 4xx：可能是网关不支持 stream，降级非流式兜底一次
@@ -584,10 +589,10 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 				msg = msg[:300]
 			}
 		}
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
-			if isContextLengthError(msg) {
-				return Message{}, false, false, fmt.Errorf("%w: %s", ErrContextLength, msg)
-			}
+		// 413 无条件视为请求体过大；400 按关键词识别（各厂商措辞不一）。
+		if resp.StatusCode == http.StatusRequestEntityTooLarge ||
+			(resp.StatusCode == http.StatusBadRequest && isContextLengthError(msg)) {
+			return Message{}, false, false, fmt.Errorf("%w: %s", ErrContextLength, msg)
 		}
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 		return Message{}, false, retryable, fmt.Errorf("模型服务返回 %d: %s", resp.StatusCode, msg)

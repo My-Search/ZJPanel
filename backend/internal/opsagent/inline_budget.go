@@ -12,7 +12,14 @@ import "strings"
 
 // inlineMessageBudget 单条消息正文的 token 预算（窗口的 1/3，至少 2048）。
 func (s *Service) inlineMessageBudget() int {
-	limit := s.contextLimit()
+	return inlineMessageBudgetFor(s.contextLimit())
+}
+
+// inlineMessageBudgetFor 纯函数版：buildContext 里只读一次配置，避免 400 条消息引来几百次 SQL。
+func inlineMessageBudgetFor(limit int) int {
+	if limit <= 0 {
+		limit = defaultContextTokens
+	}
 	budget := limit / 3
 	if budget < 2048 {
 		budget = 2048
