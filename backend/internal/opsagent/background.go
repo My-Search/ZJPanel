@@ -11,7 +11,7 @@ package opsagent
 //     领取过的任务不再重复通知。
 //
 // 实现约束：
-//   - 运行中的命令句柄（SSH client/session）不可序列化，只存内存；
+//   - 运行中的命令句柄（SSH client/session、Agent exec 流、本地 exec.Cmd）不可序列化，只存内存；
 //   - 任务状态与有界输出落 ops_agent_jobs，面板重启后残留 running 一律标记中断；
 //   - 输出只保留尾部（默认 128KB），避免长命令把 SQLite/WS 撑爆；
 //   - 所有状态读写都走 commandJob.mu，前台转后台与命令完成可能并发。
@@ -223,17 +223,11 @@ func (j *commandJob) viewLocked() JobView {
 
 // startCommandJob 启动命令并把任务登记进内存表。调用前已经创建好工具消息行，
 // 任务状态变化（转后台/完成/终止）会回写这一行。
-func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHost, command string, waitSec int, toolRowID uint, callID string) (*commandJob, error) {
+func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHost, command, shell string, waitSec int, toolRowID uint, callID string) (*commandJob, error) {
 	if s.runningCommandJobCount(sess.ID) >= maxRunningCommandJobs {
 		return nil, fmt.Errorf("本会话后台命令已达上限（%d），请等已有命令完成或终止", maxRunningCommandJobs)
 	}
-	var proc commandProcess
-	var err error
-	if s.startProcess != nil {
-		proc, err = s.startProcess(host, command)
-	} else {
-		proc, err = s.startSSHProcess(host, command)
-	}
+	proc, err := s.startHostProcess(host, command, shell)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +420,7 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 	var in struct {
 		HostID     uint   `json:"hostId"`
 		Command    string `json:"command"`
+		Shell      string `json:"shell"`
 		TimeoutSec int    `json:"timeoutSec"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &in); err != nil {
@@ -460,15 +455,8 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		row := s.addMessage(id, "tool", "错误: 主机不存在", metaToolJSON(call.ID), call.Name, call.Arguments)
 		return row.ID == 0
 	}
-	if host.Local {
-		row := s.addMessage(id, "tool", "错误: 内置本机不支持 SSH 执行（本机操作请使用结构化工具）", metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
-	if host.AuthType == "none" {
-		row := s.addMessage(id, "tool", fmt.Sprintf("错误: 主机 #%d「%s」是 Agent 托管主机，未配置 SSH 凭据，host_exec 不可用；"+
-			"请改用结构化工具，或在主机设置中补充 SSH 凭据", hostID, host.Name), metaToolJSON(call.ID), call.Name, call.Arguments)
-		return row.ID == 0
-	}
+	// 执行通道由 startHostProcess 选路：内置本机在面板进程内执行，Agent 托管主机
+	// 走 Agent 的 exec 流（不需要 SSH 凭据），其余主机走 SSH。这里不再按凭据拦截。
 
 	// 执行期间只保留 pending 状态（前端显示 spinner），不写任何占位“输出”：
 	// 工具尚未返回，写文案会让用户误以为命令已经返回或已转后台。
@@ -478,7 +466,7 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 		s.finish(id, "error", "工具结果落库失败，已停止会话")
 		return true
 	}
-	job, err := s.startCommandJob(sess, host, command, waitSec, row.ID, call.ID)
+	job, err := s.startCommandJob(sess, host, command, in.Shell, waitSec, row.ID, call.ID)
 	if err != nil {
 		s.updateMessage(row.ID, "错误: "+err.Error(), metaToolJSON(call.ID))
 		return false

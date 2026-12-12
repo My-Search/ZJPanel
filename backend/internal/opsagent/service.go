@@ -107,7 +107,8 @@ type Service struct {
 	jobMu       sync.Mutex
 	jobs        map[uint]*commandJob // 任务 ID -> 运行句柄
 	jobNoticeMu sync.Mutex           // 完成通知领取互斥（与子代理通知分开，避免互相阻塞）
-	// startProcess 命令进程启动器（默认走 SSH）；测试可替换为内存假进程。
+	// startProcess 命令进程启动器（默认按通道自动选路：本机 os/exec、Agent exec 流、SSH）；
+	// 非 nil 时完全接管，测试替换为内存假进程。
 	startProcess func(host model.SshHost, command string) (commandProcess, error)
 
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入

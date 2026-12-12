@@ -113,11 +113,13 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 	}
 	if allowSSH && mode != ModeObserve {
 		out = append(out, agentTool{Name: "host_exec",
-			Desc: "在指定主机上通过 SSH 执行一段 shell 命令（输出截断）。默认前台阻塞等待 180 秒，超时后命令不终止、自动转后台并返回 cmd:<id>；" +
+			Desc: "在指定主机上执行一段 shell 命令（输出截断）。执行通道按主机自动选：Agent 托管主机由主机 Agent 本机执行（不需要 SSH），内置本机在面板进程内执行，其余主机走 SSH。默认前台阻塞等待 180 秒，超时后命令不终止、自动转后台并返回 cmd:<id>；" +
 				"随后用 await 等待结果或用 cancel 终止，不能把任务悬空。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"hostId":  map[string]any{"type": "integer", "description": "主机 ID；省略时使用会话绑定主机"},
 				"command": map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
+				"shell": map[string]any{"type": "string", "enum": []string{"sh", "bash", "cmd", "powershell"},
+					"description": "可选外壳，省略=目标平台默认（Unix sh -lc、Windows cmd /c）；Windows 可用 powershell，Unix 可用 bash"},
 				"timeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": hostExecMaxWaitSec,
 					"description": "前台阻塞等待秒数，默认 180；超时自动转后台继续运行，不会终止命令"},
 			}, "required": []string{"command"}},

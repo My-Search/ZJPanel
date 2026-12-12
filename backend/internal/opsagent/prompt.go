@@ -155,7 +155,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动通知并附报告，主动 await 则直接返回结果。需要立刻拿结果时传 run_in_background=false，或用 await 按 targets=[\"sub:<id>\"] 等待指定子代理；subagent_list 查看当前子代理状态。本轮结束时若子代理仍在运行，系统会提醒你 await 或 cancel，不能直接收尾。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
 	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
 	b.WriteString("- cancel：终止后台命令/子代理。targets 同 await；不需要后台结果时必须显式终止，不能让任务悬空。\n")
-	b.WriteString("- host_exec：经 SSH 在远程主机执行命令。默认前台阻塞等待 180 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止。\n")
+	b.WriteString("- host_exec：在主机上执行命令，三条通道自动选（Agent 托管主机由 Agent 本机执行、内置本机在面板进程内执行、其余主机走 SSH），对模型没有区别，也不需要先确认主机有没有 SSH 凭据。默认前台阻塞等待 180 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止。需要指定解释器时传 shell=sh/bash/cmd/powershell，省略即目标平台默认。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 

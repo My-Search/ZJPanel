@@ -109,13 +109,15 @@ func agentCaps() []string {
 	// relay 是跨主机转发的面板中继接入，纯用户态出站 WS，Linux/Windows 都支持。
 	// tunnel 是三层隧道（TUN 网卡 + 路由注入）：Linux /dev/net/tun、Windows Wintun、
 	// macOS utun，三平台都具备。
+	// exec 是非交互命令执行（host_exec 的 Agent 通道）：面板据此把命令下发给 Agent，
+	// 不再要求目标机开放 SSH 或配置凭据；旧 Agent 没有该能力位，面板会提示升级。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "upgrade", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "relay", "tunnel", "shell"}
 	}
 }
 

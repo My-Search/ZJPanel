@@ -68,6 +68,10 @@ type client struct {
 	// 交互式终端：一个 Agent 可同时承载少量 shell 会话。
 	shellMu sync.Mutex
 	shells  map[string]*agentShellSession
+
+	// 非交互命令执行（host_exec 的 Agent 通道）：一次 exec_start 一条命令。
+	execMu sync.Mutex
+	execs  map[string]*agentExecSession
 }
 
 // activeClient 当前活跃的控制连接，供没有 client 引用的辅助 goroutine
@@ -319,6 +323,8 @@ func (c *client) connect(ctx context.Context) error {
 		cancel()
 		// 连接断开后 shell 已无人消费输出：立即结束本地进程，避免留下孤儿终端。
 		c.closeAllShells()
+		// 命令同理：输出无人接收，继续跑只会在主机上留下管不到的进程。
+		c.closeAllExecs()
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 		c.conn = nil
 	}()
@@ -424,6 +430,10 @@ func (c *client) connect(ctx context.Context) error {
 			c.shellResize(msg)
 		case "shell_close":
 			c.shellClose(msg)
+		case "exec_start":
+			c.execStart(msg)
+		case "exec_cancel":
+			c.execCancel(msg)
 		}
 	}
 }

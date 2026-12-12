@@ -149,6 +149,10 @@ type Service struct {
 	shellMu sync.Mutex
 	shells  map[string]*ShellStream
 
+	// 非交互命令执行：面板侧执行流（host_exec 的 Agent 通道），同为数据面桥接。
+	execMu sync.Mutex
+	execs  map[string]*ExecStream
+
 	// tunnelStatus 隧道状态回报回调（由 boot 注入 mesh 服务）。
 	tunnelStatus TunnelStatusHook
 
@@ -175,6 +179,7 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		transfers:    map[uint]*transferSession{},
 		tickets:      map[string]transferTicket{},
 		shells:       map[string]*ShellStream{},
+		execs:        map[string]*ExecStream{},
 		sampleAt:     map[uint]time.Time{},
 	}
 	s.failStaleTransfers()
@@ -417,6 +422,7 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 		// 被新连接替换时旧 serve 也会走到这里，不能把新连接的状态标成离线；
 		// 但旧连接上打开的 shell 已经随连接断开，必须逐个通知关闭。
 		s.closeShellsForConn(ac, "Agent 连接断开")
+		s.closeExecsForConn(ac, "Agent 连接断开")
 		if removed {
 			s.markOffline(hostID)
 		}
@@ -472,6 +478,10 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			s.onShellOutput(hostID, msg)
 		case "shell_exit":
 			s.onShellExit(hostID, msg)
+		case "exec_output":
+			s.onExecOutput(hostID, msg)
+		case "exec_exit":
+			s.onExecExit(hostID, msg)
 		case "tunnel_status":
 			s.onTunnelStatus(hostID, msg)
 		}
@@ -691,8 +701,11 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 		return false
 	}
 	// 旧库/旧 Agent 可能没有 os 字段；沿用「老 Linux」语义，但不含新协议能力。
+	// exec 也属于新协议（exec_start 未被识别的 Agent 会静默忽略帧，任务就永远等不到结果），
+	// 旧 Agent 必须由面板明确拒绝并提示升级。
 	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" &&
-		cap != "fsresolve" && cap != "fsread" && cap != "fsreadwin" && cap != "fswrite" && cap != "processes"
+		cap != "fsresolve" && cap != "fsread" && cap != "fsreadwin" && cap != "fswrite" && cap != "processes" &&
+		cap != "exec"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。

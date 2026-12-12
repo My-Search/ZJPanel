@@ -381,3 +381,28 @@ Agent `hello` 新增 `osName/osVersion/kernel/deviceModel/cpuModel/cores/caps`�
 **分发**：`scripts/build-agents.sh` 交叉编译 5 个平台并 `gzip -9 -n` 到 `backend/internal/agentbin/bin`；Dockerfile 的 `agents` 阶段与 Release 在构建面板前执行，`agentbin` 用 `go:embed` 内置，运行时 `/api/agent/bin/os/:goos/:arch` 直接解压下发，旧 `/api/agent/bin/:arch` 固定 Linux 兼容老 Agent。面板自身更新仍走 `ZJPANEL_UPDATE_URL`，与 Agent 分发无关。
 
 验证：Windows 本机两端 Agent 控制台进程，5MB 文件 A→B 传输成功且 SHA256 一致；覆盖开关/目标已存在拒绝/embedded PE 下载 SHA 校验通过；`go test ./...` 与前端 `npm run build` 通过。
+
+### 非交互命令执行（exec，2026-12）
+
+背景：`host_exec` 原先只有 SSH 一条实现，Agent 托管主机（`authType=none`）直接被拒。但 Agent 本身就是面板在该机上的常驻进程，执行命令不该再依赖 SSH 凭据。
+
+**协议**（控制 WS 数据面，不进 `agent_commands` 队列；队列是「一次请求一次 ack」的短指令模型，没有流式输出/中途取消）：
+
+| 帧 | 方向 | 字段 |
+|---|---|---|
+| `exec_start` | 面板 → Agent | `id`、`command`、`shell?`、`cwd?` |
+| `exec_cancel` | 面板 → Agent | `id` |
+| `exec_output` | Agent → 面板 | `id`、`data`（base64，单帧 ≤32KB） |
+| `exec_exit` | Agent → 面板 | `id`、`code`、`error?` |
+
+**为什么不用交互 shell（PTY）**：PTY 会带提示符、回显、颜色与换行转换，退出码也不可靠，直接喂给模型就是脏数据；且 PTY 会话没有「一条命令开一次、跑完即完」的生命周期。
+
+**实现要点**
+
+- 能力位 `exec`（Linux/Windows/macOS 全平台）；旧 Agent 无该能力位时面板明确提示升级，不静默回退（旧 Agent 会静默忽略 `exec_start`，命令永远等不到结果）。
+- 平台外壳在 `internal/shellexec`：Unix 默认 `sh -lc`（`-l` 让 PATH 与登录一致），Windows 默认 `cmd /d /s /c`；`shell` 可显式指定 bash / powershell；不支持的外壳明确报错，不静默降级。
+- 进程以独立会话/进程组启动：取消按整棵树终止（Unix `kill -pgid`，Windows `taskkill /T`），只杀首进程会留下孤儿。
+- 连接断开时 Agent 侧 `closeAllExecs` 立即终止本连接上的所有命令；面板侧 `closeExecsForConn` 把所有执行流回调成失败，避免 `ops_agent_jobs` 永远停在 running。
+- 面板 `internal/agent` 的 `ExecStream` 实现 `commandProcess` 接口，因此 `host_exec` 的前台等待/超时转后台/`await`/`cancel`/输出截尾全部复用原有实现，无需另写一套后台逻辑。
+- 三条通道按主机自动选路（`opsagent.startHostProcess`）：内置本机 → 面板进程内 `os/exec`；Agent 在线且有 `exec` → Agent；否则有 SSH 凭据 → SSH。
+
