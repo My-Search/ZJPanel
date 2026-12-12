@@ -3,7 +3,6 @@
 package procstat
 
 import (
-	"encoding/binary"
 	"testing"
 	"unsafe"
 )
@@ -17,10 +16,10 @@ func TestETWStructSizes(t *testing.T) {
 	}{
 		{"wnodeHeader", unsafe.Sizeof(wnodeHeader{}), 48},
 		{"eventTraceProperties", unsafe.Sizeof(eventTraceProperties{}), 120},
-		{"traceLogfileHeader", unsafe.Sizeof(traceLogfileHeader{}), 304},
+		{"traceLogfileHeader", unsafe.Sizeof(traceLogfileHeader{}), 280},
 		{"eventTraceHeader", unsafe.Sizeof(eventTraceHeader{}), 48},
 		{"eventTrace", unsafe.Sizeof(eventTrace{}), 88},
-		{"eventTraceLogfile", unsafe.Sizeof(eventTraceLogfile{}), 472},
+		{"eventTraceLogfile", unsafe.Sizeof(eventTraceLogfile{}), 448},
 		{"eventHeader", unsafe.Sizeof(eventHeader{}), 80},
 		{"eventRecord", unsafe.Sizeof(eventRecord{}), 112},
 	}
@@ -31,51 +30,70 @@ func TestETWStructSizes(t *testing.T) {
 	}
 }
 
-func TestParseNetEventPayload(t *testing.T) {
-	v4 := make([]byte, 20)
-	binary.LittleEndian.PutUint32(v4[0:], 4242)
-	binary.LittleEndian.PutUint32(v4[4:], 1500)
-	if pid, size, ok := parseNetEventPayload(v4); !ok || pid != 4242 || size != 1500 {
-		t.Fatalf("IPv4 payload parsed as pid=%d size=%d ok=%v", pid, size, ok)
+// 光看总大小不够：字段偏移错了照样会静默失效。EventRecordCallback 偏 24 字节时，
+// ETW 在真实偏移上读到 NULL，会话正常但回调永不触发（v1.20.1 之前就是这样）。
+func TestETWStructOffsets(t *testing.T) {
+	logfile := eventTraceLogfile{}
+	if off := unsafe.Offsetof(logfile.EventRecordCallback); off != 424 {
+		t.Errorf("EventRecordCallback offset = %d, want 424", off)
+	}
+	if off := unsafe.Offsetof(logfile.Context); off != 440 {
+		t.Errorf("Context offset = %d, want 440", off)
+	}
+	if off := unsafe.Offsetof(logfile.LogfileHeader); off != 120 {
+		t.Errorf("LogfileHeader offset = %d, want 120", off)
 	}
 
-	v6 := make([]byte, 44)
-	binary.LittleEndian.PutUint32(v6[0:], 7)
-	binary.LittleEndian.PutUint32(v6[4:], 64<<10)
-	if pid, size, ok := parseNetEventPayload(v6); !ok || pid != 7 || size != 64<<10 {
-		t.Fatalf("IPv6 payload parsed as pid=%d size=%d ok=%v", pid, size, ok)
+	header := traceLogfileHeader{}
+	for _, c := range []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"LoggerName", unsafe.Offsetof(header.LoggerName), 56},
+		{"LogFileName", unsafe.Offsetof(header.LogFileName), 64},
+		{"TimeZone", unsafe.Offsetof(header.TimeZone), 72},
+		{"BootTime", unsafe.Offsetof(header.BootTime), 248},
+	} {
+		if c.got != c.want {
+			t.Errorf("traceLogfileHeader.%s offset = %d, want %d", c.name, c.got, c.want)
+		}
 	}
 
-	// 事件正文比 IPv6 更长（新系统追加了字段）：前两个字段依旧是 PID/size
-	long := make([]byte, 28)
-	binary.LittleEndian.PutUint32(long[0:], 11)
-	binary.LittleEndian.PutUint32(long[4:], 2048)
-	if pid, size, ok := parseNetEventPayload(long); !ok || pid != 11 || size != 2048 {
-		t.Fatalf("扩展长度 payload 解析错误: pid=%d size=%d ok=%v", pid, size, ok)
+	rec := eventRecord{}
+	if off := unsafe.Offsetof(rec.UserDataLength); off != 86 {
+		t.Errorf("UserDataLength offset = %d, want 86", off)
 	}
-
-	if _, _, ok := parseNetEventPayload([]byte{1, 2, 3}); ok {
-		t.Fatal("其它长度的事件不应被当作网络事件")
-	}
-	if _, _, ok := parseNetEventPayload(nil); ok {
-		t.Fatal("空 payload 不应被解析")
+	if off := unsafe.Offsetof(rec.UserData); off != 96 {
+		t.Errorf("UserData offset = %d, want 96", off)
 	}
 }
 
-func TestNetEventDirection(t *testing.T) {
-	send := []uint16{10, 12, 14, 16}
-	recv := []uint16{11, 13, 15, 17}
-	for _, id := range send {
-		if out, ok := netEventDirection(id); !ok || !out {
-			t.Fatalf("event %d 应为发送方向", id)
-		}
+// FlushTimer 是「网速稳不稳定」的关键参数，退化成 0 会重新出现长时间 0 + 尖峰。
+func TestETWSessionPropsFlushTimer(t *testing.T) {
+	s := &windowsNetSampler{sessionName: "ZJPanel-ProcNet-test"}
+	props := s.buildProps()
+	p := (*eventTraceProperties)(unsafe.Pointer(&props[0]))
+	if eventTraceFlushSeconds != 1 {
+		t.Fatalf("eventTraceFlushSeconds = %d，实时投递需要 1 秒", eventTraceFlushSeconds)
 	}
-	for _, id := range recv {
-		if out, ok := netEventDirection(id); !ok || out {
-			t.Fatalf("event %d 应为接收方向", id)
-		}
+	if p.FlushTimer != 1 {
+		t.Fatalf("FlushTimer = %d, want 1 秒", p.FlushTimer)
 	}
-	if _, ok := netEventDirection(99); ok {
-		t.Fatal("未知事件号不应参与统计")
+	if p.LogFileMode&eventTraceRealTimeMode == 0 {
+		t.Fatal("实时会话必须设置 EVENT_TRACE_REAL_TIME_MODE")
+	}
+	if p.LoggerNameOffset == 0 || int(p.LoggerNameOffset)+2*(len(s.sessionName)+1) != len(props) {
+		t.Fatalf("LoggerNameOffset = %d 与缓冲区长度 %d 对不上", p.LoggerNameOffset, len(props))
+	}
+}
+
+// EVENT_RECORD 回调模式的标志位：0x1000 是 RAW_TIMESTAMP，不是 EVENT_RECORD。
+func TestETWProcessTraceModeEvent(t *testing.T) {
+	if processTraceModeEvent != 0x10000000 {
+		t.Fatalf("processTraceModeEvent = %#x, want 0x10000000（PROCESS_TRACE_MODE_EVENT_RECORD）", processTraceModeEvent)
+	}
+	if processTraceModeEvent&0x1000 != 0 {
+		t.Fatal("processTraceModeEvent 不能包含 PROCESS_TRACE_MODE_RAW_TIMESTAMP(0x1000)")
 	}
 }
