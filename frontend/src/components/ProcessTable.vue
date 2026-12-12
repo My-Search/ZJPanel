@@ -30,7 +30,8 @@
       <span>{{ summary }}</span>
       <span class="pt-hint">{{ t('monitor.process.coreHint') }}</span>
     </div>
-    <div v-if="!narrow && !netSupported" class="pt-hint pt-nethint">{{ t('monitor.process.netUnavailable') }}</div>
+    <div v-if="!netSupported" class="pt-hint pt-nethint">{{ t('monitor.process.netUnavailable') }}</div>
+    <div v-if="narrow" class="pt-hint pt-nethint">{{ t('monitor.process.scrollHint') }}</div>
 
     <a-table
       :data-source="rows"
@@ -39,7 +40,7 @@
       size="small"
       :loading="loading && !rows.length"
       :pagination="false"
-      :scroll="{ x: narrow ? 420 : 1120, y: 360 }"
+      :scroll="{ x: narrow ? 620 : 1120, y: 360 }"
       :locale="{ emptyText: t('monitor.process.empty') }"
       @change="onTableChange"
     >
@@ -147,18 +148,23 @@ const orderOf = (key: string) =>
   sortKey.value === key ? (sortOrder.value === 'descend' ? 'descend' : 'ascend') : null
 
 const columns = computed<any[]>(() => {
+  // 移动端也要能看到新增的网速/磁盘列（表格可横向滚动）：技术列只压缩宽度，
+  // 不隐藏数据；「用户/状态/线程/启动时间」这类补充信息在窄屏才省略。
+  const w = narrow.value
+    ? { pid: 68, cpu: 76, mem: 96, io: 112 }
+    : { pid: 80, cpu: 92, mem: 120, io: 148 }
   const cols: any[] = [
-    { title: t('monitor.process.pid'), dataIndex: 'pid', key: 'pid', width: 80, sorter: true, sortOrder: orderOf('pid') },
+    { title: t('monitor.process.pid'), dataIndex: 'pid', key: 'pid', width: w.pid, sorter: true, sortOrder: orderOf('pid') },
     { title: t('monitor.process.name'), dataIndex: 'name', key: 'name', sorter: true, sortOrder: orderOf('name'), ellipsis: true },
-    { title: t('monitor.process.cpu'), dataIndex: 'cpu', key: 'cpu', width: 92, align: 'right', sorter: true, sortOrder: orderOf('cpu') },
-    { title: t('monitor.process.memory'), dataIndex: 'rss', key: 'mem', width: 120, align: 'right', sorter: true, sortOrder: orderOf('mem') },
+    { title: t('monitor.process.cpu'), dataIndex: 'cpu', key: 'cpu', width: w.cpu, align: 'right', sorter: true, sortOrder: orderOf('cpu') },
+    { title: t('monitor.process.memory'), dataIndex: 'rss', key: 'mem', width: w.mem, align: 'right', sorter: true, sortOrder: orderOf('mem') },
   ]
-  if (narrow.value) return cols
   // 网速列只在采样器支持时出现（Linux inet_diag、Windows ETW 需管理员、macOS nettop）
   if (netSupported.value) {
-    cols.push({ title: t('monitor.process.net'), key: 'net', width: 148, align: 'right', sorter: true, sortOrder: orderOf('net') })
+    cols.push({ title: t('monitor.process.net'), key: 'net', width: w.io, align: 'right', sorter: true, sortOrder: orderOf('net') })
   }
-  cols.push({ title: t('monitor.process.disk'), key: 'disk', width: 148, align: 'right', sorter: true, sortOrder: orderOf('disk') })
+  cols.push({ title: t('monitor.process.disk'), key: 'disk', width: w.io, align: 'right', sorter: true, sortOrder: orderOf('disk') })
+  if (narrow.value) return cols
   if (isWindows.value) {
     return cols.concat([
       { title: t('monitor.process.startedAt'), dataIndex: 'startedAt', key: 'startedAt', width: 150 },
