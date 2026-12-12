@@ -41,6 +41,11 @@ func buildNLMsg(msgType uint16, payload []byte) []byte {
 }
 
 func TestBuildDiagRequest(t *testing.T) {
+	// idiag_ext 必须是 INET_DIAG_INFO 对应的位（1<<1 = 2）；写成 1<<2 会变成 VEGASINFO，
+	// 拿不到 tcp_info，所有进程网速恒为 0。
+	if idiagExtInfo != 2 {
+		t.Fatalf("idiagExtInfo = %d, want 2 (1 << (INET_DIAG_INFO-1))", idiagExtInfo)
+	}
 	req := buildDiagRequest(10, 6) // AF_INET6 + IPPROTO_TCP
 	if got := binary.LittleEndian.Uint32(req[0:]); int(got) != len(req) {
 		t.Fatalf("nlmsg_len = %d, want %d", got, len(req))
@@ -51,7 +56,7 @@ func TestBuildDiagRequest(t *testing.T) {
 	if got := binary.LittleEndian.Uint16(req[6:]); got != nlFlagRequest|nlFlagDump {
 		t.Fatalf("nlmsg_flags = %#x, want %#x", got, nlFlagRequest|nlFlagDump)
 	}
-	if req[16] != 10 || req[17] != 6 || req[18] != idiagExtInfo {
+	if req[16] != 10 || req[17] != 6 || req[18] != 2 {
 		t.Fatalf("inet_diag_req_v2 头字段错误: family=%d proto=%d ext=%d", req[16], req[17], req[18])
 	}
 	if got := binary.LittleEndian.Uint32(req[20:]); got != 0xFFFFFFFF {

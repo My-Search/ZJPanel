@@ -24,8 +24,11 @@ const (
 	nlmsgDone        = 3
 	nlmsgError       = 2
 
-	inetDiagInfo = 2      // INET_DIAG_INFO 属性类型
-	idiagExtInfo = 1 << 2 // idiag_ext 位掩码：带上 INFO 属性
+	inetDiagInfo = 2 // INET_DIAG_INFO 属性类型
+	// idiagExtInfo 是请求里 idiag_ext 的位掩码：内核按 1 << (INET_DIAG_INFO - 1) 判断
+	// 是否需要下发 INET_DIAG_INFO 属性（即 1<<1 = 2）。写成 1<<2 会变成 VEGASINFO，
+	// 结果拿不到 tcp_info，所有套接字的累计字节都是 0。
+	idiagExtInfo = 1 << (inetDiagInfo - 1)
 
 	diagMsgLen = 72 // struct inet_diag_msg
 

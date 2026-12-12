@@ -4,8 +4,10 @@ package procstat
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,9 +26,10 @@ import (
 // 报文结构（nlmsghdr / inet_diag_msg / tcp_info）的解析在 diag_parse.go。
 
 type linuxNetSampler struct {
-	mu   sync.Mutex
-	prev map[uint32]netCounter // inode → 上次观测的累计字节
-	acc  map[int32]netCounter  // pid  → 本次会话累计字节
+	mu     sync.Mutex
+	prev   map[uint32]netCounter // inode → 上次观测的累计字节
+	acc    map[int32]netCounter  // pid  → 本次会话累计字节
+	warned bool
 }
 
 func newNetSampler() netSampler {
@@ -43,6 +46,17 @@ func (s *linuxNetSampler) Sample(pids []int32) (map[int32]netCounter, bool) {
 	}
 	socks, err := dumpTcpSockets()
 	if err != nil {
+		return nil, false
+	}
+	if len(socks) == 0 && tcpSocketsVisible() {
+		s.mu.Lock()
+		warn := !s.warned
+		s.warned = true
+		s.mu.Unlock()
+		if warn {
+			slog.Warn("进程网速不可用：内核有 TCP 连接，但 inet_diag 未解析出套接字",
+				"hint", "已自动隐藏网速列，避免显示假的 0 B/s；请检查内核版本与容器权限")
+		}
 		return nil, false
 	}
 	owners := socketOwners(pids)
@@ -93,6 +107,25 @@ func socketOwners(pids []int32) map[uint32]int32 {
 		}
 	}
 	return owners
+}
+
+// tcpSocketsVisible 直接读 /proc/net/tcp{,6} 判断内核里到底有没有 TCP 套接字。
+// 用作 inet_diag 解析的自检：内核明明有连接、dump 却一条都没解析出来时，说明
+// 报文解析与内核不匹配，此时返回「不支持」让 UI 隐藏网速列，而不是给所有进程
+// 显示假 0 B/s（v1.18.3 之前就是这种静默失败）。
+func tcpSocketsVisible() bool {
+	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		s := string(b)
+		i := strings.IndexByte(s, '\n') // 跳过表头
+		if i >= 0 && strings.TrimSpace(s[i+1:]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // dumpTcpSockets 一次 dump IPv4 + IPv6 的全部 TCP 套接字。
