@@ -107,6 +107,10 @@ type Plugin struct {
 	// 裸 map 并发写会直接触发 Go runtime fatal（concurrent map writes，整进程被杀）。
 	// 与 p.mu 分开，避免「持 p.mu 时调 schedule」形成锁序依赖。
 	entryMu sync.Mutex
+	// badgeMu 串行化菜单角标下发；badgeSeq/badgeDone 丢弃乱序的旧值（均由 p.mu 保护）。
+	badgeMu   sync.Mutex
+	badgeSeq  int64
+	badgeDone int64
 	// unsubTZ 取消面板时区变更订阅（插件卸载时）。
 	unsubTZ func()
 }
@@ -686,7 +690,35 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.trimRunsLocked()
 	p.mu.Unlock()
 	go p.execute(ctx, cancel, hc, run)
+	p.syncMenuBadge()
 	return run, nil
+}
+
+// syncMenuBadge 把「进行中的执行数」同步到侧栏菜单角标（无执行时清除）。
+// 插件未初始化 / 测试环境没有运行时上下文时静默跳过。
+// 用递增序号丢弃乱序下发：短命令可能在 startRun 的角标还没发出时已结束，
+// 若不加序号，迟到的旧值（1）会把已结束的 0 覆盖回去。
+func (p *Plugin) syncMenuBadge() {
+	if p.ctx == nil {
+		return
+	}
+	p.mu.Lock()
+	p.badgeSeq++
+	seq := p.badgeSeq
+	n := 0
+	for _, run := range p.runs {
+		if run.status == "running" {
+			n++
+		}
+	}
+	p.mu.Unlock()
+	p.badgeMu.Lock()
+	defer p.badgeMu.Unlock()
+	if seq <= p.badgeDone {
+		return
+	}
+	p.badgeDone = seq
+	p.ctx.SetMenuBadge(n)
 }
 
 // stopRun 停止进行中的执行（面板「停止」）：取消 ctx，本机进程按进程组回收，远端断开 SSH 会话。
@@ -892,6 +924,7 @@ func (p *Plugin) finishRun(run *liveRun, status string, exitCode int, timedOut b
 		}
 	}
 	p.mu.Unlock()
+	p.syncMenuBadge()
 	return rl
 }
 

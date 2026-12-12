@@ -62,6 +62,7 @@ func (p *P) OnInit(ctx sdk.Context) error {
 角标是纯运行时状态，不落库；插件每次变化时调用一次即可，面板通过 `plugin-menu` WS 主题实时推力给已打开的面板页面。插件停用、重启或面板重启后角标自动归零。
 
 `backend/plugins/browser/` 就是用它展示「浏览器已打开标签页数」：启动/打开/关闭/停止/空闲回收时同步 `len(tabs)`。
+`backend/plugins/cronjobs/`（定时任务）与 `backend/plugins/webhooks/` 用它展示「进行中的执行数」：每次触发执行 +1、收尾时 -1，全部结束自动清除；短命令可能在角标还没发出时已结束，所以两个插件都用递增序号丢弃乱序下发，避免旧值把清零覆盖回去。
 
 ### 插件国际化
 

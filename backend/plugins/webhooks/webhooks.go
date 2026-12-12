@@ -79,13 +79,16 @@ type liveRun struct {
 }
 
 type Plugin struct {
-	ctx      sdk.Context
-	mu       sync.Mutex
-	hooks    map[string]*Hook
-	logs     map[string][]RunLog // 每 hook 环形保留最近 10 次（已结束）
-	runs     map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
-	runOrder []string            // run 插入顺序，用于淘汰旧记录
-	smtp     struct{ server, user, pass, from string }
+	ctx       sdk.Context
+	mu        sync.Mutex
+	hooks     map[string]*Hook
+	logs      map[string][]RunLog // 每 hook 环形保留最近 10 次（已结束）
+	runs      map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
+	runOrder  []string            // run 插入顺序，用于淘汰旧记录
+	badgeMu   sync.Mutex          // 串行化菜单角标下发
+	badgeSeq  int64               // 每次状态变化递增（由 p.mu 保护）
+	badgeDone int64               // 已下发到的序号（由 badgeMu 保护）
+	smtp      struct{ server, user, pass, from string }
 }
 
 func New() sdk.Plugin {
@@ -641,7 +644,35 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.trimRunsLocked()
 	p.mu.Unlock()
 	go p.execute(ctx, cancel, hc, run)
+	p.syncMenuBadge()
 	return run, nil
+}
+
+// syncMenuBadge 把「进行中的执行数」同步到侧栏菜单角标（无执行时清除）。
+// 插件未初始化 / 测试环境没有运行时上下文时静默跳过。
+// 用递增序号丢弃乱序下发：短命令可能在 startRun 的角标还没发出时已结束，
+// 若不加序号，迟到的旧值（1）会把已结束的 0 覆盖回去。
+func (p *Plugin) syncMenuBadge() {
+	if p.ctx == nil {
+		return
+	}
+	p.mu.Lock()
+	p.badgeSeq++
+	seq := p.badgeSeq
+	n := 0
+	for _, run := range p.runs {
+		if run.status == "running" {
+			n++
+		}
+	}
+	p.mu.Unlock()
+	p.badgeMu.Lock()
+	defer p.badgeMu.Unlock()
+	if seq <= p.badgeDone {
+		return
+	}
+	p.badgeDone = seq
+	p.ctx.SetMenuBadge(n)
 }
 
 // stopRun 停止进行中的执行（面板「停止」）：取消 ctx，本机进程按进程组回收，远端断开 SSH 会话。
@@ -805,6 +836,7 @@ func (p *Plugin) finishRun(run *liveRun, status string, exitCode int) RunLog {
 		}
 	}
 	p.mu.Unlock()
+	p.syncMenuBadge()
 	return rl
 }
 
