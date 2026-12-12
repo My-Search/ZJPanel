@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/docker/docker/pkg/stdcopy"
@@ -28,10 +29,41 @@ func (s *Server) registerMCPOpsTools() {
 
 // ---------------- app_admin：应用（docker compose）全生命周期 ----------------
 
+// resolveProjectID 解析应用标识：优先 projectId，其次 dir（目录）。
+//
+// 为什么两者都收：模型手里常常只有目录（刚用 host_exec 部署完、或从 app_admin list
+// 里读到 dir），而多数 action 只认 projectId。以前传 dir 会得到「项目不存在」这种
+// 看不出原因的报错，模型只能反复试。这里统一按目录反查一次，并在查不到时把
+// 「先 scan」这条出路直接写进错误里。
+func (s *Server) resolveProjectID(args map[string]any) (uint, error) {
+	if pid := mcpUint(args, "projectId"); pid != 0 {
+		return pid, nil
+	}
+	dir := mcpStr(args, "dir")
+	if dir == "" {
+		return 0, fmt.Errorf("需要 projectId（app_admin action=list 返回）；也可传 dir 由面板按目录反查")
+	}
+	var rec model.ComposeProject
+	if err := s.db.Where("dir = ?", filepath.Clean(dir)).First(&rec).Error; err != nil {
+		return 0, fmt.Errorf("目录 %s 尚未登记为应用：先执行 app_admin action=scan 同步 compose 根目录，"+
+			"或用 action=import（dir+domain+port）导入并建站", dir)
+	}
+	return rec.ID, nil
+}
+
+// siteByDomain 按域名查站点（用于「站点已存在」时给出可执行的下一步）。
+func (s *Server) siteByDomain(domain string) *model.Site {
+	var st model.Site
+	if err := s.db.Where("domain = ?", domain).First(&st).Error; err != nil {
+		return nil
+	}
+	return &st
+}
+
 func (s *Server) regAppAdmin() {
 	props := map[string]any{
 		"projectId":   map[string]any{"type": "integer", "description": "应用项目 ID（app_admin list 返回）"},
-		"dir":         map[string]any{"type": "string", "description": "compose 项目绝对目录（宿主机路径）"},
+		"dir":         map[string]any{"type": "string", "description": "compose 项目绝对目录（宿主机路径）；多数 action 可用它代替 projectId，面板按目录反查应用"},
 		"file":        map[string]any{"type": "string", "description": "compose 文件名（空 = 一级；同目录 docker-compose.<name>.yml 为二级变体）"},
 		"service":     map[string]any{"type": "string", "description": "compose 服务名"},
 		"port":        map[string]any{"type": "string", "description": "服务发布端口（容器端口或 host:container 片段）"},
@@ -49,21 +81,21 @@ func (s *Server) regAppAdmin() {
 		{Name: "scan", Desc: "扫描 compose 根目录并同步项目记录", Mut: true},
 		{Name: "parse", Desc: "只解析目录中的 compose 项目（不写库），用于导入前预览"},
 		{Name: "hidden", Desc: "列出已从面板删除、可恢复的应用"},
-		{Name: "import", Desc: "按目录导入应用并绑定一个反代站点", Mut: true},
-		{Name: "add_site", Desc: "给已有应用再绑定一个网站（projectId+domain+port/service）", Mut: true},
+		{Name: "import", Desc: "按目录导入应用并绑定一个反代站点（dir+domain+port）；域名已存在时返回 site_exists 与 adopt 指引", Mut: true},
+		{Name: "add_site", Desc: "给已有应用再绑定一个网站（projectId 或 dir + domain + port/service）", Mut: true},
 		{Name: "adoptable", Desc: "列出尚无应用归属的已有网站，疑似属于本应用的置顶（按端口/静态目录判定）"},
-		{Name: "adopt", Desc: "把已有网站关联到应用（projectId+siteIds；只补归属，不新建站点）", Mut: true},
+		{Name: "adopt", Desc: "把已有网站关联到应用（projectId 或 dir + siteIds；只补归属，不新建站点）", Mut: true},
 		{Name: "port_suggestions", Desc: "列出本应用已发布但尚无站点的端口（新建站点候选项）"},
 		{Name: "decl", Desc: "读取目录下的 zjpanel.json 声明文件（判断声明是否存在/站点是否同步）"},
 		{Name: "import_decl", Desc: "按目录下 zjpanel.json 恢复应用与站点", Mut: true},
-		{Name: "sync_decl", Desc: "按当前应用元数据重建声明并同步站点", Mut: true},
+		{Name: "sync_decl", Desc: "按声明文件同步站点（projectId 或 dir）；无声明时返回 no_decl 并提示 write_decl", Mut: true},
 		{Name: "write_decl", Desc: "把当前应用站点写入目录声明文件", Mut: true},
 		{Name: "refresh", Desc: "重解析 compose 服务；上游端口失效时自动纠正", Mut: true},
 		{Name: "set_disabled", Desc: "标记应用停用/恢复（只改运维状态，不动容器）", Mut: true},
-		{Name: "action", Desc: "异步执行 compose up/down/restart/logs，返回 jobId；op=stop 终止正在跑的任务", Mut: true, Long: true},
-		{Name: "job", Desc: "查看应用最近一次 compose 操作任务与日志"},
-		{Name: "delete", Desc: "从面板删除应用并下线其全部站点（保留目录与声明，容器不动）", Dest: true},
-		{Name: "restore", Desc: "恢复已删除应用（解除隐藏标记）", Mut: true},
+		{Name: "action", Desc: "异步执行 compose up/down/restart/logs，返回 jobId；op=stop 终止正在跑的任务（projectId 或 dir）", Mut: true, Long: true},
+		{Name: "job", Desc: "查看应用最近一次 compose 操作任务与日志（projectId 或 dir）"},
+		{Name: "delete", Desc: "从面板删除应用并下线其全部站点（保留目录与声明，容器不动；projectId 或 dir）", Dest: true},
+		{Name: "restore", Desc: "恢复已删除应用（解除隐藏标记；projectId 或 dir）", Mut: true},
 		{Name: "container_list", Desc: "列出 Docker 容器"},
 		{Name: "container_logs", Desc: "读取容器最近日志"},
 		{Name: "container_action", Desc: "容器 start/stop/restart/remove", Dest: true},
@@ -100,31 +132,51 @@ func (s *Server) regAppAdmin() {
 			}
 			st, err := s.Compose.Import(dir, mcpStr(args, "file"), mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
 			if err != nil {
+				// 「站点已存在」不是失败，而是「该域名已经建好了」：直接给出下一步动作，
+				// 否则模型只能看到一句报错，反复重试 import 或改域名重建，把已有站点搞乱。
+				if existing := s.siteByDomain(domain); existing != nil {
+					return mcpJSON(map[string]any{
+						"ok": false, "reason": "site_exists", "domain": domain,
+						"siteId": existing.ID, "upstream": existing.Upstream,
+						"composeProjectId": existing.ComposeProjectID,
+						"hint": fmt.Sprintf("站点 %s 已存在（id=%d），无需重复创建。"+
+							"若它属于本应用，用 app_admin action=adopt（projectId + siteIds=[%d]）补归属；"+
+							"若它属于别的应用或想换域名，用 action=add_site 指定新域名。", domain, existing.ID, existing.ID),
+					})
+				}
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "site": st})
 		case "add_site":
-			pid := mcpUint(args, "projectId")
-			if pid == 0 {
-				return "", fmt.Errorf("add_site 需要 projectId")
-			}
-			var rec model.ComposeProject
-			if err := s.db.First(&rec, pid).Error; err != nil {
-				return "", fmt.Errorf("应用不存在")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
 			}
 			domain, port := mcpStr(args, "domain"), mcpStr(args, "port")
 			if domain == "" || port == "" {
 				return "", fmt.Errorf("add_site 需要 domain、port")
 			}
+			var rec model.ComposeProject
+			if err := s.db.First(&rec, pid).Error; err != nil {
+				return "", fmt.Errorf("应用不存在")
+			}
 			st, err := s.Compose.Import(rec.Dir, mcpStr(args, "file"), mcpStr(args, "service"), port, domain, pfBool(args["ssl"]))
 			if err != nil {
+				if existing := s.siteByDomain(domain); existing != nil {
+					return mcpJSON(map[string]any{
+						"ok": false, "reason": "site_exists", "domain": domain,
+						"siteId": existing.ID, "composeProjectId": existing.ComposeProjectID,
+						"hint": fmt.Sprintf("站点 %s 已存在（id=%d）。要把它挂到本应用请用 action=adopt（projectId=%d, siteIds=[%d]）。",
+							domain, existing.ID, pid, existing.ID),
+					})
+				}
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "site": st, "projectId": pid})
 		case "adoptable":
-			pid := mcpUint(args, "projectId")
-			if pid == 0 {
-				return "", fmt.Errorf("adoptable 需要 projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
 			}
 			list, err := s.Compose.AdoptCandidates(pid)
 			if err != nil {
@@ -132,13 +184,13 @@ func (s *Server) regAppAdmin() {
 			}
 			return mcpJSON(map[string]any{"sites": list})
 		case "adopt":
-			pid := mcpUint(args, "projectId")
-			if pid == 0 {
-				return "", fmt.Errorf("adopt 需要 projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
 			}
 			ids := mcpUints(args, "siteIds")
 			if len(ids) == 0 {
-				return "", fmt.Errorf("adopt 需要 siteIds（网站 ID 数组）")
+				return "", fmt.Errorf("adopt 需要 siteIds（网站 ID 数组）；可先用 action=adoptable 查看候选")
 			}
 			adopted, skipped, err := s.Compose.Adopt(pid, ids, mcpStr(args, "file"))
 			if err != nil {
@@ -146,9 +198,9 @@ func (s *Server) regAppAdmin() {
 			}
 			return mcpJSON(map[string]any{"ok": true, "adopted": adopted, "skipped": skipped})
 		case "port_suggestions":
-			pid := mcpUint(args, "projectId")
-			if pid == 0 {
-				return "", fmt.Errorf("port_suggestions 需要 projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
 			}
 			list, err := s.Compose.PortSuggestions(pid)
 			if err != nil {
@@ -156,9 +208,9 @@ func (s *Server) regAppAdmin() {
 			}
 			return mcpJSON(map[string]any{"ports": list})
 		case "decl":
-			pid := mcpUint(args, "projectId")
-			if pid == 0 {
-				return "", fmt.Errorf("decl 需要 projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
 			}
 			var rec model.ComposeProject
 			if err := s.db.First(&rec, pid).Error; err != nil {
@@ -183,25 +235,57 @@ func (s *Server) regAppAdmin() {
 			}
 			return mcpJSON(map[string]any{"ok": true, "created": created, "updated": updated})
 		case "sync_decl":
-			pid := mcpUint(args, "projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			// 没有声明文件时 SyncDecl 会静默返回 0/0，模型会误以为「同步成功但没变化」。
+			// 这里显式区分：先读一次声明，缺失就给出生成方式。
+			var rec model.ComposeProject
+			if err := s.db.First(&rec, pid).Error; err != nil {
+				return "", fmt.Errorf("应用不存在")
+			}
+			decl, derr := s.Compose.ReadDecl(rec.Dir)
+			if derr != nil {
+				return "", derr
+			}
+			if decl == nil {
+				return mcpJSON(map[string]any{
+					"ok": false, "reason": "no_decl", "projectId": pid, "dir": rec.Dir,
+					"hint": "目录下没有 zjpanel.json，没有可同步的声明。要按当前站点生成声明请用 action=write_decl；" +
+						"要按声明恢复站点请先准备 zjpanel.json 再用 action=import_decl。",
+				})
+			}
 			created, updated, warnings, err := s.Compose.SyncDecl(pid)
 			if err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "created": created, "updated": updated, "warnings": warnings})
 		case "write_decl":
-			if err := s.Compose.WriteDecl(mcpUint(args, "projectId")); err != nil {
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			if err := s.Compose.WriteDecl(pid); err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true})
 		case "refresh":
-			msg, err := s.Compose.Refresh(mcpUint(args, "projectId"))
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			msg, err := s.Compose.Refresh(pid)
 			if err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "message": msg})
 		case "set_disabled":
-			if err := s.Compose.SetDisabled(mcpUint(args, "projectId"), pfBool(args["disabled"])); err != nil {
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			if err := s.Compose.SetDisabled(pid, pfBool(args["disabled"])); err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true})
@@ -210,20 +294,27 @@ func (s *Server) regAppAdmin() {
 			if op == "" {
 				op = "up"
 			}
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
 			if op == "stop" {
-				if err := s.Compose.StopAction(mcpUint(args, "projectId"), mcpStr(args, "file")); err != nil {
+				if err := s.Compose.StopAction(pid, mcpStr(args, "file")); err != nil {
 					return "", err
 				}
 				return mcpJSON(map[string]any{"ok": true, "stopped": true})
 			}
-			job, err := s.Compose.StartAction(mcpUint(args, "projectId"), mcpStr(args, "file"), op)
+			job, err := s.Compose.StartAction(pid, mcpStr(args, "file"), op)
 			if err != nil {
 				return "", err
 			}
 			v := job.View(0)
 			return mcpJSON(map[string]any{"ok": true, "jobId": v.ID, "status": v.Status, "hint": "用 app_admin action=job 查询进度"})
 		case "job":
-			pid := mcpUint(args, "projectId")
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
 			job := s.Compose.LatestJob(pid, mcpStr(args, "file"))
 			if job == nil {
 				return mcpJSON(map[string]any{"job": nil})
@@ -234,13 +325,21 @@ func (s *Server) regAppAdmin() {
 			}
 			return mcpJSON(map[string]any{"job": v})
 		case "delete":
-			domains, err := s.Compose.Remove(mcpUint(args, "projectId"))
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			domains, err := s.Compose.Remove(pid)
 			if err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true, "removedSites": domains})
 		case "restore":
-			if err := s.Compose.Restore(mcpUint(args, "projectId")); err != nil {
+			pid, err := s.resolveProjectID(args)
+			if err != nil {
+				return "", err
+			}
+			if err := s.Compose.Restore(pid); err != nil {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"ok": true})
