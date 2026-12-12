@@ -2,7 +2,7 @@
   "opsagent.batch_failed": "The tool record could not be saved reliably. The session has stopped. Verify the target state before proceeding.",
   "opsagent.tool_wait_unknown": "Stopped waiting; the outcome is unknown. Verify the target state before retrying. Details: {detail}",
   "opsagent.partial_batch_cut": "This message is inside a tool batch. Choose a message before the call or after all its results.",
-  "opsagent.history_rebuild_failed": "The conversation history could not be rebuilt. This turn stopped without dispatching new actions.",
+  "opsagent.history_rebuild_failed": "The conversation history could not be fully rebuilt; this turn stopped without dispatching new actions. ({reason})",
   "opsagent.history_fork_receipt": "This receipt belongs to a background task in source session #{sessionId}. The fork does not track or control the task. Check the source session for its final result.",
   "opsagent.history_unknown": "The outcome is unknown. Verify the target state before taking any further action; do not repeat this operation.",
   "opsagent.history_not_dispatched": "This operation was not dispatched.",

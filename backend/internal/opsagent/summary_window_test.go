@@ -43,6 +43,12 @@ func (r windowRequest) text() string {
 
 func fakeSummary(n int) string { return fmt.Sprintf("摘要回执<%d>", n) }
 
+// 摘要请求只有一个 user 消息；对话请求首条是 system。用它区分两类请求，
+// 不依赖 stream 字段（摘要现在也走流式，避免非流式客户端的 120 秒整体超时）。
+func windowIsSummary(req windowRequest) bool {
+	return len(req.Messages) == 1 && req.Messages[0].Role == "user"
+}
+
 func windowModel(t *testing.T, emptySummary bool) (*Service, func() []windowRequest) {
 	t.Helper()
 	var mu sync.Mutex
@@ -58,13 +64,24 @@ func windowModel(t *testing.T, emptySummary bool) (*Service, func() []windowRequ
 		requests = append(requests, req)
 		n := len(requests)
 		mu.Unlock()
+		summary := windowIsSummary(req)
 		if req.Stream {
+			content := "检查完毕"
+			if summary {
+				content = fakeSummary(n)
+				if emptySummary {
+					content = ""
+				}
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"检查完毕\"}}]}\n\ndata: [DONE]\n\n")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", content)
 			return
 		}
 		content := fakeSummary(n)
-		if emptySummary {
+		if !summary {
+			content = "检查完毕"
+		}
+		if emptySummary && summary {
 			content = ""
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -198,7 +215,7 @@ func TestRunLoopRebuildsGappedLegacySummaryChain(t *testing.T) {
 	}
 	var prompts strings.Builder
 	for _, req := range calls[:len(calls)-1] {
-		if req.Stream {
+		if !windowIsSummary(req) {
 			t.Fatal("旧链尚未修复就发出了操作请求")
 		}
 		prompts.WriteString(req.text())
@@ -235,6 +252,8 @@ func TestRunLoopRebuildsGappedLegacySummaryChain(t *testing.T) {
 // 让跨度超过两页。模型只回一个回执号，所以所有 raw[n] 必须各自实际出现一次、按序无缝接续。
 func TestRunLoopContinuouslyCompactsOversizedOriginalHistory(t *testing.T) {
 	s, requests := windowModel(t, false)
+	// 收紧摘要预算，强制多段连续摘要（默认预算足以一次装下 820 条短消息）。
+	s.summaryBudget = 900
 	sess := mustCreateSession(t, s, "超窗旧库", "running", nil)
 	const total = 820
 	rows := windowUsers(t, s, sess.ID, 0, total-1)
@@ -248,8 +267,9 @@ func TestRunLoopContinuouslyCompactsOversizedOriginalHistory(t *testing.T) {
 	var seen []string
 	marker := regexp.MustCompile(`raw\[\d+\]`)
 	for i, req := range calls {
-		if req.Stream != (i == len(calls)-1) {
-			t.Fatalf("第 %d 次请求 stream=%t，应完成连续摘要后才发送操作请求", i+1, req.Stream)
+		last := i == len(calls)-1
+		if windowIsSummary(req) == last {
+			t.Fatalf("第 %d 次请求应为摘要/对话的另一类，实际 summary=%t", i+1, windowIsSummary(req))
 		}
 		text := req.text()
 		if strings.Contains(text, "<truncated>") || (i > 0 && !strings.Contains(text, fakeSummary(i))) {
@@ -268,23 +288,93 @@ func TestRunLoopContinuouslyCompactsOversizedOriginalHistory(t *testing.T) {
 	assertRecentTurn(t, calls[len(calls)-1])
 }
 
-func TestRunLoopDoesNotSendTruncatedHistoryOnSummaryFailure(t *testing.T) {
+// 摘要彻底失败时不能让会话永久卡死：写入显式的缺口摘要（标记 degraded）继续本轮，
+// 原文一条不删，且绝不带截断的原文去请求模型。
+func TestRunLoopDegradesWithMarkedGapOnSummaryFailure(t *testing.T) {
 	s, requests := windowModel(t, true)
 	sess := mustCreateSession(t, s, "不可截窗", "running", nil)
 	windowUsers(t, s, sess.ID, 0, 404)
-	runWindowSession(t, s, sess, "error")
+	runWindowSession(t, s, sess, "idle")
 	calls := requests()
 	if len(calls) == 0 {
 		t.Fatal("超窗后没有尝试重建摘要")
 	}
-	for _, req := range calls {
-		if req.Stream {
-			t.Fatal("摘要失败后不能带截断上下文继续请求模型")
-		}
+	last := calls[len(calls)-1]
+	if windowIsSummary(last) {
+		t.Fatal("摘要失败后应仍能发出对话请求，而不是卡在重建")
 	}
-	var count int64
-	if err := s.db.Model(&model.OpsAgentMessage{}).Where("session_id = ? AND role IN ?", sess.ID, []string{"user", "summary"}).Count(&count).Error; err != nil || count != 405 {
-		t.Fatalf("摘要失败后历史不应改变: count=%d err=%v", count, err)
+	if !strings.Contains(last.text(), "摘要生成失败") {
+		t.Fatal("对话请求应带上明确标记的缺口摘要")
+	}
+	var users int64
+	if err := s.db.Model(&model.OpsAgentMessage{}).Where("session_id = ? AND role = ?", sess.ID, "user").Count(&users).Error; err != nil || users != 405 {
+		t.Fatalf("原文不应被删除: count=%d err=%v", users, err)
+	}
+	var gap model.OpsAgentMessage
+	if err := s.db.Where("session_id = ? AND role = ? AND meta LIKE ?", sess.ID, "summary", `%"degraded":true%`).First(&gap).Error; err != nil {
+		t.Fatalf("应写入缺口摘要: %v", err)
+	}
+	if !strings.Contains(gap.Content, "摘要生成失败") {
+		t.Fatalf("缺口摘要应明确说明失败与原文仍在: %q", gap.Content)
+	}
+}
+
+// 摘要请求被模型以「上下文超限」拒绝时，应按更小的安全切点重试并最终成功，
+// 而不是直接把整段降级成缺口摘要。
+func TestSummarySplitsOnContextLength(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req windowRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if windowIsSummary(req) {
+			n := len([]rune(req.text()))
+			mu.Lock()
+			sizes = append(sizes, n)
+			mu.Unlock()
+			if n > 1200 {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"This model's maximum context length is 1200 tokens"}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"缩小后的摘要\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"检查完毕\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	s := newLongRunTestService(t, srv.URL, nil)
+	s.summaryBudget = 1600
+	sess := mustCreateSession(t, s, "折半重试", "running", nil)
+	const total = 405
+	rows := make([]model.OpsAgentMessage, 0, total)
+	for i := 0; i < total; i++ {
+		rows = append(rows, model.OpsAgentMessage{SessionID: sess.ID, Role: "user", Content: strings.Repeat("调", 80)})
+	}
+	if err := s.db.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	runWindowSession(t, s, sess, "idle")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sizes) < 2 {
+		t.Fatalf("应至少一次被拒 + 一次折半重试，实际 %d 次摘要请求: %v", len(sizes), sizes)
+	}
+	if sizes[0] <= 1200 {
+		t.Fatalf("首次摘要请求应触发超限，实际 %d 字符", sizes[0])
+	}
+	if sizes[len(sizes)-1] > 1200 {
+		t.Fatalf("折半后的摘要请求仍未收敛: %v", sizes)
+	}
+	var gaps int64
+	if err := s.db.Model(&model.OpsAgentMessage{}).Where("session_id = ? AND meta LIKE ?", sess.ID, `%"degraded":true%`).Count(&gaps).Error; err != nil || gaps != 0 {
+		t.Fatalf("折半重试成功时不应产生缺口摘要: count=%d err=%v", gaps, err)
 	}
 }
 

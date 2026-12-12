@@ -296,7 +296,12 @@ func TestCompactedRequestKeepsRecentInstructions(t *testing.T) {
 		mu.Unlock()
 		if strings.Contains(body, `"stream":true`) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好的\"}}]}\n\ndata: [DONE]\n\n")
+			// 摘要是只带一条 user 消息的流式请求；对话请求首条是 system。
+			content := "好的"
+			if !strings.Contains(body, `"role":"system"`) {
+				content = "摘要：早期旧消息已归档"
+			}
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", content)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

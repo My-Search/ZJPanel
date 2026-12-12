@@ -244,9 +244,11 @@ func SetStreamFirstByteTimeout(d time.Duration) {
 func isContextLengthError(msg string) bool {
 	m := strings.ToLower(msg)
 	for _, kw := range []string{
-		"context length", "context_length", "maximum context", "context window",
-		"too many tokens", "token limit", "exceeds the model", "reduce the length",
-		"上下文长度", "超上下文", "上下文超限", "输入超限", "长度超出",
+		"context length", "context_length", "context limit", "context window",
+		"maximum context", "maximum prompt length", "exceeds the maximum",
+		"too many tokens", "too many input tokens", "token limit", "reduce the length",
+		"prompt is too long", "input is too long", "input length", "request too large", "payload too large",
+		"上下文长度", "超上下文", "上下文超限", "输入超限", "输入过长", "请求过大", "长度超出",
 	} {
 		if strings.Contains(m, kw) {
 			return true

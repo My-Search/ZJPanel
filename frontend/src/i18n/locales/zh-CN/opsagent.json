@@ -56,6 +56,7 @@
     "noOlder": "已经到最早消息了",
     "loadOlderFailed": "加载更早消息失败",
     "summary": "早期上下文已压缩（{n} 条）· 摘要已注入模型上下文",
+    "summaryDegraded": "早期上下文摘要生成失败（{n} 条原文仍在，可在「下载会话」中查看）",
     "confirm": {
       "pending": "是否允许执行这项操作？",
       "identity": "调用 {callId} · 消息 #{messageId}",

@@ -3,7 +3,9 @@ package opsagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"zjpanel/backend/internal/llm"
@@ -13,10 +15,12 @@ import (
 // 上下文压缩：估算 token 超过阈值（模型上下文窗口 × 压缩触发比）或模型返回
 // 上下文超限错误时，把较早的一段对话压缩成一条「摘要消息」。
 //
-// 失败安全（绝不丢上下文）：
+// 失败安全（绝不丢原文）：
 //   - 原始消息永不删除，只被摘要标记范围（Meta.toId），构建上下文时用摘要替代该段；
-//   - 摘要生成走与主对话相同的 llm.Chat（自带 ≤10 次指数退避重试）；
-//   - 摘要最终失败则放弃本次压缩，保持原上下文原样（宁可失败不可丢失）。
+//   - 摘要请求按模型窗口的固定比例取输入预算（不是固定字节数），保证摘要本身放得进窗口；
+//   - 模型仍报上下文超限时，把压缩段折半后重试，直到放得进为止；
+//   - 摘要最终失败也不让会话卡死：写入一条显式的「缺口摘要」（标记 degraded），
+//     说明这段原文未能纳入上下文但仍可在会话记录里查看。原文一条不删。
 //
 // 切点安全：压缩边界只落在 user/event/assistant 行之前，保证 assistant(tool_calls)+tool
 // 配对完整，不会切出悬空的工具结果。
@@ -26,6 +30,39 @@ const compactionTriggerPct = 75
 
 // rowTokenOverhead 每条消息的协议固定开销估算（role/元信息等）。
 const rowTokenOverhead = 8
+
+// 摘要请求的输入预算：按模型窗口比例取。固定字节数在多语言/小窗口下要么压不动、
+// 要么摘要请求自己就超窗——那会让重建永远失败（会话表现为「无法继续」）。
+const (
+	summaryInputPct       = 45
+	summaryInputCapTokens = 120_000
+	summaryInputMinTokens = 4_000
+	// 模型报上下文超限时，按安全切点折半重试的次数上限。
+	summarySplitRetries = 6
+)
+
+// summaryBudgetFor 摘要输入预算（tokens）：窗口的固定比例，并夹在上下限之间。
+func summaryBudgetFor(limit int) int {
+	if limit <= 0 {
+		limit = defaultContextTokens
+	}
+	b := limit * summaryInputPct / 100
+	if b < summaryInputMinTokens {
+		b = summaryInputMinTokens
+	}
+	if b > summaryInputCapTokens {
+		b = summaryInputCapTokens
+	}
+	return b
+}
+
+// summaryInputBudget 当前配置下的摘要输入预算；summaryBudget 非零时优先（测试收紧用）。
+func (s *Service) summaryInputBudget() int {
+	if s.summaryBudget > 0 {
+		return s.summaryBudget
+	}
+	return summaryBudgetFor(s.contextLimit())
+}
 
 // estimateTextTokens 轻量估算：非 ASCII 字符（中日韩等）≈1 token，ASCII ≈4 字符/token。
 // 无 tokenizer 依赖的启发式，误差 ±20% 量级，足够做压缩触发判断。
@@ -91,45 +128,70 @@ func estimateMessagesTokens(msgs []llm.Message) int {
 	return n
 }
 
-// pickCompactBoundary 在 rows 中找最大的可安全压缩前缀长度：
+// pickCompactBoundary 在 rows 中找最大的可安全压缩前缀长度（测试/默认预算用）：
 //   - 切点位于 user/event/assistant 行之前（tail 从一条完整的模型输入/输出开始）；
 //     不切在 tool 行前，避免 tail 出现没有对应 assistant(tool_calls) 的悬空工具结果；
 //   - 只有非摘要行累计达到 minWorthTokens 才值得摘要（摘要行本身不计收益，
 //     否则一条长摘要会让每轮都只把摘要重新摘要一遍）；
-//   - 前缀序列化体积 ≤ maxSummaryChars；
+//   - 前缀序列化后的估算 token ≤ maxInputTokens；
 //   - 尾部至少留 3 行不压缩。
 //
 // 巨长单条消息不成障碍：序列化按行截断，预算按序列化后体积计。
 // 返回 0 表示无可安全压缩的前缀。
 func pickCompactBoundary(rows []model.OpsAgentMessage) int {
-	return compactBoundary(rows, 1500)
+	return compactBoundary(rows, 1500, summaryInputCapTokens)
 }
 
-func compactBoundary(rows []model.OpsAgentMessage, minWorthTokens int) int {
+// compactBoundary 在不超过摘要输入预算的前提下找最大的安全前缀。
+// maxInputTokens <= 0 表示不设预算（只用于寻找折半后的安全切点）。
+func compactBoundary(rows []model.OpsAgentMessage, minWorthTokens, maxInputTokens int) int {
 	if len(rows) < 4 {
 		return 0
 	}
-	const maxSummaryChars = 100_000
 	blocked := batchInteriorCuts(rows)
-	worth, chars, boundary := 0, 0, 0
-	safeCut := func(role string) bool {
-		return role == "user" || role == "event" || role == "assistant"
-	}
+	worth, est, boundary := 0, 0, 0
 	for i := 0; i < len(rows)-3; i++ {
 		line := serializeRow(&rows[i])
-		chars += len(line)
+		est += estimateTextTokens(line)
 		if rows[i].Role != "summary" {
 			worth += estimateRowTokens(&rows[i])
 		}
-		if chars > maxSummaryChars {
+		if maxInputTokens > 0 && est > maxInputTokens {
 			break
 		}
 		cut := i + 1
-		if rows[i].Role != "summary" && safeCut(rows[cut].Role) && !blocked[cut] && worth >= minWorthTokens {
+		if rows[i].Role != "summary" && isSafeCutRole(rows[cut].Role) && !blocked[cut] && worth >= minWorthTokens {
 			boundary = cut
 		}
 	}
 	return boundary
+}
+
+// isSafeCutRole 切点只能落在这些行之前：tail 才以一条完整的模型输入/输出开始，
+// 不会出现悬空的工具结果。
+func isSafeCutRole(role string) bool {
+	return role == "user" || role == "event" || role == "assistant"
+}
+
+// smallerSafeBoundary 取比 current 更小、且仍落在安全切点上的边界；找不到返回 0。
+// 摘要请求被模型拒绝（上下文超限）时用它折半，而不是直接失败。
+// 允许缩到 1 条：一条消息也可能是压缩段里放不下的那一部分。
+func smallerSafeBoundary(rows []model.OpsAgentMessage, current int) int {
+	for target := current / 2; target >= 1; target /= 2 {
+		if target >= len(rows) {
+			continue
+		}
+		if target >= 4 {
+			if b := compactBoundary(rows[:target], 0, 0); b > 0 && b < current {
+				return b
+			}
+			continue
+		}
+		if isSafeCutRole(rows[target].Role) {
+			return target
+		}
+	}
+	return 0
 }
 
 // 标记声明与最后一个匹配结果之间的物理切点，包括夹在旧批次里的用户消息或事件。
@@ -218,18 +280,76 @@ func serializeRows(rows []model.OpsAgentMessage, upto int) string {
 }
 
 // compactContext 执行一次压缩：序列化较早前缀 → LLM 摘要 → 插入摘要行（标记范围）。
-// 成功返回 true；摘要失败返回 false 且不改动任何数据（原始消息全部保留）。
+// 成功返回 true；摘要调用失败时写入缺口摘要并返回 true（原文均在，会话可继续）。
 func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage) (bool, error) {
-	boundary := pickCompactBoundary(rows)
+	boundary := compactBoundary(rows, 1500, s.summaryInputBudget())
 	if boundary <= 0 {
 		return false, fmt.Errorf("没有可安全压缩的对话段（切点必须落在 user/event/assistant 行之前）")
 	}
-	_, err := s.summarizePrefix(sess, ctx, cfg, rows, boundary)
+	_, err := s.compactPrefix(sess, ctx, cfg, rows, boundary)
 	return err == nil, err
 }
 
+// compactPrefix 压缩 rows[:boundary]；摘要调用彻底失败时写入显式的缺口摘要而不是让会话卡死。
+// 原文一条不删：缺口摘要只标记覆盖范围，内容明确提示原始记录仍可查看。
+func (s *Service) compactPrefix(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage, boundary int) (summaryAnchor, error) {
+	a, err := s.summarizePrefix(sess, ctx, cfg, rows, boundary)
+	if err == nil {
+		return a, nil
+	}
+	if ctx.Err() != nil {
+		return a, ctx.Err()
+	}
+	// 鉴权/地址/模型名配错时不要写缺口摘要：用户修好配置就能原样重建，
+	// 提前降级反而把原文永久藏在缺口后面。
+	if isConfigError(err) {
+		return a, err
+	}
+	slog.Error("上下文摘要生成失败，写入缺口摘要后继续（原文保留）", "session", sess.ID, "rows", boundary, "err", err)
+	return s.insertGapSummary(sess, rows, boundary, err)
+}
+
+// isConfigError 模型接入配置错误（未授权/地址或模型不存在）：重试和降级都没有意义。
+func isConfigError(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{" 401", " 403", " 404", "Unauthorized", "invalid_api_key", "model_not_found"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// summarizePrefix 生成摘要；模型报上下文超限时折半压缩段重试，其他错误重试一次。
 // 只接收从可信摘要开始、没有被尾部窗口截断的连续前缀。
 func (s *Service) summarizePrefix(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage, boundary int) (summaryAnchor, error) {
+	cur := boundary
+	for i := 0; i < summarySplitRetries+2; i++ {
+		a, err := s.summarizePrefixAt(sess, ctx, cfg, rows, cur)
+		if err == nil {
+			return a, nil
+		}
+		if ctx.Err() != nil {
+			return a, ctx.Err()
+		}
+		if errors.Is(err, llm.ErrContextLength) {
+			next := smallerSafeBoundary(rows, cur)
+			if next <= 0 || next >= cur {
+				return a, err
+			}
+			slog.Warn("摘要请求超出模型窗口，缩小压缩段后重试", "session", sess.ID, "from", cur, "to", next)
+			cur = next
+			continue
+		}
+		if i > 0 { // 瞬时故障（空闲超时/网络中断）只再试一次，避免长时间卡住
+			return a, err
+		}
+	}
+	return summaryAnchor{}, fmt.Errorf("摘要重试次数已用完")
+}
+
+// summarizePrefixAt 单次摘要调用：序列化较早前缀 → 模型摘要 → 插入摘要行（标记范围）。
+func (s *Service) summarizePrefixAt(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage, boundary int) (summaryAnchor, error) {
 	var a summaryAnchor
 	text := serializeRows(rows, boundary)
 	if strings.TrimSpace(text) == "" {
@@ -242,9 +362,10 @@ func (s *Service) summarizePrefix(sess *model.OpsAgentSession, ctx context.Conte
 		"4. 未完成的事项与悬而未决的问题。\n" +
 		"用简洁的条目输出，不要寒暄，总长不超过 600 字。\n\n对话记录：\n" + text
 
-	resp, err := s.llm.Chat(ctx, cfg, []llm.Message{{Role: "user", Content: prompt}}, nil)
+	// 摘要走流式：非流式客户端的 120 秒整体超时会把大段历史的重建直接判死。
+	resp, err := s.llm.ChatStream(ctx, cfg, []llm.Message{{Role: "user", Content: prompt}}, nil, nil)
 	if err != nil {
-		return a, err // 重试已由 llm.Chat 内部完成；仍失败 → 放弃压缩，不动数据
+		return a, err
 	}
 	summary := strings.TrimSpace(resp.Content)
 	if summary == "" {
@@ -262,4 +383,72 @@ func (s *Service) summarizePrefix(sess *model.OpsAgentSession, ctx context.Conte
 	}
 	a.row = *row
 	return a, nil
+}
+
+// insertGapSummary 写入一条显式的缺口摘要：覆盖范围照常前进，但内容说明这段原文未被纳入。
+func (s *Service) insertGapSummary(sess *model.OpsAgentSession, rows []model.OpsAgentMessage, boundary int, cause error) (summaryAnchor, error) {
+	var a summaryAnchor
+	a.summaryCoverage = summaryCoverage{ToID: rows[boundary-1].ID, Count: uint(boundary), Continuous: true, Degraded: true}
+	if rows[0].Role == "summary" {
+		a.Count += metaInt(rows[0].Meta, "count")
+		a.Count--
+	}
+	meta, _ := json.Marshal(a.summaryCoverage)
+	row := s.addMessage(sess.ID, "summary", trunc(gapSummaryText(rows, boundary, cause), 4000), string(meta), "", "")
+	if row.ID == 0 {
+		return a, fmt.Errorf("缺口摘要落库失败")
+	}
+	a.row = *row
+	return a, nil
+}
+
+// gapSummaryText 缺口摘要保留最关键的线索：用户明说过的指令与调用过的工具。
+// 它不冒充完整摘要，并明确告诉模型/用户原始记录仍在。
+func gapSummaryText(rows []model.OpsAgentMessage, boundary int, cause error) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "【摘要生成失败】更早的 %d 条原文未能压缩成摘要（%s）。这些原始记录仍完整保存在会话中，可在「下载会话」里查看，不是被删除了。",
+		boundary, trunc(oneLine(cause.Error()), 200))
+	var said []string
+	tools := map[string]bool{}
+	var order []string
+	for i := 0; i < boundary; i++ {
+		r := &rows[i]
+		switch r.Role {
+		case "user", "event":
+			if s := strings.TrimSpace(r.Content); s != "" && len(said) < 5 {
+				said = append(said, trunc(oneLine(s), 160))
+			}
+		case "tool":
+			if r.ToolName != "" && !tools[r.ToolName] {
+				tools[r.ToolName] = true
+				order = append(order, r.ToolName)
+			}
+		}
+	}
+	if len(said) > 0 {
+		b.WriteString("\n- 该段中的用户指令：\n")
+		for _, s := range said {
+			b.WriteString("  - " + s + "\n")
+		}
+	}
+	if len(order) > 0 {
+		if len(order) > 12 {
+			order = order[:12]
+		}
+		b.WriteString("- 该段调用过的工具：" + strings.Join(order, ", ") + "\n")
+	}
+	return b.String()
+}
+
+// estimateToolsTokens 工具表也占请求上下文（且体积可观），估算必须算进去，
+// 否则触发压缩时真实请求往往已经超窗。
+func estimateToolsTokens(tools []llm.Tool) int {
+	n := 0
+	for _, t := range tools {
+		n += estimateTextTokens(t.Name) + estimateTextTokens(t.Description) + rowTokenOverhead
+		if b, err := json.Marshal(t.Schema); err == nil {
+			n += estimateTextTokens(string(b))
+		}
+	}
+	return n
 }

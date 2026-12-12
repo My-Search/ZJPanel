@@ -168,9 +168,15 @@
                 <a-button size="small" type="link" :loading="loadingOlder" @click="loadOlder">{{ t('opsagent.loadOlder') }}</a-button>
               </div>
               <template v-for="u in projection.units" :key="u.type === 'turn' ? u.turn.key : 's' + u.msg.id">
-                <!-- 压缩分隔条：早期上下文已压成摘要（原始记录保留在库） -->
-                <div v-if="u.type === 'summary'" class="om-compact">
-                  <CompressOutlined /> {{ t('opsagent.summary', { n: summaryCount(u.msg) }) }}
+                <!-- 压缩分隔条：早期上下文已压成摘要（原始记录保留在库）；
+                     摘要生成失败时明确标出，并可在悬浮提示里看到缺口说明 -->
+                <div v-if="u.type === 'summary'" class="om-compact"
+                  :class="{ 'om-compact-degraded': isDegradedSummary(u.msg) }"
+                  :title="isDegradedSummary(u.msg) ? u.msg.content : undefined">
+                  <CompressOutlined />
+                  {{ isDegradedSummary(u.msg)
+                    ? t('opsagent.summaryDegraded', { n: summaryCount(u.msg) })
+                    : t('opsagent.summary', { n: summaryCount(u.msg) }) }}
                 </div>
                 <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
                 <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
@@ -633,7 +639,7 @@ import OpsAskCard from './opsagent/OpsAskCard.vue'
 import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
 import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
 import FileBrowserModal from './FileBrowserModal.vue'
-import { isPending, summaryCount, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
+import { isPending, isDegradedSummary, summaryCount, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
 const { t } = useI18n()
@@ -1949,6 +1955,8 @@ onUnmounted(() => {
 .om-compact::before, .om-compact::after {
   content: ''; height: 1px; flex: 1; background: rgba(128,128,128,.2);
 }
+.om-compact-degraded { color: #b26a00; }
+.om-compact-degraded::before, .om-compact-degraded::after { background: rgba(250,140,22,.35); }
 .om-thinking { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 2px 2px; }
 .om-thinking-icon { color: #1677ff; font-size: 13px; }
 

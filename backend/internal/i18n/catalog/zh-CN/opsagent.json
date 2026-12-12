@@ -2,7 +2,7 @@
   "opsagent.batch_failed": "工具记录未能可靠保存，会话已停止。请核实目标状态后再决定下一步。",
   "opsagent.tool_wait_unknown": "已停止等待，操作结果未知。请先核实目标状态，不要重复执行。详情：{detail}",
   "opsagent.partial_batch_cut": "切点位于一批工具调用中间，请选择整批结果之后或调用之前的消息。",
-  "opsagent.history_rebuild_failed": "历史上下文未能完整重建，已停止本轮，未分派新操作。",
+  "opsagent.history_rebuild_failed": "历史上下文未能完整重建，已停止本轮，未分派新操作。（{reason}）",
   "opsagent.history_fork_receipt": "这是源会话 #{sessionId} 的后台任务回执。分叉不跟踪或控制该任务，请到源会话查看最终结果。",
   "opsagent.history_unknown": "操作结果未知。请先核实目标状态，不要重复执行。",
   "opsagent.history_not_dispatched": "该操作尚未分派，未执行。",

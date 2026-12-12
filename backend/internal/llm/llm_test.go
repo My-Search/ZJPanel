@@ -122,6 +122,28 @@ func TestContextLengthErrorNoRetry(t *testing.T) {
 	}
 }
 
+// 各家网关的「超窗」文案差异很大：识别不到就不会触发压缩，用户只会看到通用报错。
+func TestIsContextLengthErrorVariants(t *testing.T) {
+	for _, msg := range []string{
+		"This model's maximum context length is 128000 tokens",
+		"prompt is too long: 210000 tokens > 200000 maximum",
+		"Range of input length should be [1, 129024]",
+		"Request too large for model m",
+		"input is too long",
+		"your request exceeded model token limit",
+		"上下文长度超过限制",
+	} {
+		if !isContextLengthError(msg) {
+			t.Errorf("应识别为上下文超限: %q", msg)
+		}
+	}
+	for _, msg := range []string{"invalid api key", "rate limit reached", "连接超时"} {
+		if isContextLengthError(msg) {
+			t.Errorf("不应误判为上下文超限: %q", msg)
+		}
+	}
+}
+
 // 401 非重试错误：只请求一次。
 func TestAuthErrorNoRetry(t *testing.T) {
 	n := 0

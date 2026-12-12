@@ -44,18 +44,19 @@ import (
 var ErrSessionRunning = errors.New("会话正在运行中")
 
 const (
-	wsTopic               = "opsagent"
-	settingLLMKey         = "opsagent.llm"
-	settingAgentKey       = "opsagent.config"
-	maxConcurrent         = 5      // 并发 runner 上限
-	manualReserveSlots    = 2      // 预留给交互式会话的槽位（后台巡检/事件最多用 maxConcurrent-manualReserveSlots）
-	maxCtxMessages        = 400    // 送入模型的最大消息条数（安全兜底；常规控制靠上下文压缩）
-	maxToolCallsPerTurn   = 20     // 单轮模型响应最多执行的工具调用数（防止一次响应展开成海量工具调用）
-	compactionTriggerRows = 300    // 消息行数达到该值也触发压缩（避免短消息长会话被 400 行硬截断后丢失早期上下文）
-	defaultContextTokens  = 300000 // 模型上下文窗口默认值（设置页可改）
-	eventDedupeEvery      = 10 * time.Minute
-	streamFlushWindow     = 100 * time.Millisecond // 流式增量合并窗口（delta 帧节流）
-	streamPersistEvery    = 2 * time.Second        // 流式中途落库间隔（断线/重启后可恢复已生成部分）
+	wsTopic                = "opsagent"
+	settingLLMKey          = "opsagent.llm"
+	settingAgentKey        = "opsagent.config"
+	maxConcurrent          = 5      // 并发 runner 上限
+	manualReserveSlots     = 2      // 预留给交互式会话的槽位（后台巡检/事件最多用 maxConcurrent-manualReserveSlots）
+	maxCtxMessages         = 400    // 送入模型的最大消息条数（安全兜底；常规控制靠上下文压缩）
+	maxToolCallsPerTurn    = 20     // 单轮模型响应最多执行的工具调用数（防止一次响应展开成海量工具调用）
+	compactionTriggerRows  = 300    // 消息行数达到该值也触发压缩（避免短消息长会话被 400 行硬截断后丢失早期上下文）
+	maxCompactionsPerRound = 4      // 单轮最多连续压缩次数（超出窗口很多时一次压不够）
+	defaultContextTokens   = 300000 // 模型上下文窗口默认值（设置页可改）
+	eventDedupeEvery       = 10 * time.Minute
+	streamFlushWindow      = 100 * time.Millisecond // 流式增量合并窗口（delta 帧节流）
+	streamPersistEvery     = 2 * time.Second        // 流式中途落库间隔（断线/重启后可恢复已生成部分）
 )
 
 // 后台会话最多占用的并发槽位：给手动会话留出人工干预通道。
@@ -88,6 +89,9 @@ type Service struct {
 
 	// ext 外部 MCP 接入（第三方 Server，仅对本 Agent 可见，不进 mcp.Registry）。
 	ext *extmcp.Provider
+
+	// summaryBudget 摘要输入预算覆盖（tokens）；0 = 按模型窗口自动取。仅测试/诊断用。
+	summaryBudget int
 
 	mu        sync.Mutex
 	runs      map[uint]*sessionRun
@@ -1429,7 +1433,13 @@ func (s *Service) SessionContext(id uint) (int, int) {
 		return 0, limit
 	}
 	hosts, domains, _ := s.panelContext()
-	return estimateMessagesTokens(s.buildContext(sess, hosts, domains)), limit
+	msgs := s.buildContext(sess, hosts, domains)
+	var tools []llm.Tool
+	if s.reg != nil {
+		tools = toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec, isBackgroundSession(sess)))
+	}
+	// 与实际请求同口径：消息 + 工具表。
+	return estimateMessagesTokens(msgs) + estimateToolsTokens(tools), limit
 }
 
 // ===================== 执行循环 =====================
@@ -1515,21 +1525,36 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			return
 		}
 		limit := s.contextLimit()
+		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec, isBackgroundSession(sess)))
+		// 真实请求 = 消息 + 工具表；工具表能占几万 token，漏算会让压缩总是慢半拍。
+		toolsTokens := estimateToolsTokens(tools)
+		requestTokens := func() int {
+			return estimateMessagesTokens(messages) + toolsTokens
+		}
 
 		needCompact := len(rows) > compactionTriggerRows
-		if est := estimateMessagesTokens(messages); limit > 0 && est*100 > limit*compactionTriggerPct {
+		if limit > 0 && requestTokens()*100 > limit*compactionTriggerPct {
 			needCompact = true
 		}
 		if needCompact {
-			if ok, cerr := s.compactContext(sess, ctx, cfg, rows); ok {
+			// 一次压缩只消掉一段；超出窗口很多时必须连续压到阈值以下，
+			// 否则下一轮请求注定被模型拒绝，白等一次超时。
+			for i := 0; i < maxCompactionsPerRound; i++ {
+				ok, cerr := s.compactContext(sess, ctx, cfg, rows)
+				if !ok {
+					if cerr != nil {
+						slog.Warn("上下文压缩失败，保持原上下文继续", "session", id, "err", cerr)
+					}
+					break
+				}
 				if !loadHistory() {
 					return
 				}
-			} else if cerr != nil {
-				slog.Warn("上下文压缩失败，保持原上下文继续", "session", id, "err", cerr)
+				if len(rows) <= compactionTriggerRows && (limit <= 0 || requestTokens()*100 <= limit*compactionTriggerPct) {
+					break
+				}
 			}
 		}
-		tools := toLLMTools(s.buildToolset(sess.DefenseMode, s.AgentConfig().AllowSSHExec, isBackgroundSession(sess)))
 
 		// 流式调用：正文/思考增量经 sink 合并广播（delta 帧），定稿在调用结束后统一落库。
 		// 自愈重试（最多 3 轮，不退避），保证"卡住"总能恢复：
@@ -1589,7 +1614,7 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		}
 		// 广播当前上下文用量（composer 实时显示）
 		s.broadcast(map[string]any{"type": "context", "sessionId": id,
-			"tokens": estimateMessagesTokens(messages), "limit": limit})
+			"tokens": requestTokens(), "limit": limit})
 		steps++ // 一次成功的模型调用算一步
 		usageTotal += resp.Usage.TotalTokens
 
@@ -2081,6 +2106,8 @@ func (s *Service) buildContextFromRows(sess *model.OpsAgentSession, hosts []mode
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
 	// 先收集，等这一批 tool 结果全部结束后补一条 user 图片消息，兼容性更好。
 	var pendingToolImages []llm.Part
+	// 单条消息预算只读一次配置：400 条消息逐条查 Setting 会把每轮上下文构建变成几百次 SQL。
+	inlineBudget := s.inlineMessageBudget()
 	flushToolImages := func() {
 		if len(pendingToolImages) == 0 {
 			return
@@ -2113,6 +2140,8 @@ func (s *Service) buildContextFromRows(sess *model.OpsAgentSession, hosts []mode
 			if texts := s.attachmentTexts(r.Attachments); texts != "" {
 				content = strings.TrimRight(content, "\n") + texts
 			}
+			// 单条消息自己就超过窗口时压缩永远救不了（最新一条不可压），在这里按预算截断。
+			content = clampInlinedContent(content, inlineBudget)
 			out = append(out, llm.Message{Role: "user", Content: content, Parts: s.attachmentParts(r.Attachments)})
 		case "assistant":
 			out = append(out, llm.Message{Role: "assistant", Content: r.Content, ToolCalls: metaToolCalls(r.Meta)})

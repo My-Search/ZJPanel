@@ -56,6 +56,7 @@
     "noOlder": "You've reached the earliest message",
     "loadOlderFailed": "Failed to load earlier messages",
     "summary": "Earlier context compacted ({n} messages) · Summary injected into model context",
+    "summaryDegraded": "Earlier context summary failed ({n} raw messages are kept; see the exported conversation)",
     "confirm": {
       "pending": "Approve this action?",
       "identity": "Call {callId} · Message #{messageId}",

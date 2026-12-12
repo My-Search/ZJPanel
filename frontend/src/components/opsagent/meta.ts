@@ -72,6 +72,11 @@ export function summaryCount(m: OpsMessage): number | string {
   return typeof n === 'number' ? n : '?'
 }
 
+/** 摘要生成失败、只写了缺口占位的压缩行（原文仍在，可在下载会话里看到）。 */
+export function isDegradedSummary(m: OpsMessage): boolean {
+  return metaObj(m).degraded === true
+}
+
 /** 参数单行摘要（空白折叠 + 截断），用于卡片头部。 */
 export function fmtArgs(a: string | undefined, max = 72): string {
   if (!a) return ''
