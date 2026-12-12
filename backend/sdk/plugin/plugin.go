@@ -218,4 +218,10 @@ type Context interface {
 	// 错误可用 errors.Is(err, ErrExecStopped) 判定（用于面板「停止执行」）。
 	// ctx 为 nil 时等价于 SSHExecStream。
 	SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
+
+	// HostPath 把面板容器内的路径换算成宿主机路径（容器部署时 /data 等挂载点
+	// 在宿主机上是另一个路径）。非容器部署或路径不在任何挂载点内时原样返回。
+	// 插件把「文件已写到磁盘」的路径交给模型/用户时必须过一遍：模型的文件工具
+	// 作用于宿主机文件系统，直接给容器内路径会读不到。
+	HostPath(p string) string
 }

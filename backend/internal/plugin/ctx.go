@@ -21,6 +21,7 @@ import (
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
+	"zjpanel/backend/internal/panelself"
 	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
 	sdk "zjpanel/backend/sdk/plugin"
@@ -337,6 +338,9 @@ func (c *ctxImpl) SubscribeEvent(topic string, fn func(payload map[string]any)) 
 	c.mgr.bus.Subscribe(topic, fn)
 	c.Logf("订阅事件 %s", topic)
 }
+
+// HostPath 把容器内路径换算成宿主机路径（详见 sdk.Context.HostPath 注释）。
+func (c *ctxImpl) HostPath(p string) string { return panelself.HostPath(p) }
 
 // SetMenuBadge 更新侧栏菜单角标（纯运行时状态；插件停用后随 runtime 一起消失）。
 func (c *ctxImpl) SetMenuBadge(count int) {

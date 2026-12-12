@@ -737,8 +737,10 @@ func (s *Service) screenshotLocked(tab *Tab, full bool, quality int) (map[string
 		tab.preview = data
 		tab.previewAt = time.Now()
 	}
+	// 返回宿主机路径：模型/用户用 read_file 读的是宿主机文件系统，容器内的
+	// /data/plugins-data/... 在宿主机上是 /opt/zjpanel/data/plugins-data/...。
 	return map[string]any{
-		"ok": true, "tabId": tab.ID, "path": file, "bytes": len(data),
+		"ok": true, "tabId": tab.ID, "path": s.ctx.HostPath(file), "bytes": len(data),
 		"fullPage": full, "url": tab.url, "title": tab.title,
 		"hint": i18n.L("plugin.browser.hint.screenshot", nil),
 	}, nil

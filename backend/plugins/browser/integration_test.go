@@ -166,6 +166,7 @@ func (f *fakeCtx) Logf(format string, args ...any) {
 	_ = fmt.Sprintf(format, args...)
 }
 func (f *fakeCtx) DataDir() string                   { return f.dir }
+func (f *fakeCtx) HostPath(p string) string          { return p }
 func (f *fakeCtx) Locale(*http.Request) string       { return "zh-CN" }
 func (f *fakeCtx) SettingGet(string) (string, error) { return "", fmt.Errorf("未配置") }
 func (f *fakeCtx) SettingSet(string, string) error   { return nil }
