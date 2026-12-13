@@ -19,7 +19,7 @@ package panelself
 
 import (
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 )
 
@@ -44,7 +44,7 @@ func HostPath(p string) string {
 	if s == nil || !s.Containerized {
 		return p
 	}
-	clean := filepath.Clean(p)
+	clean := path.Clean(p)
 	entries, err := readMountTable()
 	if err != nil {
 		return p
@@ -63,7 +63,7 @@ func HostPath(p string) string {
 		return p
 	}
 	rest := strings.TrimPrefix(clean, best.Point)
-	host := filepath.Join(best.Root, rest)
+	host := path.Join(best.Root, rest)
 	if host == "" {
 		return p
 	}
@@ -78,7 +78,7 @@ func withinMount(p, point string) bool {
 	if p == point {
 		return true
 	}
-	return strings.HasPrefix(p, point+string(filepath.Separator))
+	return strings.HasPrefix(p, point+"/")
 }
 
 // readMountTable 解析挂载表，只保留真实块设备上的挂载。

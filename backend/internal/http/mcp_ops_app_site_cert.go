@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
+	"path"
 	"time"
 
 	"github.com/docker/docker/pkg/stdcopy"
@@ -44,7 +44,7 @@ func (s *Server) resolveProjectID(args map[string]any) (uint, error) {
 		return 0, fmt.Errorf("需要 projectId（app_admin action=list 返回）；也可传 dir 由面板按目录反查")
 	}
 	var rec model.ComposeProject
-	if err := s.db.Where("dir = ?", filepath.Clean(dir)).First(&rec).Error; err != nil {
+	if err := s.db.Where("dir = ?", path.Clean(dir)).First(&rec).Error; err != nil {
 		return 0, fmt.Errorf("目录 %s 尚未登记为应用：先执行 app_admin action=scan 同步 compose 根目录，"+
 			"或用 action=import（dir+domain+port）导入并建站", dir)
 	}
