@@ -66,6 +66,12 @@
       />
 
       <a-alert
+        v-if="portForwardError" type="warning" show-icon closable style="margin-bottom: 12px"
+        :message="t('hosts.firewall.portForwardError', { error: portForwardError })"
+        @close="portForwardError = ''"
+      />
+
+      <a-alert
         v-if="agent.outdated" type="warning" show-icon style="margin-bottom: 12px"
         :message="t('hosts.firewall.outdated', { version: agent.version, min: agent.minVersion })"
       />
@@ -87,6 +93,21 @@
               </a-descriptions-item>
               <a-descriptions-item :label="t('hosts.firewall.internalNetworks')">
                 <span class="hint">{{ t('hosts.firewall.internalNetworksHint') }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item :label="t('hosts.firewall.portForwardAllows')">
+                <div class="pf-allows">
+                  <a-space wrap size="[4, 4]">
+                    <a-tag
+                      v-for="(a, i) in portForwardAllows" :key="i"
+                      :color="a.openToInternet ? 'red' : 'default'" class="mono"
+                      :title="a.openToInternet ? t('hosts.firewall.portForwardAllowsHint') : (a.sourceCidrs || []).join(', ')"
+                    >
+                      {{ protoLabel(a.protocol) }} {{ a.listenPort }}
+                    </a-tag>
+                    <span v-if="!portForwardAllows.length" class="hint">{{ t('hosts.firewall.portForwardNone') }}</span>
+                  </a-space>
+                  <div class="hint">{{ t('hosts.firewall.portForwardAllowsHint') }}</div>
+                </div>
               </a-descriptions-item>
               <a-descriptions-item :label="t('hosts.firewall.conntrack')">
                 <span class="hint">{{ t('hosts.firewall.conntrackHint') }}</span>
@@ -134,11 +155,6 @@
               </a-descriptions-item>
               <a-descriptions-item :label="t('hosts.firewall.appliedRevision')">
                 {{ managed.appliedRevision ? '#' + managed.appliedRevision : '-' }}
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.dnatMatch')">
-                <a-tag :color="managed.degradedDnat ? 'orange' : 'green'">
-                  {{ managed.degradedDnat ? t('hosts.firewall.dnatDegraded') : 'ct original proto-dst' }}
-                </a-tag>
               </a-descriptions-item>
               <a-descriptions-item :label="t('hosts.firewall.dynamicBan')">
                 <span class="hint">{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
@@ -334,6 +350,8 @@ const editingId = ref(0)
 const allowConflict = ref(false)
 const narrow = ref(false)
 const proxiedPorts = ref<number[]>([])
+const portForwardAllows = ref<any[]>([])
+const portForwardError = ref('')
 
 const policy = reactive<any>({ enabled: false, confirmTimeoutSec: 180, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
 const rules = ref<Rule[]>([])
@@ -469,6 +487,7 @@ const applyState = (st: any) => {
   if (st.policy) Object.assign(policy, st.policy)
   if ('rules' in st) rules.value = Array.isArray(st.rules) ? st.rules : []
   if ('proxiedPorts' in st && Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
+  if (Array.isArray(st.portForwardAllows)) portForwardAllows.value = st.portForwardAllows
   agent.value = st.agent || {}
   loadedAt.value = Date.now()
 }
@@ -495,6 +514,7 @@ const loadQuiet = async () => {
     if (st?.agent) {
       agent.value = st.agent
       if (Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
+      if (Array.isArray(st.portForwardAllows)) portForwardAllows.value = st.portForwardAllows
       loadedAt.value = Date.now()
     }
   } catch { /* 轮询失败静默 */ }
@@ -533,6 +553,8 @@ const applyAll = async () => {
       rules: serializeRules(),
     })
     if (r?.agent) agent.value = r.agent
+    portForwardError.value = String(r?.agent?.portForwardError || '')
+    if (portForwardError.value) message.warning(t('hosts.firewall.portForwardError', { error: portForwardError.value }))
     if (r?.policy) Object.assign(policy, r.policy)
     if (Array.isArray(r?.rules)) rules.value = r.rules
     if (r?.revision) policy.revision = r.revision
@@ -692,6 +714,8 @@ onUnmounted(() => {
 watch(() => props.hostId, () => {
   revisions.value = []
   agent.value = {}
+  portForwardAllows.value = []
+  portForwardError.value = ''
   if (props.active) { load(); startPoll() }
 })
 watch(() => props.active, (v) => {
@@ -713,7 +737,8 @@ watch(() => props.online, () => {
 .source-empty { color: var(--color-slate); font-size: 12px; }
 .source-tip { max-height: 280px; overflow-y: auto; line-height: 1.7; font-size: 12px; padding-right: 4px; }
 .status-pill { cursor: help; }
-.base-desc :deep(.ant-descriptions-item-label) { width: 78px; color: var(--color-slate); font-size: 12px; }
+.base-desc :deep(.ant-descriptions-item-label) { width: 88px; color: var(--color-slate); font-size: 12px; }
+.pf-allows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sys-rules { margin-top: 8px; }
 .rule-pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px; border-radius: 6px; background: rgba(15, 23, 42, .06); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }

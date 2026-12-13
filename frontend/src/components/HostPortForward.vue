@@ -64,6 +64,7 @@
             <a-tag v-for="s in record.sourceCidrs" :key="s" class="mono source-tag">{{ s }}</a-tag>
           </div>
           <span v-else class="sub">{{ t('hosts.portForward.anySource') }}</span>
+          <a-tag v-if="record.openToInternet" color="red">{{ t('hosts.portForward.openToInternet') }}</a-tag>
         </template>
         <template v-else-if="column.key === 'status'">
           <div class="status-cell">
@@ -127,6 +128,7 @@
           <span class="pf-k">{{ t('hosts.portForward.source') }}</span>
           <a-tag v-for="s in row.sourceCidrs || []" :key="s" class="mono source-tag">{{ s }}</a-tag>
           <span v-if="!row.sourceCidrs?.length" class="sub">{{ t('hosts.portForward.anySource') }}</span>
+          <a-tag v-if="row.openToInternet" color="red">{{ t('hosts.portForward.openToInternet') }}</a-tag>
         </div>
         <div class="pf-card-foot">
           <span class="sub">{{ t('hosts.portForward.connections', { n: row.runtime?.activeConns || 0 }) }} · ↓ {{ fmtBytes(row.runtime?.bytesIn || 0) }} · ↑ {{ fmtBytes(row.runtime?.bytesOut || 0) }}</span>
@@ -272,6 +274,8 @@ type Item = {
   relay?: boolean
   dstHostId?: number
   dstAddr?: string
+  // 监听通配且未限定来源：等价于对公网全开，前端标红提醒。
+  openToInternet?: boolean
   runtime?: {
     status?: string
     activeConns?: number

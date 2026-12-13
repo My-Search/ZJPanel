@@ -31,9 +31,12 @@ type Snapshot struct {
 	LocalMode    bool            `json:"localMode"`
 	WanInterface string          `json:"wanInterface,omitempty"`
 	WanVPC       bool            `json:"wanVpc,omitempty"`
-	DegradedDnat bool            `json:"degradedDnat,omitempty"`
 	Script       string          `json:"script"`
 	Hash         string          `json:"hash"`
+	// ProtectedTCPPorts 是应用时真正写进 allow_tcp 的自动保护端口。
+	// 状态页必须展示这份快照，而不是运行时重新探测 SSH 得到的集合，
+	// 否则界面显示的放行集合可能与内核不一致。
+	ProtectedTCPPorts []int `json:"protectedTcpPorts,omitempty"`
 	// KernelHash 是脚本落下后实际 `nft list table` 归一化哈希。
 	// 漂移检测以它为基线：nft 会重排集合、把相邻 CIDR 合并成区间、省略 /32，
 	// 直接拿生成脚本比对会产生误报。
@@ -91,6 +94,11 @@ func New(statePath string) *Runner {
 	return &Runner{StatePath: statePath}
 }
 
+// unsupportedDnatErr 旧内核拒绝 ct original proto-dst 时的统一提示。
+func unsupportedDnatErr() error {
+	return fmt.Errorf("当前内核不支持 ct original proto-dst（需 Linux 4.18+）：无法按 DNAT 前的端口过滤容器映射，已拒绝启用公网默认拒绝；请升级内核，或关闭前置云防火墙")
+}
+
 func (r *Runner) logf(format string, args ...any) {
 	if r.LegacyLog != nil {
 		r.LegacyLog(format, args...)
@@ -141,23 +149,17 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 		return nil, err
 	}
 	if err := validateScript(res.Script); err != nil {
-		// 旧内核（< 4.18，CentOS 7 等）不认识 ct original proto-dst：
-		// 自动降级为 tcp dport 后再校验，通过则按降级模式生效并上报。
-		if !res.DegradedDnat && isCompatDnatError(err) {
-			opt.DegradedDnat = true
-			res, err = firewall.Generate(pol, rules, opt)
-			if err != nil {
-				return nil, err
-			}
-			if err2 := validateScript(res.Script); err2 != nil {
-				return nil, err2
-			}
-		} else {
-			return nil, err
+		if pol.Enabled && isCompatDnatError(err) {
+			return nil, unsupportedDnatErr()
 		}
+		return nil, err
 	}
 
 	if err := applyPreservingBans(res.Script, r.logf); err != nil {
+		// 语法校验通过但内核拒收（旧内核的另一种表现）：同样按 fail-closed 处理。
+		if pol.Enabled && isCompatDnatError(err) {
+			return nil, unsupportedDnatErr()
+		}
 		return nil, err
 	}
 
@@ -165,7 +167,7 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 	deadline := now.Add(time.Duration(pol.ConfirmTimeoutSec) * time.Second)
 	snap := &Snapshot{
 		Enabled: pol.Enabled, Rules: rules, PanelPort: req.PanelPort, LocalMode: req.LocalMode,
-		WanInterface: wan, WanVPC: route.VPC, DegradedDnat: res.DegradedDnat,
+		WanInterface: wan, WanVPC: route.VPC,
 		Script: res.Script, Hash: res.Hash, KernelHash: structuralHash(tableDump()),
 	}
 	if st == nil {
@@ -533,7 +535,6 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 		if expected != nil {
 			managed.Enabled = expected.Enabled
 			managed.Hash = expected.Hash
-			managed.DegradedDnat = expected.DegradedDnat
 			panelPort, localMode = expected.PanelPort, expected.LocalMode
 		}
 		if !st.AppliedAt.IsZero() {
@@ -564,6 +565,10 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 	}
 
 	protected := firewall.ProtectedTCPPorts(panelPort, localMode, firewall.DetectSSHPorts())
+	if expected != nil && len(expected.ProtectedTCPPorts) > 0 {
+		// 快照是内核里真实生效的那一份；运行时探测只用于没有快照的旧状态。
+		protected = append([]int(nil), expected.ProtectedTCPPorts...)
+	}
 	managed.ProtectedTCP = protected
 
 	probe := firewall.DetectRoute()

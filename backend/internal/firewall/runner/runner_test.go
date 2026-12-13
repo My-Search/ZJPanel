@@ -180,6 +180,49 @@ func TestAddBanRejectsInvalidIP(t *testing.T) {
 	}
 }
 
+// TestStatusUsesSnapshotProtectedPorts 验证状态页用应用时的保护端口快照，
+// 而不是运行时重新探测 SSH 得到的集合（两者可能不一致，会误导排查）。
+func TestStatusUsesSnapshotProtectedPorts(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir + "/fw.json")
+	r.saveLocked(&State{
+		Revision: 3, Status: fwmodel.StatusActive,
+		Active: &Snapshot{
+			Enabled: true, PanelPort: 9000, Hash: "h",
+			Script:            "table inet zjpanel {}",
+			ProtectedTCPPorts: []int{22, 2222},
+		},
+	})
+	st := r.Status(StatusOpts{})
+	managed, _ := st["managed"].(map[string]any)
+	ports, _ := managed["protectedTcpPorts"].([]any)
+	found := false
+	for _, p := range ports {
+		if int(p.(float64)) == 2222 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应使用快照里的保护端口（含 2222），实际 %v", ports)
+	}
+}
+
+// TestStatusProtectedPortsFallback 旧状态文件没有快照字段时必须回退到当前探测。
+func TestStatusProtectedPortsFallback(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir + "/fw.json")
+	r.saveLocked(&State{
+		Revision: 1, Status: fwmodel.StatusActive,
+		Active: &Snapshot{Enabled: true, PanelPort: 9000, Hash: "h", Script: "table inet zjpanel {}"},
+	})
+	st := r.Status(StatusOpts{})
+	managed, _ := st["managed"].(map[string]any)
+	ports, _ := managed["protectedTcpPorts"].([]any)
+	if len(ports) == 0 {
+		t.Fatal("没有快照字段时仍应回退到当前 SSH 探测（至少 22）")
+	}
+}
+
 func TestCountRules(t *testing.T) {
 	dump := `table inet zjpanel {
 	set allow_tcp {

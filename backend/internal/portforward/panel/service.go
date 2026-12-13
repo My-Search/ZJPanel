@@ -91,7 +91,10 @@ type Item struct {
 	DstHostID                  uint     `json:"dstHostId"`
 	DstAddr                    string   `json:"dstAddr"`
 	Relay                      bool     `json:"relay"`
-	Runtime                    Runtime  `json:"runtime"`
+	// OpenToInternet 为真：监听通配地址且未限定来源，等于对公网全开。
+	// 这类映射的端口不受前置防火墙白名单约束（pf_allow 独立放行）。
+	OpenToInternet bool    `json:"openToInternet"`
+	Runtime        Runtime `json:"runtime"`
 }
 
 type Runtime struct {
@@ -174,6 +177,7 @@ func mergeItems(rows []model.PortForward, listeners []portforward.ListenerStatus
 			SourceCIDRs: splitSources(r.SourceCIDRs), MaxConns: r.MaxConns,
 			ProxyProtocol: r.ProxyProtocol, DropExistingOnTargetChange: r.DropExistingOnTargetChange,
 			DstHostID: r.DstHostID, DstAddr: r.DstAddr, Relay: r.Relay,
+			OpenToInternet: r.Enabled && portforward.ListenAddrWildcard(r.ListenAddr) && portforward.AllowsAnySource(splitSources(r.SourceCIDRs)),
 		}
 		it.Runtime.Listeners = append([]portforward.ListenerStatus(nil), byID[r.ID]...)
 		if !r.Enabled {
@@ -239,7 +243,17 @@ func (s *Service) Create(ctx context.Context, hostID uint, req CreateRequest) (*
 		ProxyProtocol: string(spec.ProxyProtocol), DropExistingOnTargetChange: spec.DropExistingOnTargetChange,
 		DstHostID: req.DstHostID, DstAddr: spec.RelayDstAddr(), Relay: req.DstHostID > 0,
 	}
-	if err := s.db.Create(&rec).Error; err != nil {
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rec).Error; err != nil {
+			return err
+		}
+		if !enabled {
+			// model.PortForward.Enabled 带 default:true：GORM 在 Create 时会省略 bool 零值，
+			// 让数据库默认值生效，导致「创建即停用」被存成启用。显式回写一次。
+			return tx.Model(&model.PortForward{}).Where("id = ?", rec.ID).UpdateColumn("enabled", false).Error
+		}
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("创建端口转发失败: %w", err)
 	}
 	if err := s.bumpRevision(hostID); err != nil {
@@ -680,18 +694,7 @@ func highRisk(spec portforward.Spec) bool {
 		return false
 	}
 	// 显式写 0.0.0.0/0 或 ::/0 与留空等价，不能绕过高危确认。
-	unrestricted := len(spec.SourceCIDRs) == 0
-	if !unrestricted {
-		unrestricted = true
-		for _, c := range spec.SourceCIDRs {
-			c = strings.TrimSpace(c)
-			if c != "0.0.0.0/0" && c != "::/0" {
-				unrestricted = false
-				break
-			}
-		}
-	}
-	if !unrestricted {
+	if !portforward.AllowsAnySource(spec.SourceCIDRs) {
 		return false
 	}
 	return highRiskPorts[spec.TargetPort]

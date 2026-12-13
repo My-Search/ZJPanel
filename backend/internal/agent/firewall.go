@@ -25,6 +25,7 @@ import (
 	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/portforward"
 )
 
 // FirewallConfig 面板侧的期望配置。
@@ -36,12 +37,24 @@ type FirewallConfig struct {
 
 // FirewallState 面板合并后的状态：DB 期望 + 执行器实际。
 type FirewallState struct {
-	Online       bool                     `json:"online"`
-	Local        bool                     `json:"local"`
-	Policy       model.HostFirewallPolicy `json:"policy"`
-	Rules        []model.HostFirewallRule `json:"rules"`
-	ProxiedPorts []int                    `json:"proxiedPorts"`
-	Agent        map[string]any           `json:"agent"`
+	Online            bool                     `json:"online"`
+	Local             bool                     `json:"local"`
+	Policy            model.HostFirewallPolicy `json:"policy"`
+	Rules             []model.HostFirewallRule `json:"rules"`
+	ProxiedPorts      []int                    `json:"proxiedPorts"`
+	PortForwardAllows []PortForwardAllow       `json:"portForwardAllows"`
+	Agent             map[string]any           `json:"agent"`
+}
+
+// PortForwardAllow 端口转发的入口端口。前置防火墙的 pf_allow 子链会独立放行它们，
+// 不经过公网白名单；必须显式展示，否则「默认拒绝 + 白名单」会被误读成所有入站都受控。
+type PortForwardAllow struct {
+	Name           string   `json:"name"`
+	ListenAddr     string   `json:"listenAddr"`
+	ListenPort     int      `json:"listenPort"`
+	Protocol       string   `json:"protocol"`
+	SourceCIDRs    []string `json:"sourceCidrs"`
+	OpenToInternet bool     `json:"openToInternet"`
 }
 
 // FirewallApplyRequest 一键应用请求（保存 + 下发合并）。
@@ -255,14 +268,23 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 		return nil, err
 	}
 	// 本机防火墙整表重建会清空 pf_allow：立即按当前端口转发监听状态补回。
+	// 远程 Agent 在 fw.apply 里做同一件事，失败会把 portForwardError 带回。
+	pfErr := ""
 	if local {
-		if pfErr := s.refreshPortForwardAllows(); pfErr != nil {
-			slog.Warn("本机防火墙应用后刷新 pf_allow 失败", "host", hostID, "err", pfErr)
-			if status == nil {
-				status = map[string]any{}
-			}
-			status["portForwardError"] = pfErr.Error()
+		if refreshErr := s.refreshPortForwardAllows(); refreshErr != nil {
+			pfErr = refreshErr.Error()
 		}
+	} else if status != nil {
+		pfErr = str(status["portForwardError"])
+	}
+	if pfErr != "" {
+		if status == nil {
+			status = map[string]any{}
+		}
+		status["portForwardError"] = pfErr
+		// 端口转发端口暂时不在内核放行集合里：标记待同步，端口转发页会提示重新同步。
+		s.db.Model(&model.SshHost{}).Where("id = ?", hostID).Update("port_fwd_sync_required", true)
+		slog.Warn("防火墙重建后刷新端口转发放行失败", "host", hostID, "err", pfErr)
 	}
 
 	now := time.Now()
@@ -497,7 +519,7 @@ func (s *Service) FirewallState(hostID uint) (*FirewallState, error) {
 	online := local || s.Online(hostID)
 	out := &FirewallState{
 		Online: online, Local: local, Policy: cfg.Policy, Rules: cfg.Rules,
-		ProxiedPorts: cfg.ProxiedPorts, Agent: map[string]any{},
+		ProxiedPorts: cfg.ProxiedPorts, PortForwardAllows: s.portForwardAllows(hostID), Agent: map[string]any{},
 	}
 	if !online {
 		out.Agent["managed"] = map[string]any{"status": "unknown"}
@@ -601,6 +623,34 @@ func (s *Service) ProxyPorts(hostID uint) ([]int, error) {
 		return nil, err
 	}
 	return s.proxiedPorts(), nil
+}
+
+// portForwardAllows 列出启用中的端口转发入口端口，供防火墙页展示「哪些端口走 pf_allow」。
+func (s *Service) portForwardAllows(hostID uint) []PortForwardAllow {
+	var rows []model.PortForward
+	if err := s.db.Where("host_id = ? AND enabled = ?", hostID, true).Order("id").Find(&rows).Error; err != nil {
+		return []PortForwardAllow{}
+	}
+	out := make([]PortForwardAllow, 0, len(rows))
+	for _, r := range rows {
+		sources := splitSourceList(r.SourceCIDRs)
+		out = append(out, PortForwardAllow{
+			Name: r.Name, ListenAddr: r.ListenAddr, ListenPort: r.ListenPort, Protocol: r.Protocol,
+			SourceCIDRs: sources,
+			// 监听通配 + 来源不限 = 公网全开；这是唯一需要标红的组合。
+			OpenToInternet: portforward.ListenAddrWildcard(r.ListenAddr) && portforward.AllowsAnySource(sources),
+		})
+	}
+	return out
+}
+
+func splitSourceList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+	})
 }
 
 func (s *Service) proxiedPorts() []int {

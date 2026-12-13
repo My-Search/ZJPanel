@@ -67,16 +67,22 @@ func TestGenerateDisabledOnlyBans(t *testing.T) {
 	}
 }
 
-func TestDegradedDnatUsesDirectPort(t *testing.T) {
-	res, err := Generate(Policy{Enabled: true}, []Rule{{Proto: "tcp", PortSpec: "80", Enabled: true}}, Options{DegradedDnat: true})
+func TestForwardChainAlwaysMatchesOriginalDst(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{{Proto: "tcp", PortSpec: "80", Enabled: true}}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(res.Script, "ct original proto-dst") {
-		t.Fatalf("降级模式不应使用 ct original:\n%s", res.Script)
+	if !strings.Contains(res.Script, "ct status dnat ct original proto-dst @allow_tcp accept") {
+		t.Fatalf("FORWARD 必须按 DNAT 前原始端口匹配:\n%s", res.Script)
 	}
-	if strings.Count(res.Script, "tcp dport @allow_tcp accept") < 2 {
-		t.Fatalf("INPUT/FORWARD 都应放行白名单端口:\n%s", res.Script)
+	// 旧内核降级路径已移除：FORWARD 里出现裸 tcp dport 就是按容器端口匹配，
+	// 会把任意公网端口映射到 80/443 的容器误放出去。
+	idx := strings.Index(res.Script, "chain forward {")
+	if idx < 0 {
+		t.Fatal("缺少 forward 链")
+	}
+	if strings.Contains(res.Script[idx:], "tcp dport @allow_tcp accept") {
+		t.Fatalf("FORWARD 不应再出现按容器端口的放行:\n%s", res.Script[idx:])
 	}
 }
 

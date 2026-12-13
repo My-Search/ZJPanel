@@ -6,7 +6,9 @@
 //   - 内部链路结构性天然放行（回环 / Docker 网桥 / 私网 RFC1918 / CGNAT / IPv6 ULA），
 //     不存在「内网放行」开关，从根上消除模式切换造成的状态撕裂。
 //   - FORWARD 链使用 priority -5 抢在 Docker 之前，公网访问容器映射端口按 DNAT
-//     前的原始目标端口（ct original proto-dst）匹配白名单；旧内核自动降级为 tcp dport。
+//     前的原始目标端口（ct original proto-dst）匹配白名单。该表达式是硬性要求：
+//     旧内核不认识时直接拒绝启用，绝不降级成按容器端口匹配（那会把任意公网
+//     端口映射到 80/443 的容器误放出去）。
 package firewall
 
 import (
@@ -84,7 +86,6 @@ type Options struct {
 	IncludePanelPort bool   // 仅本机模式把面板端口加入自动保护
 	SSHPorts         []int  // 探测到的 SSH 端口（22 始终保留）
 	WanInterface     string // 默认公网网卡；非空时启用防私网源 IP 欺骗
-	DegradedDnat     bool   // 旧内核兼容：FORWARD 用 tcp dport 代替 ct original proto-dst
 }
 
 // Result 生成结果。
@@ -94,7 +95,6 @@ type Result struct {
 	AllowTCP          []int  `json:"allowTcp"`
 	AllowUDP          []int  `json:"allowUdp"`
 	ProtectedTCPPorts []int  `json:"protectedTcpPorts"`
-	DegradedDnat      bool   `json:"degradedDnat"`
 }
 
 // ManagedState Agent 侧托管状态，随 firewall_status 返回给面板。
@@ -110,7 +110,6 @@ type ManagedState struct {
 	RemainingSeconds int    `json:"remainingSeconds,omitempty"`
 	LastError        string `json:"lastError,omitempty"`
 	Panic            bool   `json:"panic,omitempty"`
-	DegradedDnat     bool   `json:"degradedDnat,omitempty"`
 	ProtectedTCP     []int  `json:"protectedTcpPorts,omitempty"`
 }
 
@@ -311,7 +310,7 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	protected := ProtectedTCPPorts(opt.PanelPort, opt.IncludePanelPort, opt.SSHPorts)
 	if !p.Enabled {
 		script := disabledScript()
-		return Result{Script: script, Hash: hashScript(script), ProtectedTCPPorts: protected, DegradedDnat: opt.DegradedDnat}, nil
+		return Result{Script: script, Hash: hashScript(script), ProtectedTCPPorts: protected}, nil
 	}
 
 	// 全局白名单集合：仅「所有来源」的规则进集合；限定来源的规则逐条生成。
@@ -385,7 +384,7 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	b.WriteString("\n\t\t# [Layer 7] 公网白名单端口\n")
 	b.WriteString("\t\ttcp dport @allow_tcp accept\n")
 	b.WriteString("\t\tudp dport @allow_udp accept\n")
-	writeSourceRules(&b, "\t\t", enabled, false, opt.DegradedDnat)
+	writeSourceRules(&b, "\t\t", enabled, false)
 	b.WriteString("\t}\n\n")
 
 	// ---- FORWARD：前置管控 Docker 映射端口 + 放行容器出网与内部转发 ----
@@ -405,14 +404,9 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
 	writePrivateAccepts(&b, "\t\t")
 	b.WriteString("\n\t\t# [Layer 6] 公网直接访问 Docker 映射端口（按 DNAT 前原始目标端口匹配）\n")
-	if opt.DegradedDnat {
-		b.WriteString("\t\ttcp dport @allow_tcp accept\n")
-		b.WriteString("\t\tudp dport @allow_udp accept\n")
-	} else {
-		b.WriteString("\t\tct status dnat ct original proto-dst @allow_tcp accept\n")
-		b.WriteString("\t\tct status dnat ct original proto-dst @allow_udp accept\n")
-	}
-	writeSourceRules(&b, "\t\t", enabled, true, opt.DegradedDnat)
+	b.WriteString("\t\tct status dnat ct original proto-dst @allow_tcp accept\n")
+	b.WriteString("\t\tct status dnat ct original proto-dst @allow_udp accept\n")
+	writeSourceRules(&b, "\t\t", enabled, true)
 	b.WriteString("\t}\n")
 	b.WriteString("}\n")
 
@@ -420,7 +414,7 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	res := Result{
 		Script: script, Hash: hashScript(script),
 		AllowTCP: tcpPorts, AllowUDP: udpPorts,
-		ProtectedTCPPorts: protected, DegradedDnat: opt.DegradedDnat,
+		ProtectedTCPPorts: protected,
 	}
 	return res, nil
 }
@@ -494,12 +488,12 @@ func writePrivateAccepts(b *strings.Builder, indent string) {
 }
 
 // writeSourceRules 输出限定来源的白名单规则（INPUT 与 FORWARD 各一套）。
-func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward, degraded bool) {
+func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward bool) {
 	for _, r := range rules {
 		if r.SourceCIDR == "" {
 			continue
 		}
-		for _, line := range sourceRuleLines(r, forward, degraded) {
+		for _, line := range sourceRuleLines(r, forward) {
 			fmt.Fprintf(b, "%s%s accept%s\n", indent, line, ruleComment(r))
 		}
 	}
@@ -508,9 +502,9 @@ func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward, 
 // sourceRuleLines 生成限定来源规则的一条或多条 nft 匹配表达式。
 // 来源可包含多个 IPv4/IPv6 CIDR：按地址族分别生成 `ip saddr` / `ip6 saddr`，
 // 同族多地址合并为 nft 集合 `{ a, b }`。
-// FORWARD 链在 DNAT 后端口已变成容器内端口，因此非降级模式必须用
-// conntrack 原始目标端口匹配，并限定在 DNAT 连接上。
-func sourceRuleLines(r Rule, forward, degraded bool) []string {
+// FORWARD 链在 DNAT 后端口已变成容器内端口，因此必须用 conntrack
+// 原始目标端口匹配，并限定在 DNAT 连接上（不存在降级路径）。
+func sourceRuleLines(r Rule, forward bool) []string {
 	sources, _ := SplitSources(r.SourceCIDR)
 	var v4, v6 []string
 	for _, s := range sources {
@@ -541,19 +535,19 @@ func sourceRuleLines(r Rule, forward, degraded bool) []string {
 		}
 		switch r.Proto {
 		case ProtoTCP:
-			if forward && !degraded && port != "" {
+			if forward && port != "" {
 				out = append(out, dnatLine("tcp"))
 			} else {
 				out = append(out, line("tcp"))
 			}
 		case ProtoUDP:
-			if forward && !degraded && port != "" {
+			if forward && port != "" {
 				out = append(out, dnatLine("udp"))
 			} else {
 				out = append(out, line("udp"))
 			}
 		default:
-			if forward && !degraded && port != "" {
+			if forward && port != "" {
 				out = append(out, dnatLine("tcp"), dnatLine("udp"))
 			} else {
 				out = append(out, line("tcp"), line("udp"))

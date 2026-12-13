@@ -133,6 +133,52 @@ func TestProxiedPortsFromSites(t *testing.T) {
 	}
 }
 
+func TestPortForwardAllowsShownOnFirewallState(t *testing.T) {
+	s, db := newFirewallTestService(t)
+	if err := db.AutoMigrate(&model.PortForward{}); err != nil {
+		t.Fatal(err)
+	}
+	host := model.SshHost{Name: "h", Host: "203.0.113.9"}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := []model.PortForward{
+		{HostID: host.ID, Enabled: true, ListenAddr: "0.0.0.0", ListenPort: 9900, Protocol: "tcp", TargetAddr: "127.0.0.1", TargetPort: 8080},
+		{HostID: host.ID, Enabled: true, ListenAddr: "0.0.0.0", ListenPort: 8443, Protocol: "tcp", SourceCIDRs: "203.0.113.0/24"},
+		{HostID: host.ID, Enabled: false, ListenAddr: "0.0.0.0", ListenPort: 7000, Protocol: "tcp"},
+	}
+	for i := range rows {
+		if err := db.Create(&rows[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GORM 对带 default:true 的 bool 零值会省略，直接 Create 会存成启用；
+	// 这里显式改回停用，验证防火墙只列启用中的映射。
+	if err := db.Model(&rows[2]).UpdateColumn("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.FirewallState(host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.PortForwardAllows) != 2 {
+		t.Fatalf("只应列出启用中的端口转发，实际 %+v", st.PortForwardAllows)
+	}
+	byPort := map[int]PortForwardAllow{}
+	for _, a := range st.PortForwardAllows {
+		byPort[a.ListenPort] = a
+	}
+	if !byPort[9900].OpenToInternet {
+		t.Fatal("通配监听且未限定来源应标记为公网可达")
+	}
+	if byPort[8443].OpenToInternet {
+		t.Fatal("限定来源的映射不应标记为公网可达")
+	}
+	if len(byPort[8443].SourceCIDRs) != 1 || byPort[8443].SourceCIDRs[0] != "203.0.113.0/24" {
+		t.Fatalf("来源列表应原样带出，实际 %v", byPort[8443].SourceCIDRs)
+	}
+}
+
 func TestUpstreamPort(t *testing.T) {
 	cases := map[string]int{
 		"http://127.0.0.1:3000":  3000,

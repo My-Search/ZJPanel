@@ -628,5 +628,6 @@ func isCompatDnatError(err error) bool {
 	return strings.Contains(msg, "syntax error") ||
 		strings.Contains(msg, "expression of type") ||
 		strings.Contains(msg, "unknown expression") ||
-		strings.Contains(msg, "ct original")
+		strings.Contains(msg, "ct original") ||
+		strings.Contains(msg, "operation not supported")
 }

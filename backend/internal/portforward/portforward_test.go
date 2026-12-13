@@ -55,6 +55,34 @@ func TestValidateSpecAndSources(t *testing.T) {
 	}
 }
 
+func TestAllowsAnySource(t *testing.T) {
+	cases := []struct {
+		sources []string
+		want    bool
+	}{
+		{nil, true},
+		{[]string{}, true},
+		{[]string{"0.0.0.0/0"}, true},
+		{[]string{"0.0.0.0/0", "::/0"}, true},
+		{[]string{"10.0.0.0/8"}, false},
+		{[]string{"203.0.113.9"}, false},
+		{[]string{"::/0", "10.0.0.0/8"}, false},
+	}
+	for _, c := range cases {
+		if got := AllowsAnySource(c.sources); got != c.want {
+			t.Fatalf("AllowsAnySource(%v)=%v, want %v", c.sources, got, c.want)
+		}
+	}
+	for _, addr := range []string{"", "0.0.0.0", "::"} {
+		if !ListenAddrWildcard(addr) {
+			t.Fatalf("%q 应视为通配监听", addr)
+		}
+	}
+	if ListenAddrWildcard("127.0.0.1") {
+		t.Fatal("具体地址不应视为通配")
+	}
+}
+
 func TestBuildAllowRulesFamilySplit(t *testing.T) {
 	specs := map[uint]Spec{
 		1: {ID: 1, Enabled: true, ListenAddr: "0.0.0.0", ListenPort: 8080, Protocol: ProtoTCP, SourceCIDRs: []string{"10.0.0.0/8"}},

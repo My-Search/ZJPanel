@@ -333,9 +333,31 @@ func listenAddrConflict(a, b string) bool {
 func isWildcardV4(addr string) bool { return strings.TrimSpace(addr) == "0.0.0.0" }
 func isWildcardV6(addr string) bool { return strings.TrimSpace(addr) == "::" }
 
+// ListenAddrWildcard 返回监听地址是否通配所有网卡；空值等价于 0.0.0.0
+// （NormalizeSpec 会把空值补成 0.0.0.0，旧行可能仍是空字符串）。
+func ListenAddrWildcard(addr string) bool {
+	a := strings.TrimSpace(addr)
+	return a == "" || a == "0.0.0.0" || a == "::"
+}
+
 // ListenAddrWildcard 返回是否监听所有地址（0.0.0.0 或 ::）。
 func (s Spec) ListenAddrWildcard() bool {
-	return isWildcardV4(s.ListenAddr) || isWildcardV6(s.ListenAddr)
+	return ListenAddrWildcard(s.ListenAddr)
+}
+
+// AllowsAnySource 判断来源列表是否等价于「所有来源」：空列表，或只包含
+// 0.0.0.0/0、::/0。显式写全零网段与留空完全等价，不能当成限制。
+func AllowsAnySource(sources []string) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	for _, raw := range sources {
+		s := strings.TrimSpace(raw)
+		if s != "0.0.0.0/0" && s != "::/0" {
+			return false
+		}
+	}
+	return true
 }
 
 // parseListenAddr 返回 listen 地址的标准化字符串与地址族（4/6）。
