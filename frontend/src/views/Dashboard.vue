@@ -116,15 +116,19 @@
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'status'">
                   <a-tag v-if="record.disabled" color="default" :title="t('dashboard.sites.disabledTitle')">{{ t('dashboard.sites.disabled') }}</a-tag>
-                  <a-tag v-else :color="record.check?.status === 'online' ? 'green' : record.check?.status === 'offline' ? 'red' : 'orange'">
-                    {{ record.check?.status || t('dashboard.sites.checking') }}
-                  </a-tag>
+                  <a-tag v-else-if="record.enabled === false" color="default">{{ t('dashboard.sites.stopped') }}</a-tag>
+                  <a-tag v-else-if="record.maintenance" color="orange">{{ t('dashboard.sites.maintenance') }}</a-tag>
+                  <a-tooltip v-else :title="checkTip(record.check)">
+                    <a-tag :color="statusColor(record.check?.status)">
+                      {{ record.check?.status ? statusLabel(record.check.status) : t('dashboard.sites.checking') }}
+                    </a-tag>
+                  </a-tooltip>
                 </template>
                 <template v-else-if="column.key === 'latency'">
-                  {{ !record.disabled && record.check?.latencyMs != null ? record.check.latencyMs + ' ms' : '-' }}
+                  {{ !record.disabled && !record.maintenance && record.enabled !== false && record.check?.latencyMs != null ? record.check.latencyMs + ' ms' : '-' }}
                 </template>
                 <template v-else-if="column.key === 'cert'">
-                  {{ record.check?.certDaysLeft ? t('dashboard.sites.certDaysLeft', { days: record.check.certDaysLeft }) : '-' }}
+                  {{ record.check?.certDaysLeft >= 0 && record.enabled !== false && !record.maintenance ? t('dashboard.sites.certDaysLeft', { days: record.check.certDaysLeft }) : '-' }}
                 </template>
                 <template v-else-if="column.key === 'maint'">
                   <a-tag v-if="record.maintenance" color="orange">{{ t('dashboard.sites.maintenance') }}</a-tag>
@@ -170,6 +174,7 @@ import { computed, inject, onActivated, onDeactivated, onUnmounted, ref } from '
 import { useI18n } from 'vue-i18n'
 import { getQuiet, wsTopic, fmtBytes, fmtVer } from '../api'
 import { sortSites } from '../utils/siteOrder'
+import { checkStatusColor, checkStatusLabel, checkTip as checkTooltip } from '../utils/siteCheck'
 import { usePolling } from '../composables/usePolling'
 import RequestMap from '../components/RequestMap.vue'
 import { ClusterOutlined, SafetyCertificateOutlined, GlobalOutlined } from '@ant-design/icons-vue'
@@ -237,6 +242,10 @@ const siteCols = computed(() => [
 
 // 站点状态排序：与「全部网站」共用 utils/siteOrder（维护中 > 异常 > online > 已停用）
 const sortedSites = computed(() => sortSites(sites.value))
+
+const statusLabel = (s?: string) => checkStatusLabel(t, s)
+const statusColor = (s?: string) => checkStatusColor(s)
+const checkTip = (c: any) => checkTooltip(t, c)
 
 const loadAll = async () => {
   // 站点列表失败（例如历史库脏值）时仍要拿到 Nginx 状态，否则用户排查部署是否生效会被连带卡住。

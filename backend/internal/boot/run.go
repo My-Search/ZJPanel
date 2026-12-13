@@ -187,8 +187,15 @@ func Run() error {
 	// nginx / 站点 / 探测
 	nginxSvc := nginx.New(cfg)
 	siteSvc := site.New(cfg, db, nginxSvc)
-	check := sitecheck.New(db, eventBus)
-	check.Start(60 * time.Second)
+	check := sitecheck.New(db, eventBus, hub)
+	check.SetSiteStateProvider(func() map[string]sitecheck.SiteState {
+		states := map[string]sitecheck.SiteState{}
+		for _, st := range nginxSvc.ListSiteStates() {
+			states[st.Domain] = sitecheck.SiteState{Enabled: st.Enabled, Maintenance: st.Maintenance}
+		}
+		return states
+	})
+	check.Start()
 	composeSvc := compose.New(cfg, db, siteSvc, hub)
 	// 站点变更 → 自动写回所属 compose 项目的 zjpanel.json（目录为事实来源）
 	siteSvc.OnChange = func(st *model.Site) { composeSvc.WriteDeclForSite(st) }

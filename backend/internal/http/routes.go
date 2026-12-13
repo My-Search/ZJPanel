@@ -22,6 +22,7 @@ import (
 func (s *Server) RegisterRoutes() {
 	s.registerNginxRoutes()
 	s.registerSiteRoutes()
+	s.registerSiteCheckRoutes()
 	s.registerComposeRoutes()
 	s.registerSshRoutes()
 	s.registerHostRoutes()
@@ -135,6 +136,8 @@ func (s *Server) registerSiteRoutes() {
 			states[st.Domain] = st
 		}
 		checks := s.Check.All()
+		summaries := s.Check.Summaries()
+		defaultSummary := s.Check.DefaultSummary()
 		// 停用应用：其关联网站掉线属人工关停，前端展示「停用」而不是故障。
 		var disabledProjectIDs []uint
 		_ = s.db.Model(&model.ComposeProject{}).Where("disabled = ?", true).Pluck("id", &disabledProjectIDs).Error
@@ -156,13 +159,26 @@ func (s *Server) registerSiteRoutes() {
 			if st, ok := states[it.Domain]; ok {
 				m["enabled"], m["maintenanceFile"] = st.Enabled, st.Maintenance
 			}
+			sum, ok := summaries[it.ID]
+			if !ok {
+				sum = defaultSummary
+			}
+			if st, ok := states[it.Domain]; ok && (!st.Enabled || st.Maintenance) {
+				sum.Enabled = false
+			}
+			m["checkEnabled"], m["checkIntervalSec"] = sum.Enabled, sum.IntervalSec
 			if info, ok := checks[it.Domain]; ok {
 				m["check"] = info
 			} else if it.CheckStatus != "" {
 				// 进程重启/探测尚未覆盖：回退到落库的上次结果，避免列表一片「检测中」
 				chk := map[string]any{
 					"domain": it.Domain, "status": it.CheckStatus, "code": it.CheckCode,
-					"latencyMs": it.CheckLatencyMs, "error": it.CheckError,
+					"latencyMs": it.CheckLatencyMs,
+					"error":     it.CheckError, "errorType": it.CheckErrorType,
+				}
+				// 0 是升级前旧行的零值（未记录证书天数），不要当成「今天到期」展示。
+				if it.SSL && it.CheckCertDays != 0 {
+					chk["certDaysLeft"] = it.CheckCertDays
 				}
 				if it.CheckedAt != nil {
 					chk["checkedAt"] = *it.CheckedAt

@@ -233,6 +233,8 @@ type Site struct {
 	CheckStatus    string     `gorm:"size:16" json:"checkStatus,omitempty"`
 	CheckCode      int        `json:"checkCode,omitempty"`
 	CheckLatencyMs int64      `json:"checkLatencyMs,omitempty"`
+	CheckCertDays  int        `json:"checkCertDays,omitempty"` // -1=无证书/未取到
+	CheckErrorType string     `gorm:"size:32" json:"checkErrorType,omitempty"`
 	CheckError     string     `gorm:"size:255" json:"checkError,omitempty"`
 	CheckedAt      *time.Time `json:"checkedAt,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`

@@ -157,13 +157,23 @@
                       <a-tag v-else color="blue">{{ t('apps.status.run') }}</a-tag>
                     </template>
                     <template v-else-if="column.key === 'check'">
-                      <template v-if="record.check">
-                        <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
-                        <a-tag v-else :color="record.check.status === 'online' ? 'green' : record.check.status === 'offline' ? 'red' : 'orange'">
-                          {{ record.check.status === 'online' ? t('apps.status.online') : record.check.status === 'offline' ? t('apps.status.offline') : t('apps.status.abnormal') }}
-                        </a-tag>
-                        <span v-if="record.check.status === 'online'" class="dim">{{ record.check.latencyMs }}ms</span>
+                      <span v-if="record.maintenance || record.enabled === false" class="dim">-</span>
+                      <span v-else-if="record.checkEnabled === false" class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.disabled') }}</span>
+                      <template v-else-if="record.check">
+                        <a-tooltip :title="checkTip(record.check)">
+                          <span class="check-cell" @click="openCheck(record)">
+                            <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
+                            <a-tag v-else :color="checkStatusColor(record.check.status)">{{ checkStatusLabel(t, record.check.status) }}</a-tag>
+                            <span v-if="record.check.status === 'online'" class="dim">{{ record.check.latencyMs }}ms</span>
+                            <span v-if="record.check.certDaysLeft >= 0" class="dim cert" :class="certClass(record.check.certDaysLeft)">
+                              SSL {{ record.check.certDaysLeft }}d
+                            </span>
+                          </span>
+                        </a-tooltip>
                       </template>
+                      <a-tooltip v-else-if="record.checkEnabled !== false" :title="t('apps.check.pendingTip')">
+                        <span class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.pending') }}</span>
+                      </a-tooltip>
                       <span v-else class="dim">-</span>
                     </template>
                     <template v-else-if="column.key === 'action'">
@@ -431,6 +441,8 @@
       <div ref="execBox" class="exec-box" :style="{ background: boxBg() }"></div>
       <StatusStrip :stats="execStats" :unavailable="execStatsUnavailable" container />
     </a-modal>
+    <!-- 站点探测配置与历史（与「全部网站」页共用） -->
+    <SiteCheckModal v-model:open="checkOpen" :site="checkSite" @saved="scan" />
   </a-card>
 </template>
 
@@ -442,14 +454,17 @@ import { get, getQuiet, post, del, fmtBytes, wsTopic } from '../api'
 import { useTermTheme } from '../utils/termTheme'
 import { wsMessageToText } from '../utils/wsMessage'
 import { dockerPortLabels } from '../utils/dockerPorts'
+import { certClass, checkStatusColor, checkStatusLabel, checkTip as checkTooltip } from '../utils/siteCheck'
 import Sites from './Sites.vue'
 import SiteActions from '../components/SiteActions.vue'
+import SiteCheckModal from '../components/SiteCheckModal.vue'
 import DockerPage from './DockerPage.vue'
 import StatusStrip from '../components/StatusStrip.vue'
 import { PlusOutlined, SyncOutlined, DownOutlined, FolderOutlined, CaretRightOutlined, LoadingOutlined, CheckCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 
 const { t } = useI18n()
 const { ui, current: termTheme, boxBg } = useTermTheme()
+const checkTip = (c: any) => checkTooltip(t, c)
 const tab = ref('compose')
 const composeRoot = ref('/compose')
 const projects = ref<any[]>([])
@@ -461,6 +476,12 @@ const activeFile = ref('')
 // 左侧卡片「二级文件」展开状态：默认全部收纳，键为项目目录
 const filesOpenDirs = ref<Set<string>>(new Set())
 const isMobile = ref(window.matchMedia('(max-width: 767px)').matches)
+const checkOpen = ref(false)
+const checkSite = ref<any>(null)
+const openCheck = (site: any) => {
+  checkSite.value = site
+  checkOpen.value = true
+}
 const scanning = ref(true)
 // 已从面板删除的项目（hidden）：列表不展示，工具栏「已删除 N」提供恢复入口
 const hiddenList = ref<any[]>([])
@@ -631,7 +652,7 @@ const siteCols = computed(() => [
   { title: t('apps.fields.target'), dataIndex: 'upstream', key: 'upstream', width: 160 },
   { title: 'SSL', key: 'ssl', width: 90 },
   { title: t('common.status'), key: 'maint', width: 100 },
-  { title: t('apps.fields.check'), key: 'check', width: 110 },
+  { title: t('apps.fields.check'), key: 'check', width: 190 },
   // 操作列容纳全部按钮一行（含「取消关联」），超出视口时整表横向滚动而非折行
   { title: t('common.actions'), key: 'action', width: 360 },
 ])
@@ -1348,6 +1369,9 @@ onUnmounted(() => { clearInterval(timer); stopReqPolling(); stopOutWatch(); logs
 <style scoped>
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .dim { color: var(--color-slate); font-size: 12px; }
+.check-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cert.warn { color: #faad14; }
+.cert.crit { color: #ff4d4f; font-weight: 600; }
 .toolbar-hint { color: var(--color-slate); font-size: 15px; cursor: help; }
 .toolbar-hint:hover { color: var(--color-corporate-blue); }
 .toolbar-hint-tip code { background: rgba(255, 255, 255, .14); padding: 0 3px; border-radius: 3px; font-size: 12px; }

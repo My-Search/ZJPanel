@@ -38,7 +38,7 @@ const (
 // 注：插件启停事件不入站内信（由管理员自己触发，噪音大），事件仍经 bus 供 notify-webhook 插件订阅。
 var BuiltinTypes = []string{
 	"cert.issued", "cert.expiring", "cert.failed",
-	"sitecheck.down",
+	"sitecheck.down", "sitecheck.up", "sitecheck.cert_expiring",
 	"cron.failed", "panel.update",
 }
 
@@ -165,6 +165,23 @@ func (s *Service) Start() {
 				"error": i18n.Detail(i18n.LastSeen(), fmt.Sprint(p["error"])),
 			}))
 	})
+	s.bus.Subscribe("sitecheck.up", func(p map[string]any) {
+		if ok, _ := p["notifyRecovery"].(bool); !ok {
+			return
+		}
+		wrap("sitecheck.up", "info",
+			i18n.L("notify.sitecheck.up.title", map[string]any{"domain": fmt.Sprint(p["domain"])}),
+			i18n.L("notify.sitecheck.up.body", map[string]any{"domain": fmt.Sprint(p["domain"])}))
+	})
+	s.bus.Subscribe("sitecheck.cert_expiring", func(p map[string]any) {
+		wrap("sitecheck.cert_expiring", "warn",
+			i18n.L("notify.sitecheck.cert.title", map[string]any{
+				"domain": fmt.Sprint(p["domain"]), "days": fmt.Sprint(p["daysLeft"]),
+			}),
+			i18n.L("notify.sitecheck.cert.body", map[string]any{
+				"domain": fmt.Sprint(p["domain"]), "days": fmt.Sprint(p["daysLeft"]),
+			}))
+	})
 	// 备份任务结果：失败必报；定时备份成功也报（触发时管理员不在看进度页），手动成功不报（噪音）。
 	s.bus.Subscribe("backup.done", func(p map[string]any) {
 		ok, _ := p["ok"].(bool)
@@ -186,8 +203,8 @@ func (s *Service) Start() {
 				i18n.L("notify.backup.done.body", map[string]any{"name": name, "kind": kind}))
 		}
 	})
-	// sitecheck.up 不再发站内信：恢复属噪音（用户只关心声明时在运行的站点掉线）。
-	// 事件仍由 bus 发布，插件（如 notify-webhook）可自行订阅。
+	// sitecheck.up 只在站点「已通知过故障后恢复」且开启恢复通知时发布（见 sitecheck 告警状态机），
+	// 不是每次探测成功都发，避免刷屏；插件（如 notify-webhook）也可自行订阅。
 	// plugin.enabled/disabled 不进站内信：由管理员自己在面板内触发，属噪音（事件仍供插件订阅）
 	go func() {
 		for {

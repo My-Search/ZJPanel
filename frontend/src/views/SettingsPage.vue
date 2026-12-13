@@ -63,6 +63,26 @@
         </a-descriptions>
       </a-tab-pane>
 
+      <a-tab-pane key="sitecheck" :tab="t('settings.tabs.sitecheck')">
+        <a-card size="small" :title="t('settings.sitecheck.title')">
+          <a-form layout="inline" class="sitecheck-form">
+            <a-form-item :label="t('settings.sitecheck.enabled')">
+              <a-switch v-model:checked="checkSettings.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('settings.sitecheck.concurrency')">
+              <a-input-number v-model:value="checkSettings.concurrency" :min="1" :max="20" />
+            </a-form-item>
+            <a-form-item :label="t('settings.sitecheck.interval')">
+              <a-input-number v-model:value="checkSettings.intervalSec" :min="30" :max="3600" />
+            </a-form-item>
+            <a-form-item>
+              <a-button type="primary" :loading="checkSaving" @click="saveCheckSettings">{{ t('common.save') }}</a-button>
+            </a-form-item>
+          </a-form>
+          <div class="dim" style="margin-top: 8px">{{ t('settings.sitecheck.hint') }}</div>
+        </a-card>
+      </a-tab-pane>
+
       <a-tab-pane key="update" :tab="t('settings.tabs.update')">
         <a-space direction="vertical" style="width: 100%">
           <a-space>
@@ -990,6 +1010,19 @@ const auditCols = computed(() => [
 ])
 
 const loading = ref(false)
+const checkSettings = ref({ enabled: true, concurrency: 5, intervalSec: 60 })
+const checkSaving = ref(false)
+
+const saveCheckSettings = async () => {
+  checkSaving.value = true
+  try {
+    const r = await put('/api/sites/check-settings', checkSettings.value)
+    checkSettings.value = r
+    message.success(t('settings.sitecheck.saved'))
+  } catch { /* 全局拦截器已提示 */ } finally {
+    checkSaving.value = false
+  }
+}
 
 const load = async () => {
   const tab = new URLSearchParams(location.search).get('tab')
@@ -1001,13 +1034,14 @@ const load = async () => {
   try {
     // 六个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
     // quiet 拉取：单项失败只在设置主体失败时提示，避免一次刷多条 toast。
-    const [setR, verR, auditR, tplR, locR, tzR] = await Promise.allSettled([
+    const [setR, verR, auditR, tplR, locR, tzR, checkR] = await Promise.allSettled([
       getQuiet<any>('/api/settings'),
       getQuiet<any>('/api/update/current'),
       getQuiet<any[]>('/api/settings/audit'),
       getQuiet<any>('/api/sites/maintenance-template'),
       getQuiet<any>('/api/settings/locale'),
       getQuiet<any>('/api/settings/timezone'),
+      getQuiet<any>('/api/sites/check-settings'),
     ])
     if (setR.status === 'fulfilled') settings.value = setR.value || {}
     if (verR.status === 'fulfilled') version.value = verR.value?.version || ''
@@ -1015,6 +1049,7 @@ const load = async () => {
     if (tplR.status === 'fulfilled' && tplR.value) maintTemplate.value = tplR.value.content
     if (locR.status === 'fulfilled') applyLocaleState(locR.value)
     if (tzR.status === 'fulfilled') applyTimezoneState(tzR.value)
+    if (checkR.status === 'fulfilled' && checkR.value) checkSettings.value = checkR.value
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     loadBackup()
     loadEntry()

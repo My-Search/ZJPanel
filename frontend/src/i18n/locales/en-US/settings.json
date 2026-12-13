@@ -6,7 +6,16 @@
       "maintenance": "Maintenance page template",
       "password": "Account security",
       "audit": "Audit log",
-      "backup": "Backup & restore"
+      "backup": "Backup & restore",
+      "sitecheck": "Site checks"
+    },
+    "sitecheck": {
+      "title": "Site checks",
+      "enabled": "Enable checks",
+      "concurrency": "Concurrent checks",
+      "interval": "Default interval (seconds)",
+      "hint": "Every site is checked at this interval by default. Override interval, timeout, expected status codes and alert thresholds per site under All sites → Check. Disabling checks keeps existing results.",
+      "saved": "Site check settings saved"
     },
     "entry": {
       "title": "Secure entry",

@@ -1,9 +1,12 @@
 <template>
   <a-card :title="t('apps.sitesPage.title')" size="small">
     <template #extra>
-      <a-button type="primary" @click="openCreate">{{ t('apps.sitesPage.create') }}</a-button>
+      <a-space>
+        <a-button @click="goCheckSettings">{{ t('apps.check.globalSettings') }}</a-button>
+        <a-button type="primary" @click="openCreate">{{ t('apps.sitesPage.create') }}</a-button>
+      </a-space>
     </template>
-    <a-table :data-source="sortedSites" :columns="cols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1100 }">
+    <a-table :data-source="sortedSites" :columns="cols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1200 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'status'">
           <a-tag v-if="record.disabled" color="default" :title="t('apps.sitesPage.disabledTip')">{{ t('apps.status.appDisabled') }}</a-tag>
@@ -12,11 +15,22 @@
           <a-tag v-else color="blue">{{ t('apps.status.running') }}</a-tag>
         </template>
         <template v-else-if="column.key === 'check'">
-          <template v-if="record.check">
-            <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
-            <a-tag v-else :color="record.check.status === 'online' ? 'green' : 'red'">{{ record.check.status }}</a-tag>
-            <span v-if="record.check.status === 'online'" class="dim">{{ record.check.latencyMs }}ms</span>
-          </template>
+          <span v-if="record.maintenance" class="dim">{{ t('apps.status.maintenance') }}</span>
+          <span v-else-if="record.enabled === false" class="dim">-</span>
+          <span v-else-if="record.checkEnabled === false" class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.disabled') }}</span>
+          <a-tooltip v-else-if="record.check" :title="checkTip(record.check)">
+            <span class="check-cell" @click="openCheck(record)">
+              <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
+              <a-tag v-else :color="statusColor(record.check.status)">{{ statusLabel(record.check.status) }}</a-tag>
+              <span v-if="record.check.latencyMs != null" class="dim">{{ record.check.latencyMs }}ms</span>
+              <span v-if="record.check.certDaysLeft >= 0" class="dim cert" :class="certClass(record.check.certDaysLeft)">
+                SSL {{ record.check.certDaysLeft }}d
+              </span>
+            </span>
+          </a-tooltip>
+          <a-tooltip v-else-if="record.checkEnabled !== false" :title="t('apps.check.pendingTip')">
+            <span class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.pending') }}</span>
+          </a-tooltip>
           <span v-else class="dim">-</span>
         </template>
         <template v-else-if="column.key === 'ssl'">
@@ -57,23 +71,32 @@
         <a-form-item :label="t('apps.fields.remark')"><a-input v-model:value="form.remark" /></a-form-item>
       </a-form>
     </a-modal>
+
+    <SiteCheckModal v-model:open="checkOpen" :site="checkSite" @saved="load" />
   </a-card>
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, computed, ref } from 'vue'
+import { onActivated, onMounted, onUnmounted, computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { get, post } from '../api'
+import { get, post, wsTopic } from '../api'
 import { sortSites } from '../utils/siteOrder'
 import { buildSiteSavePayload } from '../utils/siteSSL'
 import SiteActions from '../components/SiteActions.vue'
 import SiteSSLSource from '../components/SiteSSLSource.vue'
+import SiteCheckModal from '../components/SiteCheckModal.vue'
+import { certClass as certTone, checkStatusColor, checkStatusLabel, checkTip as checkTooltip } from '../utils/siteCheck'
 
 const { t } = useI18n()
+const router = useRouter()
 const sites = ref<any[]>([])
 const editOpen = ref(false)
 const form = ref<any>({})
+const checkOpen = ref(false)
+const checkSite = ref<any>(null)
+let stopCheckWs: (() => void) | undefined
 
 const cols = computed(() => [
   { title: t('apps.fields.domain'), dataIndex: 'domain', key: 'domain' },
@@ -81,7 +104,7 @@ const cols = computed(() => [
   { title: t('apps.fields.target'), dataIndex: 'upstream', key: 'upstream', width: 160 },
   { title: 'SSL', key: 'ssl', width: 90 },
   { title: t('common.status'), key: 'status', width: 90 },
-  { title: t('apps.fields.check'), key: 'check', width: 130 },
+  { title: t('apps.fields.check'), key: 'check', width: 190 },
   { title: t('apps.sitesPage.source'), key: 'compose', width: 110 },
   { title: t('common.actions'), key: 'action', width: 280 },
 ])
@@ -89,6 +112,17 @@ const cols = computed(() => [
 const load = async () => { sites.value = await get('/api/sites') }
 // 与仪表盘「站点状态」同款排序（共享 utils/siteOrder）
 const sortedSites = computed(() => sortSites(sites.value))
+
+const statusLabel = (s?: string) => checkStatusLabel(t, s)
+const statusColor = (s?: string) => checkStatusColor(s)
+const certClass = (days?: number | null) => certTone(days)
+const checkTip = (c: any) => checkTooltip(t, c)
+
+const openCheck = (record: any) => {
+  checkSite.value = record
+  checkOpen.value = true
+}
+const goCheckSettings = () => router.push('/settings?tab=sitecheck')
 
 const openCreate = () => {
   form.value = { domain: '', type: 'proxy', upstream: '', root: '', ssl: false, sslCertPath: '', sslKeyPath: '', sslCertInfoId: null, remark: '' }
@@ -106,11 +140,25 @@ const saveSite = async () => {
   }
 }
 
-onMounted(load)
-// 保活：重新激活时后台刷新站点数据（首次挂载时两个钩子各拉一次，幂等无害）
+const mergeCheck = (msg: any) => {
+  if (msg?.type !== 'update' || !msg.sites) return
+  const byDomain = msg.sites as Record<string, any>
+  for (const site of sites.value) {
+    if (byDomain[site.domain]) site.check = byDomain[site.domain]
+  }
+}
+
+onMounted(() => {
+  load()
+  stopCheckWs = wsTopic('sitecheck', mergeCheck)
+})
 onActivated(load)
+onUnmounted(() => stopCheckWs?.())
 </script>
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; }
+.check-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cert.warn { color: #faad14; }
+.cert.crit { color: #ff4d4f; font-weight: 600; }
 </style>

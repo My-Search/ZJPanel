@@ -6,7 +6,16 @@
       "maintenance": "全局维护页模板",
       "password": "账号安全",
       "audit": "审计日志",
-      "backup": "备份与恢复"
+      "backup": "备份与恢复",
+      "sitecheck": "站点探测"
+    },
+    "sitecheck": {
+      "title": "站点探测",
+      "enabled": "启用探测",
+      "concurrency": "并发探测数",
+      "interval": "默认间隔（秒）",
+      "hint": "所有站点默认按此间隔探测；单个站点可在「全部网站 → 探测」里覆盖间隔、超时、状态码与告警阈值。停用探测不会删除已有结果。",
+      "saved": "站点探测设置已保存"
     },
     "entry": {
       "title": "访问安全入口",

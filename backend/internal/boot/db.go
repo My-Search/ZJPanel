@@ -46,7 +46,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	if err := db.AutoMigrate(
 		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
 		&model.AgentBootstrap{},
-		&model.Site{}, &model.ComposeProject{},
+		&model.Site{}, &model.ComposeProject{}, &model.SiteCheckConfig{}, &model.SiteCheckState{}, &model.SiteCheckSample{},
 		&model.AcmeAccount{}, &model.DnsCredential{}, &model.CertTask{}, &model.CertInfo{}, &model.CertRun{},
 		&model.PluginRecord{}, &model.PluginSetting{}, &model.MetricSample{}, &model.HostMetricSample{}, &model.AuditLog{},
 		&model.Notification{}, &model.QuickCmd{},

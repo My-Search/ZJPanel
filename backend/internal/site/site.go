@@ -645,6 +645,10 @@ func (s *Service) Delete(id uint) error {
 	if err := s.db.Delete(&site).Error; err != nil {
 		return err
 	}
+	// 站点探测配置/状态/样本随站点删除，避免遗留孤儿行。
+	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckConfig{}).Error
+	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckState{}).Error
+	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckSample{}).Error
 	s.notifyChange(&site)
 	return nil
 }
