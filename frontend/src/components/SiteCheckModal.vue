@@ -104,22 +104,18 @@
             </a-col>
           </a-row>
           <a-row :gutter="16">
-            <a-col :span="8">
+            <a-col :span="12">
               <a-form-item :label="t('apps.check.alertThreshold')">
                 <a-input-number v-model:value="form.alertFailureThreshold" :min="1" :max="10" :disabled="!form.alertEnabled" style="width: 100%" />
               </a-form-item>
             </a-col>
-            <a-col :span="8">
-              <a-form-item :label="t('apps.check.alertCooldown')">
-                <a-input-number v-model:value="form.alertCooldownSec" :min="0" :max="86400" :disabled="!form.alertEnabled" style="width: 100%" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="8">
+            <a-col :span="12">
               <a-form-item :label="t('apps.check.alertRecovery')">
                 <a-switch v-model:checked="form.alertRecoveryEnabled" :disabled="!form.alertEnabled" />
               </a-form-item>
             </a-col>
           </a-row>
+          <div class="dim" style="margin-top: -8px">{{ t('apps.check.alertHint') }}</div>
         </a-form>
 
         <a-alert v-if="testResult" :type="testResult.status === 'online' ? 'success' : 'error'" show-icon
@@ -236,7 +232,6 @@ const form = reactive<any>({
   alertNetworkErrors: true,
   alertFailureThreshold: 2,
   alertRecoveryEnabled: true,
-  alertCooldownSec: 900,
 })
 
 function applyConfig(data: any) {
@@ -262,7 +257,6 @@ function applyConfig(data: any) {
     alertNetworkErrors: c.alertNetworkErrors ?? true,
     alertFailureThreshold: c.alertFailureThreshold || 2,
     alertRecoveryEnabled: c.alertRecoveryEnabled ?? true,
-    alertCooldownSec: c.alertCooldownSec ?? 900,
   })
 }
 
@@ -321,7 +315,6 @@ const payload = () => ({
   alertNetworkErrors: !!form.alertNetworkErrors,
   alertFailureThreshold: Number(form.alertFailureThreshold) || 2,
   alertRecoveryEnabled: !!form.alertRecoveryEnabled,
-  alertCooldownSec: Number(form.alertCooldownSec) || 0,
 })
 
 const save = async () => {

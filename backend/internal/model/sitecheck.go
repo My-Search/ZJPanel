@@ -31,13 +31,12 @@ type SiteCheckConfig struct {
 	AlertNetworkErrors    bool  `json:"alertNetworkErrors"`
 	AlertFailureThreshold int   `json:"alertFailureThreshold"` // 0=默认 2
 	AlertRecoveryEnabled  bool  `json:"alertRecoveryEnabled"`
-	AlertCooldownSec      int   `json:"alertCooldownSec"` // 0=默认 900
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// SiteCheckState 站点探测的告警/冷却状态，随探测轮次持久化，重启不重复告警。
+// SiteCheckState 站点探测的告警状态，随探测轮次持久化，重启不重复告警。
 type SiteCheckState struct {
 	SiteID uint `gorm:"primaryKey" json:"siteId"`
 

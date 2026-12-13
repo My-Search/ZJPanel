@@ -115,7 +115,6 @@ type EffectiveConfig struct {
 	AlertNetworkErrors    bool              `json:"alertNetworkErrors"`
 	AlertFailureThreshold int               `json:"alertFailureThreshold"`
 	AlertRecoveryEnabled  bool              `json:"alertRecoveryEnabled"`
-	AlertCooldownSec      int               `json:"alertCooldownSec"`
 }
 
 // ConfigView 单站探测配置接口的返回：原始配置 + 实际生效口径 + 告警状态。
@@ -189,7 +188,6 @@ type checkConfig struct {
 	AlertNetworkErrors    bool
 	AlertFailureThreshold int
 	AlertRecoveryEnabled  bool
-	AlertCooldown         time.Duration
 }
 
 type alertAction struct {
@@ -639,6 +637,8 @@ func infoFromResult(domain string, res Result) *Info {
 }
 
 // evaluateState 计算新的告警状态与需要发布的事件。
+// 只在站点状态真正变化时发事件：连续失败达到阈值（正常→异常）发一次 down，
+// 已确认的故障恢复（异常→正常）发一次 up；故障持续期间不再重复通知。
 func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignored, emitEvents bool, now time.Time) (model.SiteCheckState, []alertAction) {
 	st := old
 	st.LastStatus = res.Status
@@ -650,7 +650,14 @@ func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignore
 	}
 	actions := make([]alertAction, 0, 2)
 
-	if ignored || !cfg.AlertEnabled {
+	if ignored {
+		// 应用停用等暂停监控的场景：不累计失败，但保留已通知标记。
+		// 恢复监控后继续按同一状态判断，避免「异常 → 暂停 → 仍异常」重复告警。
+		st.ConsecutiveFailures = 0
+		return st, nil
+	}
+
+	if !cfg.AlertEnabled {
 		st.ConsecutiveFailures = 0
 		st.FailureNotified = false
 		st.LastNotifiedAt = nil
@@ -663,23 +670,17 @@ func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignore
 		if threshold < 1 {
 			threshold = 1
 		}
-		should := st.ConsecutiveFailures >= threshold && !st.FailureNotified
-		if st.FailureNotified && cfg.AlertCooldown > 0 && st.LastNotifiedAt != nil &&
-			now.Sub(*st.LastNotifiedAt) >= cfg.AlertCooldown {
-			should = true
-		}
-		if should {
-			if emitEvents {
-				actions = append(actions, alertAction{topic: "sitecheck.down", payload: map[string]any{
-					"domain": res.Domain, "code": res.Code, "error": res.Error,
-					"errorType": res.ErrorType, "failureCount": st.ConsecutiveFailures,
-				}})
-			}
+		// FailureNotified 保证故障持续期间只通知一次，只有恢复才会清除。
+		if st.ConsecutiveFailures >= threshold && !st.FailureNotified {
+			actions = append(actions, alertAction{topic: "sitecheck.down", payload: map[string]any{
+				"domain": res.Domain, "code": res.Code, "error": res.Error,
+				"errorType": res.ErrorType, "failureCount": st.ConsecutiveFailures,
+			}})
 			st.FailureNotified = true
 			st.LastNotifiedAt = &now
 		}
 	} else if res.Status == StatusOnline {
-		if st.FailureNotified && cfg.AlertRecoveryEnabled && emitEvents {
+		if st.FailureNotified && cfg.AlertRecoveryEnabled {
 			actions = append(actions, alertAction{topic: "sitecheck.up", payload: map[string]any{
 				"domain": res.Domain, "code": res.Code, "notifyRecovery": true,
 			}})
@@ -696,11 +697,9 @@ func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignore
 	if res.CertDays >= 0 {
 		bucket := certBucket(res.CertDays)
 		if bucket > 0 && (st.CertAlertBucket == 0 || bucket < st.CertAlertBucket) {
-			if emitEvents {
-				actions = append(actions, alertAction{topic: "sitecheck.cert_expiring", payload: map[string]any{
-					"domain": res.Domain, "daysLeft": res.CertDays, "bucket": bucket,
-				}})
-			}
+			actions = append(actions, alertAction{topic: "sitecheck.cert_expiring", payload: map[string]any{
+				"domain": res.Domain, "daysLeft": res.CertDays, "bucket": bucket,
+			}})
 			st.CertAlertBucket = bucket
 		} else if bucket == 0 {
 			st.CertAlertBucket = 0
@@ -1028,7 +1027,6 @@ func effectiveConfig(site model.Site, cfg model.SiteCheckConfig, settings Settin
 		AlertNetworkErrors:    true,
 		AlertFailureThreshold: 2,
 		AlertRecoveryEnabled:  true,
-		AlertCooldown:         900 * time.Second,
 	}
 	if cfg.SiteID == 0 {
 		return c
@@ -1075,9 +1073,6 @@ func effectiveConfig(site model.Site, cfg model.SiteCheckConfig, settings Settin
 		c.AlertFailureThreshold = cfg.AlertFailureThreshold
 	}
 	c.AlertRecoveryEnabled = cfg.AlertRecoveryEnabled
-	if cfg.AlertCooldownSec >= 0 {
-		c.AlertCooldown = time.Duration(cfg.AlertCooldownSec) * time.Second
-	}
 	return c
 }
 
@@ -1094,7 +1089,6 @@ func (c checkConfig) view() EffectiveConfig {
 		AlertNetworkErrors:    c.AlertNetworkErrors,
 		AlertFailureThreshold: c.AlertFailureThreshold,
 		AlertRecoveryEnabled:  c.AlertRecoveryEnabled,
-		AlertCooldownSec:      int(c.AlertCooldown / time.Second),
 	}
 }
 
@@ -1203,9 +1197,6 @@ func NormalizeConfig(c *model.SiteCheckConfig) error {
 	if c.AlertFailureThreshold < 1 || c.AlertFailureThreshold > 10 {
 		return fmt.Errorf("失败阈值必须在 1-10 次之间")
 	}
-	if c.AlertCooldownSec < 0 || c.AlertCooldownSec > 86400 {
-		return fmt.Errorf("重复告警冷却必须在 0-86400 秒之间")
-	}
 	return nil
 }
 
@@ -1234,14 +1225,15 @@ func (s *Service) ConfigFor(site model.Site) ConfigView {
 			ExpectedStatus: []int{http.StatusOK},
 			AlertEnabled:   true, AlertStatusCodes: []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout},
 			AlertNetworkErrors: true, AlertFailureThreshold: 2, AlertRecoveryEnabled: true,
-			AlertCooldownSec: 900,
 		}
 	}
 	eff := effectiveConfig(site, cfg, s.settingsSnapshot())
 	return ConfigView{Config: cfg, Effective: eff.view(), State: s.state(site.ID)}
 }
 
-// SaveConfig 保存单站配置并清空旧告警状态（配置变了，旧故障确认不再适用）。
+// SaveConfig 保存单站配置。保存动作本身不改站点状态，因此保留告警状态：
+// 只改探测间隔/路径等不应让一个已通知的故障再发一次通知。
+// 告警开关/策略变化由 evaluateState 在下一轮探测时自行收敛。
 func (s *Service) SaveConfig(siteID uint, cfg model.SiteCheckConfig) error {
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
@@ -1259,21 +1251,15 @@ func (s *Service) SaveConfig(siteID uint, cfg model.SiteCheckConfig) error {
 				"enabled", "interval_sec", "timeout_sec", "method", "path", "target_url", "user_agent",
 				"follow_redirects", "max_redirects", "expected_status", "expected_text", "not_expected_text",
 				"validate_ssl", "headers", "alert_enabled", "alert_status_codes", "alert_network_errors",
-				"alert_failure_threshold", "alert_recovery_enabled", "alert_cooldown_sec", "updated_at",
+				"alert_failure_threshold", "alert_recovery_enabled", "updated_at",
 			}),
 		}).Create(&cfg).Error; err != nil {
-			return err
-		}
-		if err := s.db.Where("site_id = ?", siteID).Delete(&model.SiteCheckState{}).Error; err != nil {
 			return err
 		}
 	}
 	s.cfgMu.Lock()
 	s.configs[siteID] = cfg
 	s.cfgMu.Unlock()
-	s.stateMu.Lock()
-	delete(s.states, siteID)
-	s.stateMu.Unlock()
 	s.Reload()
 	return nil
 }
@@ -1300,7 +1286,7 @@ func (s *Service) ProbeNow(site model.Site) (*Info, error) {
 		cfg = model.SiteCheckConfig{SiteID: site.ID, Enabled: true, FollowRedirects: true, MaxRedirects: defaultMaxRedirect,
 			ExpectedStatus: []int{http.StatusOK}, AlertEnabled: true,
 			AlertStatusCodes:   []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout},
-			AlertNetworkErrors: true, AlertFailureThreshold: 2, AlertRecoveryEnabled: true, AlertCooldownSec: 900}
+			AlertNetworkErrors: true, AlertFailureThreshold: 2, AlertRecoveryEnabled: true}
 	}
 	eff := effectiveConfig(site, cfg, s.settingsSnapshot())
 	eff.Enabled = true

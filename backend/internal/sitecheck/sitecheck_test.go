@@ -179,32 +179,55 @@ func TestProbeAllNowSilent(t *testing.T) {
 	}
 }
 
-func TestEvaluateStateThresholdRecoveryAndCooldown(t *testing.T) {
+// 告警只在状态真正变化时发送：异常确认一次、恢复一次，持续异常不重复。
+func TestEvaluateStateOnlyOnStatusChange(t *testing.T) {
 	cfg := checkConfig{
 		AlertEnabled: true, AlertStatusCodes: []int{502, 503, 504}, AlertNetworkErrors: true,
-		AlertFailureThreshold: 2, AlertRecoveryEnabled: true, AlertCooldown: 10 * time.Minute,
+		AlertFailureThreshold: 2, AlertRecoveryEnabled: true,
 	}
+	offline := Result{Domain: "a", Status: StatusOffline, CertDays: -1}
+	online := Result{Domain: "a", Status: StatusOnline, Code: 200, CertDays: -1}
 	now := time.Now()
-	st, acts := evaluateState(model.SiteCheckState{SiteID: 1}, cfg, Result{Domain: "a", Status: StatusOffline, CertDays: -1}, false, true, now)
+	st, acts := evaluateState(model.SiteCheckState{SiteID: 1}, cfg, offline, false, true, now)
 	if st.ConsecutiveFailures != 1 || len(acts) != 0 || st.FailureNotified {
 		t.Fatalf("第一次失败不应告警: %+v %+v", st, acts)
 	}
 	now = now.Add(time.Minute)
-	st, acts = evaluateState(st, cfg, Result{Domain: "a", Status: StatusOffline, CertDays: -1}, false, true, now)
+	st, acts = evaluateState(st, cfg, offline, false, true, now)
 	if len(acts) != 1 || acts[0].topic != "sitecheck.down" || !st.FailureNotified {
 		t.Fatalf("第二次失败应告警: %+v %+v", st, acts)
 	}
-	// 冷却期内再次失败不重复告警
+	// 故障持续期间（哪怕过去很久）不再重复告警
+	now = now.Add(24 * time.Hour)
+	st, acts = evaluateState(st, cfg, offline, false, true, now)
+	if len(acts) != 0 || !st.FailureNotified {
+		t.Fatalf("持续故障不应重复告警: %+v %+v", st, acts)
+	}
+	// 暂停监控（应用停用等）不清已通知标记
+	st, acts = evaluateState(st, cfg, offline, true, true, now)
+	if len(acts) != 0 || !st.FailureNotified {
+		t.Fatalf("暂停监控不应清掉已通知状态: %+v %+v", st, acts)
+	}
+	// 恢复监控后仍然异常：状态没有变化，不重复告警
 	now = now.Add(time.Minute)
-	st, acts = evaluateState(st, cfg, Result{Domain: "a", Status: StatusOffline, CertDays: -1}, false, true, now)
+	st, acts = evaluateState(st, cfg, offline, false, true, now)
 	if len(acts) != 0 {
-		t.Fatalf("冷却期内不应重复告警: %+v", acts)
+		t.Fatalf("恢复监控后仍异常不应重复告警: %+v", acts)
 	}
 	// 恢复
 	now = now.Add(time.Minute)
-	st, acts = evaluateState(st, cfg, Result{Domain: "a", Status: StatusOnline, CertDays: -1}, false, true, now)
+	st, acts = evaluateState(st, cfg, online, false, true, now)
 	if len(acts) != 1 || acts[0].topic != "sitecheck.up" || st.ConsecutiveFailures != 0 || st.FailureNotified {
 		t.Fatalf("恢复应通知并清零: %+v %+v", st, acts)
+	}
+	// 再次异常 → 重新计数，达到阈值再通知一次
+	st, acts = evaluateState(st, cfg, offline, false, true, now.Add(time.Minute))
+	if len(acts) != 0 || st.ConsecutiveFailures != 1 {
+		t.Fatalf("新一轮第一次失败不应告警: %+v %+v", st, acts)
+	}
+	st, acts = evaluateState(st, cfg, offline, false, true, now.Add(2*time.Minute))
+	if len(acts) != 1 || acts[0].topic != "sitecheck.down" {
+		t.Fatalf("新一轮达到阈值应再次告警: %+v %+v", st, acts)
 	}
 }
 
@@ -340,6 +363,33 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	view := s.ConfigFor(site)
 	if !view.Effective.Enabled || len(view.Effective.ExpectedStatus) != 2 {
 		t.Fatalf("配置视图应读取到已保存值，实际 %+v", view.Effective)
+	}
+}
+
+// 保存探测配置不改站点状态：已确认的故障不应因为保存动作再发一次通知。
+func TestSaveConfigKeepsAlertState(t *testing.T) {
+	db := testDB(t)
+	site := model.Site{Domain: "keep.example", Type: "proxy"}
+	if err := db.Create(&site).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.SiteCheckState{
+		SiteID: site.ID, LastStatus: StatusOffline, ConsecutiveFailures: 2, FailureNotified: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, bus.New(), nil)
+	if err := s.SaveConfig(site.ID, model.SiteCheckConfig{
+		Enabled: true, IntervalSec: 120, AlertEnabled: true, AlertFailureThreshold: 2, AlertRecoveryEnabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var st model.SiteCheckState
+	if err := db.First(&st, "site_id = ?", site.ID).Error; err != nil {
+		t.Fatalf("保存配置不应清空告警状态: %v", err)
+	}
+	if !st.FailureNotified {
+		t.Fatalf("已通知标记应保留: %+v", st)
 	}
 }
 

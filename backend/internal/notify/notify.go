@@ -131,8 +131,11 @@ func (s *Service) Prune() {
 // Start 订阅面板事件主题（防抖 5 分钟）并启动每日过期清理。
 func (s *Service) Start() {
 	wrap := func(topic, level, title, body string) {
-		// bus.Publish 是同步分发，防抖判断放在最前面避免重复落库
-		if !s.dedup(topic + "|" + title) {
+		// bus.Publish 是同步分发，防抖判断放在最前面避免重复落库。
+		// 站点探测的 down/up 已由状态机保证「每次状态变化只发一次」；这里不能再加
+		// 5 分钟去重，否则「异常→恢复→再异常」这种真实抖动会被吞掉一条。
+		stateChange := topic == "sitecheck.down" || topic == "sitecheck.up"
+		if !stateChange && !s.dedup(topic+"|"+title) {
 			return
 		}
 		s.Send("core", Input{Type: topic, Level: level, Title: title, Body: body})
@@ -214,7 +217,8 @@ func (s *Service) Start() {
 	}()
 }
 
-// dedup 同一 type|title 5 分钟内只发一次（防站点探测抖动等刷屏）。
+// dedup 同一 type|title 5 分钟内只发一次（防止证书/备份等事件短时重复推送）。
+// 站点探测的 down/up 不走这里：状态机已保证每次状态变化只发一次。
 func (s *Service) dedup(key string) bool {
 	now := time.Now()
 	if v, ok := s.seen.Load(key); ok && now.Sub(v.(time.Time)) < 5*time.Minute {
