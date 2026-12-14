@@ -24,6 +24,7 @@ import { useI18n } from 'vue-i18n'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 import { copyText } from '../utils/clipboard'
+import { scanFileRefs, type FileRef } from '../utils/fileRef'
 
 const { t } = useI18n()
 const props = withDefaults(defineProps<{ text: string; streaming?: boolean; fileLinks?: boolean }>(), {
@@ -81,69 +82,6 @@ enhanceLinks(mdStream)
 // 约定（由运维 Agent 系统提示词要求）：提到某台主机上的路径时写成「主机名:/绝对路径」，
 // 前端优先用它定位到对应主机；未声明主机的裸路径由工作台按会话主机处理。
 // 只在正文/行内代码里识别，围栏代码块与已有链接内部一律不动，避免误伤命令与 URL。
-
-interface FileRef { start: number; end: number; path: string; host: string }
-
-const HOST_PATH_RE = /(#?[\w.@\-\u4e00-\u9fa5]{2,64}):(\/[^\s<>"'“”‘’]+)/gu
-const WIN_PATH_RE = /([A-Za-z]:[\\/][^\s<>"'“”‘’]+)/g
-const POSIX_PATH_RE = /\/(?:[\w.@~+\-\u4e00-\u9fa5]+\/)+[\w.@~+\-\u4e00-\u9fa5]*/g
-// 这些前缀是 URL / 协议，不是主机名（如 https://…）
-const SCHEME_HOSTS = new Set(['http', 'https', 'ftp', 'ftps', 'ssh', 'sftp', 'file', 'mailto', 'tel', 'ws', 'wss'])
-
-/** 去掉路径末尾的句读与不配对的右括号（中文语境下最常见） */
-function trimPathTail(p: string): string {
-  let s = p
-  for (;;) {
-    const last = s[s.length - 1]
-    if (!last) return s
-    if ('.,;:!?、，。；：！？'.includes(last)) { s = s.slice(0, -1); continue }
-    const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{', '”': '“', '’': '‘', '»': '«' }
-    const open = pairs[last]
-    if (open) {
-      const opens = s.split(open).length - 1
-      const closes = s.split(last).length - 1
-      if (closes > opens) { s = s.slice(0, -1); continue }
-    }
-    return s
-  }
-}
-
-/** 扫描一段纯文本里的文件路径，重叠时保留靠前的（主机声明优先于裸路径） */
-function scanFileRefs(text: string): FileRef[] {
-  const refs: FileRef[] = []
-  for (const m of text.matchAll(HOST_PATH_RE)) {
-    // 前缀必须是独立单词：避免从 https:// 中间截出一段当成主机名
-    if (m.index! > 0 && /[\w.:@/\-]/.test(text[m.index! - 1])) continue
-    const host = m[1]
-    if (SCHEME_HOSTS.has(host.toLowerCase())) continue
-    const path = trimPathTail(m[2])
-    if (path.length < 2) continue
-    refs.push({ start: m.index!, end: m.index! + host.length + 1 + path.length, path, host })
-  }
-  for (const m of text.matchAll(WIN_PATH_RE)) {
-    // x:/ 这种单字母开头基本是 URL 协议（https://），真正的盘符路径后面不会紧跟第二个斜杠
-    if (m.index! > 0 && /[\w.:/]/.test(text[m.index! - 1])) continue
-    if (m[1][2] === '/' && m[1][3] === '/') continue
-    const path = trimPathTail(m[1])
-    if (path.length < 4) continue
-    refs.push({ start: m.index!, end: m.index! + path.length, path, host: '' })
-  }
-  for (const m of text.matchAll(POSIX_PATH_RE)) {
-    const start = m.index!
-    // 路径前面不能紧跟着单词字符或分隔符，否则只是更长 token 的一截（如 URL）
-    if (start > 0 && /[\w.:/~\-]/.test(text[start - 1])) continue
-    const path = trimPathTail(m[0])
-    if (path.length < 4) continue
-    refs.push({ start, end: start + path.length, path, host: '' })
-  }
-  refs.sort((a, b) => a.start - b.start || b.end - a.end)
-  const kept: FileRef[] = []
-  for (const r of refs) {
-    if (kept.some(k => r.start < k.end && r.end > k.start)) continue
-    kept.push(r)
-  }
-  return kept
-}
 
 // 给两个实例都挂一条 core 规则：只在 env.fileLinks 为真时改写行内文本
 function installFileLinkRule(md: MD) {

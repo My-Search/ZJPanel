@@ -36,7 +36,7 @@
               </button>
             </template>
             <a-input v-else ref="pathInputRef" v-model:value="pathInput" class="fm-path-input" size="small"
-              placeholder="/etc/nginx/nginx.conf" @press-enter="nav(pathInput)" @blur="pathEditing = false">
+              placeholder="/etc/nginx/nginx.conf" @press-enter="submitPath" @blur="pathEditing = false">
               <template #suffix><span class="fm-dim">{{ t('terminal.file.pathEnter') }}</span></template>
             </a-input>
           </div>
@@ -79,7 +79,18 @@
           </div>
         </header>
 
-        <div class="fm-table">
+        <!-- 读取失败：不留上一目录的条目冒充当前目录，直接说明原因并给出重试/返回上级 -->
+        <div v-if="error" class="fm-error">
+          <WarningOutlined class="fm-error-ic" />
+          <div class="fm-error-body">
+            <div class="fm-error-path">{{ path }}</div>
+            <div class="fm-error-text">{{ error }}</div>
+          </div>
+          <a-button size="small" @click="load">{{ t('common.retry') }}</a-button>
+          <a-button size="small" :disabled="path === '/'" @click="nav(parentPath(path))">{{ t('terminal.file.up') }}</a-button>
+        </div>
+
+        <div v-else class="fm-table">
           <a-table :data-source="visibleEntries" :columns="cols" size="small" row-key="name" :pagination="false"
             :loading="loading" :custom-row="rowOps" :row-class-name="rowClass" table-layout="fixed">
             <template #bodyCell="{ column, record }">
@@ -180,12 +191,13 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { get, post, upload } from '../api'
+import { get, getQuiet, post, upload } from '../api'
 import { fmtBytes, fmtDateTime, fmtShortClock } from '../utils/format'
+import { baseName, cleanPath, collapsePath, joinPath, parentPath } from '../utils/posixPath'
 import {
   ArrowUpOutlined, ReloadOutlined, EyeOutlined, EyeInvisibleOutlined, FileAddOutlined,
   FolderAddOutlined, UploadOutlined, FolderOutlined, FileOutlined, MoreOutlined,
-  ArrowLeftOutlined, FormOutlined, HomeOutlined,
+  ArrowLeftOutlined, FormOutlined, HomeOutlined, WarningOutlined,
 } from '@ant-design/icons-vue'
 import AceEditor from './AceEditor.vue'
 
@@ -213,6 +225,7 @@ const entries = ref<FEntry[]>([])
 // 外部跳转（Agent 消息入口）指定要定位的条目：进入所在目录后高亮并滚动到可见
 const highlight = ref('')
 const loading = ref(false)
+const error = ref('')
 const showHidden = ref(false)
 const pathEditing = ref(false)
 const pathInput = ref('')
@@ -226,22 +239,19 @@ const confirm = ref<{ open: boolean; title: string; body: string; onOk: () => vo
 
 const api = (p: string) => `/api/sftp/hosts/${props.hostId}${p}`
 
-// ---- 路径工具（POSIX，浏览器无 path 模块，自写最小实现） ----
-const parentPath = (p: string) => {
-  const parts = p.split('/').filter(Boolean)
-  parts.pop()
-  return '/' + parts.join('/')
-}
-const joinPath = (dir: string, name: string) => (dir === '/' ? '' : dir) + '/' + name
+// ---- 路径工具（POSIX；远端一律绝对路径，见 utils/posixPath） ----
 const pathSegs = computed(() => {
   const segs: { name: string; path: string }[] = []
   let acc = ''
-  for (const s of path.value.split('/').filter(Boolean)) {
+  for (const s of collapsePath(path.value).split('/').filter(Boolean)) {
     acc += '/' + s
     segs.push({ name: s, path: acc })
   }
   return segs
 })
+
+/** 从 axios 错误里取一句能说清问题的文案（后端已本地化）。 */
+const errText = (e: any, fallback: string) => String(e?.response?.data?.error || e?.message || fallback)
 
 const startPathEdit = async () => { pathInput.value = path.value; pathEditing.value = true; await nextTick(); pathInputRef.value?.focus() }
 
@@ -266,53 +276,81 @@ const cols = computed(() => {
 const visibleEntries = computed(() =>
   showHidden.value ? entries.value : entries.value.filter(e => !e.name.startsWith('.')))
 
+// 每次请求带递增序号：慢网络下快速连点/定位与刷新并发时，
+// 迟到的旧响应绝不能覆盖新目录——否则面包屑与列表会各说各话。
+let loadSeq = 0
 const load = async () => {
-  if (!props.hostId) return
+  const hid = props.hostId
+  if (!hid) return
+  const target = path.value
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const r = await get<{ entries: FEntry[] }>(api('/list'), { path: path.value })
+    const r = await getQuiet<{ entries: FEntry[] }>(api('/list'), { path: target })
+    if (seq !== loadSeq) return
     entries.value = r.entries || []
+    error.value = ''
     // 刷新后目标条目已被删/改名：保留高亮会误导，直接清掉
     if (highlight.value && !entries.value.some(e => e.name === highlight.value)) highlight.value = ''
-  } catch { /* 错误提示由 axios 拦截器统一弹出 */ }
-  loading.value = false
+  } catch (e: any) {
+    if (seq !== loadSeq) return
+    // 关键：失败时不留上一目录的条目冒充当前目录
+    entries.value = []
+    highlight.value = ''
+    error.value = errText(e, t('terminal.file.loadFailed'))
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
 }
 
 const nav = (p: string) => {
-  path.value = p || '/'
+  path.value = collapsePath(p)
   highlight.value = ''
   pathEditing.value = false
-  load()
+  error.value = ''
+  void load()
+}
+
+// 地址栏输入：文件路径也按「定位」处理（停在父目录并高亮），与消息里的路径行为一致
+const submitPath = () => {
+  pathEditing.value = false
+  const v = pathInput.value.trim()
+  if (v) void locate(v)
 }
 
 // ---- 外部路径定位（Agent 消息里的路径 → 终端文件管理） ----
-// 先列父目录：同名条目是目录就进入，是文件就停在父目录并高亮选中，随后滚动到可见。
+// 先 stat 目标：目录直接进入，文件停在父目录并高亮；不存在/无权限时退回父目录并说明原因。
+// 旧实现靠列父目录猜类型：符号链接目录会被当成文件，父目录不可读时还会把文件当目录打开。
 const locate = async (raw: string) => {
-  const clean = String(raw || '').trim().replace(/\/+$/, '')
-  if (!clean || clean === '/') { nav('/'); return }
-  const parent = parentPath(clean)
-  const base = clean.split('/').filter(Boolean).pop() || ''
+  if (!props.hostId) return
+  const clean = cleanPath(raw)
+  const seq = ++loadSeq
+  if (clean === '/') { nav('/'); return }
   loading.value = true
+  error.value = ''
   try {
-    const r = await get<{ entries: FEntry[] }>(api('/list'), { path: parent })
-    const hit = (r.entries || []).find(e => e.name === base)
-    if (hit?.isDir) { loading.value = false; nav(clean); return }
-    path.value = parent
+    const r = await getQuiet<{ stat: FEntry }>(api('/stat'), { path: clean })
+    if (seq !== loadSeq) return
+    loading.value = false
+    if (r.stat?.isDir) { nav(clean); return }
+    // 文件：进入所在目录并高亮该条目
+    path.value = parentPath(clean)
+    highlight.value = baseName(clean)
     pathEditing.value = false
-    entries.value = r.entries || []
-    highlight.value = hit ? base : ''
-    loading.value = false
-    await nextTick()
-    document.querySelector('.fm-table .fm-row-hit')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    if (!hit) {
-      // 父目录列表里没找到（目录过大被截断/刚好被删除）：按目录再打开一次，让真实结果说话
+    await load()
+    if (!error.value && !highlight.value) {
       message.warning(t('terminal.file.locateMiss', { path: clean }))
-      nav(clean)
+      return
     }
-  } catch {
-    // 父目录读不了（权限/不存在）：退回当作目录打开，把真实错误交给拦截器
+    await nextTick()
+    panelRef.value?.querySelector('.fm-row-hit')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  } catch (e: any) {
+    if (seq !== loadSeq) return
     loading.value = false
-    nav(clean)
+    // 目标打不开：面包屑不再停在打不开的路径上，退回父目录并把真实原因说清楚
+    const parent = parentPath(clean)
+    if (parent !== clean) nav(parent)
+    message.warning(t('terminal.file.locateFailed', { path: clean, error: errText(e, t('terminal.file.loadFailed')) }))
   }
 }
 
@@ -321,8 +359,9 @@ const rowClass = (rec: FEntry) => (rec.name === highlight.value ? 'fm-row-hit' :
 // 初始定位只对指定主机生效：之后用户手动切到其它 SSH 标签时从根目录开始，不用旧路径误导
 const applyInitial = () => {
   if (!props.hostId) return
-  if (!props.initialPath || (props.initialHostId && props.initialHostId !== props.hostId)) { nav('/'); return }
-  void locate(props.initialPath)
+  const p = cleanPath(props.initialPath || '')
+  if (p === '/' || (props.initialHostId && props.initialHostId !== props.hostId)) { nav('/'); return }
+  void locate(p)
 }
 
 watch(() => props.hostId, () => { editing.value = null; applyInitial() }, { immediate: true })
@@ -413,7 +452,7 @@ const rowAction = (key: string, rec: FEntry) => {
       const dest = key === 'zip' ? full + '.zip' : full + '.tar.gz'
       message.loading({ content: t('terminal.file.compressing'), key: 'cmprs' })
       post(api('/compress'), { paths: [full], format: key, dest })
-        .then(() => { message.success({ content: t('terminal.file.compressDone', { name: path2Base(dest) }), key: 'cmprs' }); load() })
+        .then(() => { message.success({ content: t('terminal.file.compressDone', { name: baseName(dest) }), key: 'cmprs' }); load() })
         .catch(() => message.error({ content: t('terminal.file.compressFailed'), key: 'cmprs' }))
       break
     }
@@ -436,7 +475,6 @@ const rowAction = (key: string, rec: FEntry) => {
       break
   }
 }
-const path2Base = (p: string) => p.split('/').filter(Boolean).pop() || p
 const isArchive = (n: string) => /\.(zip|tar\.gz|tgz)$/i.test(n)
 
 // ---- 新建 ----
@@ -606,6 +644,16 @@ defineExpose({ pickFiles })
 
 /* ---------- 头部：地址栏 + 工具栏 ---------- */
 .fm-head { flex: none; padding-bottom: 10px; border-bottom: 1px solid var(--border-card); }
+
+/* 目录读取失败：说清哪个路径、为什么，并给出重试/返回上级，不拿旧列表冒充 */
+.fm-error {
+  margin-top: 12px; padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+  border: 1px solid rgba(250, 140, 22, .45); border-radius: 8px; background: rgba(250, 140, 22, .08);
+}
+.fm-error-ic { flex: none; color: var(--color-warning, #fa8c16); font-size: 16px; }
+.fm-error-body { flex: 1; min-width: 0; }
+.fm-error-path { font-size: 12px; font-weight: 600; word-break: break-all; }
+.fm-error-text { margin-top: 2px; font-size: 12px; color: var(--color-slate); word-break: break-all; }
 
 /* 地址栏：像输入框的一行路径；「输入路径跳转」收进框内末端，不与路径争夺横向空间 */
 .fm-path {

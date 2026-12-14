@@ -54,6 +54,8 @@
     "file": {
       "uploadRelease": "松开上传到 {path}",
       "locateMiss": "目录里没有 {path}（可能已删除或已改名）",
+      "locateFailed": "无法定位 {path}：{error}",
+      "loadFailed": "无法读取该目录",
       "root": "根目录",
       "pathEdit": "输入路径跳转",
       "pathEnter": "回车跳转",

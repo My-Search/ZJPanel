@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +26,18 @@ func (s *Server) registerSftpRoutes() {
 				return nil, err
 			}
 			return map[string]any{"entries": entries}, nil
+		})
+	})
+	// 单路径元信息：前端定位消息里的路径时用它判定是目录还是文件
+	// （列父目录猜类型会把符号链接目录误判成文件）。
+	g.GET("/hosts/:hostId/stat", func(c *gin.Context) {
+		p := cleanSftpPath(c.Query("path"))
+		s.withSftp(c, func(cli *sftplib.Client) (map[string]any, error) {
+			st, err := sftp.Stat(cli, p)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"stat": st}, nil
 		})
 	})
 	g.GET("/hosts/:hostId/read", func(c *gin.Context) {
@@ -209,8 +223,9 @@ func (s *Server) registerSftpRoutes() {
 	})
 }
 
-// withSftp 取主机 SFTP 客户端执行操作；失败时 Drop 缓存重拨重试一次
-// （连接可能因网络抖动/远端重启失效），应用级错误重试结果不变，无副作用。
+// withSftp 取主机 SFTP 客户端执行操作；连接级失败时 Drop 缓存重拨重试一次
+// （连接可能因网络抖动/远端重启失效），应用级错误（路径不存在/无权限等）
+// 重试结果不变，直接返回——那样才不会把共享连接踢掉，误伤并发请求。
 func (s *Server) withSftp(c *gin.Context, fn func(*sftplib.Client) (map[string]any, error)) {
 	hostID := hostIDParam(c)
 	if hostID == 0 {
@@ -235,15 +250,33 @@ func (s *Server) sftpDo(hostID uint, fn func(*sftplib.Client) (map[string]any, e
 		return nil, err
 	}
 	res, err := fn(cli)
-	if err != nil {
-		s.Sftp.Drop(hostID)
-		cli2, err2 := s.Sftp.Client(hostID)
-		if err2 != nil {
-			return nil, err
-		}
-		return fn(cli2)
+	if err == nil {
+		return res, nil
 	}
-	return res, nil
+	if !isConnErr(err) {
+		return nil, err
+	}
+	s.Sftp.Drop(hostID)
+	cli2, err2 := s.Sftp.Client(hostID)
+	if err2 != nil {
+		return nil, err // 重拨失败时报原错误：至少保留第一次的真实原因
+	}
+	return fn(cli2)
+}
+
+// isConnErr 判断错误是否值得「丢弃连接再重试」。
+// SFTP 的 StatusError 是服务端应答（no such file、permission denied 等应用错误），
+// 连接本来好好的；此时 Drop 会关闭其它并发请求正在用的共享连接，
+// 把一次 404 放大成一串失败。
+func isConnErr(err error) bool {
+	var se *sftplib.StatusError
+	if errors.As(err, &se) {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	return true
 }
 
 func hostIDParam(c *gin.Context) uint {

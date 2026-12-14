@@ -103,6 +103,7 @@ import StatusStrip from '../components/StatusStrip.vue'
 import TermFilePanel from '../components/TermFilePanel.vue'
 import TermQuickCmds from '../components/TermQuickCmds.vue'
 import TermEmpty from '../components/TermEmpty.vue'
+import { fileLocate } from '../utils/fileLocate'
 import type { Terminal as XtermTerminal } from '@xterm/xterm'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
@@ -630,6 +631,36 @@ const testHost = async (h: any) => {
   } finally { testingId.value = 0 }
 }
 
+// 打开/复用该主机的 SSH 标签，并让右侧文件面板定位到目标路径（按需打开面板）
+const jumpToFile = async (hostId: number, rawPath: string) => {
+  if (!hostId) return
+  fileOpen.value = true
+  localStorage.setItem('zj.term.fm', '1')
+  let h = hosts.value.find(x => x.id === hostId)
+  if (!h) {
+    try { await loadHosts() } catch { /* 统一在下面提示 */ }
+    h = hosts.value.find(x => x.id === hostId)
+  }
+  // 先下发定位参数，再切/开标签：文件面板随 hostId 变化首次挂载时就能直接定位到目标目录，
+  // 不会先列一次根目录再列目标目录——旧实现两条请求乱序返回时，根目录结果会盖掉目标目录。
+  fmInitialPath.value = rawPath
+  fmHostId.value = hostId
+  fmSeq.value++
+  if (!h) { message.warning(t('terminal.noHosts')); return }
+  const existing = tabs.value.find(t => t.hostId === hostId)
+  if (existing) activeTab.value = existing.id
+  else await newSsh(h)
+  setTimeout(() => fitAll(), 120)
+}
+
+// 「按路径定位」即时通道：已经在终端页时路由不会变化，重复点同一路径必须仍能生效
+let appliedLocateSeq = 0
+const consumeFileLocate = () => {
+  if (!fileLocate.seq || fileLocate.seq === appliedLocateSeq) return
+  appliedLocateSeq = fileLocate.seq
+  void jumpToFile(fileLocate.hostId, fileLocate.path)
+}
+
 // 主机页 → 终端：?host=<id> 自动打开 SSH，?local=1 打开本地 Shell
 // Agent 消息 → 终端：额外带 fm=1&path=<绝对路径>，打开右侧文件管理并定位（文件高亮/目录展开）
 const openFromQuery = async () => {
@@ -647,25 +678,24 @@ const openFromQuery = async () => {
   if (qLocal) { await newLocal(); return }
   const id = Number(qHost)
   if (!id) return
+  // 定位请求走 jumpToFile（按需建标签 + 先下发目标路径）；普通跳转保持原逻辑
+  if (qFm) { await jumpToFile(id, qPath); return }
   const h = hosts.value.find(x => x.id === id)
   if (!h) return
   // 同一主机已有会话标签：直接复用，否则新开一个 SSH 标签
   const existing = tabs.value.find(t => t.hostId === id)
   if (existing) { activeTab.value = existing.id; setTimeout(() => fitAll(), 80) }
   else await newSsh(h)
-  if (qFm) {
-    fmInitialPath.value = qPath
-    fmHostId.value = id
-    fmSeq.value++
-    setTimeout(() => fitAll(), 120)
-  }
 }
+
+watch(() => fileLocate.seq, consumeFileLocate)
 
 onMounted(async () => {
   window.addEventListener('beforeunload', beforeUnloadHandler)
   await loadHosts()
   await restoreSessions()
   await openFromQuery()
+  consumeFileLocate()
 })
 
 watch(() => [route.query.host, route.query.local, route.query.fm, route.query.path], () => { autoOpened.value = ''; void openFromQuery() })
@@ -676,7 +706,7 @@ const beforeUnloadHandler = () => {
   // 页面刷新/关闭前立即拍所有标签的快照（不走防抖），确保恢复时不丢最后一批内容
   tabs.value.forEach(t => takeSnapshotNow(t))
 }
-onActivated(() => { window.addEventListener('resize', fitAll); fitAll() })
+onActivated(() => { window.addEventListener('resize', fitAll); fitAll(); consumeFileLocate() })
 onDeactivated(() => window.removeEventListener('resize', fitAll))
 onUnmounted(() => {
   window.removeEventListener('resize', fitAll)

@@ -251,6 +251,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 主机名含空格等无法写成前缀时，改用「#主机ID:/绝对路径」（例如 #3:/opt/app/docker-compose.yml）。
 前端会据此直接在对应主机的文件管理里定位；不写主机名的裸路径按会话绑定主机处理，可能需要用户手动选主机。
 只对真实的文件/目录路径这样写，命令、URL、正则里的片段不要加主机前缀。
+路径必须从工具结果里逐字复制：不要在斜杠之间插入空格、换行或零宽字符，也不要把中文标点带进路径；路径后紧跟说明时用一个空格或全角括号隔开。
 
 # 外部 MCP 工具
 名称以 ext_ 开头的是第三方 MCP（如 GitHub）的工具，属于外部系统。

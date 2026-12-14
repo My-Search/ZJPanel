@@ -54,6 +54,8 @@
     "file": {
       "uploadRelease": "Release to upload to {path}",
       "locateMiss": "{path} was not found in this directory (deleted or renamed?)",
+      "locateFailed": "Cannot locate {path}: {error}",
+      "loadFailed": "Failed to read this directory",
       "root": "Root",
       "pathEdit": "Go to path",
       "pathEnter": "Press Enter to jump",

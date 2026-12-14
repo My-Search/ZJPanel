@@ -35,14 +35,7 @@ func List(c *sftp.Client, dir string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(fis))
 	for _, fi := range fis {
-		out = append(out, Entry{
-			Name:    fi.Name(),
-			Size:    fi.Size(),
-			Perm:    fmt.Sprintf("%04o", uint32(fi.Mode().Perm())),
-			Mode:    fi.Mode().String(),
-			ModTime: fi.ModTime(),
-			IsDir:   fi.IsDir(),
-		})
+		out = append(out, toEntry(fi))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
@@ -51,6 +44,28 @@ func List(c *sftp.Client, dir string) ([]Entry, error) {
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func toEntry(fi os.FileInfo) Entry {
+	return Entry{
+		Name:    fi.Name(),
+		Size:    fi.Size(),
+		Perm:    fmt.Sprintf("%04o", uint32(fi.Mode().Perm())),
+		Mode:    fi.Mode().String(),
+		ModTime: fi.ModTime(),
+		IsDir:   fi.IsDir(),
+	}
+}
+
+// Stat 查询单个路径的元信息。定位文件/目录时用它判定类型：
+// 目录项里的符号链接 IsDir=false，只看 ReadDir 会把链接目录误判成文件。
+func Stat(c *sftp.Client, p string) (*Entry, error) {
+	fi, err := c.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	e := toEntry(fi)
+	return &e, nil
 }
 
 // Read 文本读取：上限 2MB（超出截断并标记）；含 NUL 字节判定为二进制文件不可编辑。

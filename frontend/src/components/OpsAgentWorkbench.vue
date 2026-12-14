@@ -639,6 +639,7 @@ import OpsAskCard from './opsagent/OpsAskCard.vue'
 import OpsSubAgentStatus from './opsagent/OpsSubAgentStatus.vue'
 import OpsBackgroundJobs from './opsagent/OpsBackgroundJobs.vue'
 import FileBrowserModal from './FileBrowserModal.vue'
+import { requestFileLocate } from '../utils/fileLocate'
 import { isPending, isDegradedSummary, summaryCount, prettyArgs, askOf, metaObj, subAgentOf } from './opsagent/meta'
 
 const ops = useOpsAgent()
@@ -1723,6 +1724,12 @@ function openFileOn(h: HostMeta, path: string) {
   if (isSshHost(h)) {
     filePick.value = null
     ops.open = false
+    // 已经在终端页时路由不会变化（push 相同地址是空操作），必须走即时通道，
+    // 否则重复点同一路径会「没反应」；跨页才走路由 query（保留刷新/深链能力）。
+    if (router.currentRoute.value.path === '/terminal') {
+      requestFileLocate(h.id, path)
+      return
+    }
     void router.push({ path: '/terminal', query: { host: String(h.id), fm: '1', path } })
     return
   }
