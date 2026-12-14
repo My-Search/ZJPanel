@@ -385,7 +385,10 @@
       <a-table v-if="allGoodResult?.changes?.length" :data-source="allGoodResult.changes" :columns="allGoodCols"
         size="small" row-key="id" :pagination="false">
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'change'">
+          <template v-if="column.key === 'containers'">
+            {{ record.running }}/{{ record.containers }}
+          </template>
+          <template v-else-if="column.key === 'change'">
             <a-tag color="default">{{ allGoodStatusLabel(record.from) }}</a-tag>
             <span style="margin: 0 6px">→</span>
             <a-tag :color="record.to === '正常' ? 'green' : 'default'">{{ allGoodStatusLabel(record.to) }}</a-tag>
@@ -1004,7 +1007,7 @@ const writeDecl = async () => {
   message.success(t('apps.decl.written'))
   scan()
 }
-// 应用运维状态：正常/停用。停用只做声明（不碰容器/配置），其站点掉线不告警、不计入安全中心。
+// 应用运维状态：正常/停用。停用只做状态标记（不碰容器/配置），也不影响网站状态通知。
 const setProjDisabled = async (p: any, value: boolean) => {
   await post(`/api/compose/${p.id}/disabled`, { value })
   message.success(value ? t('apps.projects.disabledMarked') : t('apps.projects.enabledRestored'))
@@ -1023,14 +1026,14 @@ const toggleProjDisabled = () => {
   })
 }
 
-// 「一切安好？」：确认后现场探测全部网站，再按结果批量修正应用状态——
-// 全部网站 down → 停用；有网站 online → 正常。完成后回显变化清单与方向。
+// 「一切安好？」：确认后检查每个应用自己的容器，按容器是否全部停止批量修正停用标记——
+// 没有运行中的容器（含没有容器）→ 停用；有容器运行 → 正常。只改状态标记，不影响通知。
 const allGoodBusy = ref(false)
 const allGoodOpen = ref(false)
 const allGoodResult = ref<any>(null)
 const allGoodCols = computed(() => [
   { title: t('apps.allGood.colApp'), dataIndex: 'name', key: 'name' },
-  { title: t('apps.allGood.colSites'), dataIndex: 'sites', key: 'sites', width: 80 },
+  { title: t('apps.allGood.colContainers'), key: 'containers', width: 150 },
   { title: t('apps.allGood.colChange'), key: 'change', width: 170 },
 ])
 // 后端用「正常 / 停用」回传状态名，展示层按当前语言映射

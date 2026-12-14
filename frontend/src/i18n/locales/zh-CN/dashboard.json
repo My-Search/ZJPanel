@@ -32,7 +32,7 @@
       "notRunning": "未运行",
       "checking": "检测中",
       "disabled": "停用",
-      "disabledTitle": "所属应用已标记停用：掉线不告警",
+      "disabledTitle": "所属应用已标记停用（不影响网站状态通知）",
       "maintenance": "维护中",
       "stopped": "已停用",
       "certDaysLeft": "剩余 {days} 天",

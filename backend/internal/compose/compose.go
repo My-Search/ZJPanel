@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,10 +35,25 @@ type Service struct {
 	jobs   map[string]*ActionJob // 项目+文件最近一次操作任务（jobs.go）
 	// containerPorts 运行中容器的发布端口来源（boot 注入 docker 服务；关联已有网站时判疑似）。
 	containerPorts func() ([]ContainerPort, error)
+	// containerStatus 应用下全部容器（含已停止）的状态来源（boot 注入 docker 服务；「一切安好」按它判定停用）。
+	containerStatus func() ([]ContainerStatus, error)
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, siteSvc *site.Service, hub *ws.Hub) *Service {
 	return &Service{cfg: cfg, db: db, site: siteSvc, hub: hub, jobs: map[string]*ActionJob{}}
+}
+
+// ContainerStatus 应用容器当前状态（由 boot 从 docker 服务适配注入；compose 包不直接依赖 docker）。
+type ContainerStatus struct {
+	Project string // com.docker.compose.project 标签
+	Dir     string // com.docker.compose.project.working_dir 标签
+	Name    string
+	State   string // running / paused / restarting / exited / created / dead ...
+}
+
+// SetContainerStatusProvider 注入应用容器状态来源（boot 装配 docker 服务后调用）。
+func (s *Service) SetContainerStatusProvider(f func() ([]ContainerStatus, error)) {
+	s.containerStatus = f
 }
 
 type ServiceInfo struct {
@@ -51,22 +65,21 @@ type ServiceInfo struct {
 
 // AppStatusChange 「一切安好」批量对账中发生状态变化的应用。
 type AppStatusChange struct {
-	ID    uint   `json:"id"`
-	Name  string `json:"name"`
-	From  string `json:"from"` // 正常 | 停用
-	To    string `json:"to"`
-	Sites int    `json:"sites"` // 该应用关联网站数
+	ID         uint   `json:"id"`
+	Name       string `json:"name"`
+	From       string `json:"from"` // 正常 | 停用
+	To         string `json:"to"`
+	Containers int    `json:"containers"` // 该应用容器数（含已停止）
+	Running    int    `json:"running"`    // 其中仍在运行（running/paused/restarting）的容器数
 }
 
-// AllGoodResult 「一切安好」执行结果：探测覆盖数与发生变化的引用。
+// AllGoodResult 「一切安好」执行结果：检查覆盖的应用/容器数与发生变化的引用。
 type AllGoodResult struct {
-	CheckedSites     int               `json:"checkedSites"`
-	Apps             int               `json:"apps"` // 有网站、参与判定的应用数
-	NormalToDisabled int               `json:"normalToDisabled"`
-	DisabledToNormal int               `json:"disabledToNormal"`
-	SkippedNoSites   int               `json:"skippedNoSites"`
-	SkippedUnknown   int               `json:"skippedUnknown"` // 有站点未拿到本次探测结果，跳过不改
-	Changes          []AppStatusChange `json:"changes"`
+	Apps              int               `json:"apps"` // 参与判定的应用数
+	CheckedContainers int               `json:"checkedContainers"`
+	NormalToDisabled  int               `json:"normalToDisabled"`
+	DisabledToNormal  int               `json:"disabledToNormal"`
+	Changes           []AppStatusChange `json:"changes"`
 }
 
 type ProjectInfo struct {
@@ -81,7 +94,7 @@ type ProjectInfo struct {
 	ID          uint              `json:"id"`
 	HasDecl     bool              `json:"hasDecl"` // 存在 zjpanel.json（声明式导入）
 	Decl        *DeclFile         `json:"decl,omitempty"`
-	// 应用运维状态：停用的应用视为人工关停，其站点掉线不告警、不计入安全中心。
+	// 应用运维状态：停用只是面板状态标记（不碰容器与配置，不影响网站通知与安全判定）。
 	Disabled   bool       `json:"disabled"`
 	DisabledAt *time.Time `json:"disabledAt,omitempty"`
 }
@@ -306,8 +319,8 @@ func (s *Service) sitesByProject() (map[uint][]map[string]any, error) {
 	return m, nil
 }
 
-// SetDisabled 设置应用运维状态：停用=人工关停，其关联网站掉线不告警、不计入安全中心。
-// 只改声明，不碰容器与配置。
+// SetDisabled 设置应用运维状态：停用只是面板上的状态标记，不碰容器与配置，
+// 也不影响网站状态通知（掉线/恢复仍按状态变化通知）与安全中心判定。
 func (s *Service) SetDisabled(projectID uint, disabled bool) error {
 	var rec model.ComposeProject
 	if err := s.db.First(&rec, projectID).Error; err != nil {
@@ -322,50 +335,40 @@ func (s *Service) SetDisabled(projectID uint, disabled bool) error {
 	return s.db.Model(&rec).Updates(upd).Error
 }
 
-// ReconcileAllGood 「一切安好？」批量对账：按本次探测结果修正各应用的运维状态。
-// 规则：应用只要有任意一个网站 online 就是「正常」；全部网站都 down（offline/error）则为「停用」。
-// 只更新状态确实变化的应用，并返回变化清单（含方向），无网站/探测缺数据的应用跳过。
-func (s *Service) ReconcileAllGood(statuses map[string]string) (AllGoodResult, error) {
+// ReconcileAllGood 「一切安好？」批量对账：按容器实际状态修正各应用的运维状态。
+// 规则：应用下有容器在运行（running/paused/restarting）就是「正常」；
+// 全部容器都已停止（exited/dead/created），或压根没有容器，则为「停用」。
+// 只更新状态确实变化的应用，并返回变化清单（含方向）。
+// 停用仅是状态标记：不停止容器，也不影响网站状态通知。
+func (s *Service) ReconcileAllGood() (AllGoodResult, error) {
 	res := AllGoodResult{Changes: []AppStatusChange{}}
+	if s.containerStatus == nil {
+		return res, fmt.Errorf("容器状态来源不可用")
+	}
+	containers, err := s.containerStatus()
+	if err != nil {
+		return res, err
+	}
+	res.CheckedContainers = len(containers)
+
 	var recs []model.ComposeProject
 	if err := s.db.Where("hidden = ?", false).Order("id").Find(&recs).Error; err != nil {
 		return res, err
 	}
-	var sites []model.Site
-	if err := s.db.Where("compose_project_id IS NOT NULL").Find(&sites).Error; err != nil {
-		return res, err
-	}
-	byProject := map[uint][]model.Site{}
-	for _, st := range sites {
-		if st.ComposeProjectID != nil {
-			byProject[*st.ComposeProjectID] = append(byProject[*st.ComposeProjectID], st)
-		}
-	}
-
 	now := time.Now()
 	for _, rec := range recs {
-		list := byProject[rec.ID]
-		if len(list) == 0 {
-			res.SkippedNoSites++
-			continue
-		}
 		res.Apps++
-		anyOnline, missing := false, false
-		for _, st := range list {
-			status, ok := statuses[st.Domain]
-			if !ok {
-				missing = true
+		total, running := 0, 0
+		for _, c := range containers {
+			if !sameProjectLabel(c.Project, rec.Name) && !sameDirPath(c.Dir, rec.Dir) {
 				continue
 			}
-			if status == "online" {
-				anyOnline = true
+			total++
+			if containerUp(c.State) {
+				running++
 			}
 		}
-		if missing {
-			res.SkippedUnknown++
-			continue
-		}
-		wantDisabled := !anyOnline
+		wantDisabled := running == 0
 		if rec.Disabled == wantDisabled {
 			continue
 		}
@@ -378,7 +381,7 @@ func (s *Service) ReconcileAllGood(statuses map[string]string) (AllGoodResult, e
 		if err := s.db.Model(&rec).Updates(upd).Error; err != nil {
 			return res, err
 		}
-		change := AppStatusChange{ID: rec.ID, Name: rec.Name, Sites: len(list)}
+		change := AppStatusChange{ID: rec.ID, Name: rec.Name, Containers: total, Running: running}
 		if wantDisabled {
 			change.From, change.To = "正常", "停用"
 			res.NormalToDisabled++
@@ -391,21 +394,13 @@ func (s *Service) ReconcileAllGood(statuses map[string]string) (AllGoodResult, e
 	return res, nil
 }
 
-// DisabledSiteDomains 停用应用关联网站域名集合（安全中心用于过滤其 5xx/攻击判定）。
-func (s *Service) DisabledSiteDomains() map[string]bool {
-	out := map[string]bool{}
-	var domains []string
-	err := s.db.Table("sites").Select("sites.domain").
-		Joins("JOIN compose_projects ON sites.compose_project_id = compose_projects.id").
-		Where("compose_projects.disabled = ?", true).Scan(&domains).Error
-	if err != nil {
-		slog.Warn("读取停用应用站点失败", "err", err)
-		return out
+// containerUp 容器是否算「还在运行」：暂停/重启中仍占用服务，不算彻底 down。
+func containerUp(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "running", "paused", "restarting":
+		return true
 	}
-	for _, d := range domains {
-		out[d] = true
-	}
-	return out
+	return false
 }
 
 // HiddenProjects 已从面板删除的项目记录（「已删除」恢复入口用）。

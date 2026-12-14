@@ -178,13 +178,6 @@ type Service struct {
 	// protected 自动封禁免封网段（CDN/反代节点地址）
 	protected atomic.Pointer[protectedSet]
 
-	// ignoredSites 停用应用关联网站：人工关停的站点掉线/5xx 不属于安全事件，
-	// 整条来源从聚合里跳过（与可信来源区别：这里按站点名过滤，不看来源 IP）。
-	ignoredMu   sync.Mutex
-	ignoredFn   func() map[string]bool
-	ignored     atomic.Pointer[ignoredSites]
-	lastIgnored time.Time
-
 	notifyMu   sync.Mutex
 	lastNotify map[string]time.Time
 	notifyFn   func(title, body string)
@@ -283,10 +276,6 @@ func (s *Service) ingest(e logmap.Entry) {
 	if s.isTrusted(ip) {
 		return
 	}
-	// 停用应用关联网站：人工关停的站点掉线/5xx 不是安全事件，整站来源不计入态势与判定。
-	if s.isIgnoredSite(strings.TrimSpace(e.Site)) {
-		return
-	}
 	sec := e.Time.Truncate(time.Second)
 	if sec.IsZero() {
 		sec = time.Now().Truncate(time.Second)
@@ -378,8 +367,6 @@ func (s *Service) ingest(e logmap.Entry) {
 // tick 每秒：滚动窗口 → 规则判定 → 快照推送 → 断联快照落盘 → 到期策略回收。
 func (s *Service) tick(now time.Time) {
 	l4 := readL4(&s.l4prev)
-	// 停用应用集合周期性刷新（10s），读侧无锁。
-	s.refreshIgnored(now)
 
 	s.mu.Lock()
 	cut := now.Add(-bucketKeep * time.Second)
@@ -597,12 +584,12 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 		if len(top) > 0 {
 			p = top[0].Name
 		}
-		// 失血定位到具体站点：取 5xx 次数最多的非停用站点，来源列直接显示域名，
+		// 失血定位到具体站点：取 5xx 次数最多的站点，来源列直接显示域名，
 		// 不再只写「全站」让用户自己猜是哪个站出问题。
 		siteName := i18n.L("security.site_all", nil)
 		var worst *siteTick
 		for name, st := range w.sites {
-			if name == "" || name == "-" || s.isIgnoredSite(name) || st.e5 <= 0 {
+			if name == "" || name == "-" || st.e5 <= 0 {
 				continue
 			}
 			if worst == nil || st.e5 > worst.e5 {

@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
 // 本地/白名单来源不参与攻击判定：面板自身、站点探测、同机运维流量都从 127.0.0.1 进 nginx，
@@ -67,45 +66,8 @@ func (s *Service) isTrusted(ip string) bool {
 	return s.trusted.Load().contains(ip)
 }
 
-// ignoredSites 停用应用关联网站域名集合（站点级过滤，与来源 IP 无关）。
-type ignoredSites struct {
-	m map[string]bool
-}
-
-// SetIgnoredSites 注入停用站点来源（compose.Service.DisabledSiteDomains），并立即预热。
-func (s *Service) SetIgnoredSites(fn func() map[string]bool) {
-	s.ignoredMu.Lock()
-	s.ignoredFn = fn
-	s.ignoredMu.Unlock()
-	s.refreshIgnored(time.Now())
-}
-
-// refreshIgnored 每 10s 刷新一次停用站点集合：启用/停用应用后最迟 10s 生效，
-// 不按每条日志查库（秒级日志量下会把 SQLite 读成瓶颈）。
-func (s *Service) refreshIgnored(now time.Time) {
-	s.ignoredMu.Lock()
-	fn := s.ignoredFn
-	if fn == nil || now.Sub(s.lastIgnored) < 10*time.Second {
-		s.ignoredMu.Unlock()
-		return
-	}
-	s.lastIgnored = now
-	s.ignoredMu.Unlock()
-
-	m := fn()
-	if m == nil {
-		m = map[string]bool{}
-	}
-	s.ignored.Store(&ignoredSites{m: m})
-}
-
-func (s *Service) isIgnoredSite(domain string) bool {
-	p := s.ignored.Load()
-	return p != nil && p.m[domain]
-}
-
 // 编译期确认 atomic 用法正确（atomic.Pointer 零值可用）。
 var (
 	_ atomic.Pointer[trustedSet]
-	_ atomic.Pointer[ignoredSites]
+	_ atomic.Pointer[protectedSet]
 )

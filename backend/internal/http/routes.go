@@ -445,7 +445,7 @@ func (s *Server) registerComposeRoutes() {
 			"message": i18n.T(localeOf(c), "compose.unlink_done", map[string]any{"n": unlinked}),
 		})
 	})
-	// 应用运维状态：正常/停用。停用是声明（不碰容器），其站点掉线不告警、不计入安全中心。
+	// 应用运维状态：正常/停用。停用只是状态标记（不碰容器，也不影响网站通知与安全判定）。
 	g.POST("/:id/disabled", func(c *gin.Context) {
 		var req struct{ Value bool }
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -459,51 +459,33 @@ func (s *Server) registerComposeRoutes() {
 		s.audit(c, "compose.disabled", fmt.Sprintf("%s=%v", c.Param("id"), req.Value))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
-	// 「一切安好？」：先全量探测，再按结果批量修正应用状态——
-	// 全部网站 down 的应用标记停用（掉线不告警），有网站 online 的应用恢复 normal。
-	// 返回发生变化的清单与方向（正常→停用 / 停用→正常），无变化的应用不返回。
+	// 「一切安好？」：按容器实际状态批量修正应用停用标记——
+	// 应用下没有运行中的容器（含没有容器）标记停用，有容器在运行的应用恢复 normal。
+	// 只改状态标记，不碰容器与配置，也不影响网站状态通知（网站掉线/恢复仍按状态变化通知）。
+	// 返回发生变化的应用与方向（正常→停用 / 停用→正常），无变化的应用不返回。
 	g.POST("/all-good", func(c *gin.Context) {
-		infos, err := s.Check.ProbeAllNow()
+		res, err := s.Compose.ReconcileAllGood()
 		if err != nil {
-			failErr(c, http.StatusBadRequest, "compose.probe_failed", err)
+			failErr(c, http.StatusBadRequest, "compose.allgood_failed", err)
 			return
 		}
-		statuses := make(map[string]string, len(infos))
-		for domain, info := range infos {
-			if info != nil {
-				statuses[domain] = info.Status
-			}
-		}
-		res, err := s.Compose.ReconcileAllGood(statuses)
-		if err != nil {
-			failErr(c, http.StatusInternalServerError, "compose.reconcile_failed", err)
-			return
-		}
-		res.CheckedSites = len(infos)
-		unchanged := res.Apps - len(res.Changes) - res.SkippedUnknown
+		unchanged := res.Apps - len(res.Changes)
 		if unchanged < 0 {
 			unchanged = 0
 		}
 		msg := i18n.T(localeOf(c), "compose.allgood_unchanged", map[string]any{
-			"sites": res.CheckedSites, "unchanged": unchanged,
+			"apps": res.Apps, "containers": res.CheckedContainers, "unchanged": unchanged,
 		})
 		if len(res.Changes) > 0 {
 			msg = i18n.T(localeOf(c), "compose.allgood_changed", map[string]any{
-				"sites": res.CheckedSites, "changed": len(res.Changes),
+				"apps": res.Apps, "containers": res.CheckedContainers, "changed": len(res.Changes),
 				"n2d": res.NormalToDisabled, "d2n": res.DisabledToNormal,
 			})
 		}
-		if res.SkippedNoSites > 0 {
-			msg += i18n.T(localeOf(c), "compose.allgood_skipped_no_sites", map[string]any{"n": res.SkippedNoSites})
-		}
-		if res.SkippedUnknown > 0 {
-			msg += i18n.T(localeOf(c), "compose.allgood_skipped_unknown", map[string]any{"n": res.SkippedUnknown})
-		}
-		s.audit(c, "compose.all-good", fmt.Sprintf("sites=%d changes=%d", res.CheckedSites, len(res.Changes)))
+		s.audit(c, "compose.all-good", fmt.Sprintf("apps=%d containers=%d changes=%d", res.Apps, res.CheckedContainers, len(res.Changes)))
 		c.JSON(http.StatusOK, gin.H{
-			"ok": true, "checkedSites": res.CheckedSites, "apps": res.Apps,
+			"ok": true, "apps": res.Apps, "checkedContainers": res.CheckedContainers,
 			"normalToDisabled": res.NormalToDisabled, "disabledToNormal": res.DisabledToNormal,
-			"skippedNoSites": res.SkippedNoSites, "skippedUnknown": res.SkippedUnknown,
 			"changes": res.Changes, "message": msg,
 		})
 	})

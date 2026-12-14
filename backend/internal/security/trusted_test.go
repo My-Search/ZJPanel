@@ -25,16 +25,3 @@ func TestTrustedLocalAndWhitelist(t *testing.T) {
 		}
 	}
 }
-
-func TestIgnoredSitesProvider(t *testing.T) {
-	s := &Service{}
-	s.SetIgnoredSites(func() map[string]bool {
-		return map[string]bool{"off.example": true}
-	})
-	if !s.isIgnoredSite("off.example") {
-		t.Fatal("停用应用站点应被过滤")
-	}
-	if s.isIgnoredSite("live.example") {
-		t.Fatal("正常站点不应被过滤")
-	}
-}

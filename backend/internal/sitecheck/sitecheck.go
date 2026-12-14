@@ -381,27 +381,6 @@ func (s *Service) listSites() ([]model.Site, error) {
 	return sites, nil
 }
 
-// disabledProjects 停用应用的项目 ID 集合（每轮探测取一次，避免逐站点查库）。
-func (s *Service) disabledProjects() map[uint]bool {
-	out := map[uint]bool{}
-	if s.db == nil {
-		return out
-	}
-	var ids []uint
-	if err := s.db.Model(&model.ComposeProject{}).Where("disabled = ?", true).Pluck("id", &ids).Error; err != nil {
-		slog.Warn("站点探测读取停用应用失败", "err", err)
-		return out
-	}
-	for _, id := range ids {
-		out[id] = true
-	}
-	return out
-}
-
-func siteDisabled(site model.Site, disabled map[uint]bool) bool {
-	return site.ComposeProjectID != nil && disabled[*site.ComposeProjectID]
-}
-
 type probeJob struct {
 	index int
 	site  model.Site
@@ -450,8 +429,7 @@ func (s *Service) runDue(force bool) {
 	}
 	results := s.probeJobs(jobs, settings.Concurrency)
 	if len(jobs) > 0 {
-		disabled := s.disabledProjects()
-		s.persistJobs(jobs, results, siteStates, disabled, true)
+		s.persistJobs(jobs, results, siteStates, true)
 		s.broadcast()
 	}
 }
@@ -485,60 +463,9 @@ func (s *Service) probeJobs(jobs []probeJob, concurrency int) []Result {
 // probeAll 兼容旧调用：全量探测一轮并发事件。
 func (s *Service) probeAll() { s.runDue(true) }
 
-// ProbeAllNow 同步全量探测一轮并返回各站点结果（「一切安好？」按钮用）：
-// 用户主动触发的复检不带告警，结果先落库，再由调用方决定应用停用/正常。
-func (s *Service) ProbeAllNow() (map[string]*Info, error) {
-	settings := s.settingsSnapshot()
-	if !settings.Enabled {
-		return map[string]*Info{}, nil
-	}
-	s.probeMu.Lock()
-	defer s.probeMu.Unlock()
-
-	sites, err := s.listSites()
-	if err != nil {
-		return nil, err
-	}
-	if len(sites) == 0 {
-		return map[string]*Info{}, nil
-	}
-	configs := s.configsSnapshot()
-	siteStates := map[string]SiteState{}
-	if s.stateProvider != nil {
-		siteStates = s.stateProvider()
-	}
-	jobs := make([]probeJob, 0, len(sites))
-	for i := range sites {
-		site := sites[i]
-		if s.stateProvider != nil {
-			st, ok := siteStates[site.Domain]
-			if !ok || !st.Enabled || st.Maintenance {
-				continue
-			}
-		}
-		cfg := effectiveConfig(site, configs[site.ID], settings)
-		if !cfg.Enabled {
-			continue
-		}
-		jobs = append(jobs, probeJob{index: i, site: site, cfg: cfg})
-	}
-	results := s.probeJobs(jobs, settings.Concurrency)
-	if len(jobs) > 0 {
-		disabled := s.disabledProjects()
-		s.persistJobs(jobs, results, siteStates, disabled, false)
-		s.broadcast()
-	}
-
-	out := make(map[string]*Info, len(jobs))
-	for i := range jobs {
-		out[jobs[i].site.Domain] = infoFromResult(jobs[i].site.Domain, results[i])
-	}
-	return out, nil
-}
-
 // persistJobs 串行落库（SQLite 单写）：站点摘要 + 样本 + 告警状态，
 // 事件在事务提交成功后再发布，避免“告警了但状态没落库”导致重启重复告警。
-func (s *Service) persistJobs(jobs []probeJob, results []Result, siteStates map[string]SiteState, disabled map[uint]bool, emitEvents bool) {
+func (s *Service) persistJobs(jobs []probeJob, results []Result, siteStates map[string]SiteState, emitEvents bool) {
 	if s.db == nil {
 		for i := range jobs {
 			s.cacheResult(jobs[i].site.Domain, results[i])
@@ -585,7 +512,7 @@ func (s *Service) persistJobs(jobs []probeJob, results []Result, siteStates map[
 			slog.Warn("站点探测样本落库失败", "domain", job.site.Domain, "err", err)
 			return
 		}
-		ignored := siteDisabled(job.site, disabled)
+		ignored := false
 		if st, ok := siteStates[job.site.Domain]; ok && (!st.Enabled || st.Maintenance) {
 			ignored = true
 		}
@@ -639,11 +566,12 @@ func infoFromResult(domain string, res Result) *Info {
 // evaluateState 计算新的告警状态与需要发布的事件。
 // 只在站点状态真正变化时发事件：连续失败达到阈值（正常→异常）发一次 down，
 // 已确认的故障恢复（异常→正常）发一次 up；故障持续期间不再重复通知。
+// 应用是否停用不参与判断：停用只是面板状态标记，网站状态变化照常通知。
 func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignored, emitEvents bool, now time.Time) (model.SiteCheckState, []alertAction) {
 	st := old
 	st.LastStatus = res.Status
 	st.LastCheckedAt = &now
-	// 手动测试/「一切安好」只更新摘要，不推进失败计数与已通知标记，
+	// 手动测试只更新摘要，不推进失败计数与已通知标记，
 	// 否则一次手动复检会把待确认的失败吞掉，导致正式轮次不再告警。
 	if !emitEvents {
 		return st, nil
@@ -651,7 +579,7 @@ func evaluateState(old model.SiteCheckState, cfg checkConfig, res Result, ignore
 	actions := make([]alertAction, 0, 2)
 
 	if ignored {
-		// 应用停用等暂停监控的场景：不累计失败，但保留已通知标记。
+		// 站点停用 / 维护中：不累计失败，但保留已通知标记。
 		// 恢复监控后继续按同一状态判断，避免「异常 → 暂停 → 仍异常」重复告警。
 		st.ConsecutiveFailures = 0
 		return st, nil
@@ -1292,7 +1220,7 @@ func (s *Service) ProbeNow(site model.Site) (*Info, error) {
 	eff.Enabled = true
 	res := s.probe(site, eff)
 	job := probeJob{site: site, cfg: eff}
-	s.persistJobs([]probeJob{job}, []Result{res}, map[string]SiteState{}, map[uint]bool{}, false)
+	s.persistJobs([]probeJob{job}, []Result{res}, map[string]SiteState{}, false)
 	return infoFromResult(site.Domain, res), nil
 }
 

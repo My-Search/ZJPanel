@@ -217,6 +217,20 @@ func Run() error {
 		}
 		return out, nil
 	})
+	// 「一切安好」：按应用下全部容器（含已停止）的当前状态判定是否停用。
+	composeSvc.SetContainerStatusProvider(func() ([]compose.ContainerStatus, error) {
+		list, err := dockerSvc.ComposeContainers()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]compose.ContainerStatus, 0, len(list))
+		for _, c := range list {
+			out = append(out, compose.ContainerStatus{
+				Project: c.Project, Dir: c.Dir, Name: c.Name, State: c.State,
+			})
+		}
+		return out, nil
+	})
 	// SSH 文件管理（按主机缓存的 SFTP 连接）
 	sftpMgr := sftp.NewManager(db, box)
 	defer sftpMgr.Close()
@@ -235,8 +249,6 @@ func Run() error {
 	// 「拦截未生效」原因反向供给请求地图摘要（GeoIP 缺失等），避免前端显示误导性的「拦截中」。
 	logmapSvc.SetMaskWarningSource(securitySvc.MaskWarning)
 	securitySvc.SetMaskState(logmapSvc.Mask())
-	// 停用应用关联网站：其流量/5xx/探测异常不计入安全中心（人工关停不属于「安全事件」）。
-	securitySvc.SetIgnoredSites(composeSvc.DisabledSiteDomains)
 	securitySvc.Start()
 
 	// 面板反代站点的 conf 模板带流式数据面指令（关请求缓冲，避免上传落盘到容器）。

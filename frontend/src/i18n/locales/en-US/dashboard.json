@@ -32,7 +32,7 @@
       "notRunning": "Not running",
       "checking": "Checking",
       "disabled": "Disabled",
-      "disabledTitle": "App marked as disabled: no alert when offline",
+      "disabledTitle": "App marked as disabled (site status notifications are unaffected)",
       "maintenance": "Under maintenance",
       "stopped": "Stopped",
       "certDaysLeft": "{days} days left",

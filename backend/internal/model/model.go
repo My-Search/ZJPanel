@@ -251,8 +251,8 @@ type ComposeProject struct {
 	SiteID   *uint  `json:"siteId"`
 	Imported bool   `json:"imported"`
 	Hidden   bool   `gorm:"index;default:false" json:"hidden"` // 已从面板删除：扫描/列表跳过，重新导入或「恢复」后可见
-	// 应用运维状态：正常（默认）/ 停用。停用表示应用是人工关停的——其关联网站掉线不告警、
-	// 不计入安全中心态势；探测仍按常规频率进行，只是结果被标记为「不告警」。
+	// 应用运维状态：正常（默认）/ 停用。停用只是面板上的状态标记（通常由「一切安好」
+	// 按容器是否全部停止写入），不停止容器、不影响网站状态通知与安全中心判定。
 	Disabled   bool       `gorm:"index;default:false" json:"disabled"`
 	DisabledAt *time.Time `json:"disabledAt,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
