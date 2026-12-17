@@ -126,7 +126,7 @@ func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:          "cronjobs",
 		Name:        "定时任务",
-		Version:     "0.3.2",
+		Version:     "0.3.3",
 		Description: "定时任务管理：cron 调度 / 手动执行 / 执行中实时日志（SSE + 轮询降级）/ 可选超时（默认不限时，执行中可手动停止）/ 历史记录 / 绑定主机页中的 SSH 主机远端执行；替代独立 crontab 管理",
 		MCPToolsSummary: "定时任务的 MCP 工具面只有两项：列出全部任务（名称/表达式/启停/下次执行）与手动触发一次执行。" +
 			"实时日志、历史记录、增删改任务只在面板「定时任务」页操作。",

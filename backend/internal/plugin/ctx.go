@@ -2,12 +2,15 @@ package plugin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -251,8 +254,91 @@ func (c *ctxImpl) SSHExec(hostID uint, command string, timeoutSec int) (string, 
 
 // loginShellWrap 用登录 shell 包裹命令（bash 优先，缺失回退 sh），保证 PATH 与手动开终端一致。
 func loginShellWrap(command string) string {
-	q := "'" + strings.ReplaceAll(command, "'", `'\''`) + "'"
+	q := posixQuote(command)
 	return "if command -v bash >/dev/null 2>&1; then exec bash -lc " + q + "; else exec sh -lc " + q + "; fi"
+}
+
+// posixQuote 用单引号把参数包成 shell 的一个整体（参数里的单引号按 shell 规则转义）。
+func posixQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// remoteExecGraceSec 停止远端执行时留给脚本收尾的时间（秒）：
+// 先 SIGTERM 让脚本的 trap（清锁、停容器等）跑完，超时再 SIGKILL。
+const remoteExecGraceSec = 6
+
+// remoteExecPidFile 为一次远端执行生成唯一的 pid 文件路径。
+func remoteExecPidFile() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("/tmp/zjpanel-exec-%d.pid", os.Getpid())
+	}
+	return "/tmp/zjpanel-exec-" + hex.EncodeToString(b) + ".pid"
+}
+
+// wrapRemoteExec 把命令包成可寻址的远端执行单元：先把自己的 pid 写进 pidfile，
+// 再以登录 shell 执行（环境与手动开终端一致），结束后清掉 pidfile。
+//
+// 为什么要 pid 文件：SSH 会话断开并不会可靠地终止远端命令（无 PTY 时尤其明显），
+// 只断连接会让部署继续在服务器上跑、互斥锁一直不释放。pid 文件是取消时找回整棵进程树的唯一线索。
+// 写文件失败不影响命令本身（只是停止能力退化为只杀首进程）。
+func wrapRemoteExec(command, pidfile string) string {
+	const body = `printf '%s\n' "$$" > "$ZJ_EXEC_PID" 2>/dev/null || :
+if command -v bash >/dev/null 2>&1; then bash -lc "$ZJ_EXEC_CMD"; else sh -lc "$ZJ_EXEC_CMD"; fi
+rc=$?
+rm -f "$ZJ_EXEC_PID" 2>/dev/null || :
+exit "$rc"`
+	return "env ZJ_EXEC_CMD=" + posixQuote(command) + " ZJ_EXEC_PID=" + posixQuote(pidfile) + " sh -c " + posixQuote(body)
+}
+
+// killRemoteExec 生成回收脚本：从 pidfile 取根 pid，按 ps 的 pid/ppid 关系收集全部后代
+// （不依赖进程组归属，包装层没有 setsid 也能用），先 TERM、最多等 graceSec 秒，
+// 仍有存活就 KILL，最后删掉 pidfile。
+func killRemoteExec(pidfile string, graceSec int) string {
+	q := posixQuote(pidfile)
+	return `p=$(cat ` + q + ` 2>/dev/null) || :
+case "$p" in ''|*[!0-9]*) exit 0;; esac
+tree=$(ps -eo pid=,ppid= 2>/dev/null || ps ax -o pid=,ppid= 2>/dev/null || ps -o pid=,ppid= 2>/dev/null) || tree=
+all="$p"
+if [ -n "$tree" ]; then
+  kids=$(printf '%s\n' "$tree" | awk -v root="$p" '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { k[$2] = k[$2] " " $1 } END { n = 1; q[1] = root; while (i < n) { i++; c = split(k[q[i]], a, " "); for (j = 1; j <= c; j++) { if (a[j] == "") continue; n++; q[n] = a[j]; print a[j] } } }')
+  [ -n "$kids" ] && all="$p $kids"
+fi
+kill -TERM $all 2>/dev/null || :
+i=0
+while [ "$i" -lt ` + strconv.Itoa(graceSec) + ` ]; do
+  alive=0
+  for x in $all; do kill -0 "$x" 2>/dev/null && alive=1; done
+  [ "$alive" -eq 0 ] && break
+  sleep 1
+  i=$((i + 1))
+done
+kill -KILL $all 2>/dev/null || :
+sleep 1
+rm -f ` + q + ` 2>/dev/null || :
+exit 0`
+}
+
+// terminateRemoteExec 在取消/超时时真正结束远端命令：用同一连接另开一条会话执行回收脚本，
+// 先 TERM 再 KILL，并等它返回后才放行（调用方随后关闭原会话）。
+// 连接已断等无法回收的情况退化为直接关闭会话；结果仍按「已停止」处理。
+func (c *ctxImpl) terminateRemoteExec(client *ssh.Client, pidfile string) {
+	sess, err := client.NewSession()
+	if err != nil {
+		c.Logf("远端命令回收失败（无法创建 SSH 会话）: %v", err)
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sess.Run(killRemoteExec(pidfile, remoteExecGraceSec))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Duration(remoteExecGraceSec+4) * time.Second):
+		c.Logf("远端命令回收超时（>%ds），强制关闭连接", remoteExecGraceSec+4)
+	}
+	_ = sess.Close()
 }
 
 // sinkWriter 把远端输出块交给回调（sink 内部加锁由调用方负责）。
@@ -272,7 +358,9 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 }
 
 // SSHExecStreamCtx 同 SSHExecStream，但 ctx 取消时立即中断远端命令（面板「停止执行」）。
-// 中断后同样关闭会话/连接，返回包装 ErrExecStopped 的错误。
+// 中断不再只是断开 SSH：先按 pid 文件把远端整棵进程树 TERM（留给脚本 trap 收尾），
+// 6 秒内没退再 KILL，确认收尾后才关闭会话并返回包装 ErrExecStopped 的错误。
+// 这样调用方（如 webhooks 的「打断」）不会被还在跑的旧部署撞锁。
 func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func([]byte)) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -289,7 +377,8 @@ func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command str
 	w := sinkWriter{sink: sink}
 	sess.Stdout = w
 	sess.Stderr = w
-	if err := sess.Start(loginShellWrap(command)); err != nil {
+	pidfile := remoteExecPidFile()
+	if err := sess.Start(wrapRemoteExec(command, pidfile)); err != nil {
 		_ = sess.Close()
 		_ = client.Close()
 		return -1, fmt.Errorf("启动远端命令失败: %w", err)
@@ -316,6 +405,7 @@ func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command str
 		}
 		return -1, err
 	case <-timeoutC:
+		c.terminateRemoteExec(client, pidfile)
 		_ = sess.Close()
 		_ = client.Close() // 断开底层连接，解除输出读取阻塞
 		select {
@@ -324,6 +414,7 @@ func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command str
 		}
 		return -1, fmt.Errorf("%w（>%ds）", sdk.ErrExecTimeout, timeoutSec)
 	case <-ctx.Done():
+		c.terminateRemoteExec(client, pidfile)
 		_ = sess.Close()
 		_ = client.Close() // 断开底层连接，解除输出读取阻塞
 		select {

@@ -139,7 +139,7 @@ func (p *Plugin) Meta() sdk.Meta {
 	return sdk.Meta{
 		ID:          "webhooks",
 		Name:        "Webhooks 服务",
-		Version:     "0.3.5",
+		Version:     "0.3.6",
 		Description: "Webhook 接收端（GitHub 签名校验）+ 部署执行 + 运行日志（执行中实时输出，默认不限时、可手动停止）+ 同一 Hook 并发策略（打断/跳过/排队）+ 邮件通知 + 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
 		MCPToolsSummary: "Webhooks 的 MCP 工具面只有两项：列出全部 Hook（id/项目路径/启停）与手动触发一次部署。" +
 			"Hook 增删改、运行日志、SMTP 设置只在面板「Webhooks」页操作。",

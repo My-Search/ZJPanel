@@ -214,8 +214,9 @@ type Context interface {
 	// errors.Is(err, ErrExecTimeout) 判定。
 	SSHExecStream(hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
 
-	// SSHExecStreamCtx 与 SSHExecStream 相同，但额外接受 ctx：ctx 取消时立即中断远端命令，
-	// 错误可用 errors.Is(err, ErrExecStopped) 判定（用于面板「停止执行」）。
+	// SSHExecStreamCtx 与 SSHExecStream 相同，但额外接受 ctx：ctx 取消时会真正结束远端命令
+	// （按 pid 文件回收整棵进程树，先 TERM 让脚本清理、超时再 KILL，确认退出后才返回），
+	// 而不是只断开连接留下还在跑的部署。错误可用 errors.Is(err, ErrExecStopped) 判定（用于面板「停止执行」）。
 	// ctx 为 nil 时等价于 SSHExecStream。
 	SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
 
