@@ -123,7 +123,6 @@
     },
     "turnGroup": {
       "copyMessage": "复制这条消息",
-      "forkBusy": "会话运行中，停止后才能分叉",
       "forkHint": "以此处为切点复制历史到新会话",
       "editBusy": "会话运行中，停止后才能编辑",
       "editHint": "回退到这条消息之前，并把内容放回输入框",

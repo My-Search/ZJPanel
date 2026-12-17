@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 )
 
@@ -323,6 +325,131 @@ func TestForkSessionCopiesHistory(t *testing.T) {
 	s.db.Model(&model.OpsAgentMessage{}).Where("session_id = ?", sess.ID).Count(&srcRows)
 	if srcRows != 4 {
 		t.Fatalf("原会话消息数被改动: %d", srcRows)
+	}
+}
+
+// 运行中允许分叉已定稿的切点：源会话仍在运行（内存 runners 仍在），
+// 只复制切点之前的历史，原会话与切点之后的流式/执行中消息不受影响。
+func TestForkSessionWhileRunningCopiesSettledPrefix(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir(), runs: map[uint]*sessionRun{}}
+	sess := mustSession(t, s, "运行中分叉", "running")
+	s.runs[sess.ID] = &sessionRun{cancel: func() {}}
+
+	_ = seedMessage(t, s, sess.ID, "user", "第一问")
+	_ = seedMessage(t, s, sess.ID, "assistant", "第一答")
+	liveUser := seedMessage(t, s, sess.ID, "user", "正在跑的第二问")
+	streaming := &model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant", Content: "半截回答", Meta: metaStreamingJSON()}
+	if err := s.db.Create(streaming).Error; err != nil {
+		t.Fatal(err)
+	}
+	pendingTool := &model.OpsAgentMessage{SessionID: sess.ID, Role: "tool", ToolName: "host_exec",
+		Meta: metaPhaseJSON("c1", "dispatching", true)}
+	if err := s.db.Create(pendingTool).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	forked, err := s.ForkSession(sess.ID, liveUser.ID, "")
+	if err != nil {
+		t.Fatalf("运行中分叉已定稿切点失败: %v", err)
+	}
+	if forked.Status != "idle" || forked.Source != "fork" || !strings.HasPrefix(forked.Title, "分叉 · ") {
+		t.Fatalf("新会话字段异常: %+v", forked)
+	}
+	var copied []model.OpsAgentMessage
+	s.db.Where("session_id = ?", forked.ID).Order("id asc").Find(&copied)
+	if len(copied) != 3 {
+		t.Fatalf("分叉应只复制切点及之前的 3 条消息，实际 %d: %+v", len(copied), copied)
+	}
+	want := []string{"第一问", "第一答", "正在跑的第二问"}
+	for i, w := range want {
+		if copied[i].Content != w {
+			t.Fatalf("第 %d 条复制内容 = %q, 期望 %q", i, copied[i].Content, w)
+		}
+	}
+	// 源会话保持运行且消息未被改动。
+	cur, err := s.GetSession(sess.ID)
+	if err != nil || cur.Status != "running" || s.runs[sess.ID] == nil {
+		t.Fatalf("源会话运行态被改动: %+v %v", cur, err)
+	}
+	var srcCount int64
+	s.db.Model(&model.OpsAgentMessage{}).Where("session_id = ?", sess.ID).Count(&srcCount)
+	if srcCount != 5 {
+		t.Fatalf("源会话消息数被改动: %d", srcCount)
+	}
+}
+
+// 切点集合含仍在流式生成/未定稿的工具行时必须拒绝：新会话没有 runner 能推进它们。
+func TestForkSessionRejectsInFlightCutPoint(t *testing.T) {
+	isInFlight := func(err error) bool {
+		coded, ok := i18n.Coded(err)
+		return ok && coded.Code == "opsagent.fork_in_flight"
+	}
+	s := &Service{db: testDB(t), dataDir: t.TempDir(), runs: map[uint]*sessionRun{}}
+	sess := mustSession(t, s, "运行中", "running")
+	_ = seedMessage(t, s, sess.ID, "user", "开始")
+	streaming := &model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant", Content: "写一半", Meta: metaStreamingJSON()}
+	if err := s.db.Create(streaming).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForkSession(sess.ID, streaming.ID, ""); !isInFlight(err) {
+		t.Fatalf("流式助手行本身作为切点应被拒绝: %v", err)
+	}
+	after := seedMessage(t, s, sess.ID, "user", "更晚的切点")
+	if _, err := s.ForkSession(sess.ID, after.ID, ""); !isInFlight(err) {
+		t.Fatalf("快照含流式助手行应被拒绝: %v", err)
+	}
+
+	// 未定稿工具行（declared/approval/dispatching 且没有活跃后台回执）同样拒绝。
+	s2 := mustSession(t, s, "工具执行中", "running")
+	_ = seedMessage(t, s, s2.ID, "user", "查状态")
+	assistant := &model.OpsAgentMessage{SessionID: s2.ID, Role: "assistant",
+		Meta: metaToolCallsJSON([]llm.ToolCall{llmCall("c1", "host_exec", `{}`)})}
+	if err := s.db.Create(assistant).Error; err != nil {
+		t.Fatal(err)
+	}
+	tool := &model.OpsAgentMessage{SessionID: s2.ID, Role: "tool", ToolName: "host_exec", ToolBatchID: assistant.ID,
+		Meta: metaPhaseJSON("c1", "dispatching", true)}
+	if err := s.db.Create(tool).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForkSession(s2.ID, tool.ID, ""); !isInFlight(err) {
+		t.Fatalf("未定稿工具行作为切点应被拒绝: %v", err)
+	}
+}
+
+// 活跃后台任务回执（pendingActive）在运行中分叉时允许复制，并由 forkRowMeta 冻结为静态回执。
+func TestForkSessionWhileRunningFreezesActiveReceipt(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir(), runs: map[uint]*sessionRun{}}
+	sess := mustSession(t, s, "后台运行中", "running")
+	_ = seedMessage(t, s, sess.ID, "user", "起命令")
+	assistant := &model.OpsAgentMessage{SessionID: sess.ID, Role: "assistant",
+		Meta: metaToolCallsJSON([]llm.ToolCall{llmCall("c1", "host_exec", `{}`)})}
+	if err := s.db.Create(assistant).Error; err != nil {
+		t.Fatal(err)
+	}
+	receipt := &model.OpsAgentMessage{SessionID: sess.ID, Role: "tool", ToolName: "host_exec", Content: "命令已转后台",
+		ToolBatchID: assistant.ID, Meta: metaJobJSON("c1", JobView{ID: 3, Status: "running", Background: true}, true)}
+	if err := s.db.Create(receipt).Error; err != nil {
+		t.Fatal(err)
+	}
+	nextUser := seedMessage(t, s, sess.ID, "user", "继续")
+
+	forked, err := s.ForkSession(sess.ID, nextUser.ID, "后台分叉")
+	if err != nil {
+		t.Fatalf("运行中带活跃回执的分叉应允许: %v", err)
+	}
+	var copied []model.OpsAgentMessage
+	s.db.Where("session_id = ?", forked.ID).Order("id asc").Find(&copied)
+	if len(copied) != 4 {
+		t.Fatalf("分叉消息数 = %d, 期望 4", len(copied))
+	}
+	got := copied[2]
+	if metaBool(got.Meta, "pending") || metaBool(got.Meta, "pendingActive") {
+		t.Fatalf("分叉回执不应保留实时等待标记: %s", got.Meta)
+	}
+	if !metaBool(got.Meta, "forkReceipt") || !strings.Contains(got.Content, "命令已转后台") ||
+		!strings.Contains(got.Content, strconv.Itoa(int(sess.ID))) {
+		t.Fatalf("分叉回执未冻结为静态快照: meta=%s content=%q", got.Meta, got.Content)
 	}
 }
 

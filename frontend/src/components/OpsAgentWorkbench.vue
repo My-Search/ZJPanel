@@ -995,7 +995,9 @@ const queueTip = computed(() => {
 
 // ---- 分叉 / 回退 ----
 // 两者都以「某条消息」为切点：分叉复制该点之前的历史到新会话（原会话不动），
-// 回退截断该点之后的消息并生成文件还原清单。运行中不允许操作，避免与 runner 抢写库。
+// 回退截断该点之后的消息并生成文件还原清单。
+// 分叉允许运行中执行：切点之前已定稿的消息不会再被 runner 改写；
+// 回退/编辑仍要求会话空闲，避免与 runner 抢写库。
 const lastMessageId = computed(() => curMessages.value.length ? curMessages.value[curMessages.value.length - 1].id : 0)
 const forking = ref(false)
 // 下载会话：后端直接导出全量消息为 Markdown（与前端当前加载到哪一页无关）。
@@ -1019,7 +1021,7 @@ async function downloadSession(s: OpsSession) {
 /** 分叉：复制该点之前的会话历史到新会话，并切换过去。 */
 async function onFork(msg: OpsMessage) {
   const id = ops.currentId
-  if (id == null || busySession.value || forking.value) return
+  if (id == null || forking.value) return
   forking.value = true
   try {
     const sess = await ops.fork(id, msg.id)

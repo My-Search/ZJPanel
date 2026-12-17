@@ -49,7 +49,7 @@
           <template v-for="(unit, i) in timeline.units" :key="i">
             <div v-if="unit.type === 'summary'" class="osad-note">{{ t('opsagentui.subAgent.modal.contextSummary', { content: unit.msg.content }) }}</div>
             <div v-else-if="unit.type === 'note'" class="osad-note">{{ unit.msg.content }}</div>
-            <OpsTurnGroup v-else :turn="unit.turn" :busy="true" :default-open="true" />
+            <OpsTurnGroup v-else :turn="unit.turn" :readonly="true" :default-open="true" />
           </template>
         </div>
         <div v-if="isRunning" class="osad-working"><LoadingOutlined spin /> {{ t('opsagentui.subAgent.modal.working') }}</div>

@@ -123,7 +123,6 @@
     },
     "turnGroup": {
       "copyMessage": "Copy this message",
-      "forkBusy": "The session is running; stop it before forking",
       "forkHint": "Copy the history up to this point into a new session",
       "editBusy": "The session is running; stop it before editing",
       "editHint": "Rewind to before this message and put its content back into the input box",

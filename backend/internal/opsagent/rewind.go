@@ -27,7 +27,8 @@ import (
 // 反而挤占参数空间。所以这里只忠实记录调用参数，不做主观描述。
 //
 // 分叉（Fork）：把指定消息及之前的历史完整克隆到新会话（含工具轨迹、推理、附件实体），
-// 新会话不启动 runner，等用户继续输入。
+// 新会话不启动 runner，等用户继续输入。源会话运行中也可以分叉：消息只追加，切点之前的历史是稳定快照；
+// 唯一要求是切点所在集合已定稿（不能是流式助手行或仍在分派的工具行）。
 
 const (
 	// maxRewindDocChars 回退清单单次导出上限：note 行会整行推给前端渲染，
@@ -345,24 +346,29 @@ func (s *Service) pruneUnreferencedAttachments(sessionID uint) {
 
 // ForkSession 以指定消息为切点把历史克隆成新会话（原会话不动），返回新会话。
 // 附件实体一并复制：附件文件按会话分目录存放，共享 ID 会在原会话删除时被连带清理。
+//
+// 运行中允许分叉：消息只追加，切点之前的行不会被 runner 再改写，复制出来是稳定快照。
+// 但切点集合必须已定稿——流式助手行（meta streaming）会在新会话里永远显示为「输出中」，
+// 停在 declared/approval/dispatching 的工具行会永远显示为「等待中」，都拒绝复制。
 func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.OpsAgentSession, error) {
 	src, err := s.GetSession(sessionID)
 	if err != nil {
 		return nil, err
-	}
-	// 运行中不分叉：复制到一半的流式助手行（meta streaming）会在新会话里永远显示为「输出中」，
-	// 工具行也可能停在 waiting_confirm 状态。UI 已禁用，这里兜底。
-	s.mu.Lock()
-	live := s.runs[sessionID] != nil
-	s.mu.Unlock()
-	if live || src.Status == "running" || src.Status == "waiting_confirm" {
-		return nil, fmt.Errorf("会话正在运行，请先停止再分叉")
 	}
 	var target model.OpsAgentMessage
 	if err := s.db.Where("id = ? AND session_id = ?", messageID, sessionID).First(&target).Error; err != nil {
 		return nil, fmt.Errorf("分叉目标消息不存在")
 	}
 	if err := s.validateCutPoint(sessionID, &target); err != nil {
+		return nil, err
+	}
+	// 读出复制快照并确认其中没有仍在处理的行（见 forkableSnapshot）：
+	// 已定稿的行不会再被 runner 改写，复制出去就是稳定快照。
+	var rows []model.OpsAgentMessage
+	if err := s.db.Where("session_id = ? AND id <= ?", sessionID, messageID).Order("id asc").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if err := forkableSnapshot(rows); err != nil {
 		return nil, err
 	}
 	if title = strings.TrimSpace(title); title == "" {
@@ -378,9 +384,6 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 	if err := s.db.Create(&dst).Error; err != nil {
 		return nil, err
 	}
-
-	var rows []model.OpsAgentMessage
-	s.db.Where("session_id = ? AND id <= ?", sessionID, messageID).Order("id asc").Find(&rows)
 
 	// 附件复制：先一次性建好「旧附件 ID → 新附件 ID」映射，再逐条改写消息里的引用。
 	attMap := s.copyAttachmentsToSession(sessionID, dst.ID, rows)
@@ -429,6 +432,24 @@ func (s *Service) ForkSession(sessionID, messageID uint, title string) (*model.O
 	s.audit("opsagent.session.fork", fmt.Sprintf("from=%d to=%d target=%d messages=%d", sessionID, dst.ID, messageID, len(rows)))
 	s.broadcast(map[string]any{"type": "session", "session": dst})
 	return &dst, nil
+}
+
+// forkableSnapshot 校验复制集合里没有仍在处理的行。
+// 运行中分叉时，切点之前已定稿的行不会再被 runner 改写；但流式助手行与尚未出结果的
+// 工具行会停在「输出中 / 等待中」，且分叉会话没有 runner 能再推进它们，必须拒绝。
+// 带 pendingActive 的后台任务回执本身是可读结果，由 forkRowMeta 冻结成静态回执，允许复制。
+func forkableSnapshot(rows []model.OpsAgentMessage) error {
+	for i := range rows {
+		r := &rows[i]
+		if r.Role == "assistant" && metaBool(r.Meta, "streaming") {
+			return i18n.E("opsagent.fork_in_flight", nil)
+		}
+		if r.Role == "tool" && !metaBool(r.Meta, "pendingActive") &&
+			(metaBool(r.Meta, "pending") || metaString(r.Meta, "phase") != "") {
+			return i18n.E("opsagent.fork_in_flight", nil)
+		}
+	}
+	return nil
 }
 
 // forkRowMeta 把复制行里的会话内引用（摘要 toId、批次 ID 存于字段）重映射到新会话。

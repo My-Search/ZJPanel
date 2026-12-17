@@ -7,7 +7,7 @@
     用户手动切换后按记忆状态（模块级 Map）。
   -->
   <div class="om-turn">
-    <!-- 输入行：气泡在上，操作按钮在气泡下方右对齐（hover 显示；运行中禁用破坏历史一致性的动作） -->
+    <!-- 输入行：气泡在上，操作按钮在气泡下方右对齐（hover 显示；运行中禁用会截断历史的编辑/回退，分叉只复制切点前已定稿的历史，运行中也可用） -->
     <div v-if="turn.input && !turn.inputIsEvent" class="om-turn-user-wrap">
       <div class="om-turn-user">
         <span v-if="turn.input.content" class="om-turn-user-text">{{ turn.input.content }}</span>
@@ -42,15 +42,15 @@
             <CopyOutlined />
           </button>
         </a-tooltip>
-        <a-tooltip :title="busy ? t('opsagentui.turnGroup.forkBusy') : t('opsagentui.turnGroup.forkHint')">
+        <a-tooltip v-if="!readonly" :title="t('opsagentui.turnGroup.forkHint')">
           <span class="om-turn-act-wrap">
-            <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.input!)">
+            <button type="button" class="om-turn-act" @click="emit('fork', turn.input!)">
               <BranchesOutlined />
             </button>
           </span>
         </a-tooltip>
         <!-- 编辑：回退到这条消息之前（这条消息本身也移出会话），内容填回输入框重新编辑 -->
-        <a-tooltip :title="busy ? t('opsagentui.turnGroup.editBusy') : t('opsagentui.turnGroup.editHint')">
+        <a-tooltip v-if="!readonly" :title="busy ? t('opsagentui.turnGroup.editBusy') : t('opsagentui.turnGroup.editHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act" :disabled="busy" @click="emit('edit', turn.input!)">
               <EditOutlined />
@@ -116,14 +116,14 @@
             <CopyOutlined />
           </button>
         </a-tooltip>
-        <a-tooltip :title="busy ? t('opsagentui.turnGroup.forkBusy') : t('opsagentui.turnGroup.forkHint')">
+        <a-tooltip v-if="!readonly" :title="t('opsagentui.turnGroup.forkHint')">
           <span class="om-turn-act-wrap">
-            <button type="button" class="om-turn-act" :disabled="busy" @click="emit('fork', turn.final!)">
+            <button type="button" class="om-turn-act" @click="emit('fork', turn.final!)">
               <BranchesOutlined />
             </button>
           </span>
         </a-tooltip>
-        <a-tooltip v-if="canRewind(turn.final.id)" :title="busy ? t('opsagentui.turnGroup.rewindBusy') : t('opsagentui.turnGroup.rewindHint')">
+        <a-tooltip v-if="!readonly && canRewind(turn.final.id)" :title="busy ? t('opsagentui.turnGroup.rewindBusy') : t('opsagentui.turnGroup.rewindHint')">
           <span class="om-turn-act-wrap">
             <button type="button" class="om-turn-act danger" :disabled="busy" @click="emit('rewind', turn.final!)">
               <RollbackOutlined />
@@ -160,7 +160,7 @@ import OpsSubAgentCard from './OpsSubAgentCard.vue'
 import OpsAskSummary from './OpsAskSummary.vue'
 
 const { t } = useI18n()
-const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean }>()
+const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean; readonly?: boolean }>()
 // 分叉/回退由工作台统一处理（要弹确认框、切会话），回合组件只负责发出意图
 const emit = defineEmits<{ fork: [msg: OpsMessage]; rewind: [msg: OpsMessage]; edit: [msg: OpsMessage]; 'open-file': [payload: { path: string; host: string; x: number; y: number; force?: boolean }] }>()
 const busy = computed(() => !!props.busy)
