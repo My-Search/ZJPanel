@@ -104,9 +104,10 @@ export function buildTimeline(messages: OpsMessage[], sessionStatus?: string): T
   }
 
   // 「正在思考」占位：仅运行中且最后一条消息不是流式助手行（等待首 token / 工具执行间隙）；
-  // waiting_confirm 由确认卡片主导，不重复提示
+  // waiting_confirm 由确认卡片主导，不重复提示。压缩摘要行代表「刚压完、等主模型首 token」，
+  // 同样要显示占位，否则压完这一段界面看起来像卡死。
   const lastMsg = messages[messages.length - 1]
-  const showThinking = sessionStatus === 'running' && !!lastMsg && lastMsg.role !== 'assistant' && lastMsg.role !== 'summary'
+  const showThinking = sessionStatus === 'running' && !!lastMsg && lastMsg.role !== 'assistant'
 
   return { units, showThinking }
 }

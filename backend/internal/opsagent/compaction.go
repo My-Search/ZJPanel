@@ -266,14 +266,41 @@ func (s *Service) planSummary(rows []model.OpsAgentMessage, minWorthTokens int) 
 				b = capped
 			}
 		}
+		// 切点前缀必须至少覆盖一条原文：只有既有摘要一行的前缀（boundary=1）不能摘要，
+		// 否则新摘要的 toId 指向摘要行，validCoverage 不认，窗口会塌缩成只剩摘要。
+		if !validSummaryCut(rows, b) {
+			b = orig
+		}
 		// 尾部预算把切点压得太小时不值得为几行内容发一次摘要请求：
 		// 宁可多留一点尾部（退回未钳制的切点），也不要反复发小摘要。
-		if minWorthTokens > 0 && estimateRowsTokens(rows[:b]) < minWorthTokens {
+		// 收益只算原文行（既有摘要不计），避免「只把旧摘要再摘要一遍」也算达标。
+		if minWorthTokens > 0 && nonSummaryTokens(rows[:b]) < minWorthTokens {
 			b = orig
 		}
 		return summaryPlan{boundary: b, capRunes: capRunes}, true
 	}
 	return summaryPlan{}, false
+}
+
+// validSummaryCut 切点前缀必须覆盖至少一条原文行。
+// rows 首行可能是既有摘要（role=summary），切在它之后就只剩摘要进入新摘要，
+// 新摘要的 toId 会指向摘要行而非原文，validCoverage 会判为非法，窗口锚点随之错乱。
+func validSummaryCut(rows []model.OpsAgentMessage, cut int) bool {
+	if cut <= 0 || cut > len(rows) {
+		return false
+	}
+	return rows[cut-1].Role != "summary"
+}
+
+// nonSummaryTokens 统计前缀里原文行的估算 token（不计摘要行自身）。
+func nonSummaryTokens(rows []model.OpsAgentMessage) int {
+	n := 0
+	for i := range rows {
+		if rows[i].Role != "summary" {
+			n += estimateRowTokens(&rows[i])
+		}
+	}
+	return n
 }
 
 // tailBoundary 尾部预算对应的切点上限：从最新往旧累计，凑够 keepRecentTokens 的行起点。
@@ -300,6 +327,9 @@ func highestSafeCut(rows []model.OpsAgentMessage, upto int) int {
 	}
 	blocked := batchInteriorCuts(rows)
 	for cut := upto; cut >= 1; cut-- {
+		if !validSummaryCut(rows, cut) {
+			continue
+		}
 		if isSafeCutRole(rows[cut].Role) && !blocked[cut] {
 			return cut
 		}
@@ -364,7 +394,7 @@ func smallerSafeBoundary(rows []model.OpsAgentMessage, current int) int {
 			}
 			continue
 		}
-		if isSafeCutRole(rows[target].Role) {
+		if validSummaryCut(rows, target) && isSafeCutRole(rows[target].Role) {
 			return target
 		}
 	}
@@ -536,6 +566,9 @@ func (s *Service) compactContext(sess *model.OpsAgentSession, ctx context.Contex
 // compactPrefix 压缩 plan.boundary 之前的内容；摘要调用彻底失败时写入显式的缺口摘要
 // 而不是让会话卡死。原文一条不删：缺口摘要只标记覆盖范围，内容明确提示原始记录仍可查看。
 func (s *Service) compactPrefix(sess *model.OpsAgentSession, ctx context.Context, cfg llm.Config, rows []model.OpsAgentMessage, plan summaryPlan) (summaryAnchor, error) {
+	if !validSummaryCut(rows, plan.boundary) {
+		return summaryAnchor{}, fmt.Errorf("压缩切点无效：前缀必须覆盖至少一条原文，不能只重新摘要既有摘要")
+	}
 	a, err := s.summarizePrefix(sess, ctx, cfg, rows, plan)
 	if err == nil {
 		return a, nil
