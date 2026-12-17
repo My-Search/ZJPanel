@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -166,11 +167,8 @@ type chatResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *Usage `json:"usage"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+	Usage *Usage     `json:"usage"`
+	Error *wireError `json:"error"`
 }
 
 // ---- 流式 wire 格式（SSE data 块） ----
@@ -182,6 +180,13 @@ type wireToolCallDelta struct {
 	Function wireFunc `json:"function"`
 }
 
+// wireError OpenAI 错误对象。code 可能是数字（503）也可能是字符串（rate_limit_exceeded），用 any 接。
+type wireError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"`
+}
+
 type streamChunk struct {
 	Choices []struct {
 		Delta struct {
@@ -191,11 +196,42 @@ type streamChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *Usage `json:"usage"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+	Usage *Usage     `json:"usage"`
+	Error *wireError `json:"error"`
+}
+
+// errorStatusCode 从错误对象的 code 字段（数字或数字字符串）取状态码。
+func errorStatusCode(v any) (int, bool) {
+	switch c := v.(type) {
+	case float64:
+		return int(c), true
+	case int:
+		return c, true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(c)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// streamErrorRetryable 判断 SSE error 事件是否值得重试：HTTP 200 之后才出现的错误事件
+// 大多来自上游失败/路由耗尽/限流（网关通常把这类失败包成 api_error，code=503）；
+// 只有明确的请求参数/鉴权类错误不可重试。上下文超限由调用处单独归类。
+func streamErrorRetryable(e *wireError) bool {
+	if code, ok := errorStatusCode(e.Code); ok {
+		if code == http.StatusTooManyRequests || code >= 500 {
+			return true
+		}
+		if code >= 400 && code < 500 {
+			return false
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Type)) {
+	case "invalid_request_error", "authentication_error", "permission_error", "not_found_error":
+		return false
+	}
+	return true
 }
 
 // Client OpenAI 兼容客户端。
@@ -415,9 +451,11 @@ type StreamDelta struct {
 // ChatStream 流式单轮对话：语义与 Chat 一致，但正文/思考过程按增量经 onDelta 回调推送，
 // 工具调用仍在结束时一次性返回（流式中按 index 碎片累积）。
 //
-// 重试策略与 Chat 相同（429/5xx/网络错误指数退避），但仅在收到任何增量之前才允许重试——
+// 重试策略与 Chat 相同（429/5xx/网络错误/流内 api_error 事件指数退避），但仅在收到任何增量之前才允许重试——
 // 已向调用方推送过内容后中断的，返回已累积的 Message 与错误，由调用方决定如何收尾。
-// 首个增量前因 4xx 失败（部分网关不支持 stream 参数）自动降级为非流式 Chat 兜底一次。
+// 4xx / 流内错误不再另发一次非流式 Chat 兜底：非流式客户端有 120s 整体硬超时，
+// 大上下文摘要（十几万 token 的新 prompt）会被它直接判死，还会吞掉原始错误掩盖真实原因。
+// 网关无视 stream 直接回完整 JSON 时，就地按非流式响应解析。
 // onDelta 返回 error 时立即中止并原样返回该错误。
 func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, tools []Tool, onDelta func(StreamDelta) error) (Message, error) {
 	if err := cfg.Check(); err != nil {
@@ -481,15 +519,8 @@ func (c *Client) ChatStream(ctx context.Context, cfg Config, msgs []Message, too
 			return Message{}, err
 		}
 		if !retryable {
-			// 4xx：可能是网关不支持 stream，降级非流式兜底一次
-			if fb, ferr := c.Chat(ctx, cfg, msgs, tools); ferr == nil {
-				if onDelta != nil {
-					_ = onDelta(StreamDelta{Kind: "content", Text: fb.Content}) // 降级路径一次性补齐
-				}
-				return fb, nil
-			} else {
-				return Message{}, ferr
-			}
+			// 4xx 等非重试错误原样返回，不再降级非流式兜底（避免 120s 硬超时吞掉真实错误）
+			return Message{}, err
 		}
 	}
 	return Message{}, lastErr
@@ -571,9 +602,6 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 		emitted = true
 		return onDelta(StreamDelta{Kind: kind, Text: text})
 	}
-	streamErr := func(format string, a ...any) (Message, bool, bool, error) {
-		return out, emitted, false, fmt.Errorf(format, a...)
-	}
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -598,6 +626,43 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 		return Message{}, false, retryable, fmt.Errorf("模型服务返回 %d: %s", resp.StatusCode, msg)
 	}
 
+	// 部分网关无视 stream 参数，直接回完整 JSON 响应（Content-Type: application/json）。
+	// 就地按非流式响应解析，不再另发一次非流式请求（非流式客户端 120s 硬超时会吞掉真实错误）。
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.Contains(ct, "event-stream") {
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		if rerr != nil {
+			return Message{}, false, true, fmt.Errorf("读取模型响应失败: %w", rerr)
+		}
+		var cr chatResponse
+		_ = json.Unmarshal(data, &cr)
+		if cr.Error != nil {
+			if isContextLengthError(cr.Error.Message) {
+				return Message{}, false, false, fmt.Errorf("%w: %s", ErrContextLength, cr.Error.Message)
+			}
+			return Message{}, false, streamErrorRetryable(cr.Error), fmt.Errorf("模型服务错误: %s", cr.Error.Message)
+		}
+		if len(cr.Choices) == 0 {
+			return Message{}, false, false, fmt.Errorf("模型返回空响应")
+		}
+		m := cr.Choices[0].Message
+		jm := Message{Role: "assistant", Content: m.Content}
+		if cr.Usage != nil {
+			jm.Usage = *cr.Usage
+		}
+		for _, tc := range m.ToolCalls {
+			jm.ToolCalls = append(jm.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
+		}
+		if jm.Content == "" && len(jm.ToolCalls) == 0 {
+			return Message{}, false, false, fmt.Errorf("模型返回空响应")
+		}
+		if jm.Content != "" {
+			if err := emit("content", jm.Content); err != nil {
+				return jm, false, false, err
+			}
+		}
+		return jm, false, false, nil
+	}
+
 	// 逐行消费 SSE：data: {...} / data: [DONE]
 	calls := map[int]*ToolCall{}
 	sc := bufio.NewScanner(resp.Body)
@@ -617,7 +682,12 @@ func (c *Client) callOnceStream(ctx context.Context, cfg Config, req chatRequest
 			continue
 		}
 		if chunk.Error != nil {
-			return streamErr("模型服务错误: %s", chunk.Error.Message)
+			msg := chunk.Error.Message
+			// 网关以 200 SSE 的 error 事件回传上游超限时，必须按上下文超限归类，才能触发压缩/折半重试
+			if isContextLengthError(msg) {
+				return Message{}, false, false, fmt.Errorf("%w: %s", ErrContextLength, msg)
+			}
+			return out, emitted, streamErrorRetryable(chunk.Error), fmt.Errorf("模型服务错误: %s", msg)
 		}
 		if chunk.Usage != nil {
 			out.Usage = *chunk.Usage
