@@ -16,6 +16,7 @@ import (
 
 	"zjpanel/backend/internal/extmcp"
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/opsagent"
 )
@@ -551,10 +552,10 @@ func (s *Server) registerOpsAgentRoutes() {
 	g.PUT("/config", func(c *gin.Context) {
 		var req struct {
 			LLM struct {
-				BaseURL       string `json:"baseURL"`
-				APIKey        string `json:"apiKey"` // 明文；空 = 沿用旧密文
-				Model         string `json:"model"`
-				ContextTokens int    `json:"contextTokens"` // 模型上下文窗口，默认 300k
+				// Providers 为 nil = 请求未携带提供商列表（只改思考强度）；[] = 删除全部提供商。
+				Providers []opsagent.LLMProviderInput `json:"providers"`
+				ActiveID  string                      `json:"activeId"`
+				// API Key 为明文；空 = 沿用同 ID 旧密文。
 				// 思考强度列表（nil=未提供，保留旧列表；[]=非法，至少保留一档）
 				ReasoningEfforts       []string `json:"reasoningEfforts"`
 				DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
@@ -577,9 +578,8 @@ func (s *Server) registerOpsAgentRoutes() {
 		req.Agent.ReasoningEffortSet = effortSet
 		_, customSet := probe.Agent["customEffort"]
 		req.Agent.CustomEffortSet = customSet
-		if req.LLM.BaseURL != "" || req.LLM.Model != "" || req.LLM.APIKey != "" || req.LLM.ContextTokens > 0 ||
-			req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
-			if err := s.OpsAgent.SaveLLM(req.LLM.BaseURL, req.LLM.APIKey, req.LLM.Model, req.LLM.ContextTokens,
+		if req.LLM.Providers != nil || req.LLM.ActiveID != "" || req.LLM.ReasoningEfforts != nil || req.LLM.DefaultReasoningEffort != "" {
+			if err := s.OpsAgent.SaveLLMProviders(req.LLM.Providers, req.LLM.ActiveID,
 				req.LLM.ReasoningEfforts, req.LLM.DefaultReasoningEffort); err != nil {
 				failErr(c, http.StatusBadRequest, "opsagent.save_llm_failed", err)
 				return
@@ -602,6 +602,62 @@ func (s *Server) registerOpsAgentRoutes() {
 		cfg, err := s.OpsAgent.LLMDetail()
 		if err != nil {
 			failErrWith(c, http.StatusOK, "opsagent.load_llm_config_failed", nil, gin.H{"ok": false}, err)
+			return
+		}
+		if err := s.OpsAgent.TestLLM(c.Request.Context(), cfg); err != nil {
+			failErrWith(c, http.StatusOK, "opsagent.test_llm_failed", nil, gin.H{"ok": false}, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	// 切换当前使用的模型提供商（设置页列表「使用」按钮）
+	g.POST("/config/llm/use", func(c *gin.Context) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		if err := s.OpsAgent.UseLLMProvider(req.ID); err != nil {
+			failErr(c, http.StatusBadRequest, "opsagent.save_llm_failed", err)
+			return
+		}
+		s.audit(c, "opsagent.llm.use", "provider="+strings.TrimSpace(req.ID))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "llm": s.OpsAgent.LLMView()})
+	})
+	// 模型连通性测试：传 id = 测试已保存的提供商（编辑已有提供商且密钥留空时沿用旧密文）；
+	// 也可直接传 baseURL/model/apiKey 测试尚未保存的表单草稿。
+	g.POST("/config/llm/test", func(c *gin.Context) {
+		var req struct {
+			ID      string `json:"id"`
+			BaseURL string `json:"baseURL"`
+			APIKey  string `json:"apiKey"` // 明文；空 = 沿用该提供商已保存的密钥
+			Model   string `json:"model"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		cfg := llm.Config{BaseURL: strings.TrimSpace(req.BaseURL), APIKey: strings.TrimSpace(req.APIKey), Model: strings.TrimSpace(req.Model)}
+		if id := strings.TrimSpace(req.ID); id != "" {
+			stored, ok := s.OpsAgent.LLMProviderConfig(id)
+			if !ok && cfg.BaseURL == "" && cfg.Model == "" {
+				failErrWith(c, http.StatusOK, "opsagent.load_llm_config_failed", nil, gin.H{"ok": false}, fmt.Errorf("模型提供商不存在"))
+				return
+			}
+			if cfg.BaseURL == "" {
+				cfg.BaseURL = stored.BaseURL
+			}
+			if cfg.Model == "" {
+				cfg.Model = stored.Model
+			}
+			if cfg.APIKey == "" {
+				cfg.APIKey = stored.APIKey
+			}
+		}
+		if err := cfg.Check(); err != nil {
+			failErrWith(c, http.StatusOK, "opsagent.test_llm_failed", nil, gin.H{"ok": false}, err)
 			return
 		}
 		if err := s.OpsAgent.TestLLM(c.Request.Context(), cfg); err != nil {

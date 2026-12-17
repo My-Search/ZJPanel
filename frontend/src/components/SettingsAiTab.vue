@@ -2,22 +2,51 @@
   <!-- 设置页「运维Agent」下拉二级菜单选中后渲染的单页内容；
        page 由父组件（SettingsPage 的下拉菜单）决定，本组件不再自带子标签 -->
   <a-card v-if="page === 'llm'" size="small" :title="t('settings.ai.llm.title')" class="ai-card ai-card-narrow">
-    <a-form layout="vertical">
-      <a-form-item :label="t('settings.ai.llm.baseUrl')">
-        <a-input v-model:value="llm.baseURL" :placeholder="t('settings.ai.llm.baseUrlPlaceholder')" />
-      </a-form-item>
-      <a-form-item :label="llm.apiKeySet ? t('settings.ai.llm.apiKeyKeep') : 'API Key'">
-        <!-- autocomplete=new-password：抑制浏览器密码管理器自动回填（保存后重开应保持为空，留空即沿用） -->
-        <a-input-password v-model:value="llmApiKey" autocomplete="new-password" :placeholder="llm.apiKeySet ? '••••' : t('settings.ai.llm.apiKeyPlaceholder')" />
-      </a-form-item>
-      <a-form-item :label="t('settings.ai.llm.model')">
-        <a-input v-model:value="llm.model" :placeholder="t('settings.ai.llm.modelPlaceholder')" />
-      </a-form-item>
-      <a-form-item :label="t('settings.ai.llm.contextTokens')">
-        <a-input-number v-model:value="llm.contextTokens" :min="4096" :step="10000" style="width: 100%" />
-        <p class="ai-hint">{{ t('settings.ai.llm.contextHint') }}</p>
-      </a-form-item>
-      <!-- 思考强度：可增删的候选列表 + 默认值；默认值被移除时保存自动回落（先高后低） -->
+    <a-alert
+      v-if="providers.length && activeProvider && !activeProvider.ready"
+      type="warning"
+      show-icon
+      :message="activeProvider.hint || t('settings.ai.llm.notReady')"
+      style="margin-bottom: 12px"
+    />
+    <div class="ai-llm-bar">
+      <a-button size="small" type="primary" @click="openProvider(null)"><PlusOutlined /> {{ t('settings.ai.llm.addProvider') }}</a-button>
+    </div>
+    <div class="ai-llm-list">
+      <div v-for="p in providers" :key="p.id" class="ai-llm-row" :class="{ active: p.active }">
+        <div class="ai-llm-main">
+          <div class="ai-llm-top">
+            <b class="ai-llm-name">{{ p.name }}</b>
+            <a-tag v-if="p.active" color="blue" style="margin-right: 0">{{ t('settings.ai.llm.inUse') }}</a-tag>
+            <a-tag v-if="!p.ready" color="orange" style="margin-right: 0" :title="p.hint">{{ t('settings.ai.llm.notReady') }}</a-tag>
+          </div>
+          <div class="ai-llm-meta">
+            <span class="ai-llm-model">{{ p.model }}</span>
+            <span class="ai-llm-sep">·</span>
+            <span class="ai-llm-url">{{ p.baseURL }}</span>
+            <span class="ai-llm-sep">·</span>
+            <span>{{ t('settings.ai.llm.contextShort', { n: p.contextTokens }) }}</span>
+          </div>
+        </div>
+        <a-space size="4" wrap>
+          <a-button
+            size="small"
+            :type="p.active ? 'default' : 'primary'"
+            :disabled="p.active"
+            :loading="usingId === p.id"
+            @click="useProvider(p)"
+          >{{ t('settings.ai.llm.use') }}</a-button>
+          <a-button size="small" :loading="testingId === p.id" @click="testProvider(p)">{{ t('settings.ai.llm.test') }}</a-button>
+          <a-button size="small" @click="openProvider(p)">{{ t('common.edit') }}</a-button>
+          <a-popconfirm :title="t('settings.ai.llm.deleteConfirm')" @confirm="removeProvider(p)">
+            <a-button size="small" danger>{{ t('common.delete') }}</a-button>
+          </a-popconfirm>
+        </a-space>
+      </div>
+      <div v-if="!providers.length" class="ai-mem-empty">{{ t('settings.ai.llm.empty') }}</div>
+    </div>
+    <!-- 思考强度为全局配置（切换提供商不改变候选档位与默认档位） -->
+    <a-form layout="vertical" style="margin-top: 16px">
       <a-form-item :label="t('settings.ai.llm.reasoningEffort')">
         <div class="ai-eff-tags">
           <a-tag
@@ -56,8 +85,7 @@
         </div>
       </a-form-item>
       <a-space>
-        <a-button :loading="testing" @click="doTest">{{ t('settings.ai.llm.test') }}</a-button>
-        <a-button type="primary" :loading="savingLLM" @click="saveLLM">{{ t('settings.ai.llm.save') }}</a-button>
+        <a-button type="primary" :loading="savingLLM" @click="saveEfforts">{{ t('settings.ai.llm.saveEfforts') }}</a-button>
       </a-space>
       <p class="ai-hint">{{ t('settings.ai.llm.compatHint') }}</p>
     </a-form>
@@ -556,6 +584,41 @@
     </a-form>
   </a-modal>
 
+  <!-- 模型提供商新增/编辑（API Key 不回显明文，编辑留空 = 沿用已保存的密钥） -->
+  <a-modal
+    v-model:open="providerOpen"
+    :title="providerEditing ? t('settings.ai.llm.editProvider') : t('settings.ai.llm.addProvider')"
+    :width="560"
+    :confirm-loading="providerSaving"
+    :ok-text="t('settings.ai.llm.save')"
+    @ok="saveProvider"
+  >
+    <a-form layout="vertical">
+      <a-form-item :label="t('settings.ai.llm.providerName')">
+        <a-input v-model:value="providerForm.name" :placeholder="t('settings.ai.llm.providerNamePlaceholder')" />
+      </a-form-item>
+      <a-form-item :label="t('settings.ai.llm.baseUrl')">
+        <a-input v-model:value="providerForm.baseURL" :placeholder="t('settings.ai.llm.baseUrlPlaceholder')" />
+      </a-form-item>
+      <a-form-item :label="providerForm.apiKeySet ? t('settings.ai.llm.apiKeyKeep') : 'API Key'">
+        <!-- autocomplete=new-password：抑制浏览器密码管理器自动回填（保存后重开应保持为空，留空即沿用） -->
+        <a-input-password v-model:value="providerApiKey" autocomplete="new-password" :placeholder="providerForm.apiKeySet ? '••••' : t('settings.ai.llm.apiKeyPlaceholder')" />
+      </a-form-item>
+      <a-form-item :label="t('settings.ai.llm.model')">
+        <a-input v-model:value="providerForm.model" :placeholder="t('settings.ai.llm.modelPlaceholder')" />
+      </a-form-item>
+      <a-form-item :label="t('settings.ai.llm.contextTokens')">
+        <a-input-number v-model:value="providerForm.contextTokens" :min="4096" :step="10000" style="width: 100%" />
+        <p class="ai-hint">{{ t('settings.ai.llm.contextHint') }}</p>
+      </a-form-item>
+    </a-form>
+    <template #footer>
+      <a-button :loading="providerTesting" @click="testProviderForm">{{ t('settings.ai.llm.test') }}</a-button>
+      <a-button @click="providerOpen = false">{{ t('common.cancel') }}</a-button>
+      <a-button type="primary" :loading="providerSaving" @click="saveProvider">{{ t('settings.ai.llm.save') }}</a-button>
+    </template>
+  </a-modal>
+
   <!-- 记忆预览：列表行只做摘要，完整内容在这里看（长文本弹窗内滚动）。
        必须放在 v-if/v-else-if 链之外，否则会打断上面的条件链。 -->
   <a-modal v-model:open="memOpen" :width="760" :footer="null" :title="memPreview?.key || t('settings.ai.memory.detailTitle')">
@@ -583,7 +646,7 @@ import { copyText } from '../utils/clipboard'
 import {
   useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel,
   DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_DOCS, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort,
-  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type OpsEventDesc, type OpsKnowledge, type OpsMemory,
+  type ExtMCPServerView, type ExtMCPServerDraft, type ExtMCPToolOption, type InspectTask, type LLMProviderView, type OpsEventDesc, type OpsKnowledge, type OpsMemory,
 } from '../store/opsagent'
 
 // page：当前渲染的子页（llm | agent | session | kb | memory | inspect | extmcp），由 SettingsPage 的下拉二级菜单切换
@@ -599,14 +662,24 @@ const deleteMemory = (id: number) => api.deleteMemory(id)
 const loadKnowledge = (q?: string) => api.loadKnowledge(q)
 const removeKnowledge = (id: number) => api.deleteKnowledge(id)
 
-const llm = ref<{
-  baseURL: string; model: string; apiKeySet: boolean; contextTokens: number
-  reasoningEfforts: string[]; defaultReasoningEffort: string
-}>({
-  baseURL: '', model: '', apiKeySet: false, contextTokens: 300000,
+// ---- 模型提供商 ----
+// 每个提供商独立保存地址/密钥/模型名/上下文窗口；点列表里的「使用」切换当前生效的提供商。
+const providers = ref<LLMProviderView[]>([])
+const activeProvider = computed(() => providers.value.find(p => p.active) || null)
+const usingId = ref('')
+const testingId = ref('')
+const providerOpen = ref(false)
+const providerEditing = ref(false)
+const providerSaving = ref(false)
+const providerTesting = ref(false)
+const providerApiKey = ref('')
+const providerForm = ref<{ id: string; name: string; baseURL: string; model: string; apiKeySet: boolean; contextTokens: number }>({
+  id: '', name: '', baseURL: '', model: '', apiKeySet: false, contextTokens: 300000,
+})
+// 全局思考强度配置（切换提供商不改变）
+const llm = ref<{ reasoningEfforts: string[]; defaultReasoningEffort: string }>({
   reasoningEfforts: [...DEFAULT_REASONING_EFFORTS], defaultReasoningEffort: DEFAULT_REASONING_EFFORT,
 })
-const llmApiKey = ref('')
 // 思考强度编辑：候选列表 + 新增输入
 const newEffort = ref('')
 // 默认值候选：首位是「模型默认（不发送）」，其后是用户维护的候选强度
@@ -661,7 +734,6 @@ const toggleEventGroup = (g: EventGroup, on: boolean) => {
 }
 const savingLLM = ref(false)
 const savingAgent = ref(false)
-const testing = ref(false)
 const memQuery = ref('')
 // 记忆预览：列表行只显示摘要，点击后在弹窗里看全文（长文本在弹窗内滚动）
 const memOpen = ref(false)
@@ -1028,12 +1100,7 @@ const load = async () => {
   try {
     await api.loadSettings()
     if (!settings.value) return
-    llm.value = {
-      baseURL: settings.value.llm.baseURL, model: settings.value.llm.model, apiKeySet: settings.value.llm.apiKeySet,
-      contextTokens: settings.value.llm.contextTokens || 300000,
-      reasoningEfforts: [...(settings.value.llm.reasoningEfforts?.length ? settings.value.llm.reasoningEfforts : DEFAULT_REASONING_EFFORTS)],
-      defaultReasoningEffort: settings.value.llm.defaultReasoningEffort || DEFAULT_REASONING_EFFORT,
-    }
+    syncLLMFromSettings()
     agent.value = {
       defenseMode: settings.value.agent.defenseMode || 'observe',
       attackMode: settings.value.agent.attackMode || 'auto',
@@ -1052,27 +1119,113 @@ const load = async () => {
     loadExt()
   } catch { /* ignore */ }
 }
-const saveLLM = async () => {
-  if (!llm.value.baseURL.trim() || !llm.value.model.trim()) {
-    message.warning(t('settings.ai.llm.baseUrlRequired')); return
+// ---- 模型提供商与思考强度 ----
+const syncLLMFromSettings = () => {
+  const s = settings.value?.llm
+  if (!s) return
+  providers.value = [...(s.providers || [])]
+  llm.value = {
+    reasoningEfforts: [...(s.reasoningEfforts?.length ? s.reasoningEfforts : DEFAULT_REASONING_EFFORTS)],
+    defaultReasoningEffort: s.defaultReasoningEffort || DEFAULT_REASONING_EFFORT,
   }
-  // 前端先按同一回落规则归一默认值，避免提交一个已被移除的档位
+}
+const activeProviderId = () => providers.value.find(p => p.active)?.id || ''
+// 提交给后端的提供商列表（apiKey 留空 = 沿用同 ID 已保存的密钥）
+const providerInputs = (list: LLMProviderView[]) => list.map(p => ({
+  id: p.id, name: p.name, baseURL: p.baseURL, model: p.model, contextTokens: p.contextTokens, apiKey: '',
+}))
+// 前端先按同一回落规则归一默认值，避免提交一个已被移除的档位
+const normalizedEfforts = () => {
   const efforts = [...llm.value.reasoningEfforts]
   const def = resolveEffort(efforts, llm.value.defaultReasoningEffort, DEFAULT_REASONING_EFFORT)
   llm.value.defaultReasoningEffort = def
+  return { efforts, def }
+}
+const openProvider = (p: LLMProviderView | null) => {
+  providerEditing.value = !!p
+  providerForm.value = p
+    ? { id: p.id, name: p.name, baseURL: p.baseURL, model: p.model, apiKeySet: p.apiKeySet, contextTokens: p.contextTokens || 300000 }
+    : { id: '', name: '', baseURL: '', model: '', apiKeySet: false, contextTokens: 300000 }
+  providerApiKey.value = ''
+  providerOpen.value = true
+}
+// 点「使用」立即切换当前生效的提供商（后端落盘 activeId）
+const useProvider = async (p: LLMProviderView) => {
+  if (p.active) return
+  usingId.value = p.id
+  try {
+    await api.useLLMProvider(p.id)
+    syncLLMFromSettings()
+    message.success(t('settings.ai.llm.usedToast', { name: p.name }))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('settings.ai.llm.useFailed'))
+  } finally { usingId.value = '' }
+}
+const testProvider = async (p: LLMProviderView) => {
+  testingId.value = p.id
+  try {
+    const r = await api.testLLMProvider({ id: p.id })
+    r.ok ? message.success(t('settings.ai.llm.testOk')) : message.error(r.error || t('settings.ai.llm.testFailed'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('settings.ai.llm.testFailed'))
+  } finally { testingId.value = '' }
+}
+const testProviderForm = async () => {
+  const f = providerForm.value
+  if (!f.baseURL.trim() || !f.model.trim()) { message.warning(t('settings.ai.llm.baseUrlRequired')); return }
+  providerTesting.value = true
+  try {
+    // 编辑已有提供商时带上 id：密钥留空由后端沿用已保存的密文
+    const r = await api.testLLMProvider({
+      id: providerEditing.value ? f.id : '',
+      baseURL: f.baseURL.trim(), apiKey: providerApiKey.value, model: f.model.trim(),
+    })
+    r.ok ? message.success(t('settings.ai.llm.testOk')) : message.error(r.error || t('settings.ai.llm.testFailed'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('settings.ai.llm.testFailed'))
+  } finally { providerTesting.value = false }
+}
+const saveProvider = async () => {
+  const f = providerForm.value
+  if (!f.baseURL.trim() || !f.model.trim()) { message.warning(t('settings.ai.llm.baseUrlRequired')); return }
+  const { efforts, def } = normalizedEfforts()
+  const inputs = providerInputs(providers.value)
+  const item = {
+    id: f.id, name: f.name.trim(), baseURL: f.baseURL.trim(), model: f.model.trim(),
+    contextTokens: f.contextTokens || 300000, apiKey: providerApiKey.value.trim(),
+  }
+  const idx = inputs.findIndex(x => x.id === f.id)
+  if (providerEditing.value && idx >= 0) inputs[idx] = item
+  else inputs.push(item)
+  providerSaving.value = true
+  try {
+    // activeId 传当前使用项：新增提供商不会自动抢走当前使用项（首个提供商由后端自动设为使用）
+    await api.saveSettings({ llm: { providers: inputs, activeId: activeProviderId(), reasoningEfforts: efforts, defaultReasoningEffort: def } })
+    providerOpen.value = false
+    providerApiKey.value = ''
+    syncLLMFromSettings()
+    message.success(t('settings.ai.llm.savedToast'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('errors.saveFailed'))
+  } finally { providerSaving.value = false }
+}
+const removeProvider = async (p: LLMProviderView) => {
+  const { efforts, def } = normalizedEfforts()
+  const inputs = providerInputs(providers.value.filter(x => x.id !== p.id))
+  try {
+    await api.saveSettings({ llm: { providers: inputs, activeId: activeProviderId(), reasoningEfforts: efforts, defaultReasoningEffort: def } })
+    syncLLMFromSettings()
+    message.success(t('settings.ai.llm.deletedToast'))
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('errors.deleteFailed'))
+  }
+}
+const saveEfforts = async () => {
+  const { efforts, def } = normalizedEfforts()
   savingLLM.value = true
   try {
-    await api.saveSettings({ llm: {
-      baseURL: llm.value.baseURL, apiKey: llmApiKey.value, model: llm.value.model,
-      contextTokens: llm.value.contextTokens || 300000,
-      reasoningEfforts: efforts, defaultReasoningEffort: def,
-    } })
-    llmApiKey.value = ''
-    // 回读服务端归一后的配置（列表去重/默认回落以后端为准）
-    if (settings.value?.llm) {
-      llm.value.reasoningEfforts = [...(settings.value.llm.reasoningEfforts || efforts)]
-      llm.value.defaultReasoningEffort = settings.value.llm.defaultReasoningEffort || def
-    }
+    await api.saveSettings({ llm: { providers: providerInputs(providers.value), activeId: activeProviderId(), reasoningEfforts: efforts, defaultReasoningEffort: def } })
+    syncLLMFromSettings()
     message.success(t('settings.ai.llm.savedToast'))
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('errors.saveFailed'))
@@ -1086,15 +1239,6 @@ const saveAgent = async () => {
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally { savingAgent.value = false }
-}
-const doTest = async () => {
-  testing.value = true
-  try {
-    const r = await api.testLLM()
-    r.ok ? message.success(t('settings.ai.llm.testOk')) : message.error(r.error || t('settings.ai.llm.testFailed'))
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('settings.ai.llm.testFailed'))
-  } finally { testing.value = false }
 }
 
 onMounted(load)
@@ -1194,6 +1338,18 @@ onMounted(load)
 .ai-ext-tool-desc { font-size: 11px; color: var(--color-slate); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ai-ext-tools-empty { font-size: 12px; color: var(--color-slate); padding: 10px 0; }
 .ai-ext-import-result { margin-top: 12px; padding: 8px 10px; border-radius: 8px; background: rgba(82,196,26,.08); border: 1px solid rgba(82,196,26,.25); font-size: 12px; line-height: 1.7; }
+/* 模型提供商列表 */
+.ai-llm-bar { margin-bottom: 8px; }
+.ai-llm-list { max-height: 320px; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }
+.ai-llm-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(128,128,128,.12); }
+.ai-llm-row:last-child { border-bottom: none; }
+.ai-llm-row.active .ai-llm-name { color: #1677ff; }
+.ai-llm-main { flex: 1; min-width: 0; }
+.ai-llm-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ai-llm-name { font-size: 13px; color: var(--color-ink); }
+.ai-llm-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; font-size: 12px; color: var(--color-slate); }
+.ai-llm-sep { opacity: .5; }
+.ai-llm-url { font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; }
 /* 思考强度编辑 */
 .ai-eff-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; min-height: 24px; }
 .ai-eff-cn { margin-left: 5px; opacity: .65; font-size: 11px; }

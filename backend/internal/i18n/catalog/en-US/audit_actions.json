@@ -95,6 +95,7 @@
   "audit.action.notify.settings": "Updated notification settings",
   "audit.action.opsagent.background.cancel": "Cancelled background command",
   "audit.action.opsagent.config.save": "Updated AI ops configuration",
+  "audit.action.opsagent.llm.use": "Switched AI model provider",
   "audit.action.opsagent.file.edit": "Edited file",
   "audit.action.opsagent.file.write": "Wrote file",
   "audit.action.opsagent.host_exec": "Executed remote command",

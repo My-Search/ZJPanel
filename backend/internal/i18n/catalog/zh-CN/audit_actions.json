@@ -95,6 +95,7 @@
   "audit.action.notify.settings": "修改通知设置",
   "audit.action.opsagent.background.cancel": "取消后台命令",
   "audit.action.opsagent.config.save": "修改 AI 运维配置",
+  "audit.action.opsagent.llm.use": "切换 AI 模型提供商",
   "audit.action.opsagent.file.edit": "编辑文件",
   "audit.action.opsagent.file.write": "写入文件",
   "audit.action.opsagent.host_exec": "远程执行命令",

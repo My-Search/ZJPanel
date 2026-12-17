@@ -331,8 +331,23 @@ export interface ExtMCPServerDraft {
   allowBackgroundAuto: boolean
 }
 
+export interface LLMProviderView {
+  id: string
+  name: string
+  baseURL: string
+  model: string
+  apiKeySet: boolean
+  contextTokens: number
+  active: boolean // 当前「使用」中的提供商
+  ready: boolean
+  hint: string
+}
+
 export interface OpsAgentSettings {
   llm: {
+    providers: LLMProviderView[]
+    activeId: string
+    // 兼容字段：当前使用提供商的扁平视图（工作台只读 ready 提示未配置）
     baseURL: string; model: string; apiKeySet: boolean; ready: boolean; hint: string; contextTokens: number
     reasoningEfforts: string[] // 可选思考强度（升序）
     defaultReasoningEffort: string // 默认思考强度
@@ -419,7 +434,8 @@ export interface OpsAgentAPI {
   removeSession(id: number): Promise<void>
   loadSettings(): Promise<void>
   saveSettings(s: Record<string, any>): Promise<void>
-  testLLM(): Promise<{ ok: boolean; error?: string }>
+  useLLMProvider(id: string): Promise<void>
+  testLLMProvider(payload: { id?: string; baseURL?: string; apiKey?: string; model?: string }): Promise<{ ok: boolean; error?: string }>
   loadMemories(query?: string): Promise<void>
   deleteMemory(id: number): Promise<void>
   loadKnowledge(query?: string): Promise<void>
@@ -776,8 +792,12 @@ export const api: OpsAgentAPI = reactive({
     await put('/api/opsagent/config', s)
     await api.loadSettings()
   },
-  async testLLM(): Promise<{ ok: boolean; error?: string }> {
-    return post('/api/opsagent/config/test', {})
+  async useLLMProvider(id: string) {
+    await post('/api/opsagent/config/llm/use', { id })
+    await api.loadSettings()
+  },
+  async testLLMProvider(payload: { id?: string; baseURL?: string; apiKey?: string; model?: string }): Promise<{ ok: boolean; error?: string }> {
+    return post('/api/opsagent/config/llm/test', payload)
   },
   async loadMemories(query = '') {
     api.memories = await get<OpsMemory[]>(`/api/opsagent/memories?query=${encodeURIComponent(query)}`)

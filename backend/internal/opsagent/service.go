@@ -2,7 +2,9 @@ package opsagent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,12 +290,36 @@ func (s *Service) Close() {
 // ExtMCP 外部 MCP 接入层（配置/同步/测试由 HTTP 层直接调用）。
 func (s *Service) ExtMCP() *extmcp.Provider { return s.ext }
 
-type llmSetting struct {
+// llmProvider 单个模型提供商配置（多提供商列表的一项）。
+type llmProvider struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
 	BaseURL string `json:"baseURL"`
 	APIKey  string `json:"apiKey"` // SecretBox 密文，明文不落盘
 	Model   string `json:"model"`
 	// ContextTokens 模型上下文窗口（tokens）：用于估算上下文占用与压缩触发，默认 300k。
 	ContextTokens int `json:"contextTokens"`
+}
+
+// LLMProviderInput 保存模型提供商列表的入参（API Key 为明文；空 = 沿用旧密文）。
+type LLMProviderInput struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	BaseURL       string `json:"baseURL"`
+	APIKey        string `json:"apiKey"`
+	Model         string `json:"model"`
+	ContextTokens int    `json:"contextTokens"`
+}
+
+type llmSetting struct {
+	// Providers 模型提供商列表；ActiveID 为当前通过「使用」选中的提供商。
+	Providers []llmProvider `json:"providers"`
+	ActiveID  string        `json:"activeId"`
+	// 旧版单模型字段：仅用于兼容读取旧配置（加载时迁移为提供商列表），保存时清空不再落盘。
+	BaseURL       string `json:"baseURL,omitempty"`
+	APIKey        string `json:"apiKey,omitempty"` // SecretBox 密文，明文不落盘
+	Model         string `json:"model,omitempty"`
+	ContextTokens int    `json:"contextTokens,omitempty"`
 	// ReasoningEfforts 可选思考强度（OpenAI reasoning_effort 取值，按强度升序）。
 	// 首次安装为 none/minimal/low/medium/high/xhigh/max 七档，用户可在设置页增删。
 	ReasoningEfforts []string `json:"reasoningEfforts"`
@@ -511,6 +537,33 @@ func (s *Service) loadLLMSetting() llmSetting {
 	if err := s.db.Where("key = ?", settingLLMKey).First(&rec).Error; err == nil {
 		_ = json.Unmarshal([]byte(rec.Value), &st)
 	}
+	// 旧版单模型配置（没有 providers 列表）：迁移为一个提供商并设为当前使用。
+	// 只在内存里迁移，用户下次保存配置时自然落成新结构（读取路径不做写库）。
+	if len(st.Providers) == 0 && (st.BaseURL != "" || st.Model != "" || st.APIKey != "") {
+		name := strings.TrimSpace(st.Model)
+		if name == "" {
+			name = "默认"
+		}
+		st.Providers = []llmProvider{{
+			ID: "default", Name: name, BaseURL: st.BaseURL, APIKey: st.APIKey, Model: st.Model, ContextTokens: st.ContextTokens,
+		}}
+		st.ActiveID = "default"
+	}
+	for i := range st.Providers {
+		if st.Providers[i].ContextTokens <= 0 {
+			st.Providers[i].ContextTokens = defaultContextTokens
+		}
+		if strings.TrimSpace(st.Providers[i].Name) == "" {
+			st.Providers[i].Name = st.Providers[i].Model
+		}
+	}
+	// 当前使用项必须指向存在的提供商；缺失/失效时回落到第一个。
+	if len(st.Providers) > 0 && st.activeIndex() < 0 {
+		st.ActiveID = st.Providers[0].ID
+	}
+	if len(st.Providers) == 0 {
+		st.ActiveID = ""
+	}
 	if st.ContextTokens <= 0 {
 		st.ContextTokens = defaultContextTokens
 	}
@@ -560,32 +613,79 @@ func isLegacyDefaultEffortConfig(list []string, def string) bool {
 	return true
 }
 
-// LLMDetail 解密后的模型配置（仅服务端使用）。
-func (s *Service) LLMDetail() (llm.Config, error) {
-	st := s.loadLLMSetting()
-	plain := ""
-	if st.APIKey != "" {
-		if p, err := s.box.OpenCtx(pkg.CtxLLMApiKey, st.APIKey); err == nil {
-			plain = p
+// activeIndex 当前使用提供商在列表中的下标；找不到返回 -1。
+func (st llmSetting) activeIndex() int {
+	for i := range st.Providers {
+		if st.Providers[i].ID == st.ActiveID {
+			return i
 		}
 	}
-	cfg := llm.Config{BaseURL: st.BaseURL, APIKey: plain, Model: st.Model}
+	return -1
+}
+
+// providerConfig 解密单个提供商的运行时配置（APIKey 解密失败按空处理，连通性测试会报错提示）。
+func (s *Service) providerConfig(p llmProvider) llm.Config {
+	plain := ""
+	if p.APIKey != "" {
+		if v, err := s.box.OpenCtx(pkg.CtxLLMApiKey, p.APIKey); err == nil {
+			plain = v
+		}
+	}
+	return llm.Config{BaseURL: p.BaseURL, APIKey: plain, Model: p.Model}
+}
+
+// LLMDetail 解密后的当前使用提供商配置（仅服务端使用）。
+func (s *Service) LLMDetail() (llm.Config, error) {
+	st := s.loadLLMSetting()
+	idx := st.activeIndex()
+	if idx < 0 {
+		return llm.Config{}, fmt.Errorf("请先添加模型提供商并点击「使用」")
+	}
+	cfg := s.providerConfig(st.Providers[idx])
 	if err := cfg.Check(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
 }
 
-// LLMView 脱敏视图（前端回显：只给 baseURL/model 与 apiKeySet）。
+// LLMProviderConfig 按 ID 取某个提供商的解密配置（连通性测试用），不做必填校验。
+func (s *Service) LLMProviderConfig(id string) (llm.Config, bool) {
+	st := s.loadLLMSetting()
+	for _, p := range st.Providers {
+		if p.ID == id {
+			return s.providerConfig(p), true
+		}
+	}
+	return llm.Config{}, false
+}
+
+// LLMView 脱敏视图：providers 列表（每项含 ready/hint/active）+ 顶层兼容字段取当前使用提供商。
 func (s *Service) LLMView() map[string]any {
 	st := s.loadLLMSetting()
-	_, err := s.LLMDetail()
-	return map[string]any{
-		"baseURL": st.BaseURL, "model": st.Model, "apiKeySet": st.APIKey != "",
-		"contextTokens":    st.ContextTokens,
-		"reasoningEfforts": st.ReasoningEfforts, "defaultReasoningEffort": st.DefaultReasoningEffort,
-		"ready": err == nil, "hint": readyHint(err),
+	providers := make([]map[string]any, 0, len(st.Providers))
+	for _, p := range st.Providers {
+		cfg := s.providerConfig(p)
+		err := cfg.Check()
+		providers = append(providers, map[string]any{
+			"id": p.ID, "name": p.Name, "baseURL": p.BaseURL, "model": p.Model,
+			"apiKeySet": p.APIKey != "", "contextTokens": p.ContextTokens,
+			"active": p.ID == st.ActiveID, "ready": err == nil, "hint": readyHint(err),
+		})
 	}
+	view := map[string]any{
+		"providers": providers, "activeId": st.ActiveID,
+		"baseURL": "", "model": "", "apiKeySet": false, "contextTokens": defaultContextTokens,
+		"ready": false, "hint": "",
+		"reasoningEfforts": st.ReasoningEfforts, "defaultReasoningEffort": st.DefaultReasoningEffort,
+	}
+	if idx := st.activeIndex(); idx >= 0 {
+		p := st.Providers[idx]
+		cfg := s.providerConfig(p)
+		err := cfg.Check()
+		view["baseURL"], view["model"], view["apiKeySet"], view["contextTokens"] = p.BaseURL, p.Model, p.APIKey != "", p.ContextTokens
+		view["ready"], view["hint"] = err == nil, readyHint(err)
+	}
+	return view
 }
 
 func readyHint(err error) string {
@@ -595,21 +695,27 @@ func readyHint(err error) string {
 	return err.Error()
 }
 
-// SaveLLM 保存模型配置；apiKey 明文为空 = 沿用旧密文（前端密码框不回显明文的惯例）。
-// reasoningEfforts 为 nil 表示请求未携带该字段（保留旧列表）；空切片视为非法（删空不允许）。
-func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens int, reasoningEfforts []string, defaultEffort string) error {
-	baseURL, modelName = strings.TrimSpace(baseURL), strings.TrimSpace(modelName)
-	if baseURL == "" || modelName == "" {
-		return fmt.Errorf("BaseURL 与模型名必填")
+// saveLLMSetting 落盘模型配置：兼容旧字段只在读取迁移时使用，不再写入。
+func (s *Service) saveLLMSetting(st llmSetting) error {
+	st.BaseURL, st.APIKey, st.Model, st.ContextTokens = "", "", "", 0
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
 	}
-	st := s.loadLLMSetting()
-	st.BaseURL, st.Model = baseURL, modelName
-	if contextTokens > 0 {
-		if contextTokens < 4096 {
-			contextTokens = 4096
-		}
-		st.ContextTokens = contextTokens
+	return s.db.Save(&model.Setting{Key: settingLLMKey, Value: string(b)}).Error
+}
+
+// newLLMProviderID 生成提供商 ID（前端未提供时使用）。
+func newLLMProviderID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("p%d", time.Now().UnixNano())
 	}
+	return hex.EncodeToString(b[:])
+}
+
+// applyEffortConfig 归一化并写入思考强度配置（nil 列表 = 保留旧列表；空切片非法）。
+func applyEffortConfig(st *llmSetting, reasoningEfforts []string, defaultEffort string) error {
 	if reasoningEfforts != nil {
 		list, err := normalizeEfforts(reasoningEfforts)
 		if err != nil {
@@ -625,15 +731,135 @@ func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens 
 		want = st.DefaultReasoningEffort
 	}
 	st.DefaultReasoningEffort = resolveEffort(st.ReasoningEfforts, want, defaultReasoningEffort)
-	if apiKeyPlain != "" {
-		sealed, err := s.box.SealECtx(pkg.CtxLLMApiKey, apiKeyPlain)
-		if err != nil {
-			return err
+	return nil
+}
+
+// SaveLLMProviders 保存模型提供商列表、当前使用项与全局思考强度配置。
+//   - inputs 为 nil 表示请求未携带提供商列表（只改思考强度），保留现有提供商与当前使用项；
+//   - 空切片表示删除全部提供商；
+//   - 每项 apiKey 留空 = 沿用同 ID 旧密文（前端密码框不回显明文的惯例），新提供商则留空；
+//   - activeID 为空或不在列表中时：保留原使用项（若仍存在），否则回落到第一个提供商。
+func (s *Service) SaveLLMProviders(inputs []LLMProviderInput, activeID string, reasoningEfforts []string, defaultEffort string) error {
+	st := s.loadLLMSetting()
+	if inputs != nil {
+		oldKeys := make(map[string]string, len(st.Providers))
+		for _, p := range st.Providers {
+			oldKeys[p.ID] = p.APIKey
 		}
-		st.APIKey = sealed
+		seen := make(map[string]bool, len(inputs))
+		list := make([]llmProvider, 0, len(inputs))
+		for i, in := range inputs {
+			id := strings.TrimSpace(in.ID)
+			if id == "" {
+				for id == "" || seen[id] {
+					id = newLLMProviderID()
+				}
+			} else if seen[id] {
+				return fmt.Errorf("提供商 ID 重复: %s", id)
+			}
+			seen[id] = true
+			baseURL, modelName, name := strings.TrimSpace(in.BaseURL), strings.TrimSpace(in.Model), strings.TrimSpace(in.Name)
+			if baseURL == "" || modelName == "" {
+				return fmt.Errorf("第 %d 个提供商的 BaseURL 与模型名必填", i+1)
+			}
+			if name == "" {
+				name = modelName
+			}
+			ctxTokens := in.ContextTokens
+			if ctxTokens <= 0 {
+				ctxTokens = defaultContextTokens
+			}
+			if ctxTokens < 4096 {
+				ctxTokens = 4096
+			}
+			sealed := oldKeys[id]
+			if key := strings.TrimSpace(in.APIKey); key != "" {
+				v, err := s.box.SealECtx(pkg.CtxLLMApiKey, key)
+				if err != nil {
+					return err
+				}
+				sealed = v
+			}
+			list = append(list, llmProvider{ID: id, Name: name, BaseURL: baseURL, APIKey: sealed, Model: modelName, ContextTokens: ctxTokens})
+		}
+		st.Providers = list
+		activeID = strings.TrimSpace(activeID)
+		if !seen[activeID] {
+			activeID = ""
+			if old := st.ActiveID; old != "" && providerIDInInputs(inputs, old) {
+				activeID = old
+			} else if len(list) > 0 {
+				activeID = list[0].ID
+			}
+		}
+		st.ActiveID = activeID
 	}
-	b, _ := json.Marshal(st)
-	return s.db.Save(&model.Setting{Key: settingLLMKey, Value: string(b)}).Error
+	if err := applyEffortConfig(&st, reasoningEfforts, defaultEffort); err != nil {
+		return err
+	}
+	return s.saveLLMSetting(st)
+}
+
+// providerIDInInputs 判断旧的使用项 ID 是否仍在新列表中（用于删除/编辑后保持当前使用项稳定）。
+func providerIDInInputs(inputs []LLMProviderInput, id string) bool {
+	for _, in := range inputs {
+		if strings.TrimSpace(in.ID) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// UseLLMProvider 切换当前使用的模型提供商（设置页列表「使用」按钮）。
+func (s *Service) UseLLMProvider(id string) error {
+	st := s.loadLLMSetting()
+	id = strings.TrimSpace(id)
+	found := false
+	for _, p := range st.Providers {
+		if p.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("模型提供商不存在: %s", id)
+	}
+	if st.ActiveID == id {
+		return nil
+	}
+	st.ActiveID = id
+	return s.saveLLMSetting(st)
+}
+
+// SaveLLM 兼容旧的单模型保存入口（内部调用/测试）：更新当前使用提供商；没有提供商时新建一个默认提供商。
+// apiKey 明文为空 = 沿用旧密文；reasoningEfforts 为 nil 表示请求未携带该字段（保留旧列表）；空切片视为非法（删空不允许）。
+func (s *Service) SaveLLM(baseURL, apiKeyPlain, modelName string, contextTokens int, reasoningEfforts []string, defaultEffort string) error {
+	baseURL, modelName = strings.TrimSpace(baseURL), strings.TrimSpace(modelName)
+	if baseURL == "" || modelName == "" {
+		return fmt.Errorf("BaseURL 与模型名必填")
+	}
+	st := s.loadLLMSetting()
+	idx := st.activeIndex()
+	if idx < 0 {
+		st.Providers = append(st.Providers, llmProvider{ID: "default"})
+		st.ActiveID = "default"
+		idx = len(st.Providers) - 1
+	}
+	inputs := make([]LLMProviderInput, 0, len(st.Providers))
+	for i, p := range st.Providers {
+		in := LLMProviderInput{ID: p.ID, Name: p.Name, BaseURL: p.BaseURL, Model: p.Model, ContextTokens: p.ContextTokens}
+		if i == idx {
+			in.BaseURL, in.Model, in.APIKey = baseURL, modelName, apiKeyPlain
+			if contextTokens > 0 {
+				in.ContextTokens = contextTokens
+			}
+			if strings.TrimSpace(in.Name) == "" {
+				in.Name = modelName
+			}
+		}
+		inputs = append(inputs, in)
+	}
+	return s.SaveLLMProviders(inputs, st.ActiveID, reasoningEfforts, defaultEffort)
 }
 
 // AgentConfig 载入智能体配置（带默认值：事件会话仅观察 + 攻击事件自动处置 + 事件全关 + SSH 执行关闭）。
@@ -1718,13 +1944,15 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 	}
 }
 
-// contextLimit 模型上下文窗口（tokens），未配置时默认 300k。
+// contextLimit 当前使用提供商的上下文窗口（tokens），未配置时默认 300k。
 func (s *Service) contextLimit() int {
-	limit := s.loadLLMSetting().ContextTokens
-	if limit <= 0 {
-		return defaultContextTokens
+	st := s.loadLLMSetting()
+	if idx := st.activeIndex(); idx >= 0 {
+		if limit := st.Providers[idx].ContextTokens; limit > 0 {
+			return limit
+		}
 	}
-	return limit
+	return defaultContextTokens
 }
 
 // execCall 执行一次工具调用（含 confirm 门控）。返回 true 表示会话已终止（停止/异常）。
