@@ -375,6 +375,55 @@ html[data-theme='dark'] .theme-btn, html[data-theme='dark'] .menu-btn { color: #
 /* 侧栏：浅色白底 + 右侧 1px 描边；深色统一为面板深灰底（替代默认深蓝 #001529） */
 .app-shell :deep(.ant-layout-sider) { border-right: 1px solid #e5e7eb; }
 html[data-theme='dark'] .app-shell :deep(.ant-layout-sider) { background: #141414; border-right-color: #2b2b2b; }
+/* 侧栏菜单独立滚动：antd 给 sider 只留了 48px 折叠条内边距，菜单比可视高度长时
+   （主菜单 9 项 + 插件若干项）会直接溢出到折叠条上——最后一项（如 Webhooks）把整条
+   折叠按钮压住，点不到也看不见。这里把 logo 固定、菜单区自己滚，菜单再长也不会
+   越过折叠条，短窗口里所有菜单项也都能滚到。 */
+.app-shell :deep(.ant-layout-sider-children) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.app-shell :deep(.ant-layout-sider-children > .logo) { flex: 0 0 auto; }
+.app-shell :deep(.ant-layout-sider-children > .ant-menu) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, .35) transparent;
+}
+/* 细滚动条：与面板的描边/灰阶一致，避免深色下出现一条亮白槽 */
+.app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar { width: 6px; }
+.app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar-track { background: transparent; }
+.app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(148, 163, 184, .32);
+}
+.app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, .5);
+}
+html[data-theme='dark'] .app-shell :deep(.ant-layout-sider-children > .ant-menu) {
+  scrollbar-color: rgba(255, 255, 255, .18) transparent;
+}
+html[data-theme='dark'] .app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, .16);
+}
+html[data-theme='dark'] .app-shell :deep(.ant-layout-sider-children > .ant-menu)::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, .3);
+}
+/* 窗口不高时把菜单行高收紧 2px：14 项菜单刚好在折叠条上方排完，不必先滚一下
+   才看到最后一个插件；再矮于约 660px 就交给上面的滚动容器。 */
+@media (max-height: 820px) {
+  .app-shell :deep(.ant-layout-sider-children > .ant-menu > .ant-menu-item),
+  .app-shell :deep(.ant-layout-sider-children > .ant-menu > .ant-menu-submenu > .ant-menu-submenu-title) {
+    height: 38px;
+    line-height: 38px;
+    margin-block: 3px;
+  }
+}
 /* 折叠按钮弱化：去掉 antd 默认的色块背景，平时隐入侧栏，hover 才略提亮 */
 .app-shell :deep(.ant-layout-sider-trigger),
 .app-shell :deep(.ant-layout-sider-trigger:hover) { background: transparent; }
