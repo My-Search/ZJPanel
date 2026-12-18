@@ -251,6 +251,19 @@ func Run() error {
 	securitySvc.SetMaskState(logmapSvc.Mask())
 	securitySvc.Start()
 
+	// 未知域名拦截：conf.d/default.conf 作为 80/443 的 default_server 兜底——
+	// 未匹配任何站点 server_name 的请求 80 直接 444 断开、443 在 TLS 握手阶段拒绝，
+	// 不再回落到第一个加载的站点；老版本铺的「默认欢迎页」也在这里替换掉。
+	// 用 SaveAndReload：nginx -t 不通过会自动回滚，不会把线上的 reload 搞挂。
+	// 必须排在安全策略下发之后（站点 conf include 的 server.inc 此时才存在）。
+	if conf, changed := site.PlanCatchAll(cfg); changed {
+		if _, err := nginxSvc.SaveAndReload("nginx", "conf.d/default.conf", conf); err != nil {
+			slog.Warn("未知域名拦截配置下发失败", "err", err)
+		} else {
+			slog.Info("已启用未知域名拦截（conf.d/default.conf）")
+		}
+	}
+
 	// 面板反代站点的 conf 模板带流式数据面指令（关请求缓冲，避免上传落盘到容器）。
 	// 模板升级后老站点 conf 不会自己变，这里对账一次；必须排在安全策略下发之后——
 	// 站点 conf include 了 zjp-security/server.inc，首次启动该文件还没生成时 reload 会失败。

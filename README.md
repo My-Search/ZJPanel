@@ -34,7 +34,7 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 
 | Module | What it does |
 |---|---|
-| **Sites** | `sites-available/enabled` workflow with reverse proxy/static presets and raw conf editing; `nginx -t` before reload with automatic rollback |
+| **Sites** | `sites-available/enabled` workflow with reverse proxy/static presets and raw conf editing; `nginx -t` before reload with automatic rollback; unmatched hostnames are rejected by the catch-all `conf.d/default.conf` (port 80 → 444, port 443 → TLS handshake rejected) instead of falling back to the first site |
 | **Maintenance & default pages** | Global + per-site maintenance mode, editable 404/50x/homepage templates |
 | **Apps** | Import `docker-compose.yml` from disk, multi-variant projects, up/down/restart, link existing sites, auto reverse-proxy from published ports |
 | **Hosts** | SSH + Agent management per machine: metrics, terminal, defense baseline, firewall, port forwarding, events; one-click Agent upgrade, rebind to a new machine |
