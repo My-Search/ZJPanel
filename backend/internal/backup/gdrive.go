@@ -346,7 +346,7 @@ func (g *gdrive) List() ([]string, error) {
 	}
 	var names []string
 	for _, f := range list.Files {
-		if strings.HasSuffix(f.Name, ".tar.gz") {
+		if isBackupObjectName(f.Name) {
 			names = append(names, f.Name)
 		}
 	}

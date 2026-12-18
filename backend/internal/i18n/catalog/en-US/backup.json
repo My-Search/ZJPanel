@@ -20,6 +20,7 @@
   "backup.restore_upload_failed": "Failed to upload the backup archive",
   "backup.restore_failed": "Failed to start the restore job",
   "backup.save_remote_failed": "Failed to save remote storage settings",
+  "backup.remote_keep_invalid": "Remote copies to keep must be at least 1",
   "backup.test_remote_failed": "Remote connection test failed",
   "backup.encryption_password_required": "Please enter an encryption password",
   "backup.save_crypt_failed": "Failed to save encryption settings",

@@ -116,14 +116,14 @@
         "items": "Backup scope",
         "itemsPlaceholder": "Empty = all items",
         "afterPack": "After packing",
-        "uploadRemote": "Upload to remote storage automatically",
+        "uploadRemote": "Upload to remote storage automatically after packing (applies to manual and scheduled backups)",
         "remoteFirst": "Configure and connect remote storage below first",
-        "remoteKeepHint": "Cloud copies follow the remote storage settings; see the \"Remote storage\" card below",
+        "remoteKeepHint": "After every backup, local and remote copies are pruned to their configured counts; set the remote count in the \"Remote storage\" card below",
         "keep": "Local copies to keep",
-        "keepHint": "0 = delete local copies right after a successful upload (automatic upload required); older copies are pruned automatically",
+        "keepHint": "0 = delete all local copies (requires automatic upload); 1 = keep only the latest; local copies are reconciled to this count after every backup",
         "lastRun": "Last scheduled backup: {time}",
         "errorSuffix": ": {error}",
-        "save": "Save scheduled backup",
+        "save": "Save backup policy",
         "presets": {
           "daily": "Daily at 03:00",
           "every6h": "Every 6 hours",
@@ -132,7 +132,7 @@
         },
         "cronRequired": "Enter a cron expression",
         "keepZeroWarning": "Keeping 0 local copies requires \"Upload to remote storage automatically\"; otherwise the panel would have no local backups",
-        "savedToast": "Scheduled backup saved"
+        "savedToast": "Backup policy saved"
       },
       "crypt": {
         "title": "Backup encryption",
@@ -182,7 +182,8 @@
         "disconnect": "Disconnect",
         "authorizing": "The authorization window is open. The status refreshes automatically once authorization completes ...",
         "keep": "Cloud copies to keep",
-        "keepHint": "Defaults to 2; 0 = no cleanup. Older zjpanel-backup-* archives are deleted after each successful upload",
+        "keepHint": "At least 1; 1 = keep only the latest. Older zjpanel-backup-* archives are pruned after every backup",
+        "keepMinWarning": "Remote copies to keep must be at least 1",
         "test": "Test connection",
         "save": "Save remote settings",
         "testSuccess": "Connected",

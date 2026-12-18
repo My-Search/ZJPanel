@@ -220,20 +220,20 @@
                       <a-select v-model:value="schedule.items" mode="multiple" :options="scheduleItemOptions"
                         :placeholder="t('settings.backup.schedule.itemsPlaceholder')" allow-clear />
                     </a-form-item>
-                    <a-form-item :label="t('settings.backup.schedule.afterPack')">
-                      <a-space>
-                        <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">{{ t('settings.backup.schedule.uploadRemote') }}</a-checkbox>
-                        <span v-if="!remoteReady" class="dim">{{ t('settings.backup.schedule.remoteFirst') }}</span>
-                      </a-space>
-                      <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.remoteKeepHint') }}</div>
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.schedule.keep')">
-                      <a-space>
-                        <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
-                        <span class="dim">{{ t('settings.backup.schedule.keepHint') }}</span>
-                      </a-space>
-                    </a-form-item>
                   </template>
+                  <a-form-item :label="t('settings.backup.schedule.afterPack')">
+                    <a-space>
+                      <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">{{ t('settings.backup.schedule.uploadRemote') }}</a-checkbox>
+                      <span v-if="!remoteReady" class="dim">{{ t('settings.backup.schedule.remoteFirst') }}</span>
+                    </a-space>
+                    <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.remoteKeepHint') }}</div>
+                  </a-form-item>
+                  <a-form-item :label="t('settings.backup.schedule.keep')">
+                    <a-space>
+                      <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
+                      <span class="dim">{{ t('settings.backup.schedule.keepHint') }}</span>
+                    </a-space>
+                  </a-form-item>
                   <div v-if="schedule.lastRun" class="dim" style="margin-bottom: 8px">
                     {{ t('settings.backup.schedule.lastRun', { time: fmtTime(schedule.lastRun.time) }) }} ·
                     {{ schedule.lastRun.ok ? t('common.success') : t('common.failed') + (schedule.lastRun.error ? t('settings.backup.schedule.errorSuffix', { error: schedule.lastRun.error }) : '') }}
@@ -346,7 +346,7 @@
                   </template>
                   <a-form-item v-if="remote.kind !== 'local'" :label="t('settings.backup.remote.keep')">
                     <a-space>
-                      <a-input-number v-model:value="remote.remoteKeep" :min="0" :max="999" style="width: 100px" />
+                      <a-input-number v-model:value="remote.remoteKeep" :min="1" :max="999" style="width: 100px" />
                       <span class="dim">{{ t('settings.backup.remote.keepHint') }}</span>
                     </a-space>
                   </a-form-item>
@@ -877,7 +877,9 @@ const saveSchedule = async () => {
     message.warning(t('settings.backup.schedule.cronRequired'))
     return
   }
-  if (Number(schedule.value.keep) === 0 && !schedule.value.uploadRemote) {
+  const keep = Number(schedule.value.keep)
+  schedule.value.keep = Number.isFinite(keep) ? Math.min(999, Math.max(0, Math.trunc(keep))) : 0
+  if (schedule.value.keep === 0 && !schedule.value.uploadRemote) {
     message.warning(t('settings.backup.schedule.keepZeroWarning'))
     return
   }
@@ -927,6 +929,14 @@ const testRemote = async () => {
 }
 
 const saveRemote = async () => {
+  if (remote.value.kind !== 'local') {
+    const k = Number(remote.value.remoteKeep)
+    if (!Number.isInteger(k) || k < 1) {
+      message.warning(t('settings.backup.remote.keepMinWarning'))
+      return false
+    }
+    remote.value.remoteKeep = Math.min(999, k)
+  }
   const r = await put('/api/backup/remote', remote.value)
   if (r.ok) { message.success(t('settings.backup.remote.savedToast')); await loadBackup() }
   return !!r.ok

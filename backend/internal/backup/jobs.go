@@ -239,7 +239,7 @@ func (s *Service) StartBuild(items []string, trigger string) (*BackupJob, error)
 	})
 }
 
-// StartUpload 异步上传备份包到远程存储；上传成功后按远程配置的保留份数清理更旧的云端备份。
+// StartUpload 异步上传备份包到远程存储；上传成功后严格按远程配置的保留份数收敛云端旧备份。
 func (s *Service) StartUpload(name string, trigger string) (*BackupJob, error) {
 	if _, err := s.OpenPath(name); err != nil {
 		return nil, err
@@ -249,7 +249,9 @@ func (s *Service) StartUpload(name string, trigger string) (*BackupJob, error) {
 			return err
 		}
 		j.push(s, i18n.L("job.backup.uploaded", nil))
-		if n := s.pruneRemote(); n > 0 {
+		if n, err := s.pruneRemoteDetailed(); err != nil {
+			j.push(s, i18n.LocalizeDetail(i18n.LastSeen(), i18n.Wrap(err, "job.backup.remote_prune_failed", nil)))
+		} else if n > 0 {
 			j.push(s, i18n.L("job.backup.remote_pruned", map[string]any{"keep": s.RemoteKeep(), "n": n}))
 		}
 		return nil

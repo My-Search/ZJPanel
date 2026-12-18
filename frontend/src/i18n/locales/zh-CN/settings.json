@@ -116,14 +116,14 @@
         "items": "备份范围",
         "itemsPlaceholder": "留空 = 全部项目",
         "afterPack": "打包完成后",
-        "uploadRemote": "自动上传到远程存储",
+        "uploadRemote": "打包完成后自动上传到远程存储（手动与定时备份均生效）",
         "remoteFirst": "需先在下方配置并连接远程存储",
-        "remoteKeepHint": "云端保留份数跟随远程存储配置，见下方「远程存储」卡片",
+        "remoteKeepHint": "每次备份完成后，本地与云端都会按各自配置的保留份数清理旧包；云端份数在下方「远程存储」卡片设置",
         "keep": "本地保留份数",
-        "keepHint": "0 = 上传成功后立即删除本地（需开启自动上传）；超出自动删最旧",
+        "keepHint": "0 = 全部删除（不保留本地备份，需开启自动上传）；1 = 仅保留最新一份；每次备份完成后自动按该份数收敛",
         "lastRun": "上次定时备份：{time}",
         "errorSuffix": "：{error}",
-        "save": "保存定时备份",
+        "save": "保存备份策略",
         "presets": {
           "daily": "每天 03:00",
           "every6h": "每 6 小时",
@@ -132,7 +132,7 @@
         },
         "cronRequired": "请填写 cron 表达式",
         "keepZeroWarning": "本地保留 0 份必须开启「自动上传到远程存储」，否则面板将没有任何本地备份",
-        "savedToast": "定时备份已保存"
+        "savedToast": "备份策略已保存"
       },
       "crypt": {
         "title": "备份包加密",
@@ -182,7 +182,8 @@
         "disconnect": "断开",
         "authorizing": "已打开授权窗口，完成授权后会自动回填状态…",
         "keep": "云端保留份数",
-        "keepHint": "默认 2 份；0 = 不清理。每次上传成功后自动删除更旧的 zjpanel-backup-*",
+        "keepHint": "至少 1 份；1 = 仅保留最新一份。每次备份完成后自动删除更旧的 zjpanel-backup-*",
+        "keepMinWarning": "云端保留份数至少为 1 份",
         "test": "测试连接",
         "save": "保存远程配置",
         "testSuccess": "连接成功",

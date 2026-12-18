@@ -98,8 +98,8 @@ type RemoteConfig struct {
 	RefreshToken string `json:"refreshToken"` // SecretBox 加密
 	Account      string `json:"account"`      // 已授权账号（邮箱/显示名），仅展示用
 	RemoteDir    string `json:"remoteDir"`
-	// RemoteKeep 云端保留份数：nil = 未设置（默认 2），0 = 不清理。
-	// 用指针区分「没配过」与「显式关闭」，老版本 schedule.remoteKeep 迁移后即可显式落库。
+	// RemoteKeep 云端保留份数：nil = 未设置（默认 2），最小 1（1 = 仅保留最新一份）。
+	// 用指针区分「没配过」与「显式值」；旧版 0=不清理 的语义已废弃，读取时按最小值 1 收敛。
 	RemoteKeep *int `json:"remoteKeep,omitempty"`
 }
 
@@ -132,6 +132,9 @@ type Service struct {
 
 	// 备份恢复完成回调：数据库可能回滚，依赖 DB 的后台状态需要重新对账。
 	onRestoreComplete func()
+
+	// providerFactory 远程存储构造器（默认 NewProvider；单测可注入假实现验证同步清理）。
+	providerFactory func(RemoteConfig) (Provider, error)
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
@@ -142,7 +145,17 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus
 		backupsDir: filepath.Join(cfg.DataDir, "backups"),
 		hub:        hub,
 		bus:        eventBus,
+
+		providerFactory: NewProvider,
 	}
+}
+
+// remoteProvider 构造当前配置的远程存储 Provider（测试可替换 providerFactory）。
+func (s *Service) remoteProvider(rc RemoteConfig) (Provider, error) {
+	if s.providerFactory != nil {
+		return s.providerFactory(rc)
+	}
+	return NewProvider(rc)
 }
 
 func (s *Service) SetOnRestoreComplete(fn func()) { s.onRestoreComplete = fn }
@@ -180,6 +193,39 @@ func backupName(now time.Time) string {
 // backupBaseName 剥掉 .enc/.tar.gz 后缀得到备份的基础名（清单 json、删除与清理统一用它寻址）。
 func backupBaseName(name string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(name, ".enc"), ".tar.gz")
+}
+
+// backupTimeFromName 从备份文件名解析创建时间（zjpanel-backup-20060102-150405[.tar.gz[.enc]]）。
+// 保留清理按创建时间判定「最新」，避免复制/下载改写 mtime 后把旧包误当最新。
+func backupTimeFromName(name string) (time.Time, bool) {
+	base := backupBaseName(name)
+	if !strings.HasPrefix(base, "zjpanel-backup-") {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("20060102-150405", strings.TrimPrefix(base, "zjpanel-backup-"), time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// isBackupObjectName 判断远程对象是否为面板备份包（明文 .tar.gz 或 age 加密 .tar.gz.enc）。
+func isBackupObjectName(name string) bool {
+	if !strings.HasPrefix(name, "zjpanel-backup-") {
+		return false
+	}
+	return strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tar.gz.enc")
+}
+
+// sortBackupNamesNewestFirst 按备份创建时间（文件名内时间戳）倒序排列，同秒再按完整名倒序保证确定性。
+func sortBackupNamesNewestFirst(names []string) {
+	sort.SliceStable(names, func(i, j int) bool {
+		bi, bj := backupBaseName(names[i]), backupBaseName(names[j])
+		if bi != bj {
+			return bi > bj
+		}
+		return names[i] > names[j]
+	})
 }
 
 // writeManifest 写清单到备份目录旁的 .json（便于不拆包即可查看内容；加密与否共用同一命名）。

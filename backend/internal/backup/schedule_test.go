@@ -125,7 +125,7 @@ func TestSaveScheduleRejectsLocalZeroWithoutUpload(t *testing.T) {
 }
 
 // TestRemoteKeepDefaultAndMigration 云端保留份数：默认 2；旧 schedule.remoteKeep>0 自动迁移；
-// 远程配置显式 0 表示不清理，且远程配置优先于旧字段。
+// 新语义云端最少 1 份（旧显式 0 收敛为 1，保存 0 被拒绝），未带份数保存时沿用旧值。
 func TestRemoteKeepDefaultAndMigration(t *testing.T) {
 	db := testScheduleDB(t)
 	s := New(testConfig(t.TempDir()), db, nil, nil, nil)
@@ -169,21 +169,7 @@ func TestRemoteKeepDefaultAndMigration(t *testing.T) {
 		t.Fatalf("迁移后旧字段丢失: %d", got)
 	}
 
-	// 远程配置显式 0 = 不清理，优先于旧字段。
-	zero := 0
-	rc.RemoteKeep = &zero
-	b, err := json.Marshal(rc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Save(&model.Setting{Key: settingRemoteKey, Value: string(b)}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if got := s.RemoteKeep(); got != 0 {
-		t.Fatalf("显式 0 未生效: %d", got)
-	}
-
-	// 保存远程配置但请求没带份数时，按默认 2 落库，避免零值覆盖。
+	// 保存远程配置但请求没带份数时，沿用已保存的生效值 5（不能被默认值覆盖）。
 	if err := s.SaveRemote(RemoteConfig{Kind: StorageWebDAV, URL: "https://dav.example.com"}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,11 +180,45 @@ func TestRemoteKeepDefaultAndMigration(t *testing.T) {
 	if err := json.Unmarshal([]byte(saved.Value), &rc); err != nil {
 		t.Fatal(err)
 	}
-	if rc.RemoteKeep == nil || *rc.RemoteKeep != defaultRemoteKeep {
-		t.Fatalf("保存远程配置未回填默认份数: %+v", rc.RemoteKeep)
+	if rc.RemoteKeep == nil || *rc.RemoteKeep != 5 || s.RemoteKeep() != 5 {
+		t.Fatalf("保存远程配置未沿用已有份数: %+v effective=%d", rc.RemoteKeep, s.RemoteKeep())
 	}
-	if got := s.RemoteKeep(); got != defaultRemoteKeep {
-		t.Fatalf("保存后生效份数异常: %d", got)
+
+	// 旧版本显式 0（「不清理」）已废弃：按新语义收敛为最小值 1，不再无限保留。
+	zero := 0
+	rc.RemoteKeep = &zero
+	b, err := json.Marshal(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(&model.Setting{Key: settingRemoteKey, Value: string(b)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RemoteKeep(); got != 1 {
+		t.Fatalf("旧显式 0 应收敛为 1，实际 %d", got)
+	}
+	if v := s.RemoteConfigView(); v.RemoteKeep == nil || *v.RemoteKeep != 1 {
+		t.Fatalf("前端视图未回传收敛后的值: %+v", v.RemoteKeep)
+	}
+
+	// 新保存请求显式传 0（<1）必须被拒绝。
+	if err := s.SaveRemote(RemoteConfig{Kind: StorageWebDAV, URL: "https://dav.example.com", RemoteKeep: &zero}); err == nil {
+		t.Fatal("云端保留份数 0 应被拒绝")
+	}
+	// 显式 1 合法并落库；超过上限收敛到 999。
+	one := 1
+	if err := s.SaveRemote(RemoteConfig{Kind: StorageWebDAV, URL: "https://dav.example.com", RemoteKeep: &one}); err != nil {
+		t.Fatalf("云端保留 1 份应允许: %v", err)
+	}
+	if got := s.RemoteKeep(); got != 1 {
+		t.Fatalf("保存 1 份后生效值异常: %d", got)
+	}
+	big := 10000
+	if err := s.SaveRemote(RemoteConfig{Kind: StorageWebDAV, URL: "https://dav.example.com", RemoteKeep: &big}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.RemoteKeep(); got != 999 {
+		t.Fatalf("超上限应收敛到 999，实际 %d", got)
 	}
 }
 

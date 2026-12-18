@@ -146,6 +146,10 @@ func (s *Server) registerBackupRoutes() {
 			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
+		if req.RemoteKeep != nil && *req.RemoteKeep < 1 {
+			fail(c, http.StatusBadRequest, "backup.remote_keep_invalid", nil)
+			return
+		}
 		if err := s.Backup.SaveRemote(req); err != nil {
 			failErr(c, http.StatusInternalServerError, "backup.save_remote_failed", err)
 			return

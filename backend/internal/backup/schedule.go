@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -15,11 +14,11 @@ import (
 	"zjpanel/backend/internal/model"
 )
 
-// 备份收尾策略：以云端为主存储——打包成功后（可选）自动上传远程，随后按
-// 「本地保留 keep 份」清理旧包；keep=0 表示上传成功后立即删除本地（必须开启上传，
-// 否则面板将没有任何副本）。云端保留份数属于远程存储配置（backup.remote），
-// 每次上传成功后按该值清理。配置存 Setting 表（backup.schedule），调度走 boot
-// 注入的共享 cron；结果经 bus.Publish("backup.done") 通知（notify 订阅后站内信/webhook 联动）。
+// 备份收尾策略：打包成功后（可选）自动上传远程，最后统一把本地与远程收敛到各自
+// 配置的保留份数（本地 keep 0..999，0=全部删除；云端 remoteKeep 1..999，1=仅保留最新）。
+// 手动触发与定时触发走同一套 afterBuild 流程。配置存 Setting 表（backup.schedule /
+// backup.remote），调度走 boot 注入的共享 cron；结果经 bus.Publish("backup.done") 通知
+// （notify 订阅后站内信/webhook 联动）。
 
 const (
 	settingScheduleKey  = "backup.schedule"
@@ -35,14 +34,14 @@ type ScheduleLastRun struct {
 	Error string    `json:"error,omitempty"`
 }
 
-// ScheduleConfig 定时备份配置（持久化为 Setting 行，无敏感字段）。
-// 云端保留份数不在这里：它跟远程存储通道走（见 RemoteConfig.RemoteKeep）。
+// ScheduleConfig 备份策略配置（定时触发 + 手动/定时共用的收尾策略，持久化为 Setting 行）。
+// 云端保留份数跟远程存储通道走（见 RemoteConfig.RemoteKeep）。
 type ScheduleConfig struct {
 	Enabled      bool             `json:"enabled"`
 	Cron         string           `json:"cron"`
 	Items        []string         `json:"items"`
-	UploadRemote bool             `json:"uploadRemote"` // 打包成功后自动上传到已授权的远程存储
-	Keep         int              `json:"keep"`         // 本地保留份数：0 = 上传成功后立即删除本地（需开启上传）
+	UploadRemote bool             `json:"uploadRemote"` // 打包成功后自动上传到已授权的远程存储（手动/定时均生效）
+	Keep         int              `json:"keep"`         // 本地保留份数：0 = 全部删除（需开启上传），1 = 仅保留最新一份
 	LastRun      *ScheduleLastRun `json:"lastRun,omitempty"`
 }
 
@@ -171,35 +170,35 @@ func (s *Service) runScheduled() {
 	}
 }
 
-// afterBuild 打包收尾（手动与定时统一流程）：自动上传 → 本地保留清理 → 云端保留清理
-// → 记录定时结果。打包本身已成功；上传失败时本轮跳过所有清理（本地包兜底保留），
-// 仅作为任务错误上报。云端清理只在真正上传成功后执行，避免没有新副本时误删旧备份。
+// afterBuild 打包收尾（手动与定时统一流程）：自动上传 → 最后一步把本地与远程
+// 严格收敛到各自配置的保留份数（0 份=清空，1 份=仅最新）。打包本身已成功；上传失败时
+// 本轮跳过清理（本地新包兜底保留），仅作为任务错误上报。上传未开启或上传成功时，
+// 即使远程未自动上传，也会按远程保留份数把云端已有旧包收敛到配置数量。
 func (s *Service) afterBuild(j *BackupJob, rec *BackupRecord, trigger string) error {
 	cfg := s.loadSchedule()
 	var uploadErr error
-	uploaded := false
 	if cfg.UploadRemote {
 		j.push(s, i18n.L("job.backup.schedule_upload", nil))
 		if err := s.UploadToRemote(rec.Name, j.step(s)); err != nil {
 			uploadErr = err
 			j.push(s, i18n.LocalizeDetail(i18n.LastSeen(), i18n.Wrap(err, "job.backup.schedule_upload_failed", nil)))
 		} else {
-			uploaded = true
 			j.push(s, i18n.L("job.backup.schedule_upload_done", nil))
 		}
 	}
 	if uploadErr == nil {
-		// 本地保留：keep=0 表示上传成功后立即删除本地（含刚生成的这份）。
-		if n := s.pruneKeep(cfg.Keep); n > 0 {
+		// 收尾第 1 步：本地保留份数（0 = 全部删除，含刚生成的这份）。
+		if n := s.pruneKeep(cfg.Keep); n > 0 || cfg.Keep == 0 {
 			if cfg.Keep == 0 {
 				j.push(s, i18n.L("job.backup.schedule_local_keep0", nil))
 			} else {
 				j.push(s, i18n.L("job.backup.schedule_local_pruned", map[string]any{"keep": cfg.Keep, "n": n}))
 			}
 		}
-	}
-	if uploaded {
-		if n := s.pruneRemote(); n > 0 {
+		// 收尾第 2 步：远程保留份数（至少 1 份；按文件名时间戳保留最新）。
+		if n, err := s.pruneRemoteDetailed(); err != nil {
+			j.push(s, i18n.LocalizeDetail(i18n.LastSeen(), i18n.Wrap(err, "job.backup.remote_prune_failed", nil)))
+		} else if n > 0 {
 			j.push(s, i18n.L("job.backup.schedule_remote_pruned", map[string]any{"keep": s.RemoteKeep(), "n": n}))
 		}
 	}
@@ -224,62 +223,82 @@ func (s *Service) saveLastRun(name string, jobErr error) {
 	}
 }
 
-// pruneKeep 按本地保留份数清理最旧的备份（keep=0 清空；只动 zjpanel-backup-* 前缀产物，
-// restore-*.tar.gz 临时包与外来文件不碰）。返回清理数量。
+// pruneKeep 按本地保留份数清理旧备份，使本地恰好收敛到 keep 份（keep=0 清空）。
+// 「最新」按文件名内时间戳判定而非 mtime；只动 zjpanel-backup-* 前缀产物，
+// restore-*.tar.gz 临时包与外来文件不碰。返回成功清理数量。
 func (s *Service) pruneKeep(keep int) int {
+	if keep < 0 {
+		keep = 0
+	}
 	list, err := s.List()
 	if err != nil {
+		slog.Warn("本地备份保留清理失败：列举异常", "err", err)
 		return 0
 	}
-	removed := 0
-	seen := 0
+	var names []string
 	for _, rec := range list {
-		if !strings.HasPrefix(rec.Name, "zjpanel-backup-") {
+		if isBackupObjectName(rec.Name) {
+			names = append(names, rec.Name)
+		}
+	}
+	sortBackupNamesNewestFirst(names)
+	removed := 0
+	for i, name := range names {
+		if i < keep {
 			continue
 		}
-		seen++
-		if seen <= keep {
-			continue
-		}
-		if err := s.Delete(rec.Name); err == nil {
+		if err := s.Delete(name); err == nil {
 			removed++
+		} else {
+			slog.Warn("清理本地备份失败", "name", name, "err", err)
 		}
 	}
 	return removed
 }
 
-// pruneRemote 按远程配置中的云端保留份数清理最旧的远程备份（0 = 不清理）。
-func (s *Service) pruneRemote() int {
+// pruneRemoteDetailed 按云端保留份数清理远程备份并返回错误（任务日志要展示失败原因）。
+// 未配置/未启用远程存储时返回 (0, nil)；keep 语义与本地一致：1 = 仅保留最新一份。
+func (s *Service) pruneRemoteDetailed() (int, error) {
 	rc := s.loadRemote()
-	keep := s.effectiveRemoteKeep(rc)
-	if keep <= 0 {
-		return 0
-	}
 	if !rc.Enabled || rc.Kind == StorageLocal || rc.Kind == "" {
-		return 0
+		return 0, nil
 	}
-	prov, err := NewProvider(rc)
+	prov, err := s.remoteProvider(rc)
 	if err != nil || prov == nil {
-		return 0
+		return 0, err
 	}
 	names, err := prov.List()
 	if err != nil {
 		slog.Warn("清理云端备份失败：列举异常", "err", err)
-		return 0
+		return 0, fmt.Errorf("列举远程备份失败: %w", err)
 	}
-	return pruneRemoteNames(prov.Delete, names, keep)
+	keep := s.effectiveRemoteKeep(rc)
+	return pruneRemoteNames(prov.Delete, names, keep), nil
 }
 
-// pruneRemoteNames 从远程对象名清单中删除 keep 之外的 zjpanel-backup-*。
-// 对象名带时间戳（zjpanel-backup-<ts>.tar.gz[.enc]），字典序倒序即时间倒序。
+// pruneRemote 按远程配置中的云端保留份数清理旧远程备份（最小 1 份）。
+func (s *Service) pruneRemote() int {
+	n, err := s.pruneRemoteDetailed()
+	if err != nil {
+		slog.Warn("清理云端备份失败", "err", err)
+	}
+	return n
+}
+
+// pruneRemoteNames 从远程对象名清单中删除 keep 之外的 zjpanel-backup-*（含 .tar.gz.enc）。
+// 对象名带时间戳（zjpanel-backup-<ts>[.tar.gz][.enc]），按基础名倒序即时间倒序；
+// keep=0 清空全部备份对象（正常配置的最小值为 1）。
 func pruneRemoteNames(del func(string) error, names []string, keep int) int {
+	if keep < 0 {
+		keep = 0
+	}
 	var olds []string
 	for _, n := range names {
-		if strings.HasPrefix(n, "zjpanel-backup-") {
+		if isBackupObjectName(n) {
 			olds = append(olds, n)
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(olds)))
+	sortBackupNamesNewestFirst(olds)
 	removed := 0
 	for i, n := range olds {
 		if i < keep {

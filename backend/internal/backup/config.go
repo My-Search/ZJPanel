@@ -12,11 +12,25 @@ import (
 	"zjpanel/backend/internal/pkg"
 )
 
-// defaultRemoteKeep 云端默认保留最近 2 份；0 表示不清理。
+// defaultRemoteKeep 云端默认保留最近 2 份；云端最少保留 1 份（0 已不再表示「不清理」）。
 const defaultRemoteKeep = 2
+
+// clampRemoteKeep 云端保留份数合法范围 1..999（至少留最新一份）。
+func clampRemoteKeep(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 999 {
+		return 999
+	}
+	return n
+}
 
 // loadRemoteRaw 读取远程存储配置原样（敏感字段仍是密文），用于保存时沿用旧值。
 func (s *Service) loadRemoteRaw() RemoteConfig {
+	if s.db == nil {
+		return RemoteConfig{Kind: StorageLocal}
+	}
 	var v model.Setting
 	if err := s.db.Where("key = ?", settingRemoteKey).First(&v).Error; err != nil {
 		return RemoteConfig{Kind: StorageLocal}
@@ -47,13 +61,14 @@ func (s *Service) legacyScheduleRemoteKeep() int {
 	return clampKeep(aux.RemoteKeep)
 }
 
-// effectiveRemoteKeep 当前生效的云端保留份数：远程配置优先，兼容旧 schedule 字段，最后默认 2。
+// effectiveRemoteKeep 当前生效的云端保留份数：远程配置优先，兼容旧 schedule 字段，最后默认 2；
+// 旧版本显式 0（「不清理」）按新语义收敛为最小值 1。
 func (s *Service) effectiveRemoteKeep(rc RemoteConfig) int {
 	if rc.RemoteKeep != nil {
-		return clampKeep(*rc.RemoteKeep)
+		return clampRemoteKeep(*rc.RemoteKeep)
 	}
 	if n := s.legacyScheduleRemoteKeep(); n > 0 {
-		return n
+		return clampRemoteKeep(n)
 	}
 	return defaultRemoteKeep
 }
@@ -79,6 +94,7 @@ func (s *Service) MigrateLegacyRemoteKeep() {
 	if n <= 0 {
 		return
 	}
+	n = clampRemoteKeep(n)
 	rc.RemoteKeep = &n
 	b, err := json.Marshal(rc) // 敏感字段保持密文原样回写
 	if err != nil {
@@ -120,10 +136,16 @@ func (s *Service) seal(ctx, v string) (string, error) {
 // saveRemote 保存远程存储配置：三处敏感字段加密落库。
 // 传空值表示「沿用已有密文」，避免前端不回传明文时把已保存的凭据清空。
 func (s *Service) saveRemote(rc RemoteConfig) error {
+	if rc.RemoteKeep != nil && *rc.RemoteKeep < 1 {
+		return errors.New("云端保留份数至少为 1 份")
+	}
 	prev := s.loadRemoteRaw()
 	store := rc
-	// 请求未带云端保留份数时按当前生效值落库，避免被零值覆盖。
-	k := s.effectiveRemoteKeep(rc)
+	// 请求未带云端保留份数时沿用已保存的生效值（含旧的 schedule.remoteKeep 迁移来源），避免被零值覆盖。
+	k := s.effectiveRemoteKeep(prev)
+	if rc.RemoteKeep != nil {
+		k = clampRemoteKeep(*rc.RemoteKeep)
+	}
 	store.RemoteKeep = &k
 	// 选了远程通道就等于启用（前端无独立开关，避免上传时报「未启用远程存储」）
 	store.Enabled = store.Kind != "" && store.Kind != StorageLocal
@@ -207,7 +229,7 @@ func (s *Service) UploadToRemote(name string, step func(string)) error {
 	if err != nil {
 		return err
 	}
-	prov, err := NewProvider(rc)
+	prov, err := s.remoteProvider(rc)
 	if err != nil {
 		return err
 	}
@@ -220,7 +242,7 @@ func (s *Service) UploadToRemote(name string, step func(string)) error {
 // DownloadFromRemote 从远程存储把备份包拉到本地备份目录（step 可为 nil）。
 func (s *Service) DownloadFromRemote(name string, step func(string)) error {
 	rc := s.loadRemote()
-	prov, err := NewProvider(rc)
+	prov, err := s.remoteProvider(rc)
 	if err != nil {
 		return err
 	}
@@ -237,7 +259,7 @@ func (s *Service) DownloadFromRemote(name string, step func(string)) error {
 // DeleteFromRemote 删除远程对象（忽略本地不存在）。
 func (s *Service) DeleteFromRemote(name string) error {
 	rc := s.loadRemote()
-	prov, err := NewProvider(rc)
+	prov, err := s.remoteProvider(rc)
 	if err != nil {
 		return err
 	}
@@ -263,7 +285,7 @@ func (s *Service) TestRemote(rc RemoteConfig) error {
 	if rc.RefreshToken == "" {
 		rc.RefreshToken = prev.RefreshToken
 	}
-	prov, err := NewProvider(rc)
+	prov, err := s.remoteProvider(rc)
 	if err != nil {
 		return err
 	}

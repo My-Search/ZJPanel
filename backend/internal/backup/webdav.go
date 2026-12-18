@@ -183,7 +183,7 @@ func (w *webDAV) List() ([]string, error) {
 		if name == "" || name == "." {
 			continue
 		}
-		if strings.HasSuffix(name, ".tar.gz") {
+		if isBackupObjectName(name) {
 			names = append(names, name)
 		}
 	}

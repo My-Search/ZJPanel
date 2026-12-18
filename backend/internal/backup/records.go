@@ -59,7 +59,11 @@ func (s *Service) List() ([]BackupRecord, error) {
 			rec.Size = st.Size()
 			rec.CreatedAt = st.ModTime()
 		}
+		// 创建时间优先取文件名内时间戳（备份真实生成时间），解析不到再用 mtime。
 		rec.Encrypted = strings.HasSuffix(name, ".enc")
+		if t, ok := backupTimeFromName(name); ok {
+			rec.CreatedAt = t
+		}
 		// 旁落清单 json 补充项目/文件数/哈希（加密与否共用基础名）。
 		meta := backupBaseName(name) + ".json"
 		if mb, err := os.ReadFile(filepath.Join(s.backupsDir, meta)); err == nil {
@@ -70,31 +74,40 @@ func (s *Service) List() ([]BackupRecord, error) {
 				for _, f := range m.Files {
 					rec.Uncompressed += f.Size
 				}
-				if rec.CreatedAt.IsZero() {
+				if !m.CreatedAt.IsZero() {
 					rec.CreatedAt = m.CreatedAt
 				}
 			}
 		}
 		records = append(records, rec)
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
+	sort.SliceStable(records, func(i, j int) bool {
+		if !records[i].CreatedAt.Equal(records[j].CreatedAt) {
+			return records[i].CreatedAt.After(records[j].CreatedAt)
+		}
+		return records[i].Name > records[j].Name
+	})
 	return records, nil
 }
 
 // Delete 删除本地备份包（明文/加密）及其清单 json。
+// 不存在的文件忽略；真实删除失败返回错误，避免保留清理误报成功。
 func (s *Service) Delete(name string) error {
 	if !isSafeName(name) {
 		return os.ErrInvalid
 	}
 	base := backupBaseName(name)
+	var firstErr error
 	for _, p := range []string{
 		filepath.Join(s.backupsDir, base+".tar.gz"),
 		filepath.Join(s.backupsDir, base+".tar.gz.enc"),
 		filepath.Join(s.backupsDir, base+".json"),
 	} {
-		_ = os.Remove(p)
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	return firstErr
 }
 
 // OpenPath 校验备份名安全并返回本地绝对路径（不存在返回错误）。

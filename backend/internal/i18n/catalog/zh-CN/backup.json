@@ -20,6 +20,7 @@
   "backup.restore_upload_failed": "上传备份包失败",
   "backup.restore_failed": "启动恢复任务失败",
   "backup.save_remote_failed": "保存远程存储配置失败",
+  "backup.remote_keep_invalid": "云端保留份数至少为 1 份",
   "backup.test_remote_failed": "测试远程连接失败",
   "backup.encryption_password_required": "请填写加密密码",
   "backup.save_crypt_failed": "保存加密配置失败",

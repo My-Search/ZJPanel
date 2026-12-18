@@ -204,9 +204,9 @@ func (o *onedrive) Upload(localPath, remoteName string, step func(string)) error
 			break
 		}
 		emitStep(step, "job.backup.onedrive_chunk", map[string]any{
-				"i": offset/chunkSize + 1, "n": totalChunks,
-				"done": humanBytes(offset + int64(n)), "total": humanBytes(st.Size()),
-			})
+			"i": offset/chunkSize + 1, "n": totalChunks,
+			"done": humanBytes(offset + int64(n)), "total": humanBytes(st.Size()),
+		})
 		req, err := http.NewRequest(http.MethodPut, sess.UploadURL, bytes.NewReader(buf[:n]))
 		if err != nil {
 			return err
@@ -285,7 +285,7 @@ func (o *onedrive) List() ([]string, error) {
 	}
 	var names []string
 	for _, it := range list.Value {
-		if strings.HasSuffix(it.Name, ".tar.gz") {
+		if isBackupObjectName(it.Name) {
 			names = append(names, it.Name)
 		}
 	}
