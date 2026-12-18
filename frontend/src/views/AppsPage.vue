@@ -727,6 +727,23 @@ const projContainers = computed(() => {
   if (!p?.name) return []
   return containers.value.filter(c => belongsToProject(c, p) && containerFileOf(c, p) === curFile.value)
 })
+// 文件是否有内容：详情区按当前文件切分，服务标签 / 关联网站 / 容器三块任一非空即算有内容。
+const fileHasContent = (p: any, file: string) => {
+  if (!file) return false
+  if ((p?.files || []).some((f: any) => f.file === file && (f.services?.length || 0) > 0)) return true
+  const primary = p?.primaryFile || p?.files?.[0]?.file || ''
+  if (sites.value.some((s: any) => s.composeProjectId === p?.id && (s.composeFile || primary) === file)) return true
+  return containers.value.some((c: any) => belongsToProject(c, p) && containerFileOf(c, p) === file)
+}
+// 默认显示的 compose 文件：一级有内容就显示一级；一级没有任何内容时，
+// 默认显示第一个有内容的文件；所有文件都没内容时仍回落到一级。
+const defaultFile = (p: any) => {
+  const files = p?.files || []
+  const primary = p?.primaryFile || files[0]?.file || ''
+  if (!files.length || fileHasContent(p, primary)) return primary
+  const hit = files.find((f: any) => fileHasContent(p, f.file))
+  return hit ? hit.file : primary
+}
 
 // ---- 资源占用（compose 项目聚合，来自 /api/docker/containers/stats） ----
 const stats = ref<any[]>([])
@@ -814,11 +831,11 @@ const scan = () => {
           const dir = selected.value.dir
           const next = projects.value.find(p => p.dir === dir) || null
           selected.value = next
-          // 刷新后保持当前文件；该文件已不存在则退回一级
+          // 刷新后保持当前文件；该文件已不存在则回落到默认文件（一级无内容时取有内容的文件）
           if (next) {
             const keep = activeFile.value
             const exists = (next.files || []).some((f: any) => f.file === keep)
-            activeFile.value = exists ? keep : (next.primaryFile || '')
+            activeFile.value = exists ? keep : defaultFile(next)
           } else {
             activeFile.value = ''
           }
@@ -836,8 +853,8 @@ const scan = () => {
 
 const select = async (p: any, file?: string) => {
   selected.value = p
-  // 点一级卡片 = 一级文件；点二级条目 = 该文件
-  activeFile.value = file || p.primaryFile || p.files?.[0]?.file || ''
+  // 点一级卡片 = 默认文件（一级有内容用一级，否则用第一个有内容的文件）；点二级条目 = 该文件
+  activeFile.value = file || defaultFile(p)
   orphanList.value = []
   // 已导入项目：检查声明文件与面板的差异（孤儿站点，全项目口径）
   if (p.id && p.hasDecl) {
