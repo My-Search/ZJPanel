@@ -28,7 +28,7 @@
             <span>{{ t('settings.ai.llm.contextShort', { n: p.contextTokens }) }}</span>
           </div>
         </div>
-        <a-space size="8" wrap class="ai-llm-actions">
+        <a-space :size="8" wrap class="ai-llm-actions">
           <a-button
             size="small"
             :type="p.active ? 'default' : 'primary'"
@@ -1398,8 +1398,8 @@ onMounted(load)
   .ai-llm-meta { flex-direction: column; align-items: flex-start; gap: 2px; }
   .ai-llm-sep { display: none; }
   .ai-llm-actions { width: 100%; }
-  /* 按钮间距放大后收紧左右内边距，保证四个操作在窄屏卡片内仍排成一行 */
-  .ai-llm-actions :deep(.ant-btn-sm) { padding-inline: 7px; }
+  /* 按钮间距放大后收紧字号与左右内边距，保证四个操作在窄屏卡片内仍排成一行 */
+  .ai-llm-actions :deep(.ant-btn-sm) { font-size: 12px; padding-inline: 5px; }
   /* 新增强度：输入框吃掉按钮之外的剩余宽度 */
   .ai-eff-add { display: flex; width: 100%; }
   .ai-eff-add :deep(.ant-space-item:first-child) { flex: 1 1 auto; min-width: 0; }
