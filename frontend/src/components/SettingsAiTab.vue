@@ -28,7 +28,7 @@
             <span>{{ t('settings.ai.llm.contextShort', { n: p.contextTokens }) }}</span>
           </div>
         </div>
-        <a-space size="4" wrap>
+        <a-space size="4" wrap class="ai-llm-actions">
           <a-button
             size="small"
             :type="p.active ? 'default' : 'primary'"
@@ -1365,4 +1365,56 @@ onMounted(load)
 .ai-eff-legend-key { width: 62px; flex-shrink: 0; font-family: ui-monospace, Consolas, monospace; color: #1677ff; }
 .ai-eff-legend-name { width: 76px; flex-shrink: 0; color: var(--color-ink); }
 .ai-eff-legend-desc { color: var(--color-slate); }
+
+/* 窄屏适配：模型提供商列表改为横向滑动卡片，卡片不再被视口宽度压扁；思考强度区同步收窄 */
+@media (max-width: 767px) {
+  .ai-llm-list {
+    display: flex;
+    gap: 10px;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border: none;
+    border-radius: 0;
+    padding: 2px 2px 8px;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ai-llm-row {
+    flex: 0 0 auto;
+    width: min(300px, 84%);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid rgba(128,128,128,.2);
+    border-radius: 8px;
+    scroll-snap-align: start;
+  }
+  .ai-llm-row:last-child { border-bottom: 1px solid rgba(128,128,128,.2); }
+  .ai-llm-row:only-child { width: 100%; }
+  .ai-llm-name, .ai-llm-model, .ai-llm-url { overflow-wrap: anywhere; }
+  /* 元信息逐行排列：隐藏分隔点，避免换行后「·」落在行首 */
+  .ai-llm-meta { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .ai-llm-sep { display: none; }
+  .ai-llm-actions { width: 100%; }
+  /* 新增强度：输入框吃掉按钮之外的剩余宽度 */
+  .ai-eff-add { display: flex; width: 100%; }
+  .ai-eff-add :deep(.ant-space-item:first-child) { flex: 1 1 auto; min-width: 0; }
+  .ai-eff-input { width: 100%; min-width: 0; }
+  /* 默认强度说明独占一行，避免和下拉框挤在一起 */
+  .ai-eff-default { align-items: flex-start; }
+  .ai-eff-default-hint { flex: 1 1 100%; min-width: 0; }
+  /* 档位说明：key + 中文名一行，长说明另起一行占满宽度 */
+  .ai-eff-legend { padding: 8px; }
+  .ai-eff-legend-row {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr);
+    column-gap: 8px;
+    row-gap: 1px;
+    padding: 3px 0;
+  }
+  .ai-eff-legend-key, .ai-eff-legend-name { width: auto; }
+  .ai-eff-legend-desc { grid-column: 1 / -1; line-height: 1.55; }
+}
 </style>
