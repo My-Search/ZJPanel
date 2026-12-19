@@ -14,6 +14,7 @@
   "backup.list_failed": "读取备份列表失败",
   "backup.create_failed": "创建备份任务失败",
   "backup.save_schedule_failed": "保存定时备份配置失败",
+  "backup.save_scope_failed": "保存备份范围失败",
   "backup.not_found": "备份包不存在",
   "backup.delete_failed": "删除备份包失败",
   "backup.upload_required": "请上传备份包",

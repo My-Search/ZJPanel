@@ -13,6 +13,7 @@
   "audit.action.backup.remote": "修改远程存储",
   "audit.action.backup.restore": "恢复备份",
   "audit.action.backup.schedule": "修改备份计划",
+  "audit.action.backup.scope": "修改备份范围",
   "audit.action.backup.upload-remote": "上传备份到远程",
   "audit.action.cert.account.save": "保存 ACME 账户",
   "audit.action.cert.credential.save": "保存 DNS 凭证",

@@ -13,6 +13,7 @@
   "audit.action.backup.remote": "Updated remote storage",
   "audit.action.backup.restore": "Restored backup",
   "audit.action.backup.schedule": "Updated backup schedule",
+  "audit.action.backup.scope": "Updated backup scope",
   "audit.action.backup.upload-remote": "Uploaded backup to remote storage",
   "audit.action.cert.account.save": "Saved ACME account",
   "audit.action.cert.credential.save": "Saved DNS credential",

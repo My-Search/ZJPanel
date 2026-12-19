@@ -23,6 +23,26 @@ func (s *Server) registerBackupRoutes() {
 		c.JSON(http.StatusOK, gin.H{"items": backup.ItemMetas(localeOf(c))})
 	})
 
+	// 手动备份勾选范围（持久化，页面刷新后保留上次勾选）
+	g.GET("/scope", func(c *gin.Context) {
+		c.JSON(http.StatusOK, s.Backup.ScopeView())
+	})
+
+	g.PUT("/scope", func(c *gin.Context) {
+		var req backup.ScopeConfig
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		v, err := s.Backup.SaveScope(req)
+		if err != nil {
+			failErr(c, http.StatusInternalServerError, "backup.save_scope_failed", err)
+			return
+		}
+		s.audit(c, "backup.scope", strings.Join(v.Items, ","))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "items": v.Items})
+	})
+
 	// 本地备份列表
 	g.GET("/list", func(c *gin.Context) {
 		list, err := s.Backup.List()

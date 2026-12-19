@@ -262,8 +262,11 @@
               </a-card>
 
               <a-card size="small" :title="t('settings.backup.scope.title')" class="backup-card">
-                <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">{{ t('settings.backup.scope.selectAll') }}</a-checkbox>
-                <a-checkbox-group v-model:value="backupItems" class="item-group">
+                <div class="scope-head">
+                  <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">{{ t('settings.backup.scope.selectAll') }}</a-checkbox>
+                  <span class="dim scope-save-state">{{ scopeSaving ? t('settings.backup.scope.saving') : (scopeSaved ? t('settings.backup.scope.saved') : '') }}</span>
+                </div>
+                <a-checkbox-group v-model:value="backupItems" class="item-group" @change="onScopeChange">
                   <div v-for="it in backupItemMetas" :key="it.key" class="item-row">
                     <a-checkbox :value="it.key">
                       <div class="item-label">{{ it.label }}</div>
@@ -273,11 +276,12 @@
                 </a-checkbox-group>
                 <a-divider style="margin: 12px 0" />
                 <a-space>
-                  <a-button type="primary" :loading="creating" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
+                  <a-button type="primary" :loading="creating" :disabled="backupItems.length === 0" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
                   <a-upload :show-upload-list="false" :before-upload="restoreBefore">
                     <a-button :loading="restoring">{{ t('settings.backup.scope.restore') }}</a-button>
                   </a-upload>
                 </a-space>
+                <div v-if="backupItems.length === 0" class="scope-empty-warning">{{ t('settings.backup.scope.emptyWarning') }}</div>
                 <div class="dim" style="margin-top: 8px">{{ t('settings.backup.scope.hint') }}</div>
               </a-card>
 
@@ -622,6 +626,13 @@ const creating = ref(false)
 const restoring = ref(false)
 const backupItems = ref<string[]>([])
 const backupItemMetas = ref<any[]>([])
+const scopeSaving = ref(false)
+const scopeSaved = ref(false)
+let scopeTouched = false // 用户是否已手动改过勾选（避免首次加载的异步回包覆盖用户刚做的操作）
+let scopeLoaded = false
+let scopePending = 0
+let scopeSaveChain: Promise<void> = Promise.resolve()
+let scopeSavedTimer: number | undefined
 const backupList = ref<any[]>([])
 const remote = ref<any>({
   enabled: false, kind: 'local', url: '', username: '', password: '', passwordSet: false, remoteDir: '',
@@ -651,12 +662,13 @@ const allItemsChecked = computed(() => backupItemMetas.value.length > 0 && backu
 
 const loadBackup = async () => {
   computeRedirect()
-  const [itemsR, listR, remoteR, schedR, cryptR] = await Promise.allSettled([
+  const [itemsR, listR, remoteR, schedR, cryptR, scopeR] = await Promise.allSettled([
     getQuiet('/api/backup/items'),
     getQuiet('/api/backup/list'),
     getQuiet('/api/backup/remote'),
     getQuiet('/api/backup/schedule'),
     getQuiet('/api/backup/crypt'),
+    getQuiet('/api/backup/scope'),
   ])
   if (itemsR.status === 'fulfilled') backupItemMetas.value = itemsR.value?.items || []
   if (listR.status === 'fulfilled') backupList.value = listR.value?.list || []
@@ -670,16 +682,49 @@ const loadBackup = async () => {
   if (cryptR.status === 'fulfilled' && cryptR.value) {
     crypt.value = { ...crypt.value, ...cryptR.value, password: '' }
   }
-  if (backupItems.value.length === 0 && backupItemMetas.value.length > 0) {
-    backupItems.value = backupItemMetas.value.map((i: any) => i.key)
+  // 备份范围首次加载取服务端持久化值；未保存过后端回默认全选，空数组是用户显式取消全部。
+  if (!scopeLoaded && !scopeTouched && scopeR.status === 'fulfilled' && Array.isArray(scopeR.value?.items)) {
+    backupItems.value = scopeR.value.items
+    scopeLoaded = true
   }
   await fetchJob()
   await loadJobHistory()
   if (job.value?.status === 'running') startJobWatch()
 }
 
+// 勾选变化立即落库：串行队列保证快速连点时按操作顺序提交，最后显示的「已保存」只对应最新一次。
+const persistScope = () => {
+  const snapshot = [...backupItems.value]
+  scopeTouched = true
+  scopeSaved.value = false
+  window.clearTimeout(scopeSavedTimer)
+  scopePending += 1
+  scopeSaving.value = true
+  scopeSaveChain = scopeSaveChain.then(async () => {
+    let ok = false
+    try {
+      const r = await put('/api/backup/scope', { items: snapshot })
+      ok = !!r?.ok
+    } catch { /* 全局拦截器已提示 */ }
+    scopePending -= 1
+    if (scopePending === 0) {
+      scopeSaving.value = false
+      if (ok) {
+        scopeSaved.value = true
+        scopeSavedTimer = window.setTimeout(() => { scopeSaved.value = false }, 2000)
+      }
+    }
+  })
+}
+
+const onScopeChange = (vals: any) => {
+  backupItems.value = Array.isArray(vals) ? vals : []
+  persistScope()
+}
+
 const toggleAllItems = (e: any) => {
   backupItems.value = e.target.checked ? backupItemMetas.value.map((i: any) => i.key) : []
+  persistScope()
 }
 
 // ---- 备份任务进度（WS 实时 + 2s 快照轮询兜底，模式同 AppsPage 的 compose 任务）----
@@ -806,6 +851,10 @@ const followJob = async () => {
 }
 
 const createBackup = async () => {
+  if (backupItems.value.length === 0) {
+    message.warning(t('settings.backup.scope.emptyWarning'))
+    return
+  }
   creating.value = true
   try {
     const r = await post('/api/backup/create', { items: backupItems.value })
@@ -1224,6 +1273,9 @@ onUnmounted(() => {
 .ai-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
 .ai-tab-caret { font-size: 10px; color: var(--color-slate); }
 .backup-card { margin-bottom: 16px; }
+.scope-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.scope-save-state { font-size: 12px; min-height: 18px; }
+.scope-empty-warning { margin-top: 8px; font-size: 12px; color: #ef4444; }
 .item-group { margin-top: 12px; }
 .item-row { padding: 6px 0; }
 .item-label { font-size: 13px; }

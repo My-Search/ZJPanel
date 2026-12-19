@@ -149,7 +149,10 @@
         "selectAll": "全选（完整配置迁移）",
         "hint": "配置级 + 应用目录迁移：打包面板数据库、证书、安全/WAF 策略、插件数据、Nginx 站点配置，以及 docker-compose.yml 所在的应用目录整体（编排文件、配置与挂载的本地数据）；不含 Docker 命名卷与站点上传文件。",
         "create": "立即备份",
-        "restore": "从备份包恢复"
+        "restore": "从备份包恢复",
+        "saved": "已保存",
+        "saving": "保存中…",
+        "emptyWarning": "请至少勾选一个备份项"
       },
       "remote": {
         "title": "远程存储",

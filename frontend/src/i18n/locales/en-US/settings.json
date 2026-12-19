@@ -149,7 +149,10 @@
         "selectAll": "Select all (full configuration migration)",
         "hint": "Configuration plus application directory migration: packages the panel database, certificates, security/WAF policies, plugin data, Nginx site configs, and the entire application directory containing docker-compose.yml (orchestration files, configs, and mounted local data). Does not include Docker named volumes or site uploads.",
         "create": "Back up now",
-        "restore": "Restore from archive"
+        "restore": "Restore from archive",
+        "saved": "Saved",
+        "saving": "Saving…",
+        "emptyWarning": "Select at least one backup item"
       },
       "remote": {
         "title": "Remote storage",
