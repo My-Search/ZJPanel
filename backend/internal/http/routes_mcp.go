@@ -46,6 +46,7 @@ func (s *Server) registerMCPRoutes() {
 		validUntil, lastSync time.Time
 		id                   uint
 		name, scope          string
+		auto                 bool
 	}
 	var keyMu sync.Mutex
 	keyCache := map[string]*keyEntry{}
@@ -69,7 +70,7 @@ func (s *Server) registerMCPRoutes() {
 		defer keyMu.Unlock()
 		keyCache[hash] = &keyEntry{
 			validUntil: pkg.Now().Add(time.Minute), lastSync: pkg.Now(),
-			id: rec.ID, name: rec.Name, scope: normalizeKeyScope(rec.Scope),
+			id: rec.ID, name: rec.Name, scope: normalizeKeyScope(rec.Scope), auto: rec.Auto,
 		}
 	}
 	keyCacheClear := func() {
@@ -94,7 +95,7 @@ func (s *Server) registerMCPRoutes() {
 		var caller mcp.Caller
 		needSync := false
 		if entry, valid, sync := keyCacheCheck(keyHash); valid {
-			caller = mcp.Caller{KeyID: entry.id, KeyName: entry.name, Scope: entry.scope}
+			caller = mcp.Caller{KeyID: entry.id, KeyName: entry.name, Scope: entry.scope, Auto: entry.auto}
 			needSync = sync
 		} else {
 			var keys []model.ApiKey
@@ -103,7 +104,7 @@ func (s *Server) registerMCPRoutes() {
 			for i := range keys {
 				if subtle.ConstantTimeCompare([]byte(keyHash), []byte(keys[i].Hash)) == 1 {
 					hit = true
-					caller = mcp.Caller{KeyID: keys[i].ID, KeyName: keys[i].Name, Scope: normalizeKeyScope(keys[i].Scope)}
+					caller = mcp.Caller{KeyID: keys[i].ID, KeyName: keys[i].Name, Scope: normalizeKeyScope(keys[i].Scope), Auto: keys[i].Auto}
 					keyCachePut(keyHash, &keys[i])
 					break
 				}
@@ -152,10 +153,28 @@ func (s *Server) registerMCPRoutes() {
 		s.db.Order("id").Find(&keys)
 		c.JSON(http.StatusOK, keys)
 	})
+	g.POST("/keys/:id/auto", func(c *gin.Context) {
+		var req struct {
+			Auto bool `json:"auto"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "mcp.error.invalid_body", nil)
+			return
+		}
+		id := idParam(c)
+		if err := s.db.Model(&model.ApiKey{}).Where("id = ?", id).Update("auto", req.Auto).Error; err != nil {
+			failErr(c, http.StatusInternalServerError, "mcp.error.key_update_failed", err)
+			return
+		}
+		keyCacheClear()
+		s.audit(c, "mcp.key.auto", fmt.Sprintf("id=%d auto=%v", id, req.Auto))
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "auto": req.Auto})
+	})
 	g.POST("/keys", func(c *gin.Context) {
 		var req struct {
 			Name  string `json:"name"`
 			Scope string `json:"scope"`
+			Auto  bool   `json:"auto"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
 			fail(c, http.StatusBadRequest, "mcp.error.name_required", nil)
@@ -170,13 +189,13 @@ func (s *Server) registerMCPRoutes() {
 			return
 		}
 		plain := "zjp_" + pkg.RandomHex(24)
-		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, CreatedAt: pkg.Now()}
+		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, Auto: req.Auto, CreatedAt: pkg.Now()}
 		if err := s.db.Create(&rec).Error; err != nil {
 			failErr(c, http.StatusInternalServerError, "mcp.error.key_create_failed", err)
 			return
 		}
-		s.audit(c, "mcp.key.create", req.Name+" scope="+scope)
-		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "key": plain,
+		s.audit(c, "mcp.key.create", fmt.Sprintf("%s scope=%s auto=%v", req.Name, scope, req.Auto))
+		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "auto": rec.Auto, "key": plain,
 			"note": i18n.T(localeOf(c), "mcp.key.save_now_note", nil)})
 	})
 	g.DELETE("/keys/:id", func(c *gin.Context) {

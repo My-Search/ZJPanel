@@ -47,6 +47,6 @@
   "mcp.tool.plugin_manage.action.disable": "Disable a plugin",
   "mcp.tool.plugin_manage.action.install_github": "Install a plugin from GitHub (runs plugin code)",
   "mcp.tool.plugin_manage.action.uninstall": "Uninstall an external plugin (bundled plugins cannot be uninstalled)",
-  "mcp.tool.expand_tools.description": "Expand a plugin tool group: returns the names, descriptions, and input schemas of the tools in the group. group looks like plugin:<plugin ID>; when omitted, returns all currently collapsed groups. Only one group can be expanded per call (all is not supported); after getting the definitions, call them with call_tool",
-  "mcp.tool.call_tool.description": "Call a collapsed plugin tool (a tool that is not in your tool list). name is the full tool name (e.g. cloudflare_create_dns_record), arguments is the parameter object. Only for plugin:* collapsed groups; core tools are already in the tool list, so call them directly without this relay"
+  "mcp.tool.expand_tools.description": "Expand tool definitions: returns the names, descriptions, input schemas and action risks of the tools. Omit group to list all expandable groups; group=all returns every tool definition at once; group can also be core or plugin:<plugin ID>. After getting the definitions, call them with call_tool or invoke core tools directly by name",
+  "mcp.tool.call_tool.description": "Call a registered tool (core tools or plugin:* collapsed groups). name is the full tool name (e.g. cloudflare_create_dns_record), arguments is the parameter object. Get definitions with expand_tools first; core tools can also be invoked directly by name"
 }

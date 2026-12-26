@@ -157,10 +157,12 @@ cd /opt/zjpanel
 
 核心能力收敛为按 `action` 参数选择动作的域级工具：`app_admin`、`site_admin`、`cert_admin`、`host_admin`、`firewall_admin`、`backup_admin`、`portforward_admin`。Key 分 `read` / `write` / `admin` 三档，危险动作还需 `confirm=true`，全部调用写审计。
 
-插件工具默认收纳为 `plugin:<插件ID>` 组，不出现在 `tools/list`：
+插件工具默认收纳为 `plugin:<插件ID>` 组，不出现在 `tools/list`；核心工具始终在 `tools/list`。外部 MCP 客户端可一次展开全部工具定义：
 
-1. `expand_tools({ "group": "plugin:browser" })`
-2. `call_tool({ "name": "browser_admin", "arguments": { ... } })`
+1. `expand_tools({ "group": "all" })`（或 `group: "core"` / `group: "plugin:browser"` 展开单组；无参列出组清单）
+2. `call_tool({ "name": "browser_admin", "arguments": { ... } })` 调用（核心工具也可直接按名调用）
+
+Key 可开启「自动处置（`auto`）」：admin Key 执行危险动作时免 `confirm=true`，仍受作用域与审计约束。
 
 完整工具契约、Key 作用域与继承官方 MCP 规则：**[docs/MCP.md](docs/MCP.md)**。
 

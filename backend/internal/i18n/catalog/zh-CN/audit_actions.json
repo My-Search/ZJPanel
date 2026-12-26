@@ -80,6 +80,7 @@
   "audit.action.logmap.serverloc.clear": "清除地图服务器位置",
   "audit.action.logmap.serverloc.set": "设置地图服务器位置",
   "audit.action.maintenance.template.save": "保存维护页模板",
+  "audit.action.mcp.key.auto": "切换 MCP API Key 自动处置",
   "audit.action.mcp.key.create": "创建 MCP API Key",
   "audit.action.mcp.key.delete": "删除 MCP API Key",
   "audit.action.mcp.tool.call": "调用 MCP 工具",

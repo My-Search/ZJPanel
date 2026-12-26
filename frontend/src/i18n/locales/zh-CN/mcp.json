@@ -2,7 +2,7 @@
   "mcp": {
     "endpoint": {
       "message": "MCP 端点（核心工具 + 插件工具按组收纳）：POST {origin}/mcp",
-      "description": "鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0，支持 initialize / tools/list / tools/call）。插件工具默认收纳，先 expand_tools 取定义再用 call_tool 调用。"
+      "description": "鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0）。调用 expand_tools(group=\"all\") 一次获取全部工具定义（或 group=\"core\" / \"plugin:<插件ID>\"），再用 call_tool 或直接按名调用。"
     },
     "apiKeys": {
       "title": "API Keys",
@@ -12,8 +12,14 @@
         "admin": "管理 admin"
       },
       "generate": "生成新 Key",
-      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行删除/恢复/防火墙 apply 等危险动作（危险动作还需传 confirm=true）。旧 Key 未设置作用域时按 admin 兼容。",
-      "newKey": "新 Key（仅展示一次，请立即保存）：{key}"
+      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行危险动作（危险动作默认还需传 confirm=true）。开启「自动处置」后 admin Key 可免 confirm=true 直接执行危险动作，但仍受作用域与全程审计约束。旧 Key 未设置作用域时按 admin 兼容。",
+      "newKey": "新 Key（仅展示一次，请立即保存）：{key}",
+      "auto": "自动处置",
+      "autoOn": "已开启",
+      "autoOff": "已关闭",
+      "autoHint": "自动处置：admin Key 执行危险动作时免 confirm=true，仍受作用域与审计约束。",
+      "toggleFailed": "切换自动处置失败",
+      "toggleSuccess": "自动处置：{state}"
     },
     "keys": {
       "scope": "作用域",
@@ -27,7 +33,7 @@
     },
     "tools": {
       "title": "工具清单",
-      "legacyNotice": "v1.2 起核心能力收敛为 7 个域级工具（action 参数选择动作），旧工具标记 legacy 仅供外部客户端兼容，内置 AI 运维默认不再注入。插件工具默认按 plugin:<插件ID> 组收纳：先 expand_tools 取得定义，再用 call_tool 调用。",
+      "legacyNotice": "核心能力收敛为域级工具（action 参数选择动作）。调用 expand_tools(group=\"all\") 可一次取得含插件工具在内的全部工具定义，再用 call_tool 调用或按名直接调用核心工具。",
       "owner": {
         "core": "核心",
         "plugin": "插件 {owner}"
@@ -53,8 +59,8 @@
       }
     },
     "groups": {
-      "title": "插件工具组（默认）",
-      "notice": "插件启用后其 MCP 工具自动归入 plugin:<插件ID> 组并默认收纳，不出现在 /mcp tools/list。调用方先 expand_tools 取得工具定义，再用 call_tool 执行；插件停用后组自动消失。组说明只描述真正注册成 MCP 工具的能力，插件页里更完整的功能（如数据库行编辑、DDL）不在此列。",
+      "title": "可展开工具组",
+      "notice": "expand_tools 无参返回可展开组清单；group=\"all\" 返回全部工具定义；group=\"core\" 或 \"plugin:<插件ID>\" 展开单个组；再用 call_tool 调用。",
       "collecting": "收纳中",
       "col": {
         "key": "组 key",
@@ -69,8 +75,8 @@
       "apiKeyPlaceholder": "你的 API Key",
       "pluginId": "插件ID",
       "toolName": "工具名",
-      "usagePrefix": "插件工具默认收纳：先",
-      "usageThen": "取得定义，再",
+      "usagePrefix": "先调用",
+      "usageThen": "一次取得全部工具定义，再用",
       "usageSuffix": "调用。"
     }
   }

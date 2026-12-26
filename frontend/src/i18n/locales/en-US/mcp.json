@@ -2,7 +2,7 @@
   "mcp": {
     "endpoint": {
       "message": "MCP endpoint (core tools + plugin tools grouped): POST {origin}/mcp",
-      "description": "Auth: request header X-Api-Key or Authorization: Bearer <API Key>. Protocol: Streamable HTTP (JSON-RPC 2.0, supports initialize / tools/list / tools/call). Plugin tools are collected by default: call expand_tools to get definitions, then call_tool to invoke."
+      "description": "Auth: request header X-Api-Key or Authorization: Bearer <API Key>. Protocol: Streamable HTTP (JSON-RPC 2.0). Call expand_tools(group=\"all\") to get every tool definition (or group=\"core\" / \"plugin:<ID>\"), then call_tool or invoke by name."
     },
     "apiKeys": {
       "title": "API Keys",
@@ -12,8 +12,14 @@
         "admin": "Admin admin"
       },
       "generate": "Generate new Key",
-      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions such as delete/recover/firewall apply (dangerous actions also require confirm=true). Legacy keys without a scope are treated as admin.",
-      "newKey": "New Key (shown only once, save it now): {key}"
+      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions (dangerous actions normally require confirm=true). Auto-dispose (auto=true) lets an admin Key skip confirm=true on dangerous actions; it still obeys scope and is fully audited. Legacy keys without a scope are treated as admin.",
+      "newKey": "New Key (shown only once, save it now): {key}",
+      "auto": "Auto-dispose",
+      "autoOn": "On",
+      "autoOff": "Off",
+      "autoHint": "Auto-dispose: skip confirm=true for dangerous actions; still requires admin scope and is fully audited.",
+      "toggleFailed": "Failed to update auto-dispose",
+      "toggleSuccess": "Auto-dispose: {state}"
     },
     "keys": {
       "scope": "Scope",
@@ -27,7 +33,7 @@
     },
     "tools": {
       "title": "Tool list",
-      "legacyNotice": "Since v1.2 the core capabilities are consolidated into 7 domain-level tools (the action parameter selects the operation). Legacy tools are marked legacy and kept only for external client compatibility; built-in AI operations no longer inject them by default. Plugin tools are collected by default under the plugin:<plugin ID> group: call expand_tools to get definitions, then call_tool to invoke.",
+      "legacyNotice": "Core capabilities are consolidated into domain-level tools (action parameter). Call expand_tools(group=\"all\") to get the full tool list including plugin tools, then call_tool or invoke core tools directly.",
       "owner": {
         "core": "Core",
         "plugin": "Plugin {owner}"
@@ -53,8 +59,8 @@
       }
     },
     "groups": {
-      "title": "Plugin tool groups (default)",
-      "notice": "After a plugin is enabled, its MCP tools are automatically grouped under plugin:<plugin ID> and collected by default, and no longer appear in /mcp tools/list. Callers first call expand_tools to get tool definitions, then call_tool to execute; the group disappears automatically when the plugin is disabled. Group descriptions only cover capabilities actually registered as MCP tools; richer features on the plugin page (such as database row editing and DDL) are not listed here.",
+      "title": "Expandable tool groups",
+      "notice": "expand_tools with no group lists expandable groups; group=\"all\" returns all tool definitions; group=\"core\" or \"plugin:<plugin ID>\" returns one group. Use call_tool to invoke.",
       "collecting": "Collecting",
       "col": {
         "key": "Group key",
@@ -69,8 +75,8 @@
       "apiKeyPlaceholder": "your API Key",
       "pluginId": "Plugin ID",
       "toolName": "Tool name",
-      "usagePrefix": "Plugin tools are collected by default: first",
-      "usageThen": "to get definitions, then",
+      "usagePrefix": "Call",
+      "usageThen": "for all tool definitions, then",
       "usageSuffix": "to invoke."
     }
   }

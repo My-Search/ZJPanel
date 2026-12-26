@@ -138,6 +138,7 @@ type Caller struct {
 	KeyID   uint
 	KeyName string
 	Scope   string // read | write | admin
+	Auto    bool   // 自动处置：为 true 时免危险动作 confirm，仍受 Scope 与审计约束
 }
 
 type callerCtxKey struct{}
@@ -539,7 +540,7 @@ func (s *Server) invokeCtx(ctx context.Context, caller Caller, tool *Tool, args 
 		ev.Duration = time.Since(started)
 		return toolErrorResult("错误: 未知 action: " + ev.Action + "（可用: " + strings.Join(toolActionNames(target), ", ") + "）"), ev
 	}
-	if reason := checkScope(caller.Scope, spec, targetArgs); reason != "" {
+	if reason := checkScope(caller.Scope, spec, targetArgs, caller.Auto); reason != "" {
 		ev.Denied = true
 		ev.Reason = reason
 		ev.Duration = time.Since(started)
@@ -579,10 +580,10 @@ func toolActionNames(t *Tool) []string {
 }
 
 // checkScope 按 Key 作用域与动作风险做门控；返回空字符串表示允许。
-func checkScope(scope string, spec ActionSpec, args map[string]any) string {
+func checkScope(scope string, spec ActionSpec, args map[string]any, auto bool) string {
 	switch scope {
 	case "admin":
-		if spec.Destructive && !boolArg(args["confirm"]) {
+		if spec.Destructive && !auto && !boolArg(args["confirm"]) {
 			return "危险操作需要显式 confirm=true（并建议先用 dryRun/read 确认影响）"
 		}
 		return ""

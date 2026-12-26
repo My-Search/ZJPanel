@@ -59,6 +59,20 @@ func (r *Registry) GroupTools(group string) []*Tool {
 	return out
 }
 
+// CoreTools 返回核心工具（Group 为空）：用于 expand_tools({group:"core"})。
+func (r *Registry) CoreTools() []*Tool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*Tool, 0)
+	for _, t := range r.tools {
+		if t.Group == "" {
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // VisibleTools 返回 /mcp tools/list 应暴露的工具：核心工具（Group 为空）恒可见；
 // 组内工具默认收纳，只能经 expand_tools 取得定义后由 call_tool 调用。
 func (r *Registry) VisibleTools() []*Tool {
@@ -74,8 +88,8 @@ func (r *Registry) VisibleTools() []*Tool {
 	return out
 }
 
-// BuildGroupPrompt 生成「插件工具默认收纳」说明段。内置 Agent 系统提示与
-// MCP initialize.instructions 共用同一份文案，避免两处口径漂移。
+// BuildGroupPrompt 生成「插件工具默认收纳」说明段（内置 Agent 系统提示词用）。
+// 注：MCP initialize.instructions 走 BuildGroupPromptLocalized（支持 all/core）。
 func BuildGroupPrompt(reg *Registry) string {
 	if reg == nil {
 		return ""
@@ -86,8 +100,8 @@ func BuildGroupPrompt(reg *Registry) string {
 	}
 	var b strings.Builder
 	b.WriteString("## 插件工具（默认收纳）\n")
-	b.WriteString("已启用插件的 MCP 工具默认收起，不出现在工具列表中。需要某插件的工具时：\n")
-	b.WriteString("1. 先调用 expand_tools({ group: \"plugin:<插件ID>\" }) 取得该插件全部工具的名称、说明与参数 schema（每次只能展开一个组，不支持 all）；\n")
+	b.WriteString("插件工具不在工具列表中，需先展开取定义：\n")
+	b.WriteString("1. 先调用 expand_tools({ group: \"plugin:<插件ID>\" }) 取得该插件全部工具的名称、说明与参数 schema（也可用 group: \"core\" 展开核心工具，或 group: \"all\" 一次展开全部）；\n")
 	b.WriteString("2. 再用 call_tool({ name: \"<插件ID>_<工具名>\", arguments: {...} }) 调用。\n")
 	b.WriteString("当前收纳组：\n")
 	for _, g := range groups {

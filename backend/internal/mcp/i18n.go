@@ -58,6 +58,16 @@ func (r *Registry) VisibleToolsLocalized(loc i18n.Locale) []*Tool {
 	return out
 }
 
+// CoreToolsLocalized 返回本地化核心工具。
+func (r *Registry) CoreToolsLocalized(loc i18n.Locale) []*Tool {
+	raw := r.CoreTools()
+	out := make([]*Tool, 0, len(raw))
+	for _, t := range raw {
+		out = append(out, localizeTool(t, loc))
+	}
+	return out
+}
+
 // GroupToolsLocalized 返回本地化组内工具。
 func (r *Registry) GroupToolsLocalized(group string, loc i18n.Locale) []*Tool {
 	raw := r.GroupTools(group)
@@ -86,12 +96,31 @@ func (r *Registry) GroupsLocalized(loc i18n.Locale) []GroupInfo {
 	return raw
 }
 
-// BuildGroupPromptLocalized 生成指定语言的收纳组提示词。
+// AllGroupsLocalized 返回全部可展开组：core（核心工具）+ 各插件收纳组。
+func (r *Registry) AllGroupsLocalized(loc i18n.Locale) []GroupInfo {
+	core := GroupInfo{
+		Key:     "core",
+		Label:   i18n.T(loc, "mcp.prompt.core.label", nil),
+		Summary: i18n.T(loc, "mcp.prompt.core.summary", nil),
+	}
+	for _, t := range r.List() {
+		if t.Group == "" {
+			core.ToolCount++
+		}
+	}
+	groups := r.GroupsLocalized(loc)
+	if core.ToolCount == 0 {
+		return groups
+	}
+	return append([]GroupInfo{core}, groups...)
+}
+
+// BuildGroupPromptLocalized 生成指定语言的收纳组提示词（MCP initialize.instructions 用）。
 func BuildGroupPromptLocalized(reg *Registry, loc i18n.Locale) string {
 	if reg == nil {
 		return ""
 	}
-	groups := reg.GroupsLocalized(loc)
+	groups := reg.AllGroupsLocalized(loc)
 	if len(groups) == 0 {
 		return ""
 	}

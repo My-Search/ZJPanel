@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"zjpanel/backend/internal/i18n"
 )
 
 func newTestRegistry() *Registry {
@@ -50,6 +52,15 @@ func TestVisibleToolsHidesPluginGroups(t *testing.T) {
 	if reg.Get(CallToolName).IsReadOnly() {
 		t.Fatalf("call_tool 不能标记为只读（目标可能是写操作）")
 	}
+	// 核心工具也应可通过 expand_tools 展开。
+	raw, err := reg.Get(ExpandToolsName).Handler(map[string]any{"group": "core"})
+	if err != nil || !strings.Contains(raw, "panel_info") {
+		t.Fatalf("core 组应包含核心工具: %s err=%v", raw, err)
+	}
+	raw, err = reg.Get(ExpandToolsName).Handler(map[string]any{"group": "all"})
+	if err != nil || !strings.Contains(raw, "panel_info") || !strings.Contains(raw, "cloudflare_list_zones") {
+		t.Fatalf("all 应包含核心与插件工具: %s err=%v", raw, err)
+	}
 }
 
 func TestGroupsAndExpandTools(t *testing.T) {
@@ -74,8 +85,9 @@ func TestGroupsAndExpandTools(t *testing.T) {
 		OK     bool        `json:"ok"`
 		Groups []GroupInfo `json:"groups"`
 	}
-	if json.Unmarshal([]byte(raw), &list) != nil || !list.OK || len(list.Groups) != 1 {
-		t.Fatalf("无参 expand_tools 应返回组清单: %s", raw)
+	if json.Unmarshal([]byte(raw), &list) != nil || !list.OK || len(list.Groups) != 2 ||
+		list.Groups[0].Key != "core" || list.Groups[1].Key != "plugin:cloudflare" {
+		t.Fatalf("无参 expand_tools 应返回 core + 插件组清单: %s", raw)
 	}
 
 	raw, err = expand.Handler(map[string]any{"group": "plugin:cloudflare"})
@@ -159,8 +171,21 @@ func TestInvokeNestedRejectsScopeAndCore(t *testing.T) {
 	}
 
 	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{"name": "panel_info"})
+	if out.IsError || ev.Denied {
+		t.Fatalf("核心工具也应支持经 call_tool 中转: out=%+v ev=%+v", out, ev)
+	}
+	// 自动处置：免 confirm，但仍受 scope 约束。
+	out, ev = srv.invoke(Caller{Scope: "admin", Auto: true}, callTool, map[string]any{
+		"name": "cloudflare_delete_dns_record", "arguments": map[string]any{"action": "delete"},
+	})
+	if out.IsError || ev.Denied {
+		t.Fatalf("admin + auto 应放行危险动作: out=%+v ev=%+v", out, ev)
+	}
+	out, ev = srv.invoke(Caller{Scope: "write", Auto: true}, callTool, map[string]any{
+		"name": "cloudflare_delete_dns_record", "arguments": map[string]any{"action": "delete"},
+	})
 	if !out.IsError || !ev.Denied {
-		t.Fatalf("核心工具不应经 call_tool 中转: out=%+v ev=%+v", out, ev)
+		t.Fatalf("write + auto 仍不能越权执行危险动作: out=%+v ev=%+v", out, ev)
 	}
 }
 
@@ -172,6 +197,9 @@ func TestBuildGroupPrompt(t *testing.T) {
 	}
 	if BuildGroupPrompt(NewRegistry()) != "" {
 		t.Fatalf("无组时不应输出提示段")
+	}
+	if ins := BuildGroupPromptLocalized(reg, i18n.Locale("zh-CN")); !strings.Contains(ins, `"all"`) || !strings.Contains(ins, "core") {
+		t.Fatalf("MCP instructions 应包含 all 与 core 组: %s", ins)
 	}
 }
 

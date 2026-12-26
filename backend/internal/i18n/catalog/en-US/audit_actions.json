@@ -80,6 +80,7 @@
   "audit.action.logmap.serverloc.clear": "Cleared map server location",
   "audit.action.logmap.serverloc.set": "Set map server location",
   "audit.action.maintenance.template.save": "Saved maintenance page template",
+  "audit.action.mcp.key.auto": "Toggled MCP API key auto-dispose",
   "audit.action.mcp.key.create": "Created MCP API key",
   "audit.action.mcp.key.delete": "Deleted MCP API key",
   "audit.action.mcp.tool.call": "Called MCP tool",

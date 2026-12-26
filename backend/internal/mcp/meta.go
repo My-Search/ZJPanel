@@ -25,15 +25,16 @@ func MetaToolNames() []string {
 func RegisterMetaTools(reg *Registry) {
 	_ = reg.Register(&Tool{
 		Name: ExpandToolsName,
-		Description: "展开插件工具组：返回组内工具的名称、说明与参数 schema。" +
-			"group 形如 plugin:<插件ID>，省略时返回当前全部收纳组。" +
-			"每次只能展开一个组（不支持 all）；取得定义后用 call_tool 调用。",
+		Description: "展开工具清单：返回组内工具的名称、说明、输入 schema 与动作风险。" +
+			"group 省略时返回全部可展开组清单；group=all 一次返回全部工具定义；" +
+			"group 也可填 core 或 plugin:<插件ID> 展开对应组。" +
+			"取得定义后既可经 call_tool 调用，也可直接按工具名调用（核心工具始终在 tools/list 中）。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"group": map[string]any{
 					"type":        "string",
-					"description": "组 key（如 plugin:cloudflare）；省略则列出全部收纳组",
+					"description": "组 key（core / plugin:<插件ID> / all）；省略则列出全部可展开组",
 				},
 			},
 			"additionalProperties": false,
@@ -47,15 +48,15 @@ func RegisterMetaTools(reg *Registry) {
 
 	_ = reg.Register(&Tool{
 		Name: CallToolName,
-		Description: "调用已收纳的插件工具（不在你的工具列表中的工具）。" +
+		Description: "调用已注册的工具（含核心工具与 plugin:* 收纳组工具）。" +
 			"name 为完整工具名（如 cloudflare_create_dns_record），arguments 为参数对象。" +
-			"仅用于 plugin:* 收纳组；核心工具已在工具列表中，直接调用即可，无需经此中转。",
+			"先用 expand_tools 取得工具定义；核心工具也可直接按名调用。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"name": map[string]any{
 					"type":        "string",
-					"description": "目标工具名（先用 expand_tools 展开对应插件组取得）",
+					"description": "目标工具名（先用 expand_tools 取得工具定义）",
 				},
 				"arguments": map[string]any{
 					"type":        "object",
@@ -75,7 +76,7 @@ func RegisterMetaTools(reg *Registry) {
 }
 
 // ResolveNested 解析 call_tool 的目标工具与内层参数（Server 与内置 Agent 共用）。
-// 只允许调度收纳组工具：核心工具本就在工具列表中，经统一入口中转只会多一层。
+// 任何已注册工具都可经统一入口调用，便于外部客户端把 expand_tools 的结果统一交给 call_tool。
 func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, error) {
 	if reg == nil {
 		return nil, nil, fmt.Errorf("MCP 注册表未就绪")
@@ -104,13 +105,11 @@ func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, e
 	if t.Nested != nil {
 		return nil, nil, fmt.Errorf("不支持嵌套调用 %s", name)
 	}
-	if t.Group == "" {
-		return nil, nil, fmt.Errorf("工具 %s 已直接出现在工具列表中，无需经 %s 调用", name, CallToolName)
-	}
 	return t, resolved, nil
 }
 
-// expandToolsHandler 处理 expand_tools：无 group 返回组清单，有 group 返回工具定义。
+// expandToolsHandler 处理 expand_tools：
+// group 省略返回组清单；group=all 返回全部工具定义；否则返回指定组（core 或 plugin:<id>）的工具定义。
 func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 	loc := i18n.LastSeen()
 	group, _ := args["group"].(string)
@@ -118,25 +117,36 @@ func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 	if group == "" {
 		return jsonText(map[string]any{
 			"ok":     true,
-			"groups": reg.GroupsLocalized(loc),
+			"groups": reg.AllGroupsLocalized(loc),
 			// 这些提示词发给模型，不随用户界面语言抖动；MCP 协议面统一英文最稳。
-			"hint": "Use expand_tools({group:\"plugin:<plugin ID>\"}) to get the tools in a group, then call_tool.",
+			"hint": "Use expand_tools({group:\"all\"}) for all tools, or group=\"core\" / \"plugin:<plugin ID>\" for one group, then call_tool.",
 		}), nil
 	}
-	tools := reg.GroupToolsLocalized(group, loc)
-	if len(tools) == 0 {
-		return jsonText(map[string]any{
-			"ok":     false,
-			"error":  "Unknown tool group: " + group,
-			"groups": reg.GroupsLocalized(loc),
-			"hint":   "group must be copied verbatim from the groups keys; a group disappears when its plugin is disabled or uninstalled.",
-		}), nil
+	var tools []*Tool
+	label, summary := "", ""
+	if group == "all" {
+		tools = reg.ListLocalized(loc)
+		label = "All tools"
+		summary = "All registered core and plugin tools"
+	} else if group == "core" {
+		tools = reg.CoreToolsLocalized(loc)
+		label, summary = groupMeta(reg, group, loc)
+	} else {
+		tools = reg.GroupToolsLocalized(group, loc)
+		if len(tools) == 0 {
+			return jsonText(map[string]any{
+				"ok":     false,
+				"error":  "Unknown tool group: " + group,
+				"groups": reg.AllGroupsLocalized(loc),
+				"hint":   "group must be one of all, core, or a key from groups (e.g. plugin:cloudflare).",
+			}), nil
+		}
+		label, summary = groupMeta(reg, group, loc)
 	}
 	manifests := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		manifests = append(manifests, toolManifest(t))
 	}
-	label, summary := groupMeta(reg, group, loc)
 	return jsonText(map[string]any{
 		"ok":        true,
 		"group":     group,
@@ -144,12 +154,12 @@ func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 		"summary":   summary,
 		"toolCount": len(manifests),
 		"tools":     manifests,
-		"hint":      "Tool definitions returned. Next, call call_tool({name:\"<tool name>\",arguments:{...}}).",
+		"hint":      "Tool definitions returned. Next, call call_tool({name:\"<tool name>\",arguments:{...}}) or invoke the tool directly.",
 	}), nil
 }
 
 func groupMeta(reg *Registry, group string, loc i18n.Locale) (string, string) {
-	for _, g := range reg.GroupsLocalized(loc) {
+	for _, g := range reg.AllGroupsLocalized(loc) {
 		if g.Key == group {
 			return g.Label, g.Summary
 		}

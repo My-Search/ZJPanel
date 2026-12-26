@@ -12,10 +12,12 @@
           <a-select-option value="write">{{ t('mcp.apiKeys.scope.write') }}</a-select-option>
           <a-select-option value="admin">{{ t('mcp.apiKeys.scope.admin') }}</a-select-option>
         </a-select>
+        <a-checkbox v-model:checked="newAuto" style="margin-right: 8px">{{ t('mcp.apiKeys.auto') }}</a-checkbox>
         <a-button type="primary" size="small" @click="createKey">{{ t('mcp.apiKeys.generate') }}</a-button>
       </template>
       <a-alert type="info" show-icon style="margin-bottom: 12px"
-        :message="t('mcp.apiKeys.scopeHint')" />
+        :message="t('mcp.apiKeys.scopeHint')"
+        :description="t('mcp.apiKeys.autoHint')" />
       <a-alert v-if="newKey" type="success" show-icon style="margin-bottom: 12px"
         :message="t('mcp.apiKeys.newKey', { key: newKey })" />
       <a-table :data-source="keys" :columns="keyCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 760 }">
@@ -26,6 +28,10 @@
           </template>
           <template v-else-if="column.key === 'action'">
             <a-popconfirm :title="t('mcp.keys.revokeConfirm')" @confirm="revoke(record)"><a-button size="small" danger>{{ t('mcp.keys.revoke') }}</a-button></a-popconfirm>
+          </template>
+          <template v-else-if="column.key === 'auto'">
+            <a-switch size="small" :checked="!!record.auto" :checked-children="t('mcp.apiKeys.autoOn')" :un-checked-children="t('mcp.apiKeys.autoOff')"
+              @change="(checked: boolean) => toggleAuto(record, checked)" />
           </template>
         </template>
       </a-table>
@@ -74,7 +80,7 @@
         :message="t('mcp.groups.notice')" />
       <a-table :data-source="groups" :columns="groupCols" size="small" row-key="key" :pagination="false">
         <template #bodyCell="{ column }">
-          <template v-if="column.key === 'state'"><a-tag color="orange">{{ t('mcp.groups.collecting') }}</a-tag></template>
+          <template v-if="column.key === 'state'"><a-tag color="blue">expand_tools</a-tag></template>
         </template>
       </a-table>
     </a-card>
@@ -89,8 +95,8 @@
   }
 }</pre>
       <a-typography-paragraph style="margin-top: 12px; margin-bottom: 0">
-        {{ t('mcp.quick.usagePrefix') }} <code>expand_tools({ "group": "plugin:&lt;{{ t('mcp.quick.pluginId') }}&gt;" })</code> {{ t('mcp.quick.usageThen') }}
-        <code>call_tool({ "name": "&lt;{{ t('mcp.quick.pluginId') }}&gt;_&lt;{{ t('mcp.quick.toolName') }}&gt;", "arguments": { ... } })</code> {{ t('mcp.quick.usageSuffix') }}
+        {{ t('mcp.quick.usagePrefix') }} <code>expand_tools({ "group": "all" })</code> {{ t('mcp.quick.usageThen') }}
+        <code>call_tool({ "name": "&lt;{{ t('mcp.quick.toolName') }}&gt;", "arguments": { ... } })</code> {{ t('mcp.quick.usageSuffix') }}
       </a-typography-paragraph>
     </a-card>
   </a-card>
@@ -110,11 +116,13 @@ const keys = ref<any[]>([])
 const tools = ref<any[]>([])
 const newKey = ref('')
 const newScope = ref('read')
+const newAuto = ref(false)
 const origin = location.origin
 
 const keyCols = computed(() => [
   { title: t('common.name'), dataIndex: 'name', key: 'name', width: 160 },
   { title: t('mcp.keys.scope'), key: 'scope', width: 100 },
+  { title: t('mcp.apiKeys.auto'), key: 'auto', width: 150 },
   { title: t('mcp.keys.prefix'), key: 'prefix', width: 150 },
   { title: t('mcp.keys.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170, customRender: (o: any) => fmtDateTime(o.value, { hour12: false }) },
   { title: t('mcp.keys.lastUsed'), dataIndex: 'lastUsedAt', key: 'lastUsedAt', width: 170, customRender: (o: any) => o.value ? fmtDateTime(o.value, { hour12: false }) : t('mcp.keys.neverUsed') },
@@ -139,6 +147,10 @@ const groupCols = computed(() => [
 // 前端从全量工具目录归并组清单（/api/mcp/tools 仍返回全量，包含收纳组工具）。
 const groups = computed(() => {
   const byKey = new Map<string, any>()
+  const coreCount = tools.value.filter((t: any) => !t.group).length
+  if (coreCount) {
+    byKey.set('core', { key: 'core', label: 'Core', summary: '', toolCount: coreCount })
+  }
   for (const t of tools.value) {
     if (!t.group) continue
     const g = byKey.get(t.group) || {
@@ -163,10 +175,20 @@ const load = async () => {
   } finally { loading.value = false }
 }
 const createKey = async () => {
-  const r = await post('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value })
+  const r = await post('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value, auto: newAuto.value })
   newKey.value = r.key
   message.success(t('mcp.keys.generated', { scope: newScope.value }))
   load()
+}
+const toggleAuto = async (k: any, checked: boolean) => {
+  try {
+    await post(`/api/mcp/keys/${k.id}/auto`, { auto: !!checked })
+    message.success(t('mcp.apiKeys.toggleSuccess', { state: checked ? t('mcp.apiKeys.autoOn') : t('mcp.apiKeys.autoOff') }))
+    load()
+  } catch (e) {
+    message.error(t('mcp.apiKeys.toggleFailed'))
+    load()
+  }
 }
 const revoke = async (k: any) => { await del(`/api/mcp/keys/${k.id}`); load() }
 

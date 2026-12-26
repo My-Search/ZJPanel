@@ -49,7 +49,7 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 | **Databases** | Built-in plugin: MySQL/MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Redis, MongoDB — browse, DDL, row editing, SQL console |
 | **Cloudflare** | Built-in plugin: zones, DNS records, Workers read-only view, plus six MCP tools; optionally inherits the official Cloudflare MCP |
 | **Browser** | Built-in headless Chromium in the panel container, driven by the AI agent through `browser_admin` — no external browser or extension |
-| **MCP** | One `/mcp` endpoint (Streamable HTTP + API key); core domain tools and plugin tools grouped under `plugin:<id>` via `expand_tools`/`call_tool` |
+| **MCP** | One `/mcp` endpoint (Streamable HTTP + API key); core tools always listed, plugin tools grouped under `plugin:<id>`; `expand_tools({group:"all"})` returns every tool definition, `call_tool` invokes any registered tool; API key `auto` flag skips `confirm=true` for destructive actions on admin-scope keys |
 | **AI ops agent** | Server-side sessions, streaming output, queued messages, `@`-resources, image/file attachments, sub-agents, scheduled inspections, context compaction, message fork/rewind, external MCP; approval cards are bound to the exact call (callId + messageId), tool batches are committed before dispatch, and interrupted runs settle from evidence instead of replaying |
 | **Plugins** | One SDK for built-in and external plugins: menus, routes, cron, events, MCP tools, cert providers; zip install, yaegi interpreted |
 | **Backup & restore** | Database/certs/policies/plugin data/nginx configs/compose apps → age encryption → WebDAV/Google Drive/OneDrive, retention and background restore |
@@ -157,10 +157,12 @@ Create an API key on the panel's **MCP** page:
 
 Core capabilities are exposed as domain tools selected by an `action` argument: `app_admin`, `site_admin`, `cert_admin`, `host_admin`, `firewall_admin`, `backup_admin`, `portforward_admin`. Keys are scoped `read` / `write` / `admin`; destructive actions additionally require `confirm=true`, and every call is audited.
 
-Plugin tools are grouped as `plugin:<plugin-id>` and stay hidden from `tools/list` until expanded:
+Plugin tools are grouped as `plugin:<plugin-id>` and stay hidden from `tools/list` until expanded; core tools are always listed. External MCP clients can pull every definition in one call:
 
-1. `expand_tools({ "group": "plugin:browser" })`
-2. `call_tool({ "name": "browser_admin", "arguments": { ... } })`
+1. `expand_tools({ "group": "all" })` (or `group: "core"` / `group: "plugin:browser"`; omit `group` to list expandable groups)
+2. `call_tool({ "name": "browser_admin", "arguments": { ... } })` (core tools may also be invoked directly by name)
+
+API keys can turn on `auto` (auto-dispose): admin-scope keys skip `confirm=true` on destructive actions while still obeying scope and audit.
 
 Full tool contract, key scopes and inherited-MCP rules: **[docs/MCP.md](docs/MCP.md)**.
 

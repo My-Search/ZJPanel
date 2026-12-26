@@ -7,10 +7,14 @@
   "mcp.error.scope_invalid": "scope 只能是 read | write | admin",
   "mcp.error.key_create_failed": "创建 API Key 失败",
   "mcp.key.save_now_note": "请立即保存，明文不再展示",
-  "mcp.prompt.heading": "## 插件工具（默认收纳）\n",
-  "mcp.prompt.intro": "已启用插件的 MCP 工具默认收起，不出现在工具列表中。需要某插件的工具时：\n",
-  "mcp.prompt.step_expand": "1. 先调用 expand_tools({ group: \"plugin:<插件ID>\" }) 取得该插件全部工具的名称、说明与参数 schema（每次只能展开一个组，不支持 all）；\n",
-  "mcp.prompt.step_call": "2. 再用 call_tool({ name: \"<插件ID>_<工具名>\", arguments: {...} }) 调用。\n",
-  "mcp.prompt.groups": "当前收纳组：\n",
-  "mcp.prompt.group_line": "- {key}：{label} —— {summary}（{count} 个工具）\n"
+  "mcp.prompt.heading": "## 工具组（可展开）\n",
+  "mcp.prompt.intro": "全部已注册工具（核心 + 已启用插件）均可通过 expand_tools 展开获取定义；核心工具也直接出现在 tools/list，插件工具按组收纳。\n",
+  "mcp.prompt.step_expand": "1. 调用 expand_tools({ group: \"all\" }) 一次取得全部工具定义，或传 group=\"core\" / \"plugin:<插件ID>\" 展开单个组；\n",
+  "mcp.prompt.step_call": "2. 再用 call_tool({ name: \"<工具名>\", arguments: {...} }) 调用（核心工具也可直接按名调用）。\n",
+  "mcp.prompt.groups": "当前可展开组：\n",
+  "mcp.prompt.group_line": "- {key}：{label} —— {summary}（{count} 个工具）\n",
+  "mcp.prompt.core.label": "核心工具",
+  "mcp.prompt.core.summary": "核心域级工具、文件工具与元工具",
+  "mcp.error.invalid_body": "请求体格式错误",
+  "mcp.error.key_update_failed": "更新 API Key 失败"
 }

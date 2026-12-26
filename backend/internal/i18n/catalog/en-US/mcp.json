@@ -7,10 +7,14 @@
   "mcp.error.scope_invalid": "scope must be read, write or admin",
   "mcp.error.key_create_failed": "Failed to create the API Key",
   "mcp.key.save_now_note": "Save it now; the plaintext will not be shown again",
-  "mcp.prompt.heading": "## Plugin tools (collapsed by default)\n",
-  "mcp.prompt.intro": "MCP tools from enabled plugins are collapsed and do not appear in the tool list. To use a plugin tool:\n",
-  "mcp.prompt.step_expand": "1. Call expand_tools({ group: \"plugin:<plugin ID>\" }) to get the plugin's tool names, descriptions and input schemas (one group at a time; all is not supported).\n",
-  "mcp.prompt.step_call": "2. Call call_tool({ name: \"<plugin ID>_<tool name>\", arguments: {...} }).\n",
+  "mcp.prompt.heading": "## Tool groups (expandable)\n",
+  "mcp.prompt.intro": "All registered tools (core + enabled plugins) are discoverable via expand_tools. Core tools also appear directly in tools/list; plugin tools stay in collapsed groups.\n",
+  "mcp.prompt.step_expand": "1. Call expand_tools({ group: \"all\" }) for every tool definition, or group=\"core\" / \"plugin:<plugin ID>\" for a single group.\n",
+  "mcp.prompt.step_call": "2. Call call_tool({ name: \"<tool name>\", arguments: {...} }) (or invoke core tools directly).\n",
   "mcp.prompt.groups": "Current groups:\n",
-  "mcp.prompt.group_line": "- {key}: {label} — {summary} ({count} tools)\n"
+  "mcp.prompt.group_line": "- {key}: {label} — {summary} ({count} tools)\n",
+  "mcp.prompt.core.label": "Core",
+  "mcp.prompt.core.summary": "Core domain tools, file tools, and meta tools",
+  "mcp.error.invalid_body": "Invalid request body",
+  "mcp.error.key_update_failed": "Failed to update the API Key"
 }
