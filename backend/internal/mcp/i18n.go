@@ -116,11 +116,12 @@ func (r *Registry) AllGroupsLocalized(loc i18n.Locale) []GroupInfo {
 }
 
 // BuildGroupPromptLocalized 生成指定语言的收纳组提示词（MCP initialize.instructions 用）。
+// 只列出插件收纳组；没有启用的插件时返回空串，避免客户端在纯核心工具场景白调 expand_tools。
 func BuildGroupPromptLocalized(reg *Registry, loc i18n.Locale) string {
 	if reg == nil {
 		return ""
 	}
-	groups := reg.AllGroupsLocalized(loc)
+	groups := reg.GroupsLocalized(loc)
 	if len(groups) == 0 {
 		return ""
 	}

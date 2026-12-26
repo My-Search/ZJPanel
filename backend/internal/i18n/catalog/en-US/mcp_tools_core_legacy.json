@@ -1,7 +1,7 @@
 {
-  "mcp.tool.read_file.description": "Read a file: text is paginated by line, images are read from a path or URL and compressed; returns compact JSON (text includes range/content, images include dimensions)",
-  "mcp.tool.write_file.description": "Write a file (overwrite by default, append supported): creates parent directories automatically, mode can set permissions; returns {ok,path,bytes,append}",
-  "mcp.tool.edit_file.description": "Edit a text file precisely: replaces the unique match of old_string with new_string; multiple matches require replace_all=true; returns {ok,path,replacements,bytes}",
+  "mcp.tool.read_file.description": "Read a file: for source snippets use offset+limit in one call (lineNumbers=true prefixes each line with line number<TAB>); for large files use offsetBytes/nextOffsetBytes, or tailLines for log tails; passing a directory returns its entries; images are read from a path or URL and compressed; returns compact JSON (text includes range/content, images include dimensions)",
+  "mcp.tool.write_file.description": "Write a file (overwrite by default, append supported): creates parent directories automatically, mode can set permissions; returns {ok,path,bytes,lines,sha256,firstLine,lastLine,append} to verify the written content",
+  "mcp.tool.edit_file.description": "Edit a text file precisely: replaces the unique match of old_string with new_string; multiple matches require replace_all=true; on mismatch reports the closest match with line numbers and first differing line; returns {ok,path,replacements,bytes,lines,sha256,firstLine,lastLine}",
   "mcp.tool.panel_notify.description": "Send a unified panel notification (in-app message is always sent; email is sent according to per-type subscription settings)",
   "mcp.tool.panel_info.description": "Get a panel overview (version/site count/container count/expiring certificates/security posture/latest backup job). The first tool to check when troubleshooting",
   "mcp.tool.list_sites.description": "List all sites (status/latency/maintenance switch)",
@@ -47,6 +47,6 @@
   "mcp.tool.plugin_manage.action.disable": "Disable a plugin",
   "mcp.tool.plugin_manage.action.install_github": "Install a plugin from GitHub (runs plugin code)",
   "mcp.tool.plugin_manage.action.uninstall": "Uninstall an external plugin (bundled plugins cannot be uninstalled)",
-  "mcp.tool.expand_tools.description": "Expand tool definitions: returns the names, descriptions, input schemas and action risks of the tools. Omit group to list all expandable groups; group=all returns every tool definition at once; group can also be core or plugin:<plugin ID>. After getting the definitions, call them with call_tool or invoke core tools directly by name",
-  "mcp.tool.call_tool.description": "Call a registered tool (core tools or plugin:* collapsed groups). name is the full tool name (e.g. cloudflare_create_dns_record), arguments is the parameter object. Get definitions with expand_tools first; core tools can also be invoked directly by name"
+  "mcp.tool.expand_tools.description": "Expand a plugin tool group: group=plugin:<plugin ID> returns the names, descriptions and input schemas of the group's tools. Core tools are already exposed directly in tools/list and need no expansion; do not call this tool when no plugin tool is needed. Omitting group lists enabled plugin groups only (group=core/all remain accepted for explicit expansion)",
+  "mcp.tool.call_tool.description": "Call a plugin tool from an expanded plugin:* group. name is the full plugin tool name (e.g. cloudflare_create_dns_record), arguments is the parameter object. Core tools are already exposed directly in tools/list; invoke them directly instead of relaying through call_tool"
 }

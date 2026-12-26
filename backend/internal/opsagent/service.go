@@ -116,6 +116,8 @@ type Service struct {
 	// startProcess 命令进程启动器（默认按通道自动选路：本机 os/exec、Agent exec 流、SSH）；
 	// 非 nil 时完全接管，测试替换为内存假进程。
 	startProcess func(host model.SshHost, command string) (commandProcess, error)
+	// jobOutputPersist 运行中命令输出回写数据库的周期；0 = 默认 1 秒（测试可缩短）。
+	jobOutputPersist time.Duration
 
 	sched          CronScheduler // 共享 cron（定时巡检），boot 注入
 	inspectMu      sync.Mutex
@@ -130,6 +132,13 @@ type Service struct {
 	eventSwept time.Time
 
 	memoryMu sync.Mutex // 记忆 upsert 串行化，避免多会话并发写出重复键
+
+	// 外部 MCP 无会话任务表：host_exec 后台命令与只读子代理（不落会话/消息表，仅进程内）。
+	extTaskMu sync.Mutex
+	extCmdSeq uint
+	extSubSeq uint
+	extCmds   map[uint]*extCmdTask
+	extSubs   map[uint]*extSubTask
 }
 
 type eventJob struct {
@@ -273,6 +282,7 @@ func (s *Service) eventWorker() {
 // Close 释放外部 MCP 会话/子进程并停止事件协程（进程退出时调用）。
 func (s *Service) Close() {
 	s.cancelSubAgents(0)
+	s.closeExtTasks()
 	if s.ext != nil {
 		s.ext.CloseAll()
 	}

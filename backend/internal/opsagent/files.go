@@ -2,7 +2,9 @@ package opsagent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,9 +65,11 @@ func ReadFileSchema() map[string]any {
 			"tailLines": map[string]any{"type": "integer", "minimum": 1,
 				"description": "读取文件最后 N 行（看日志用，优先于 offset/offsetBytes）；不要再改用 host_exec tail"},
 			"offset": map[string]any{"type": "integer", "minimum": 1,
-				"description": "从第几行开始（1 基，默认 1）；需要从文件头扫描，大文件请改用 offsetBytes"},
+				"description": "从第几行开始（1 基，默认 1）；读源码片段用 offset+limit 一次取行区间，需要行号时同时传 lineNumbers=true；大文件按字节续读用 offsetBytes"},
 			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxTextReadLines,
 				"description": "最多返回行数，默认 2000；结果还会按约 24000 字自动收缩"},
+			"lineNumbers": map[string]any{"type": "boolean",
+				"description": "true=content 每行前加「行号<TAB>」方便定位源码片段；仅按行读取（offset/limit 或文件头）时可用，复制片段给 edit_file 时需去掉行号"},
 			"maxBytes": map[string]any{"type": "integer", "minimum": 1, "maximum": fsrange.MaxMaxBytes,
 				"description": "单次窗口最多读取的字节数，默认 64KB，上限 1MB"},
 		},
@@ -142,12 +146,16 @@ type readImageOutput struct {
 }
 
 type writeFileOutput struct {
-	OK     bool   `json:"ok"`
-	Path   string `json:"path"`
-	HostID uint   `json:"hostId,omitempty"`
-	Bytes  int    `json:"bytes"`
-	Append bool   `json:"append,omitempty"`
-	Mode   string `json:"mode,omitempty"`
+	OK        bool   `json:"ok"`
+	Path      string `json:"path"`
+	HostID    uint   `json:"hostId,omitempty"`
+	Bytes     int    `json:"bytes"`
+	Lines     int    `json:"lines"`
+	SHA256    string `json:"sha256"`
+	FirstLine string `json:"firstLine,omitempty"`
+	LastLine  string `json:"lastLine,omitempty"`
+	Append    bool   `json:"append,omitempty"`
+	Mode      string `json:"mode,omitempty"`
 }
 
 type editFileOutput struct {
@@ -156,6 +164,49 @@ type editFileOutput struct {
 	HostID       uint   `json:"hostId,omitempty"`
 	Replacements int    `json:"replacements"`
 	Bytes        int    `json:"bytes"`
+	Lines        int    `json:"lines"`
+	SHA256       string `json:"sha256"`
+	FirstLine    string `json:"firstLine,omitempty"`
+	LastLine     string `json:"lastLine,omitempty"`
+}
+
+// textDigest 返回文本的行数、sha256 与首尾行摘要，方便调用方一眼确认写入内容完整、
+// 没有被传输层截断，无需再 cat -n/tail/wc -l 二次核对。
+type textDigest struct {
+	Lines     int
+	SHA256    string
+	FirstLine string
+	LastLine  string
+}
+
+func digestText(content string) textDigest {
+	sum := sha256.Sum256([]byte(content))
+	out := textDigest{SHA256: hex.EncodeToString(sum[:])}
+	if content == "" {
+		return out
+	}
+	out.Lines = strings.Count(content, "\n")
+	if !strings.HasSuffix(content, "\n") {
+		out.Lines++
+	}
+	trimmed := strings.TrimRight(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if trimmed != "" {
+		lines := strings.Split(trimmed, "\n")
+		out.FirstLine = truncLine(lines[0], 160)
+		out.LastLine = truncLine(lines[len(lines)-1], 160)
+	}
+	return out
+}
+
+func truncLine(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 // jsonResult 把成功结果统一编码为紧凑 JSON，避免自然语言说明里夹杂重复元数据。
@@ -184,6 +235,7 @@ func (s *Service) ToolReadFile(args map[string]any) (*mcp.ToolResult, error) {
 	filePath, _ := args["path"].(string)
 	rawURL, _ := args["url"].(string)
 	hostID := uint(numOf(args["hostId"]))
+	lineNumbers, _ := args["lineNumbers"].(bool)
 
 	limit := int(numOf(args["limit"]))
 	if limit <= 0 {
@@ -233,9 +285,9 @@ func (s *Service) ToolReadFile(args map[string]any) (*mcp.ToolResult, error) {
 	}
 	if !windowed {
 		// 旧 Agent（无 fsreadwin）不支持起始偏移：退回前缀式读取。
-		return s.readFileLegacy(hostID, resolved, req, limit)
+		return s.readFileLegacy(hostID, resolved, req, limit, lineNumbers)
 	}
-	return s.readFileWindowed(hostID, resolved, size, isDir, req, limit)
+	return s.readFileWindowed(hostID, resolved, size, isDir, req, limit, lineNumbers)
 }
 
 // effectiveReadLimit tail/按行读取时行数上限不能小于请求的行数，否则会把用户要的
@@ -297,7 +349,7 @@ func (s *Service) statForRead(hostID uint, filePath string) (size int64, isDir, 
 }
 
 // readFileWindowed 支持起始偏移的通道（本机 / SFTP / 新版 Agent）。
-func (s *Service) readFileWindowed(hostID uint, filePath string, size int64, isDir bool, req fsrange.Request, limit int) (*mcp.ToolResult, error) {
+func (s *Service) readFileWindowed(hostID uint, filePath string, size int64, isDir bool, req fsrange.Request, limit int, lineNumbers bool) (*mcp.ToolResult, error) {
 	if isDir {
 		return s.readDirResult(hostID, filePath), nil
 	}
@@ -320,7 +372,7 @@ func (s *Service) readFileWindowed(hostID uint, filePath string, size int64, isD
 	if isBinary(win.Data) {
 		return nil, fmt.Errorf("这是二进制文件，read_file 只能读文本或图片；可改用 host_exec 配合对应工具处理")
 	}
-	return s.readTextData(filePath, hostID, win, lineHint(req, win.Start), effectiveReadLimit(limit, req), req.TailLines > 0), nil
+	return s.readTextData(filePath, hostID, win, lineHint(req, win.Start), effectiveReadLimit(limit, req), req.TailLines > 0, lineNumbers), nil
 }
 
 // readFileImage 图片通道需要完整字节（压缩发生在读取之后）。
@@ -340,7 +392,7 @@ func (s *Service) readFileImage(hostID uint, filePath string, size int64) (*mcp.
 
 // readFileLegacy 旧 Agent（无 fsreadwin）：只能从文件头读 maxBytes，且文件本身受 8MB 上限。
 // 分页靠逐渐扩大前缀；超出前缀的位置明确报错，引导升级 Agent 而不是给出半截内容。
-func (s *Service) readFileLegacy(hostID uint, filePath string, req fsrange.Request, limit int) (*mcp.ToolResult, error) {
+func (s *Service) readFileLegacy(hostID uint, filePath string, req fsrange.Request, limit int, lineNumbers bool) (*mcp.ToolResult, error) {
 	need := fsrange.NormalizeMaxBytes(req.MaxBytes)
 	if req.StartByte > 0 {
 		need += int(req.StartByte)
@@ -376,7 +428,7 @@ func (s *Service) readFileLegacy(hostID uint, filePath string, req fsrange.Reque
 		return nil, fmt.Errorf("主机 Agent 版本过旧：只能读取文件开头 %d 字节，无法定位到该位置；请升级主机 Agent 或改用 host_exec", avail)
 	}
 	win := &textWindow{Data: data[start:], Start: start, Size: size, LegacyTruncated: avail < size}
-	return s.readTextData(filePath, hostID, win, lineHint(req, start), effectiveReadLimit(limit, req), req.TailLines > 0), nil
+	return s.readTextData(filePath, hostID, win, lineHint(req, start), effectiveReadLimit(limit, req), req.TailLines > 0, lineNumbers), nil
 }
 
 // lineHint 行号从哪一行开始：行游标已知，或从文件头开始时才知道真实行号。
@@ -427,13 +479,18 @@ func (s *Service) ToolWriteFile(args map[string]any) (*mcp.ToolResult, error) {
 		return nil, err
 	}
 	s.audit("opsagent.file.write", fmt.Sprintf("host=%d path=%s bytes=%d append=%v", hostID, filePath, len(content), appendMode))
+	digest := digestText(content)
 	return jsonResult(writeFileOutput{
-		OK:     true,
-		Path:   filePath,
-		HostID: hostID,
-		Bytes:  len(content),
-		Append: appendMode,
-		Mode:   modeStr,
+		OK:        true,
+		Path:      filePath,
+		HostID:    hostID,
+		Bytes:     len(content),
+		Lines:     digest.Lines,
+		SHA256:    digest.SHA256,
+		FirstLine: digest.FirstLine,
+		LastLine:  digest.LastLine,
+		Append:    appendMode,
+		Mode:      modeStr,
 	}), nil
 }
 
@@ -498,10 +555,10 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 		count = strings.Count(content, pattern)
 	}
 	if count == 0 {
-		return nil, fmt.Errorf("old_string 未在文件中找到；请先 read_file 确认精确原文（含缩进与换行）")
+		return nil, editNotFoundError(content, oldString)
 	}
 	if count > 1 && !replaceAll {
-		return nil, fmt.Errorf("old_string 匹配到 %d 处；请补充上下文保证唯一，或设置 replace_all=true", count)
+		return nil, editMultipleMatchesError(content, pattern, count)
 	}
 	if !replaceAll {
 		count = 1
@@ -514,12 +571,17 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 		return nil, err
 	}
 	s.audit("opsagent.file.edit", fmt.Sprintf("host=%d path=%s replacements=%d old=%d new=%d", hostID, filePath, count, len(oldString), len(newString)))
+	digest := digestText(updated)
 	return jsonResult(editFileOutput{
 		OK:           true,
 		Path:         filePath,
 		HostID:       hostID,
 		Replacements: count,
 		Bytes:        len(updated),
+		Lines:        digest.Lines,
+		SHA256:       digest.SHA256,
+		FirstLine:    digest.FirstLine,
+		LastLine:     digest.LastLine,
 	}), nil
 }
 
@@ -1000,7 +1062,7 @@ func validUTF8Prefix(s string, maxBytes int) string {
 //   - 按 limit 与 readTextBudgetChars 收缩行数，保证返回的 JSON 永远合法；
 //   - tailMode 从窗口末尾往前取行（日志看末尾时预算不够也要保住最新的那几行）；
 //   - endByte/nextOffsetBytes 精确落在原始字节边界上，续读不重不漏。
-func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, lineStart int, limit int, tailMode bool) *mcp.ToolResult {
+func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, lineStart int, limit int, tailMode, lineNumbers bool) *mcp.ToolResult {
 	lines := splitWindowLines(win.Data)
 	atEOF := win.Start+int64(len(win.Data)) >= win.Size
 	if n := len(lines); n > 0 && lines[n-1].partial && !atEOF && n > 1 {
@@ -1032,6 +1094,21 @@ func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, li
 		FileBytes: win.Size,
 		StartByte: win.Start,
 	}
+	numbered := lineNumbers && lineStart > 0
+	baseLine := lineStart + baseDropped
+	display := func(from, to int) string {
+		if !numbered {
+			return strings.Join(lineTexts(lines[from:to]), "\n")
+		}
+		shown := make([]string, 0, to-from)
+		for i := from; i < to; i++ {
+			shown = append(shown, fmt.Sprintf("%d\t%s", baseLine+i, lines[i].text))
+		}
+		return strings.Join(shown, "\n")
+	}
+	numberedText := func(lineNo int, text string) string {
+		return fmt.Sprintf("%d\t%s", lineNo, text)
+	}
 
 	// 原始字节偏移前缀和：行尾也算在内，nextOffsetBytes 才能稳稳落在下一行开头。
 	prefix := make([]int, maxLines+1)
@@ -1048,12 +1125,16 @@ func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, li
 					if i == 0 {
 						// 首行就超预算：行内截断（不切坏 UTF-8）。
 						cut := validUTF8Prefix(lines[0].text, budget)
-						return cut, 0, len(cut), 1, 0
+						text, rawUsed := cut, len(cut)
+						if numbered {
+							text = numberedText(baseLine, cut)
+						}
+						return text, 0, rawUsed, 1, 0
 					}
-					return strings.Join(lineTexts(lines[:i]), "\n"), 0, prefix[i], i, 0
+					return display(0, i), 0, prefix[i], i, 0
 				}
 			}
-			return strings.Join(lineTexts(lines[:maxLines]), "\n"), 0, prefix[maxLines], maxLines, 0
+			return display(0, maxLines), 0, prefix[maxLines], maxLines, 0
 		}
 		// tail：从末尾往前装行，预算不够时牺牲靠前的旧行。
 		i := maxLines
@@ -1064,9 +1145,13 @@ func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, li
 			last := lines[maxLines-1]
 			cut := safeTailBytes(last.text, budget)
 			start := prefix[maxLines-1] + len(last.text) - len(cut)
-			return cut, start, len(cut), 1, maxLines - 1
+			text, rawUsed := cut, len(cut)
+			if numbered {
+				text = numberedText(baseLine+maxLines-1, cut)
+			}
+			return text, start, rawUsed, 1, maxLines - 1
 		}
-		return strings.Join(lineTexts(lines[i:maxLines]), "\n"), prefix[i], prefix[maxLines] - prefix[i], maxLines - i, i
+		return display(i, maxLines), prefix[i], prefix[maxLines] - prefix[i], maxLines - i, i
 	}
 
 	build := func(text string, rawStart, rawUsed, count, dropped int) readTextOutput {
@@ -1127,6 +1212,14 @@ func (s *Service) readTextData(filePath string, hostID uint, win *textWindow, li
 		// 旧 Agent 只能从文件头读前缀：nextOffsetBytes 仍然可用于续读
 		// （下一次会把前缀扩大再切窗口），但读不到 8MB 以外，必须说明。
 		final.Note = fmt.Sprintf("主机 Agent 版本过旧：本次只读取了文件开头的 %d 字节；继续时会重读并扩大前缀（上限 8MB），建议升级主机 Agent", win.Start+int64(len(win.Data)))
+	}
+	if numbered {
+		if final.Note != "" {
+			final.Note += "；"
+		}
+		final.Note += "content 每行前已加「行号<TAB>」；复制片段给 edit_file 时请去掉行号"
+	} else if lineNumbers && lineStart == 0 && final.Note == "" {
+		final.Note = "当前窗口无法确定起始行号（tailLines/offsetBytes 按字节定位）；需要行号请改用 offset+limit 按行读取"
 	}
 	return jsonResult(final)
 }

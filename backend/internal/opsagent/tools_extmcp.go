@@ -65,7 +65,23 @@ func (s *Service) extManageAllTools() []agentTool {
 	}
 }
 
+// sessionAuditTag 审计明细里的调用来源标签：会话触发用 session=<id>；
+// 无会话的外部 MCP 入口（sessionID=0）用 external=mcp 区分。
+func sessionAuditTag(sessionID uint) string {
+	if sessionID == 0 {
+		return "external=mcp"
+	}
+	return fmt.Sprintf("session=%d", sessionID)
+}
+
+// toolExtMCPList 内置 Agent 会话入口：审计归属会话。
 func (s *Service) toolExtMCPList(sess *model.OpsAgentSession) toolOutcome {
+	return s.extMCPList(sessionAuditTag(sess.ID))
+}
+
+// extMCPList/toolExtMCPImport/toolExtMCPRemove/toolExtMCPSync 的实现不依赖会话：
+// 内置 Agent 与外部 MCP 入口（auditTag=external=mcp）共用，区别只在审计标签。
+func (s *Service) extMCPList(auditTag string) toolOutcome {
 	if s.ext == nil {
 		return toolOutcome{Text: "外部 MCP 未初始化"}
 	}
@@ -77,12 +93,19 @@ func (s *Service) toolExtMCPList(sess *model.OpsAgentSession) toolOutcome {
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
-	s.audit("extmcp.list", fmt.Sprintf("session=%d servers=%d", sess.ID, len(s.ext.View())))
+	s.audit("extmcp.list", fmt.Sprintf("%s servers=%d", auditTag, len(s.ext.View())))
 	return toolOutcome{Text: string(b)}
 }
 
 func (s *Service) toolExtMCPImport(ctx context.Context, sess *model.OpsAgentSession, args map[string]any) toolOutcome {
+	return s.extMCPImport(ctx, sessionAuditTag(sess.ID), args)
+}
+
+func (s *Service) extMCPImport(ctx context.Context, auditTag string, args map[string]any) toolOutcome {
 	_ = ctx
+	if s.ext == nil {
+		return toolOutcome{Text: "错误: 外部 MCP 未初始化"}
+	}
 	raw, _ := args["json"].(string)
 	if strings.TrimSpace(raw) == "" {
 		if cfg, ok := args["config"]; ok {
@@ -101,10 +124,10 @@ func (s *Service) toolExtMCPImport(ctx context.Context, sess *model.OpsAgentSess
 	allowPrivate, _ := args["allowPrivate"].(bool)
 	res, err := s.ext.ImportJSON(raw, extmcp.ImportOptions{Overwrite: overwrite, AllowPrivate: allowPrivate})
 	if err != nil {
-		s.audit("extmcp.import", fmt.Sprintf("session=%d error=%s", sess.ID, trunc(err.Error(), 200)))
+		s.audit("extmcp.import", fmt.Sprintf("%s error=%s", auditTag, trunc(err.Error(), 200)))
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
-	s.audit("extmcp.import", fmt.Sprintf("session=%d added=%v updated=%v skipped=%v", sess.ID, res.Added, res.Updated, res.Skipped))
+	s.audit("extmcp.import", fmt.Sprintf("%s added=%v updated=%v skipped=%v", auditTag, res.Added, res.Updated, res.Skipped))
 	lines := []string{fmt.Sprintf("导入完成：新增 %d，更新 %d，跳过 %d。", len(res.Added), len(res.Updated), len(res.Skipped))}
 	if len(res.Added) > 0 {
 		lines = append(lines, "新增: "+strings.Join(res.Added, ", "))
@@ -119,20 +142,34 @@ func (s *Service) toolExtMCPImport(ctx context.Context, sess *model.OpsAgentSess
 }
 
 func (s *Service) toolExtMCPRemove(sess *model.OpsAgentSession, args map[string]any) toolOutcome {
+	return s.extMCPRemove(sessionAuditTag(sess.ID), args)
+}
+
+func (s *Service) extMCPRemove(auditTag string, args map[string]any) toolOutcome {
+	if s.ext == nil {
+		return toolOutcome{Text: "错误: 外部 MCP 未初始化"}
+	}
 	id, _ := args["id"].(string)
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return toolOutcome{Text: "错误: 缺少 id"}
 	}
 	if err := s.ext.Remove(id); err != nil {
-		s.audit("extmcp.remove", fmt.Sprintf("session=%d id=%s error=%s", sess.ID, id, trunc(err.Error(), 200)))
+		s.audit("extmcp.remove", fmt.Sprintf("%s id=%s error=%s", auditTag, id, trunc(err.Error(), 200)))
 		return toolOutcome{Text: "错误: " + err.Error()}
 	}
-	s.audit("extmcp.remove", fmt.Sprintf("session=%d id=%s", sess.ID, id))
+	s.audit("extmcp.remove", fmt.Sprintf("%s id=%s", auditTag, id))
 	return toolOutcome{Text: "已删除外部 MCP Server: " + id}
 }
 
 func (s *Service) toolExtMCPSync(ctx context.Context, sess *model.OpsAgentSession, args map[string]any) toolOutcome {
+	return s.extMCPSync(ctx, sessionAuditTag(sess.ID), args)
+}
+
+func (s *Service) extMCPSync(ctx context.Context, auditTag string, args map[string]any) toolOutcome {
+	if s.ext == nil {
+		return toolOutcome{Text: "错误: 外部 MCP 未初始化"}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	id, _ := args["id"].(string)
@@ -142,7 +179,7 @@ func (s *Service) toolExtMCPSync(ctx context.Context, sess *model.OpsAgentSessio
 		if err != nil {
 			return toolOutcome{Text: "错误: " + err.Error()}
 		}
-		s.audit("extmcp.sync", fmt.Sprintf("session=%d id=%s tools=%d", sess.ID, id, st.ToolCount))
+		s.audit("extmcp.sync", fmt.Sprintf("%s id=%s tools=%d", auditTag, id, st.ToolCount))
 		return toolOutcome{Text: fmt.Sprintf("同步完成：%s，工具 %d 个，只读 %d 个", id, st.ToolCount, st.ReadOnlyCount)}
 	}
 	var lines []string
@@ -160,6 +197,6 @@ func (s *Service) toolExtMCPSync(ctx context.Context, sess *model.OpsAgentSessio
 	if len(lines) == 0 {
 		return toolOutcome{Text: "没有已启用的外部 MCP Server"}
 	}
-	s.audit("extmcp.sync", fmt.Sprintf("session=%d all", sess.ID))
+	s.audit("extmcp.sync", fmt.Sprintf("%s all", auditTag))
 	return toolOutcome{Text: "同步结果:\n" + strings.Join(lines, "\n")}
 }

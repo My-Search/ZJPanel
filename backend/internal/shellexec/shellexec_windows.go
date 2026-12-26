@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,10 +43,36 @@ func newCommand(command, shell string) (*exec.Cmd, error) {
 	default:
 		return nil, fmt.Errorf("当前平台只支持 %s 外壳（收到 %q）", strings.Join(shellNames, "/"), shell)
 	}
-	cmd.Env = os.Environ()
+	cmd.Env = withEnvDefaults(os.Environ(), platformEnvDefaults())
 	// 服务身份下跑命令不能弹控制台窗口（交互会话/服务里都会闪窗或被抢占前台）。
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd, nil
+}
+
+// platformEnvDefaults 补上 Windows 服务环境可能缺失的用户目录与用户名；
+// Git Bash 及依赖 HOME 的 CLI 也会读取 HOME/USER，统一指向同一用户目录。
+func platformEnvDefaults() []envDefault {
+	home := strings.TrimSpace(os.Getenv("USERPROFILE"))
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	if home == "" {
+		home = strings.TrimSpace(os.Getenv("HOMEDRIVE") + os.Getenv("HOMEPATH"))
+	}
+	username := strings.TrimSpace(os.Getenv("USERNAME"))
+	if username == "" {
+		if u, err := user.Current(); err == nil {
+			username = u.Username
+		}
+	}
+	return []envDefault{
+		{key: "HOME", value: home},
+		{key: "USERPROFILE", value: home},
+		{key: "USER", value: username},
+		{key: "USERNAME", value: username},
+	}
 }
 
 // Kill 终止进程树：cmd.exe 只是外壳，真正干活的是它的子进程，

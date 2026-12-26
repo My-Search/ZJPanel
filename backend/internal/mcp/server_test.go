@@ -85,9 +85,19 @@ func TestGroupsAndExpandTools(t *testing.T) {
 		OK     bool        `json:"ok"`
 		Groups []GroupInfo `json:"groups"`
 	}
-	if json.Unmarshal([]byte(raw), &list) != nil || !list.OK || len(list.Groups) != 2 ||
-		list.Groups[0].Key != "core" || list.Groups[1].Key != "plugin:cloudflare" {
-		t.Fatalf("无参 expand_tools 应返回 core + 插件组清单: %s", raw)
+	if json.Unmarshal([]byte(raw), &list) != nil || !list.OK || len(list.Groups) != 1 ||
+		list.Groups[0].Key != "plugin:cloudflare" {
+		t.Fatalf("无参 expand_tools 只应列出插件收纳组（核心工具已在 tools/list）: %s", raw)
+	}
+	if strings.Contains(raw, `"all"`) || strings.Contains(raw, `group="core"`) {
+		t.Fatalf("无参提示不应引导展开 core/all: %s", raw)
+	}
+	// 没有任何插件组时，无参调用直接说明核心工具无需展开。
+	coreOnly := NewRegistry()
+	RegisterMetaTools(coreOnly)
+	rawCore, err := coreOnly.Get(ExpandToolsName).Handler(map[string]any{})
+	if err != nil || !strings.Contains(rawCore, "No plugin tool groups") || strings.Contains(rawCore, `"core"`) {
+		t.Fatalf("无插件组时不应提示展开核心工具: %s err=%v", rawCore, err)
 	}
 
 	raw, err = expand.Handler(map[string]any{"group": "plugin:cloudflare"})
@@ -154,38 +164,42 @@ func TestInvokeNestedRejectsScopeAndCore(t *testing.T) {
 		t.Fatalf("read Key 调写操作应被拒绝: out=%+v ev=%+v", out, ev)
 	}
 
+	// 自动处置口径同内置 Agent：危险动作默认被拦截（无论是否传 confirm），
+	// 只有全局「允许自动执行危险动作」开关打开后才放行。
 	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{
 		"name":      "cloudflare_delete_dns_record",
 		"arguments": map[string]any{"action": "delete"},
 	})
 	if !out.IsError || !ev.Denied {
-		t.Fatalf("危险动作缺少 confirm 应被拒绝: out=%+v ev=%+v", out, ev)
+		t.Fatalf("默认未开启危险动作放行时 admin 也不应执行危险动作: out=%+v ev=%+v", out, ev)
 	}
 
+	srv.SetAllowDestructive(func() bool { return true })
 	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{
 		"name":      "cloudflare_delete_dns_record",
-		"arguments": map[string]any{"action": "delete", "confirm": true},
+		"arguments": map[string]any{"action": "delete"},
 	})
 	if out.IsError || ev.Denied {
-		t.Fatalf("admin + confirm 应放行: out=%+v ev=%+v", out, ev)
+		t.Fatalf("admin + 全局放行开关应执行危险动作: out=%+v ev=%+v", out, ev)
 	}
 
 	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{"name": "panel_info"})
 	if out.IsError || ev.Denied {
 		t.Fatalf("核心工具也应支持经 call_tool 中转: out=%+v ev=%+v", out, ev)
 	}
-	// 自动处置：免 confirm，但仍受 scope 约束。
-	out, ev = srv.invoke(Caller{Scope: "admin", Auto: true}, callTool, map[string]any{
-		"name": "cloudflare_delete_dns_record", "arguments": map[string]any{"action": "delete"},
-	})
-	if out.IsError || ev.Denied {
-		t.Fatalf("admin + auto 应放行危险动作: out=%+v ev=%+v", out, ev)
-	}
-	out, ev = srv.invoke(Caller{Scope: "write", Auto: true}, callTool, map[string]any{
+	// 放行开关不放宽作用域：write/read 仍不能执行危险动作。
+	out, ev = srv.invoke(Caller{Scope: "write"}, callTool, map[string]any{
 		"name": "cloudflare_delete_dns_record", "arguments": map[string]any{"action": "delete"},
 	})
 	if !out.IsError || !ev.Denied {
-		t.Fatalf("write + auto 仍不能越权执行危险动作: out=%+v ev=%+v", out, ev)
+		t.Fatalf("write 即使全局放行也不能越权执行危险动作: out=%+v ev=%+v", out, ev)
+	}
+	srv.SetAllowDestructive(func() bool { return false })
+	out, ev = srv.invoke(Caller{Scope: "admin"}, callTool, map[string]any{
+		"name": "cloudflare_delete_dns_record", "arguments": map[string]any{"action": "delete"},
+	})
+	if !out.IsError || !ev.Denied {
+		t.Fatalf("关闭放行开关后应立即重新拦截危险动作: out=%+v ev=%+v", out, ev)
 	}
 }
 
@@ -198,8 +212,14 @@ func TestBuildGroupPrompt(t *testing.T) {
 	if BuildGroupPrompt(NewRegistry()) != "" {
 		t.Fatalf("无组时不应输出提示段")
 	}
-	if ins := BuildGroupPromptLocalized(reg, i18n.Locale("zh-CN")); !strings.Contains(ins, `"all"`) || !strings.Contains(ins, "core") {
-		t.Fatalf("MCP instructions 应包含 all 与 core 组: %s", ins)
+	ins := BuildGroupPromptLocalized(reg, i18n.Locale("zh-CN"))
+	if !strings.Contains(ins, "plugin:cloudflare") || strings.Contains(ins, `"all"`) || strings.Contains(ins, "core") {
+		t.Fatalf("MCP instructions 只应提示插件组，不引导展开 core/all: %s", ins)
+	}
+	coreOnly := NewRegistry()
+	RegisterMetaTools(coreOnly)
+	if BuildGroupPromptLocalized(coreOnly, i18n.Locale("zh-CN")) != "" {
+		t.Fatalf("只有核心工具时不应生成 expand_tools 提示")
 	}
 }
 

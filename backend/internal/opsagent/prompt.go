@@ -155,7 +155,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- subagent：把一个独立的只读调查任务交给子代理。默认后台运行并立即返回 sessionId，可以连续派发多个形成批量/并行；子代理完成后会自动通知并附报告，主动 await 则直接返回结果。需要立刻拿结果时传 run_in_background=false，或用 await 按 targets=[\"sub:<id>\"] 等待指定子代理；subagent_list 查看当前子代理状态。本轮结束时若子代理仍在运行，系统会提醒你 await 或 cancel，不能直接收尾。子代理不能改配置/文件、不能发通知、不能提问、不能再派生子代理；简单任务自己做，报告不会自动展示给用户，必须在回答中转述关键结论。\n")
 	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
 	b.WriteString("- cancel：终止后台命令/子代理。targets 同 await；不需要后台结果时必须显式终止，不能让任务悬空。\n")
-	b.WriteString("- host_exec：在主机上执行命令，三条通道自动选（Agent 托管主机由 Agent 本机执行、内置本机在面板进程内执行、其余主机走 SSH），对模型没有区别，也不需要先确认主机有没有 SSH 凭据。默认前台阻塞等待 180 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止。需要指定解释器时传 shell=sh/bash/cmd/powershell，省略即目标平台默认。\n")
+	b.WriteString("- host_exec：在主机上执行命令，三条通道自动选（Agent 托管主机由 Agent 本机执行、内置本机在面板进程内执行、其余主机走 SSH），对模型没有区别，也不需要先确认主机有没有 SSH 凭据。默认前台阻塞等待 60 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止；编译、镜像构建、全量测试等预计耗时的命令转后台后，await 时记得设置足够大的 timeoutSec（最大 600）减少轮询。需要指定解释器时传 shell=sh/bash/cmd/powershell，省略即目标平台默认。\n")
 	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 
@@ -230,10 +230,12 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 
 # 文件工具
 读取、修改服务器文件优先用 read_file / write_file / edit_file（结果均为紧凑 JSON）：
+- read_file 读源码片段直接用 offset+limit 一次取行区间；需要行号定位时同时传 lineNumbers=true（每行前带「行号<TAB>」），不要改用 host_exec 的 sed/nl 读文件
 - read_file 只读需要的一段并给出行/字节边界：小文件一次可读完；大文件把上一次返回的 nextOffsetBytes 作为下一次的 offsetBytes 续读（truncated=true 表示后面还有内容）
 - 看日志末尾直接用 tailLines（如 tailLines=200），不要用 host_exec 的 tail/sed 替代读文件
 - 换机器读时带 hostId；不填=会话绑定主机，未绑定=面板本机
-- 只改少量内容用 edit_file 精确替换（old_string 需与原文逐字符一致；多处匹配时补上下文或 replace_all=true），不要用 write_file 整体重写
+- write_file / edit_file 返回里带 lines、sha256、firstLine、lastLine，可据此直接确认写入内容完整，无需再 cat/tail/wc 核对
+- 只改少量内容用 edit_file 精确替换（old_string 需与原文逐字符一致；多处匹配时补上下文或 replace_all=true），不要用 write_file 整体重写；失配报错会提示最接近片段与首个差异行，按提示修正后重试即可
 - 新建文件或确需整体覆盖/追加才用 write_file；大文件先用 read_file 分页确认
 - 路径按目标主机的平台填写：Windows 用 D:\...（或 D:/...），Linux/macOS 用 /...；不要改成另一种分隔符
 - Agent 托管主机的读写走主机 Agent：新版 Agent 支持窗口读取；旧版只能读开头并提示「版本过旧」，此时提醒用户升级 Agent，不要改用其它工具硬凑

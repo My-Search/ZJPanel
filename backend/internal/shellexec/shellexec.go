@@ -35,3 +35,40 @@ func New(command, shell, cwd string) (*exec.Cmd, error) {
 
 // ShellNames 返回当前平台支持的外壳名（用于错误提示，按平台排列）。
 func ShellNames() []string { return shellNames }
+
+// envDefault 是命令环境缺失/为空时补上的键值。systemd 之类的服务环境往往没有
+// HOME/USER，sh -lc 启动后 go 等工具会因找不到用户目录而报 module cache not found。
+type envDefault struct {
+	key   string
+	value string
+}
+
+// withEnvDefaults 补齐缺失或值为空的环境变量，保留调用方已有值；空值也按缺失处理。
+func withEnvDefaults(env []string, defaults []envDefault) []string {
+	out := append([]string(nil), env...)
+	index := make(map[string]int, len(out))
+	for i, kv := range out {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok || key == "" {
+			continue
+		}
+		if _, exists := index[key]; !exists {
+			index[key] = i
+		}
+	}
+	for _, d := range defaults {
+		if d.key == "" || d.value == "" {
+			continue
+		}
+		if i, ok := index[d.key]; ok {
+			if _, value, _ := strings.Cut(out[i], "="); strings.TrimSpace(value) != "" {
+				continue
+			}
+			out[i] = d.key + "=" + d.value
+			continue
+		}
+		index[d.key] = len(out)
+		out = append(out, d.key+"="+d.value)
+	}
+	return out
+}

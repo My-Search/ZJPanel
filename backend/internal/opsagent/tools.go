@@ -46,6 +46,9 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		if t.Legacy {
 			continue // 旧工具仅保留 /mcp 兼容入口，不再注入 Agent，避免工具表膨胀
 		}
+		if t.AgentBuiltin {
+			continue // 内建能力的对外 MCP 注册项；内置 Agent 用下面追加的会话级实现
+		}
 		if t.Group != "" {
 			continue // 插件工具按 plugin:<id> 组收纳，经 expand_tools / call_tool 按需使用
 		}
@@ -71,37 +74,8 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		}
 		out = append(out, s.extManageTools(mode, background)...)
 	}
+	out = append(out, memoryKBTools()...)
 	out = append(out,
-		agentTool{Name: "memory_save", Desc: "保存/更新一条长期记忆（跨会话生效）。适合记录主机特殊路径、故障结论、用户交代的事项",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"key":     map[string]any{"type": "string", "description": "记忆标识（简短，如 web-01.nginx.path）"},
-				"content": map[string]any{"type": "string", "description": "记忆内容"},
-				"scope":   map[string]any{"type": "string", "enum": []string{"global", "host"}, "description": "作用域：global 全局 / host 绑定某台主机，默认 global"},
-				"hostId":  map[string]any{"type": "integer", "description": "scope=host 时的主机 ID"},
-			}, "required": []string{"key", "content"}},
-			Builtin: true},
-		agentTool{Name: "memory_search", Desc: "检索长期记忆（关键词匹配 key 与内容，返回最相关/最新的若干条）",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "关键词，缺省=返回最近记忆"},
-				"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
-			}},
-			Builtin: true},
-		agentTool{Name: "memory_forget", Desc: "删除一条长期记忆",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"key": map[string]any{"type": "string", "description": "要删除的记忆标识"},
-			}, "required": []string{"key"}},
-			Builtin: true},
-		agentTool{Name: "kb_search", Desc: "检索运维知识库（人工维护的操作规范/手册/约定，如既定处置流程、变更规范）。返回条目 id、标题、标签与摘要",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "关键词，匹配标题/标签/内容"},
-				"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
-			}},
-			Builtin: true},
-		agentTool{Name: "kb_read", Desc: "按 id 读取知识库条目全文",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"id": map[string]any{"type": "integer", "description": "条目 id（来自 kb_search 或系统提示词中的常驻知识）"},
-			}, "required": []string{"id"}},
-			Builtin: true},
 		todoTool(),
 		subagentTool(),
 		awaitTool(),
@@ -113,24 +87,72 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		out = append(out, askTool())
 	}
 	if allowSSH && mode != ModeObserve {
-		out = append(out, agentTool{Name: "host_exec",
-			Desc: "在指定主机上执行一段 shell 命令（输出截断）。执行通道按主机自动选：Agent 托管主机由主机 Agent 本机执行（不需要 SSH），内置本机在面板进程内执行，其余主机走 SSH。默认前台阻塞等待 180 秒，超时后命令不终止、自动转后台并返回 cmd:<id>；" +
-				"随后用 await 等待结果或用 cancel 终止，不能把任务悬空。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
-			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"hostId":  map[string]any{"type": "integer", "description": "主机 ID；省略时使用会话绑定主机"},
-				"command": map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
-				"shell": map[string]any{"type": "string", "enum": []string{"sh", "bash", "cmd", "powershell"},
-					"description": "可选外壳，省略=目标平台默认（Unix sh -lc、Windows cmd /c）；Windows 可用 powershell，Unix 可用 bash"},
-				"timeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": hostExecMaxWaitSec,
-					"description": "前台阻塞等待秒数，默认 180；超时自动转后台继续运行，不会终止命令"},
-			}, "required": []string{"command"}},
-			Mutating: true, Builtin: true})
+		out = append(out, hostExecTool())
 	}
 	// 部分模型网关对单次请求 tools 数组有 128/96 硬上限：超限时留痕，提示用户在设置里精简
 	if len(out) > 96 {
 		slog.Warn("Agent 工具数超过 96，部分模型网关可能拒绝请求", "session_mode", mode, "background", background, "tools", len(out))
 	}
 	return out
+}
+
+// memoryKBTools 长期记忆 / 知识库内建工具定义。内置 Agent 与外部 MCP 注册表
+// （RegisterMCPTools）共用同一份 schema，避免两处描述漂移。
+func memoryKBTools() []agentTool {
+	return []agentTool{
+		{Name: "memory_save", Desc: "保存/更新一条长期记忆（跨会话生效）。适合记录主机特殊路径、故障结论、用户交代的事项",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"key":     map[string]any{"type": "string", "description": "记忆标识（简短，如 web-01.nginx.path）"},
+				"content": map[string]any{"type": "string", "description": "记忆内容"},
+				"scope":   map[string]any{"type": "string", "enum": []string{"global", "host"}, "description": "作用域：global 全局 / host 绑定某台主机，默认 global"},
+				"hostId":  map[string]any{"type": "integer", "description": "scope=host 时的主机 ID"},
+			}, "required": []string{"key", "content"}},
+			Builtin: true},
+		{Name: "memory_search", Desc: "检索长期记忆（关键词匹配 key 与内容，返回最相关/最新的若干条）",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "关键词，缺省=返回最近记忆"},
+				"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
+			}},
+			Builtin: true},
+		{Name: "memory_forget", Desc: "删除一条长期记忆",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"key": map[string]any{"type": "string", "description": "要删除的记忆标识"},
+			}, "required": []string{"key"}},
+			Builtin: true},
+		{Name: "kb_search", Desc: "检索运维知识库（人工维护的操作规范/手册/约定，如既定处置流程、变更规范）。返回条目 id、标题、标签与摘要",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "关键词，匹配标题/标签/内容"},
+				"limit": map[string]any{"type": "integer", "description": "条数，默认 10"},
+			}},
+			Builtin: true},
+		{Name: "kb_read", Desc: "按 id 读取知识库条目全文",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"id": map[string]any{"type": "integer", "description": "条目 id（来自 kb_search 或系统提示词中的常驻知识）"},
+			}, "required": []string{"id"}},
+			Builtin: true},
+	}
+}
+
+// hostExecTool host_exec 内建工具定义（内置 Agent 与外部 MCP 入口共用）。
+func hostExecTool() agentTool {
+	return agentTool{Name: "host_exec",
+		Desc: "在指定主机上执行一段 shell 命令（输出截断）。执行通道按主机自动选：Agent 托管主机由主机 Agent 本机执行（不需要 SSH），内置本机在面板进程内执行，其余主机走 SSH。默认前台阻塞等待 60 秒，超时后命令不终止、自动转后台并返回 cmd:<id>；" +
+			"随后用 await 等待结果或用 cancel 终止，不能把任务悬空。危险能力：仅在结构化工具无法满足时使用，遵守先查询后行动",
+		Schema:   hostExecSchema("主机 ID；省略时使用会话绑定主机"),
+		Mutating: true, Builtin: true}
+}
+
+// hostExecSchema host_exec 的入参 schema；hostIDDesc 区分会话（省略=会话绑定主机）
+// 与外部 MCP（省略=内置「本机」）两种默认语义。
+func hostExecSchema(hostIDDesc string) map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"hostId":  map[string]any{"type": "integer", "description": hostIDDesc},
+		"command": map[string]any{"type": "string", "description": "要执行的 shell 命令（非交互）"},
+		"shell": map[string]any{"type": "string", "enum": []string{"sh", "bash", "cmd", "powershell"},
+			"description": "可选外壳，省略=目标平台默认（Unix sh -lc、Windows cmd /c）；Windows 可用 powershell，Unix 可用 bash"},
+		"timeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": hostExecMaxWaitSec,
+			"description": "前台阻塞等待秒数，默认 60；超时自动转后台继续运行，不会终止命令"},
+	}, "required": []string{"command"}}
 }
 
 // normalizeSchema MCP InputSchema 缺 type/properties 时补齐为合法 JSON Schema。
@@ -286,6 +308,11 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if tool == nil {
 		return toolOutcome{Text: "工具不存在: " + call.Name}
 	}
+	if tool.AgentBuiltin {
+		// 内建能力的对外 MCP 注册项：内置 Agent 的会话级实现应已在上方拦截/分派；
+		// 走到这里说明当前环境缺少对应能力（如外部 MCP 未初始化）。
+		return toolOutcome{Text: "错误: 工具 " + call.Name + " 当前不可用"}
+	}
 	if tool.Legacy {
 		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
 	}
@@ -302,6 +329,11 @@ func (s *Service) dispatchNestedPanelTool(ctx context.Context, sess *model.OpsAg
 	target, innerArgs, err := mcp.ResolveNested(s.reg, args)
 	if err != nil {
 		return toolOutcome{Text: "错误: " + err.Error()}
+	}
+	if target.AgentBuiltin {
+		// 这些工具在外部 /mcp 走无会话实现；内置 Agent 必须用会话级执行路径
+		// （否则 host_exec/subagent 等会绕过会话防御模式与审批）。
+		return toolOutcome{Text: "错误: 工具 " + target.Name + " 不能经 call_tool 中转（内置 Agent 请直接调用）"}
 	}
 	return s.executePanelTool(ctx, sess, target, innerArgs, mcp.CallToolName)
 }
@@ -333,7 +365,7 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 	}
 	started := time.Now()
 	res, err := s.callTool(ctx, tool, args)
-	detail := fmt.Sprintf("session=%d tool=%s", sess.ID, tool.Name)
+	detail := fmt.Sprintf("%s tool=%s", sessionAuditTag(sess.ID), tool.Name)
 	if action != "" {
 		detail += " action=" + action
 	}
@@ -492,6 +524,9 @@ func callAction(arguments string) string {
 func (s *Service) buildToolsetUnfiltered() []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
+		if t.AgentBuiltin {
+			continue // 内建能力的对外 MCP 注册项；下面已追加同名会话级定义
+		}
 		out = append(out, agentTool{
 			Name: t.Name, Desc: t.Description, Schema: t.InputSchema,
 			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
@@ -575,6 +610,12 @@ func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
 // ---- 内建工具实现 ----
 
 func (s *Service) toolMemorySave(sess *model.OpsAgentSession, args map[string]any) string {
+	return s.memorySave(sess.HostID, args)
+}
+
+// memorySave 保存/更新一条长期记忆。sessionHostID 为会话绑定主机：nil 表示无会话调用
+// （外部 MCP 入口），scope=host 时只认 hostId 参数。
+func (s *Service) memorySave(sessionHostID *uint, args map[string]any) string {
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
 	key, _ := args["key"].(string)
@@ -588,12 +629,12 @@ func (s *Service) toolMemorySave(sess *model.OpsAgentSession, args map[string]an
 	}
 	ref := ""
 	if scope == "host" {
-		if sess.HostID != nil {
-			ref = strconv.FormatUint(uint64(*sess.HostID), 10)
+		if sessionHostID != nil {
+			ref = strconv.FormatUint(uint64(*sessionHostID), 10)
 		} else if id := numOf(args["hostId"]); id > 0 {
 			ref = strconv.FormatUint(uint64(id), 10)
 		} else {
-			return "错误: scope=host 需要提供 hostId（或会话绑定主机）"
+			return "错误: scope=host 需要提供 hostId"
 		}
 	}
 	var rec model.OpsAgentMemory

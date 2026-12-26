@@ -46,7 +46,6 @@ func (s *Server) registerMCPRoutes() {
 		validUntil, lastSync time.Time
 		id                   uint
 		name, scope          string
-		auto                 bool
 	}
 	var keyMu sync.Mutex
 	keyCache := map[string]*keyEntry{}
@@ -70,7 +69,7 @@ func (s *Server) registerMCPRoutes() {
 		defer keyMu.Unlock()
 		keyCache[hash] = &keyEntry{
 			validUntil: pkg.Now().Add(time.Minute), lastSync: pkg.Now(),
-			id: rec.ID, name: rec.Name, scope: normalizeKeyScope(rec.Scope), auto: rec.Auto,
+			id: rec.ID, name: rec.Name, scope: normalizeKeyScope(rec.Scope),
 		}
 	}
 	keyCacheClear := func() {
@@ -95,7 +94,7 @@ func (s *Server) registerMCPRoutes() {
 		var caller mcp.Caller
 		needSync := false
 		if entry, valid, sync := keyCacheCheck(keyHash); valid {
-			caller = mcp.Caller{KeyID: entry.id, KeyName: entry.name, Scope: entry.scope, Auto: entry.auto}
+			caller = mcp.Caller{KeyID: entry.id, KeyName: entry.name, Scope: entry.scope}
 			needSync = sync
 		} else {
 			var keys []model.ApiKey
@@ -104,7 +103,7 @@ func (s *Server) registerMCPRoutes() {
 			for i := range keys {
 				if subtle.ConstantTimeCompare([]byte(keyHash), []byte(keys[i].Hash)) == 1 {
 					hit = true
-					caller = mcp.Caller{KeyID: keys[i].ID, KeyName: keys[i].Name, Scope: normalizeKeyScope(keys[i].Scope), Auto: keys[i].Auto}
+					caller = mcp.Caller{KeyID: keys[i].ID, KeyName: keys[i].Name, Scope: normalizeKeyScope(keys[i].Scope)}
 					keyCachePut(keyHash, &keys[i])
 					break
 				}
@@ -142,6 +141,11 @@ func (s *Server) registerMCPRoutes() {
 		}
 		s.db.Create(&model.AuditLog{Time: timeNow(), Action: action, Detail: detail, IP: "mcp"})
 	})
+	// 危险动作放行开关与内置运维 Agent「自动处置」模式共用同一项设置：
+	// AI 设置里的「允许自动执行危险动作」（默认关闭）。
+	s.MCPSrv.SetAllowDestructive(func() bool {
+		return s.OpsAgent != nil && s.OpsAgent.AgentConfig().AllowDestructive
+	})
 	s.r.POST("/mcp", mcpAuth, gin.WrapH(s.MCPSrv.Handler()))
 	s.r.GET("/mcp", mcpAuth, func(c *gin.Context) {
 		fail(c, http.StatusMethodNotAllowed, "mcp.error.post_only", nil)
@@ -153,28 +157,10 @@ func (s *Server) registerMCPRoutes() {
 		s.db.Order("id").Find(&keys)
 		c.JSON(http.StatusOK, keys)
 	})
-	g.POST("/keys/:id/auto", func(c *gin.Context) {
-		var req struct {
-			Auto bool `json:"auto"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, "mcp.error.invalid_body", nil)
-			return
-		}
-		id := idParam(c)
-		if err := s.db.Model(&model.ApiKey{}).Where("id = ?", id).Update("auto", req.Auto).Error; err != nil {
-			failErr(c, http.StatusInternalServerError, "mcp.error.key_update_failed", err)
-			return
-		}
-		keyCacheClear()
-		s.audit(c, "mcp.key.auto", fmt.Sprintf("id=%d auto=%v", id, req.Auto))
-		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "auto": req.Auto})
-	})
 	g.POST("/keys", func(c *gin.Context) {
 		var req struct {
 			Name  string `json:"name"`
 			Scope string `json:"scope"`
-			Auto  bool   `json:"auto"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
 			fail(c, http.StatusBadRequest, "mcp.error.name_required", nil)
@@ -189,13 +175,13 @@ func (s *Server) registerMCPRoutes() {
 			return
 		}
 		plain := "zjp_" + pkg.RandomHex(24)
-		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, Auto: req.Auto, CreatedAt: pkg.Now()}
+		rec := model.ApiKey{Name: req.Name, Prefix: plain[:10], Hash: pkg.SHA256Hex(plain), Scope: scope, CreatedAt: pkg.Now()}
 		if err := s.db.Create(&rec).Error; err != nil {
 			failErr(c, http.StatusInternalServerError, "mcp.error.key_create_failed", err)
 			return
 		}
-		s.audit(c, "mcp.key.create", fmt.Sprintf("%s scope=%s auto=%v", req.Name, scope, req.Auto))
-		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "auto": rec.Auto, "key": plain,
+		s.audit(c, "mcp.key.create", fmt.Sprintf("%s scope=%s", req.Name, scope))
+		c.JSON(http.StatusOK, gin.H{"id": rec.ID, "name": rec.Name, "scope": scope, "key": plain,
 			"note": i18n.T(localeOf(c), "mcp.key.save_now_note", nil)})
 	})
 	g.DELETE("/keys/:id", func(c *gin.Context) {
@@ -541,14 +527,14 @@ func (s *Server) registerMCPTools() {
 	// 文本窗口分页、tail、目录清单与图片（路径或 URL），返回紧凑 JSON。
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "read_file",
-		Description: "读取文件（按需只读窗口，不整文件搬）：文本用 offsetBytes/nextOffsetBytes 分页、tailLines 看日志末尾；path 传目录时返回条目清单（Windows/macOS 没有 ls，用它列目录）；图片按路径或 URL 读取并压缩；返回紧凑 JSON（fileBytes/startByte/endByte/truncated/nextOffsetBytes/content）",
+		Description: "读取文件（按需只读窗口，不整文件搬）：读源码片段用 offset+limit 一次取行区间（lineNumbers=true 每行带行号）；大文件用 offsetBytes/nextOffsetBytes 续读、tailLines 看日志末尾；path 传目录时返回条目清单（Windows/macOS 没有 ls，用它列目录）；图片按路径或 URL 读取并压缩；返回紧凑 JSON（fileBytes/startByte/endByte/truncated/nextOffsetBytes/content）",
 		InputSchema: opsagent.ReadFileSchema(),
 		RichHandler: s.OpsAgent.ToolReadFile,
 		Owner:       "core",
 	})
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "write_file",
-		Description: "写入文件（默认覆盖，可 append）：自动创建父目录，mode 可指定权限；返回 {ok,path,bytes,append}",
+		Description: "写入文件（默认覆盖，可 append）：自动创建父目录，mode 可指定权限；返回 {ok,path,bytes,lines,sha256,firstLine,lastLine,append} 可直接核对内容是否完整",
 		InputSchema: opsagent.WriteFileSchema(),
 		RichHandler: s.OpsAgent.ToolWriteFile,
 		Owner:       "core",
@@ -556,7 +542,7 @@ func (s *Server) registerMCPTools() {
 	})
 	_ = s.MCPReg.Register(&mcp.Tool{
 		Name:        "edit_file",
-		Description: "精确编辑文本文件：old_string 唯一匹配后替换为 new_string；多处匹配需 replace_all=true；返回 {ok,path,replacements,bytes}",
+		Description: "精确编辑文本文件：old_string 唯一匹配后替换为 new_string；多处匹配需 replace_all=true；失配时报最接近片段/行号/首个差异；返回 {ok,path,replacements,bytes,lines,sha256,firstLine,lastLine}",
 		InputSchema: opsagent.EditFileSchema(),
 		RichHandler: s.OpsAgent.ToolEditFile,
 		Owner:       "core",
@@ -1246,9 +1232,6 @@ func (s *Server) registerMCPTools() {
 					"values": map[string]any{"type": "object", "description": "set_config 的配置键值 JSON（也可用 config 字段）"},
 					"config": map[string]any{"type": "object", "description": "values 的别名"},
 					"url":    map[string]any{"type": "string", "description": "install_github 的 GitHub 仓库地址/归档 zip 直链"},
-					"confirm": map[string]any{
-						"type": "boolean", "description": "危险操作（install_github/uninstall）必须显式传 true",
-					},
 				},
 				"required": []string{"action"},
 			},
@@ -1273,14 +1256,8 @@ func (s *Server) registerMCPTools() {
 					}
 					return nil
 				}
-				// 危险动作必须显式 confirm=true：Schema 里已声明，这里强制校验，
-				// 否则 AI 可以不经用户确认直接安装（会执行插件代码）或卸载插件。
-				needConfirm := func() error {
-					if !pfBool(args["confirm"]) {
-						return fmt.Errorf("action=%s 是危险操作，必须显式传 confirm=true（安装会执行插件代码，卸载不可逆）", action)
-					}
-					return nil
-				}
+				// install_github/uninstall 已声明为 Destructive 动作：风险门控统一由
+				// 动作级门控（admin 作用域 + AI 设置「允许自动执行危险动作」）负责，不再另要 confirm 参数。
 				switch action {
 				case "list":
 					return jstr(map[string]any{"plugins": s.Plugins.ListLocalized(i18n.LastSeen())}), nil
@@ -1347,9 +1324,6 @@ func (s *Server) registerMCPTools() {
 					s.auditMCP("plugin.disable", id+" (via MCP)")
 					return jstr(map[string]any{"ok": true, "id": id, "enabled": false}), nil
 				case "install_github":
-					if err := needConfirm(); err != nil {
-						return "", err
-					}
 					url, _ := args["url"].(string)
 					url = strings.TrimSpace(url)
 					if url == "" {
@@ -1369,9 +1343,6 @@ func (s *Server) registerMCPTools() {
 					if err := needID(); err != nil {
 						return "", err
 					}
-					if err := needConfirm(); err != nil {
-						return "", err
-					}
 					if err := s.Plugins.Uninstall(id); err != nil {
 						return "", err
 					}
@@ -1389,6 +1360,11 @@ func (s *Server) registerMCPTools() {
 	mcp.RegisterMetaTools(s.MCPReg)
 	s.markLegacyMCPTools()
 	s.registerMCPOpsTools()
+	// 内置运维 Agent 能力（记忆/知识库/子代理/host_exec/外部 MCP 管理）以无会话方式
+	// 注册给外部 /mcp 使用；todo_write / ask_user 是会话交互专用，不在此列。
+	if s.OpsAgent != nil {
+		s.OpsAgent.RegisterMCPTools(s.MCPReg)
+	}
 }
 
 // pfStringList 兼容 MCP 客户端把 CIDR 列表传成数组或逗号/空白分隔字符串。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"strings"
 	"syscall"
 )
@@ -20,26 +21,60 @@ var shellNames = []string{"sh", "bash"}
 // shell="sh" 之外的处理交给调用方描述。
 func newCommand(command, shell string) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
+	var shellPath string
 	switch strings.TrimSpace(shell) {
 	case "", "sh":
 		path := "/bin/sh"
 		if _, err := os.Stat(path); err != nil {
 			path = "sh"
 		}
+		shellPath = path
 		cmd = exec.Command(path, "-lc", command)
 	case "bash":
 		path, err := exec.LookPath("bash")
 		if err != nil {
 			path = "/bin/bash"
 		}
+		shellPath = path
 		cmd = exec.Command(path, "-lc", command)
 	default:
 		return nil, fmt.Errorf("当前平台只支持 %s 外壳（收到 %q）", strings.Join(shellNames, "/"), shell)
 	}
-	cmd.Env = os.Environ()
+	cmd.Env = withEnvDefaults(os.Environ(), platformEnvDefaults(shellPath))
 	// Setsid：子进程成为新会话/进程组组长，Kill 时能 -pid 一次带走整棵树。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return cmd, nil
+}
+
+// platformEnvDefaults 为脱离登录会话的服务进程补齐 shell 常用环境。
+// 优先从系统用户库读取真实 home/用户名，避免把 root 误当普通用户。
+func platformEnvDefaults(shellPath string) []envDefault {
+	home, username := "", ""
+	if u, err := user.Current(); err == nil {
+		home, username = u.HomeDir, u.Username
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	if os.Geteuid() == 0 {
+		if home == "" {
+			home = "/root"
+		}
+		if username == "" {
+			username = "root"
+		}
+	}
+	if username == "" {
+		username = strings.TrimSpace(os.Getenv("LOGNAME"))
+	}
+	return []envDefault{
+		{key: "HOME", value: home},
+		{key: "USER", value: username},
+		{key: "LOGNAME", value: username},
+		{key: "SHELL", value: shellPath},
+	}
 }
 
 // Kill 终止进程树：先按进程组整组 SIGKILL，再兜底杀首进程。

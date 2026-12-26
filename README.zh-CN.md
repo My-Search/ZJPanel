@@ -49,7 +49,7 @@ Go + Vue 3 编写的自托管服务器面板：**nginx 站点管理、SSL 自动
 | **数据库** | 内置插件：MySQL/MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、Redis、MongoDB —— 库表浏览、DDL、行级编辑、SQL 控制台 |
 | **Cloudflare** | 内置插件：域名、DNS 记录、Workers 只读视图 + 六个 MCP 工具；可选继承 Cloudflare 官方 MCP |
 | **Agent浏览器** | 面板容器自带无头 Chromium，AI 通过 `browser_admin` 驱动，无需外部浏览器或扩展 |
-| **MCP** | 唯一 `/mcp` 端点（Streamable HTTP + API Key）；插件工具收纳在 `plugin:<id>` 组，经 `expand_tools` / `call_tool` 调用 |
+| **MCP** | 唯一 `/mcp` 端点（Streamable HTTP + API Key）；核心工具与内置运维能力（记忆/知识库/只读子代理/`host_exec`/外部 MCP 管理，仅会话专用的 `todo_write`/`ask_user` 除外）直接列出，插件工具收纳在 `plugin:<id>` 组，经 `expand_tools` / `call_tool` 调用；危险动作与内置 Agent「自动处置」同口径（AI 设置开启「允许自动执行危险动作」才放行） |
 | **AI 运维智能体** | 服务端会话、流式输出、排队发送、`@` 资源引用、图片/文件附件、子代理、定时巡检、上下文压缩、消息分叉与回退、外部 MCP；审批卡绑定具体调用（callId + messageId），工具批次先登记后分派，中断恢复按证据结算、不重放操作 |
 | **插件** | 内置与外部插件同一 SDK：菜单、路由、cron、事件、MCP 工具、证书服务商；zip 安装，yaegi 解释执行 |
 | **备份与恢复** | 打包数据库/证书/策略/插件数据/nginx 配置/compose 应用 → age 加密 → WebDAV / Google Drive / OneDrive；保留份数与后台恢复 |
@@ -155,14 +155,14 @@ cd /opt/zjpanel
 { "mcpServers": { "zjpanel": { "url": "http://面板IP:9000/mcp", "headers": { "X-Api-Key": "<key>" } } } }
 ```
 
-核心能力收敛为按 `action` 参数选择动作的域级工具：`app_admin`、`site_admin`、`cert_admin`、`host_admin`、`firewall_admin`、`backup_admin`、`portforward_admin`。Key 分 `read` / `write` / `admin` 三档，危险动作还需 `confirm=true`，全部调用写审计。
+核心能力收敛为按 `action` 参数选择动作的域级工具：`app_admin`、`site_admin`、`cert_admin`、`host_admin`、`firewall_admin`、`backup_admin`、`portforward_admin`。内置运维 Agent 的内置工具也一并对外暴露（`memory_save/search/forget`、`kb_search/kb_read`、`subagent`、`subagent_list`、`await`、`cancel`、`host_exec`、`extmcp_list/import/remove/sync`），由无会话实现承接；只有会话交互专用的 `todo_write`、`ask_user` 不对外。Key 分 `read` / `write` / `admin` 三档，全部调用写审计。
 
 插件工具默认收纳为 `plugin:<插件ID>` 组，不出现在 `tools/list`；核心工具始终在 `tools/list`。外部 MCP 客户端可一次展开全部工具定义：
 
 1. `expand_tools({ "group": "all" })`（或 `group: "core"` / `group: "plugin:browser"` 展开单组；无参列出组清单）
 2. `call_tool({ "name": "browser_admin", "arguments": { ... } })` 调用（核心工具也可直接按名调用）
 
-Key 可开启「自动处置（`auto`）」：admin Key 执行危险动作时免 `confirm=true`，仍受作用域与审计约束。
+外部 MCP 与内置运维 Agent「自动处置」模式同口径：没有单独的 Key `auto` 开关，也不再接受 `confirm=true` 绕过。普通处置由 write / admin Key 直接执行；危险动作（删除/恢复/防火墙 apply 等）需 admin Key **且** AI 设置开启「允许自动执行危险动作」（默认关闭，关闭时直接拒绝并提示），作用域边界不放宽。`host_exec` 共用「允许 Agent 在主机上执行任意命令」总开关（默认关闭）。
 
 完整工具契约、Key 作用域与继承官方 MCP 规则：**[docs/MCP.md](docs/MCP.md)**。
 

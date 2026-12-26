@@ -3,7 +3,7 @@ package opsagent
 // 后台任务（命令）与统一等待/终止。
 //
 // 语义：
-//   - host_exec 默认前台阻塞等待 180 秒；超时后命令不终止，转后台继续运行并返回 cmd:<id>；
+//   - host_exec 默认前台阻塞等待 60 秒；超时后命令不终止，转后台继续运行并返回 cmd:<id>；
 //   - 后台命令与后台子代理统称「后台任务」，await 可混合等待（targets=["cmd:1","sub:2"]）；
 //   - 一轮模型输出结束时若仍有后台任务运行，runLoop 会插入系统提醒，要求模型
 //     用 await 等待或 cancel 终止，不能把任务悬空收尾；
@@ -12,7 +12,8 @@ package opsagent
 //
 // 实现约束：
 //   - 运行中的命令句柄（SSH client/session、Agent exec 流、本地 exec.Cmd）不可序列化，只存内存；
-//   - 任务状态与有界输出落 ops_agent_jobs，面板重启后残留 running 一律标记中断；
+//   - 任务状态与有界输出落 ops_agent_jobs，运行中按周期把最新输出写回数据库，面板重启后
+//     残留 running 一律标记中断，但重启前输出仍可按任务 ID 取回；
 //   - 输出只保留尾部（默认 128KB），避免长命令把 SQLite/WS 撑爆；
 //   - 所有状态读写都走 commandJob.mu，前台转后台与命令完成可能并发。
 
@@ -36,11 +37,14 @@ import (
 )
 
 const (
-	hostExecDefaultWaitSec = 180
+	hostExecDefaultWaitSec = 60
 	hostExecMaxWaitSec     = 600
 
 	awaitDefaultSec = 180
 	awaitMaxSec     = 600
+
+	// 运行中命令输出回写数据库的默认周期（小于 1 秒无需再调）。
+	jobOutputPersistEvery = time.Second
 
 	// 单会话同时运行的后台命令上限：防止模型批量起长命令把主机/面板连接占满。
 	maxRunningCommandJobs = 8
@@ -202,8 +206,9 @@ type commandJob struct {
 	done       chan struct{}
 	finishOnce sync.Once
 
-	mu  sync.Mutex
-	row model.OpsAgentJob
+	mu              sync.Mutex
+	row             model.OpsAgentJob
+	persistedOutput string // 最近一次成功写回数据库的尾部输出，避免周期回写重复落库
 }
 
 func (j *commandJob) snapshotView() JobView {
@@ -243,8 +248,52 @@ func (s *Service) startCommandJob(sess *model.OpsAgentSession, host model.SshHos
 	}
 	job := &commandJob{svc: s, call: call, proc: proc, done: make(chan struct{}), row: row}
 	s.registerCommandJob(job)
+	go s.persistCommandOutputLoop(job)
 	go s.runCommandJob(job)
 	return job, nil
+}
+
+// persistCommandOutputLoop 在命令运行期间周期把尾部输出写回数据库：
+// 面板重启/崩溃时 ops_agent_jobs 里不会只剩转后台那一刻的旧快照，
+// 会话恢复与 await 可按 cmd ID 读回重启前输出。
+func (s *Service) persistCommandOutputLoop(job *commandJob) {
+	interval := s.jobOutputPersist
+	if interval <= 0 {
+		interval = jobOutputPersistEvery
+	}
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-job.done:
+			return
+		case <-t.C:
+			job.persistOutput()
+		}
+	}
+}
+
+func (j *commandJob) persistOutput() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.row.Status != "running" || j.proc == nil {
+		return
+	}
+	out := j.proc.output().snapshot()
+	if out == j.persistedOutput {
+		return
+	}
+	if err := j.svc.db.Model(&model.OpsAgentJob{}).
+		Where("id = ? AND status = ?", j.row.ID, "running").
+		Update("output", out).Error; err != nil {
+		slog.Warn("运行中命令输出落库失败", "job", j.row.ID, "err", err)
+		return
+	}
+	j.persistedOutput = out
+	j.row.Output = out
 }
 
 func (s *Service) runCommandJob(job *commandJob) {
@@ -326,6 +375,7 @@ func (j *commandJob) cancel(reason string) bool {
 	j.row.Status = "cancelled"
 	j.row.Error = reason
 	j.row.Output = j.proc.output().snapshot()
+	j.persistedOutput = j.row.Output
 	j.row.FinishedAt = &now
 	j.row.NotifiedAt = &now
 	j.row.UpdatedAt = now
@@ -395,6 +445,7 @@ func (s *Service) backgroundOrFinish(job *commandJob, waitSec int, interrupted b
 	job.row.Background = true
 	job.row.BlockingWaitSec = waitSec
 	job.row.Output = job.proc.output().snapshot()
+	job.persistedOutput = job.row.Output
 	job.row.UpdatedAt = now
 	view := job.viewLocked()
 	sessionID := job.row.SessionID
@@ -511,7 +562,7 @@ func formatCommandBackgroundText(view JobView, interrupted bool) string {
 		b.WriteString("当前输出（尾部）：\n")
 		writeIndented(&b, tail, "  ")
 	}
-	fmt.Fprintf(&b, "- 等待结果：await targets=[\"cmd:%d\"]（可与其他命令/子代理混合等待）\n", view.ID)
+	fmt.Fprintf(&b, "- 等待结果：await targets=[\"cmd:%d\"]（可与其他命令/子代理混合等待；编译、镜像构建、全量测试等预计耗时的命令建议同时传 timeoutSec（最大 600），避免反复轮询）\n", view.ID)
 	fmt.Fprintf(&b, "- 终止命令：cancel targets=[\"cmd:%d\"]\n", view.ID)
 	b.WriteString("注意：本轮结束前必须等待或终止该后台命令，不能直接收尾。")
 	return b.String()

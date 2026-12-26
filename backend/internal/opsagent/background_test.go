@@ -256,6 +256,31 @@ func TestHostExecBackgroundThenAwait(t *testing.T) {
 	}
 }
 
+// 运行中的后台命令应周期性把尾部输出写回数据库，面板重启后仍能按 cmd ID 读回。
+func TestRunningCommandOutputPersisted(t *testing.T) {
+	s := newBackgroundTestService(t)
+	s.jobOutputPersist = 10 * time.Millisecond
+	sess := mustSession(t, s, "输出落库", "running")
+	row := model.OpsAgentJob{SessionID: sess.ID, Kind: "command", HostID: 7, HostName: "web-01", Command: "make build", Status: "running", StartedAt: time.Now()}
+	if err := s.db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	buf := &outputBuffer{}
+	_, _ = buf.Write([]byte("first-line\n"))
+	job := &commandJob{svc: s, proc: &fakeCommandProcess{buf: buf}, done: make(chan struct{}), row: row}
+	go s.persistCommandOutputLoop(job)
+	waitFor(t, 2*time.Second, func() bool {
+		var got model.OpsAgentJob
+		return s.db.First(&got, row.ID).Error == nil && strings.Contains(got.Output, "first-line")
+	})
+	_, _ = buf.Write([]byte("second-line\n"))
+	waitFor(t, 2*time.Second, func() bool {
+		var got model.OpsAgentJob
+		return s.db.First(&got, row.ID).Error == nil && strings.Contains(got.Output, "first-line") && strings.Contains(got.Output, "second-line")
+	})
+	close(job.done)
+}
+
 // cancel 应把运行中的后台命令置为 cancelled 并终止进程，工具行同步更新。
 func TestCancelBackgroundJob(t *testing.T) {
 	s := newBackgroundTestService(t)

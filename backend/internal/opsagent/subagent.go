@@ -372,7 +372,7 @@ func (s *Service) runSubAgent(ctx context.Context, parent, child *model.OpsAgent
 	cfg.ReasoningEffort = s.resolveEffortForSession("")
 	tools := toLLMTools(s.buildSubAgentToolset(args.Type))
 	msgs := []llm.Message{
-		{Role: "system", Content: s.buildSubAgentPrompt(parent, args)},
+		{Role: "system", Content: s.buildSubAgentPrompt(fmt.Sprintf("#%d「%s」", parent.ID, parent.Title), parent.HostID, args)},
 		{Role: "user", Content: args.Prompt},
 	}
 	var lastText string
@@ -488,13 +488,13 @@ func subAgentInfoFromSession(child *model.OpsAgentSession) subAgentInfo {
 	}
 }
 
-func (s *Service) buildSubAgentPrompt(parent *model.OpsAgentSession, args subAgentArgs) string {
+func (s *Service) buildSubAgentPrompt(parentLabel string, parentHostID *uint, args subAgentArgs) string {
 	var b strings.Builder
 	b.WriteString("你是 ZJPanel（nginx 站点/证书/容器/主机一体化管理面板）运维智能体的子代理。\n")
 	fmt.Fprintf(&b, "代理类型：%s；面板版本：%s；当前时间：%s\n", args.Type, buildinfo.Version, paneltz.Now().Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "父会话：#%d「%s」\n", parent.ID, parent.Title)
-	if parent.HostID != nil {
-		fmt.Fprintf(&b, "父会话绑定的主机：#%d（主机类只读操作默认作用于它）\n", *parent.HostID)
+	fmt.Fprintf(&b, "发起方：%s\n", parentLabel)
+	if parentHostID != nil {
+		fmt.Fprintf(&b, "发起方绑定的主机：#%d（主机类只读操作默认作用于它）\n", *parentHostID)
 	}
 	hosts, domains, _ := s.panelContext()
 	if len(hosts) > 0 {

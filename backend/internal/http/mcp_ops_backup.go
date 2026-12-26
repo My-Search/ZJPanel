@@ -44,7 +44,7 @@ func (s *Server) regBackupAdmin() {
 		{Name: "create", Desc: "异步生成备份包，返回 jobId", Mut: true, Long: true},
 		{Name: "schedule_get", Desc: "读取定时备份配置"},
 		{Name: "schedule_save", Desc: "保存定时备份配置", Mut: true},
-		{Name: "restore", Desc: "从本地备份包异步恢复（会覆盖现有配置，需 confirm=true）", Dest: true, Long: true},
+		{Name: "restore", Desc: "从本地备份包异步恢复（会覆盖现有配置，危险动作）", Dest: true, Long: true},
 		{Name: "delete", Desc: "删除本地备份包", Dest: true},
 		{Name: "remote_get", Desc: "读取远程存储配置（凭据脱敏）"},
 		{Name: "remote_save", Desc: "保存远程存储配置", Mut: true},

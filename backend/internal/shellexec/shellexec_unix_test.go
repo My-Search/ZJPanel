@@ -2,7 +2,10 @@
 
 package shellexec
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // printCwdCommand 打印当前目录（用于 cwd 断言）。
 func printCwdCommand() string { return "pwd" }
@@ -35,5 +38,26 @@ func TestNewBash(t *testing.T) {
 func TestNewRejectsWindowsShell(t *testing.T) {
 	if _, err := New("echo hi", "powershell", ""); err == nil {
 		t.Fatal("Unix 上请求 powershell 应报错，而不是静默用 sh")
+	}
+}
+
+// systemd 服务环境没有 HOME/USER 时，sh -lc 里的 go 会报 module cache not found。
+func TestNewInjectsMissingHomeUser(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USER", "")
+	t.Setenv("LOGNAME", "")
+	cmd, err := New("go version", "", "")
+	if err != nil {
+		t.Fatalf("构造命令失败: %v", err)
+	}
+	env := map[string]string{}
+	for _, kv := range cmd.Env {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	for _, key := range []string{"HOME", "USER", "LOGNAME", "SHELL"} {
+		if strings.TrimSpace(env[key]) == "" {
+			t.Fatalf("%s 应被注入非空默认值: %v", key, cmd.Env)
+		}
 	}
 }

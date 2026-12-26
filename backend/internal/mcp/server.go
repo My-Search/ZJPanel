@@ -47,6 +47,10 @@ type Tool struct {
 	Actions map[string]ActionSpec
 	// Legacy 旧工具兼容入口：/mcp 仍暴露，内置 Agent 不再注入。
 	Legacy bool
+	// AgentBuiltin 内置运维 Agent 能力（记忆/知识库/子代理/host_exec/外部 MCP 管理）的
+	// 无会话对外入口：外部 /mcp 客户端直接可见可用；内置 Agent 自身仍用会话级实现，
+	// 组装工具表时跳过这些注册项，避免与内建工具重名。
+	AgentBuiltin bool
 	// Group 收纳组 key（如 plugin:cloudflare）。空表示核心工具，始终出现在 tools/list；
 	// 组内工具默认收纳（不在 tools/list 中出现），仍需经统一元工具按需展开后调用。
 	Group        string
@@ -138,7 +142,6 @@ type Caller struct {
 	KeyID   uint
 	KeyName string
 	Scope   string // read | write | admin
-	Auto    bool   // 自动处置：为 true 时免危险动作 confirm，仍受 Scope 与审计约束
 }
 
 type callerCtxKey struct{}
@@ -389,12 +392,18 @@ type rpcResponse struct {
 type Server struct {
 	reg   *Registry
 	audit func(AuditEvent)
+	// allowDestructive 与内置运维 Agent「自动处置」模式同一开关（AI 设置里的
+	// 「允许自动执行危险动作」，默认关闭）。未注入时按关闭处理。
+	allowDestructive func() bool
 }
 
 func NewServer(reg *Registry) *Server { return &Server{reg: reg} }
 
 // SetAudit 注入审计回调（由装配层写入 AuditLog；未设置时静默）。
 func (s *Server) SetAudit(fn func(AuditEvent)) { s.audit = fn }
+
+// SetAllowDestructive 注入危险动作放行开关（读取内置运维 Agent 的 AllowDestructive 配置）。
+func (s *Server) SetAllowDestructive(fn func() bool) { s.allowDestructive = fn }
 
 // Handler 挂载到 /mcp（API Key 鉴权由外层中间件负责）。
 func (s *Server) Handler() http.HandlerFunc {
@@ -540,7 +549,8 @@ func (s *Server) invokeCtx(ctx context.Context, caller Caller, tool *Tool, args 
 		ev.Duration = time.Since(started)
 		return toolErrorResult("错误: 未知 action: " + ev.Action + "（可用: " + strings.Join(toolActionNames(target), ", ") + "）"), ev
 	}
-	if reason := checkScope(caller.Scope, spec, targetArgs, caller.Auto); reason != "" {
+	allowDestructive := s.allowDestructive != nil && s.allowDestructive()
+	if reason := checkScope(caller.Scope, spec, allowDestructive); reason != "" {
 		ev.Denied = true
 		ev.Reason = reason
 		ev.Duration = time.Since(started)
@@ -580,11 +590,14 @@ func toolActionNames(t *Tool) []string {
 }
 
 // checkScope 按 Key 作用域与动作风险做门控；返回空字符串表示允许。
-func checkScope(scope string, spec ActionSpec, args map[string]any, auto bool) string {
+// 外部 MCP 与内置运维 Agent 的「自动处置」模式同口径：普通处置直接执行；
+// 危险动作（删除/恢复/防火墙 apply 等）只有全局开关「允许自动执行危险动作」打开时才放行，
+// 默认关闭。key 作用域边界保持不变。
+func checkScope(scope string, spec ActionSpec, allowDestructive bool) string {
 	switch scope {
 	case "admin":
-		if spec.Destructive && !auto && !boolArg(args["confirm"]) {
-			return "危险操作需要显式 confirm=true（并建议先用 dryRun/read 确认影响）"
+		if spec.Destructive && !allowDestructive {
+			return "危险操作已被拦截：「自动处置」默认禁止危险动作（删除/恢复/防火墙应用等）。请在 AI 设置中显式开启「允许自动执行危险动作」后再试（建议先用只读工具确认影响）"
 		}
 		return ""
 	case "write":
@@ -599,17 +612,6 @@ func checkScope(scope string, spec ActionSpec, args map[string]any, auto bool) s
 		return ""
 	default:
 		return "未知 API Key 作用域，已按只读拒绝"
-	}
-}
-
-func boolArg(v any) bool {
-	switch x := v.(type) {
-	case bool:
-		return x
-	case string:
-		return strings.EqualFold(strings.TrimSpace(x), "true") || strings.TrimSpace(x) == "1"
-	default:
-		return false
 	}
 }
 

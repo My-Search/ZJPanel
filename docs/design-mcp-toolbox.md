@@ -27,7 +27,7 @@
   → RegisterMCPToolWithOptions
   → Tool{Group:"plugin:<id>", GroupLabel, GroupSummary}
   → /mcp tools/list 隐藏组内工具，只留核心工具 + expand_tools + call_tool
-  → initialize.instructions 列出组清单
+  → initialize.instructions 仅在存在插件组时列出组清单并提示按需展开
 
 模型
   → expand_tools({group:"plugin:cloudflare"})
@@ -39,12 +39,12 @@
 ## 安全不变量
 
 1. `call_tool` 不能绕过目标工具的 `Actions` 风险与 `Mutating` 标记。
-2. `/mcp` 的 API Key scope 按目标动作校验；危险动作仍需内层参数 `confirm=true`。
+2. `/mcp` 的 API Key scope 按目标动作校验；危险动作与内置 Agent「自动处置」同口径，受 AI 设置「允许自动执行危险动作」开关控制（默认关闭，不再有 `confirm=true` 绕过）。
 3. 内置 Agent 的 observe / confirm / auto 三档防御按目标工具与目标 action 判定；
    `call_tool` 自身标记为非处置工具，否则“仅观察”模式会把统一入口一起过滤掉。
 4. 审计必须记录目标工具名与 action，并带 `via=call_tool`，不能只审外层入口。
 5. `call_tool` 只接受收纳组工具；核心工具直接调用，不允许经统一入口中转。
-6. `expand_tools` 只读，不执行任何工具；不支持 `all`，每次一个组。
+6. `expand_tools` 只读，不执行任何工具；无参只列插件组，`core` / `all` 仅保留显式兼容；没有插件组时不生成任何展开提示。
 
 ## 实现位置
 
@@ -76,7 +76,7 @@
 - 启用 cloudflare 后 `/mcp tools/list` 不含 `cloudflare_*`，含 `expand_tools` / `call_tool`。
 - `expand_tools({group:"plugin:cloudflare"})` 返回 6 个工具完整 schema。
 - `expand_tools` 无参返回的组 summary 与 `MCPToolsSummary` 一致，且只描述实际注册的工具。
-- read Key 经 `call_tool` 调只读插件工具成功，调写操作被拒；admin + `confirm=true` 放行危险动作。
+- read Key 经 `call_tool` 调只读插件工具成功，调写操作被拒；admin 在 AI 设置开启「允许自动执行危险动作」后放行危险动作（默认拦截）。
 - 内置 Agent 工具表不再注入插件工具，提示词列出组；confirm 模式对 `call_tool` 内层写操作挂起等待。
 - 插件停用后组与工具立即消失；面板重启后行为不变（无状态）。
 - 外接旧客户端按名直调插件工具仍兼容。

@@ -12,12 +12,10 @@
           <a-select-option value="write">{{ t('mcp.apiKeys.scope.write') }}</a-select-option>
           <a-select-option value="admin">{{ t('mcp.apiKeys.scope.admin') }}</a-select-option>
         </a-select>
-        <a-checkbox v-model:checked="newAuto" style="margin-right: 8px">{{ t('mcp.apiKeys.auto') }}</a-checkbox>
         <a-button type="primary" size="small" @click="createKey">{{ t('mcp.apiKeys.generate') }}</a-button>
       </template>
       <a-alert type="info" show-icon style="margin-bottom: 12px"
-        :message="t('mcp.apiKeys.scopeHint')"
-        :description="t('mcp.apiKeys.autoHint')" />
+        :message="t('mcp.apiKeys.scopeHint')" />
       <a-alert v-if="newKey" type="success" show-icon style="margin-bottom: 12px"
         :message="t('mcp.apiKeys.newKey', { key: newKey })" />
       <a-table :data-source="keys" :columns="keyCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 760 }">
@@ -28,10 +26,6 @@
           </template>
           <template v-else-if="column.key === 'action'">
             <a-popconfirm :title="t('mcp.keys.revokeConfirm')" @confirm="revoke(record)"><a-button size="small" danger>{{ t('mcp.keys.revoke') }}</a-button></a-popconfirm>
-          </template>
-          <template v-else-if="column.key === 'auto'">
-            <a-switch size="small" :checked="!!record.auto" :checked-children="t('mcp.apiKeys.autoOn')" :un-checked-children="t('mcp.apiKeys.autoOff')"
-              @change="(checked: boolean) => toggleAuto(record, checked)" />
           </template>
         </template>
       </a-table>
@@ -116,13 +110,11 @@ const keys = ref<any[]>([])
 const tools = ref<any[]>([])
 const newKey = ref('')
 const newScope = ref('read')
-const newAuto = ref(false)
 const origin = location.origin
 
 const keyCols = computed(() => [
   { title: t('common.name'), dataIndex: 'name', key: 'name', width: 160 },
   { title: t('mcp.keys.scope'), key: 'scope', width: 100 },
-  { title: t('mcp.apiKeys.auto'), key: 'auto', width: 150 },
   { title: t('mcp.keys.prefix'), key: 'prefix', width: 150 },
   { title: t('mcp.keys.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170, customRender: (o: any) => fmtDateTime(o.value, { hour12: false }) },
   { title: t('mcp.keys.lastUsed'), dataIndex: 'lastUsedAt', key: 'lastUsedAt', width: 170, customRender: (o: any) => o.value ? fmtDateTime(o.value, { hour12: false }) : t('mcp.keys.neverUsed') },
@@ -175,20 +167,10 @@ const load = async () => {
   } finally { loading.value = false }
 }
 const createKey = async () => {
-  const r = await post('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value, auto: newAuto.value })
+  const r = await post('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value })
   newKey.value = r.key
   message.success(t('mcp.keys.generated', { scope: newScope.value }))
   load()
-}
-const toggleAuto = async (k: any, checked: boolean) => {
-  try {
-    await post(`/api/mcp/keys/${k.id}/auto`, { auto: !!checked })
-    message.success(t('mcp.apiKeys.toggleSuccess', { state: checked ? t('mcp.apiKeys.autoOn') : t('mcp.apiKeys.autoOff') }))
-    load()
-  } catch (e) {
-    message.error(t('mcp.apiKeys.toggleFailed'))
-    load()
-  }
 }
 const revoke = async (k: any) => { await del(`/api/mcp/keys/${k.id}`); load() }
 

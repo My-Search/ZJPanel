@@ -25,7 +25,6 @@ type ApiKey struct {
 	Prefix     string     `gorm:"size:16;index" json:"prefix"`
 	Hash       string     `gorm:"size:64;uniqueIndex" json:"-"`
 	Scope      string     `gorm:"size:16" json:"scope"` // read | write | admin；空按 admin 兼容旧 Key
-	Auto       bool       `json:"auto"`                 // 外部 MCP 自动处置：免危险动作 confirm，仍受 Scope 与审计约束
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }

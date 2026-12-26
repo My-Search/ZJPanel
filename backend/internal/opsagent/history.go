@@ -170,6 +170,11 @@ func (s *Service) recoverToolHistory() error {
 			return err
 		}
 	}
+	// 被恢复置为中断的后台任务不会再有自己的 goroutine 回写工具行；
+	// 先释放它们占用的 pendingActive，否则 settleToolBatch 会一直跳过该工具行。
+	if err := s.releaseRecoveredPendingActive(); err != nil {
+		return err
+	}
 	// 所有会话残留的未终态工具行：有独立任务/子代理的按证据结算，其余按阶段。
 	var sessionIDs []uint
 	if err := unsettledTools(s.db).Distinct("session_id").Pluck("session_id", &sessionIDs).Error; err != nil {
@@ -183,6 +188,51 @@ func (s *Service) recoverToolHistory() error {
 	// 半截流式行清掉 streaming 标记（否则前端把最后一条回答永久当成"正在输出"）。
 	return s.db.Model(&model.OpsAgentMessage{}).Where("role = ? AND meta = ?", "assistant", metaStreamingJSON()).
 		Update("meta", "").Error
+}
+
+// releaseRecoveredPendingActive 只处理已经有落库任务/子代理、且已经不在运行的工具行；
+// 没有关联记录的 pendingActive 仍按原有逻辑保留，避免把无法判断归属的行抢先定稿。
+func (s *Service) releaseRecoveredPendingActive() error {
+	var rows []model.OpsAgentMessage
+	if err := s.db.Where("role = ? AND meta LIKE ?", "tool", `%"pendingActive":true%`).Find(&rows).Error; err != nil {
+		return err
+	}
+	for i := range rows {
+		r := &rows[i]
+		hasBacking, active := false, false
+		var job model.OpsAgentJob
+		if err := s.db.Where("tool_message_id = ?", r.ID).Order("id desc").First(&job).Error; err == nil {
+			hasBacking = true
+			active = job.Status == "running"
+		}
+		if info := subagentInfoOfMeta(r.Meta); info != nil {
+			var child model.OpsAgentSession
+			if err := s.db.First(&child, info.SessionID).Error; err == nil {
+				hasBacking = true
+				if child.Status == "running" {
+					active = true
+				}
+			}
+		}
+		if !hasBacking || active {
+			continue
+		}
+		m := metaMap(r.Meta)
+		if m == nil {
+			continue
+		}
+		delete(m, "pendingActive")
+		b, err := json.Marshal(m)
+		if err != nil {
+			continue
+		}
+		if err := s.db.Model(&model.OpsAgentMessage{}).
+			Where("id = ? AND meta = ?", r.ID, r.Meta).
+			Update("meta", string(b)).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // unsettledTools 未终态的工具行：新行看阶段，旧行看 pending。
@@ -249,6 +299,12 @@ func (s *Service) settlementText(r *model.OpsAgentMessage) (string, uint) {
 		case "running":
 			return "", 0 // 前台/后台仍可能在跑，交给任务 goroutine
 		case "interrupted":
+			// 面板重启前按周期写回的输出仍在任务行里：中断结算时还给模型/界面，
+			// 不必因为进程句柄丢失就把已跑出的输出一起丢掉。
+			if job.Background {
+				view := jobViewFromRecord(job, job.Output)
+				return formatCommandFinalText(view, true), cleanup
+			}
 			return i18n.L("opsagent.history_job_interrupted", nil), cleanup
 		default:
 			view := jobViewFromRecord(job, job.Output)

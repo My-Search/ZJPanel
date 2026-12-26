@@ -372,7 +372,7 @@ func (s *Server) regFirewallAdmin() {
 		{Name: "state_get", Desc: "读取主机防火墙完整状态（期望+实际）"},
 		{Name: "revisions", Desc: "读取防火墙变更 revision 历史"},
 		{Name: "proxy_ports", Desc: "读取 nginx 正在反代的端口（判断是否需对外放行）"},
-		{Name: "apply", Desc: "一键应用防火墙策略（dedman 倒计时，需 confirm=true）", Dest: true},
+		{Name: "apply", Desc: "一键应用防火墙策略（dedman 倒计时，危险动作）", Dest: true},
 		{Name: "confirm", Desc: "确认本次应用，取消自动回滚", Mut: true},
 		{Name: "rollback", Desc: "立即回滚到应用前现场", Dest: true},
 		{Name: "takeover", Desc: "接管 ufw/firewalld", Dest: true},

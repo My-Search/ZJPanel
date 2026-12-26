@@ -163,7 +163,7 @@ func TestRecoverToolHistoryKeepsTargetStateUnknown(t *testing.T) {
 	if err := s.db.Create(row).Error; err != nil {
 		t.Fatal(err)
 	}
-	job := &model.OpsAgentJob{SessionID: sess.ID, Kind: "command", Status: "running", Background: true, ToolMessageID: row.ID}
+	job := &model.OpsAgentJob{SessionID: sess.ID, Kind: "command", Status: "running", Background: true, Output: "building...\n", ToolMessageID: row.ID}
 	if err := s.db.Create(job).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -182,12 +182,45 @@ func TestRecoverToolHistoryKeepsTargetStateUnknown(t *testing.T) {
 	}
 	var got model.OpsAgentMessage
 	s.db.First(&got, row.ID)
-	if got.Content != i18n.L("opsagent.history_job_interrupted", nil) {
-		t.Fatalf("命令状态应未知（面板失去跟踪），实际 %q", got.Content)
+	if !strings.Contains(got.Content, "【后台命令已中断】") || !strings.Contains(got.Content, "building...") {
+		t.Fatalf("中断回执应保留状态未知说明与中断前输出，实际 %q", got.Content)
 	}
 	var jobNow model.OpsAgentJob
 	if err := s.db.First(&jobNow, job.ID).Error; err != nil || jobNow.Status != "interrupted" {
 		t.Fatalf("任务应标中断并保留列表: %+v %v", jobNow, err)
+	}
+}
+
+// 面板重启后：运行中任务标中断，但落库的尾部输出保留并结算到工具行。
+func TestRecoverToolHistoryKeepsPersistedOutput(t *testing.T) {
+	s := &Service{db: testDB(t)}
+	sess := mustSession(t, s, "重启恢复", "running")
+	row := &model.OpsAgentMessage{SessionID: sess.ID, Role: "tool", ToolName: "host_exec",
+		Content: "已转后台", Meta: metaOf(map[string]any{"callId": "c1", "pending": true, "pendingActive": true, "phase": "dispatching"})}
+	if err := s.db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := &model.OpsAgentJob{SessionID: sess.ID, Kind: "command", Status: "running", Background: true,
+		Command: "make build", Output: "compiling pkg/a\ncompiling pkg/b\n", ToolMessageID: row.ID}
+	if err := s.db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recoverToolHistory(); err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	var jobNow model.OpsAgentJob
+	if err := s.db.First(&jobNow, job.ID).Error; err != nil || jobNow.Status != "interrupted" || !strings.Contains(jobNow.Output, "compiling pkg/b") {
+		t.Fatalf("中断后应保留落库输出: %+v %v", jobNow, err)
+	}
+	var got model.OpsAgentMessage
+	if err := s.db.First(&got, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Content, "【后台命令已中断】") || !strings.Contains(got.Content, "compiling pkg/a") || !strings.Contains(got.Content, "compiling pkg/b") {
+		t.Fatalf("工具行应结算为中断并带重启前输出，实际 %q", got.Content)
+	}
+	if metaBool(got.Meta, "pendingActive") {
+		t.Fatalf("已中断任务不应继续占用 pendingActive: %s", got.Meta)
 	}
 }
 

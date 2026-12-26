@@ -12,14 +12,8 @@
         "admin": "管理 admin"
       },
       "generate": "生成新 Key",
-      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行危险动作（危险动作默认还需传 confirm=true）。开启「自动处置」后 admin Key 可免 confirm=true 直接执行危险动作，但仍受作用域与全程审计约束。旧 Key 未设置作用域时按 admin 兼容。",
-      "newKey": "新 Key（仅展示一次，请立即保存）：{key}",
-      "auto": "自动处置",
-      "autoOn": "已开启",
-      "autoOff": "已关闭",
-      "autoHint": "自动处置：admin Key 执行危险动作时免 confirm=true，仍受作用域与审计约束。",
-      "toggleFailed": "切换自动处置失败",
-      "toggleSuccess": "自动处置：{state}"
+      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行危险动作。外部 MCP 处置口径与内置运维 Agent「自动处置」模式一致：普通处置直接执行；危险动作（删除/恢复/防火墙应用等）受 AI 设置「允许自动执行危险动作」开关控制（默认关闭，关闭时直接拒绝）。全程审计。旧 Key 未设置作用域时按 admin 兼容。",
+      "newKey": "新 Key（仅展示一次，请立即保存）：{key}"
     },
     "keys": {
       "scope": "作用域",

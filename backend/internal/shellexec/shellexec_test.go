@@ -7,6 +7,43 @@ import (
 	"testing"
 )
 
+func TestWithEnvDefaultsFillsMissingAndEmpty(t *testing.T) {
+	got := withEnvDefaults(
+		[]string{"HOME=", "PATH=/usr/bin", "USER=alice"},
+		[]envDefault{
+			{key: "HOME", value: "/root"},
+			{key: "USER", value: "root"},
+			{key: "LOGNAME", value: "root"},
+			{key: "EMPTY", value: ""},
+		},
+	)
+	want := map[string]string{
+		"HOME":    "/root",
+		"PATH":    "/usr/bin",
+		"USER":    "alice",
+		"LOGNAME": "root",
+	}
+	for _, kv := range got {
+		k, v, _ := strings.Cut(kv, "=")
+		if _, ok := want[k]; ok {
+			if want[k] != v {
+				t.Fatalf("%s=%q，期望 %q", k, v, want[k])
+			}
+			delete(want, k)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("环境变量未补齐: %v（得到 %v）", want, got)
+	}
+}
+
+func TestWithEnvDefaultsDoesNotDuplicateKeys(t *testing.T) {
+	got := withEnvDefaults([]string{"HOME=/x", "HOME=/y"}, []envDefault{{key: "HOME", value: "/root"}})
+	if strings.Count(strings.Join(got, "\n"), "HOME=") != 2 || strings.Join(got, ",") != "HOME=/x,HOME=/y" {
+		t.Fatalf("已有环境变量应原样保留: %v", got)
+	}
+}
+
 func TestNewRejectsEmptyCommand(t *testing.T) {
 	if _, err := New("   ", "", ""); err == nil {
 		t.Fatal("空命令必须被拒绝")

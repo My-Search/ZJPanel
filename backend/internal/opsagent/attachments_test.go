@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"zjpanel/backend/internal/model"
@@ -286,4 +287,63 @@ func TestOversizeAttachmentRejected(t *testing.T) {
 		t.Fatal("超大图片应被拒绝")
 	}
 	_ = fmt.Sprintf("%v", err)
+}
+
+// write_file / edit_file 必须返回行数、sha256 与首尾行摘要，调用方无需再 cat/tail/wc 核对。
+func TestFileToolResponsesIncludeDigest(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir()}
+	p := filepath.Join(t.TempDir(), "a.conf")
+	res, err := s.ToolWriteFile(map[string]any{"path": p, "content": "first line\nlast line\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writeOut writeFileOutput
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &writeOut); err != nil {
+		t.Fatal(err)
+	}
+	if writeOut.Lines != 2 || writeOut.FirstLine != "first line" || writeOut.LastLine != "last line" || len(writeOut.SHA256) != 64 {
+		t.Fatalf("write_file 摘要字段异常: %+v", writeOut)
+	}
+	res, err = s.ToolEditFile(map[string]any{"path": p, "old_string": "last line", "new_string": "tail line"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var editOut editFileOutput
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &editOut); err != nil {
+		t.Fatal(err)
+	}
+	if editOut.Lines != 2 || editOut.LastLine != "tail line" || len(editOut.SHA256) != 64 || editOut.SHA256 == writeOut.SHA256 {
+		t.Fatalf("edit_file 摘要字段异常: %+v", editOut)
+	}
+}
+
+// edit_file 失配/多处匹配要给出可操作定位：最近片段、行号、首个差异；多处给起始行。
+func TestEditFileDiagnostics(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir()}
+	p := filepath.Join(t.TempDir(), "main.go")
+	content := "package main\n\nfunc main() {\n    println(\"hello\")\n}\n\nfunc again() {\n    return\n}\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.ToolEditFile(map[string]any{
+		"path": p, "old_string": "func main() {\n\tprintln(\"hello\")", "new_string": "x",
+	})
+	if err == nil {
+		t.Fatal("失配应报错")
+	}
+	msg := err.Error()
+	for _, want := range []string{"最接近的匹配位于第 3-4 行", "首个差异位置：第 4 行", "缩进或空白不一致", "    4 |     println"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("失配诊断缺少 %q:\n%s", want, msg)
+		}
+	}
+	_, err = s.ToolEditFile(map[string]any{
+		"path": p, "old_string": "func ", "new_string": "fn ",
+	})
+	if err == nil {
+		t.Fatal("多处匹配应报错")
+	}
+	if msg := err.Error(); !strings.Contains(msg, "匹配到 2 处") || !strings.Contains(msg, "起始行：3、7") {
+		t.Fatalf("多处匹配诊断缺少起始行号: %s", msg)
+	}
 }

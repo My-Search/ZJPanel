@@ -12,14 +12,8 @@
         "admin": "Admin admin"
       },
       "generate": "Generate new Key",
-      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions (dangerous actions normally require confirm=true). Auto-dispose (auto=true) lets an admin Key skip confirm=true on dangerous actions; it still obeys scope and is fully audited. Legacy keys without a scope are treated as admin.",
-      "newKey": "New Key (shown only once, save it now): {key}",
-      "auto": "Auto-dispose",
-      "autoOn": "On",
-      "autoOff": "Off",
-      "autoHint": "Auto-dispose: skip confirm=true for dangerous actions; still requires admin scope and is fully audited.",
-      "toggleFailed": "Failed to update auto-dispose",
-      "toggleSuccess": "Auto-dispose: {state}"
+      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions. External MCP follows the same disposition policy as the built-in ops agent's Auto mode: normal changes run directly; dangerous actions (delete/restore/firewall apply, etc.) are controlled by the AI setting \"Allow automatic destructive actions\" (off by default; rejected when off). Fully audited. Legacy keys without a scope are treated as admin.",
+      "newKey": "New Key (shown only once, save it now): {key}"
     },
     "keys": {
       "scope": "Scope",

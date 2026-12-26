@@ -100,6 +100,36 @@ func TestToolReadFileWindowPagination(t *testing.T) {
 	}
 }
 
+// 读源码片段：offset+limit 一次取行区间，lineNumbers=true 直接带「行号<TAB>」。
+func TestToolReadFileLineNumbers(t *testing.T) {
+	s := &Service{db: testDB(t), dataDir: t.TempDir()}
+	p, lines := makeLogFile(t, 30, "src")
+	res, err := s.ToolReadFile(map[string]any{"path": p, "offset": 10, "limit": 3, "lineNumbers": true})
+	if err != nil {
+		t.Fatalf("读取失败: %v", err)
+	}
+	out := decodeRead(t, res.Content[0].Text)
+	want := fmt.Sprintf("10\t%s\n11\t%s\n12\t%s", lines[9], lines[10], lines[11])
+	if out.Content != want {
+		t.Fatalf("带行号内容不符:\n got=%q\nwant=%q", out.Content, want)
+	}
+	if out.Range == nil || out.Range.Start != 10 || out.Range.End != 12 {
+		t.Fatalf("range 不符: %+v", out.Range)
+	}
+	if !strings.Contains(out.Note, "行号") {
+		t.Fatalf("应提示已带行号: %q", out.Note)
+	}
+	// tailLines 无法确定起始行号时不能编造行号，给出说明即可。
+	res, err = s.ToolReadFile(map[string]any{"path": p, "tailLines": 2, "lineNumbers": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = decodeRead(t, res.Content[0].Text)
+	if strings.Contains(out.Content, "\t") || !strings.Contains(out.Note, "无法确定起始行号") {
+		t.Fatalf("tail 不应编造行号: content=%q note=%q", out.Content, out.Note)
+	}
+}
+
 // 看日志末尾：tailLines 直接给最后 N 行，且不再声称"后面还有内容"。
 func TestToolReadFileTailLines(t *testing.T) {
 	s := &Service{db: testDB(t), dataDir: t.TempDir()}
