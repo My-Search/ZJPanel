@@ -300,6 +300,10 @@ func TestCancelBackgroundJob(t *testing.T) {
 	if err := s.db.Where("session_id = ?", parent.ID).First(&job).Error; err != nil {
 		t.Fatal(err)
 	}
+	live := s.commandJob(job.ID)
+	if live == nil {
+		t.Fatal("后台任务未登记运行句柄")
+	}
 	text := s.toolCancel(&parent, map[string]any{"targets": []any{fmt.Sprintf("cmd:%d", job.ID)}})
 	if !strings.Contains(text, "已终止") || !strings.Contains(text, "cmd:") {
 		t.Fatalf("cancel 结果不符: %s", text)
@@ -314,6 +318,14 @@ func TestCancelBackgroundJob(t *testing.T) {
 	}
 	if !strings.Contains(toolRow.Content, "后台命令已终止") {
 		t.Fatalf("工具行未同步终止状态: %s", toolRow.Content)
+	}
+	// 取消返回时 runCommandJob 才刚被唤醒：它还要走完 finish（终态落库、工具行回写、
+	// 广播/清理），done 关闭才算收尾。不等它，测试结束关库/清临时目录会和这些 SQLite
+	// 写入赛跑（CI 上偶发 TempDir RemoveAll: directory not empty + database is closed）。
+	select {
+	case <-live.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("后台任务取消后未在 2s 内收尾")
 	}
 }
 
