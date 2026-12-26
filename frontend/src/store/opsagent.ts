@@ -258,6 +258,7 @@ export interface ExtMCPStatus {
   toolCount: number
   readOnlyCount: number
   error: string
+  stale: boolean
   circuitOpenUntil: string
   lastCallError: string
 }

@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +22,8 @@ import (
 const (
 	jobTopic        = "backup-job"
 	maxJobLines     = 4000 // 单任务日志行缓冲上限
-	keepJobs        = 20   // 内存保留的历史任务数
+	keepJobs        = 20   // 保留的历史任务数（内存与落盘一致）
+	jobsFile        = "backup-jobs.json"
 	TriggerManual   = "manual"
 	TriggerSchedule = "schedule"
 )
@@ -46,7 +50,8 @@ type BackupJob struct {
 	errStr  string
 	endedAt time.Time
 	lines   []string
-	trimmed int // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
+	trimmed int           // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
+	done    chan struct{} // 任务 goroutine 完全收尾（含落盘/广播）时关闭
 }
 
 // JobView 任务快照：元信息 + 自全局行号 Since 起的输出行。
@@ -63,6 +68,35 @@ type JobView struct {
 	Start     int       `json:"start"` // Lines[0] 的全局行号
 	Since     int       `json:"since"` // 请求的起点
 	Lines     []string  `json:"lines"`
+}
+
+// jobRecord 持久化的任务摘要（不含日志行）：重启后仍可查询最近任务状态，
+// 与 schedule.lastRun 保持一致；运行中的任务重启后结算为中断。
+type jobRecord struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Target    string    `json:"target"`
+	Trigger   string    `json:"trigger"`
+	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt,omitempty"`
+}
+
+// jobStore 任务历史文件结构（版本化，损坏可丢弃重建）。
+type jobStore struct {
+	Version int         `json:"version"`
+	Jobs    []jobRecord `json:"jobs"`
+}
+
+// record 生成当前任务的持久化摘要（加锁读取可变字段）。
+func (j *BackupJob) record() jobRecord {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return jobRecord{
+		ID: j.ID, Kind: j.Kind, Target: j.Target, Trigger: j.Trigger,
+		Status: j.status, Error: j.errStr, StartedAt: j.StartedAt, EndedAt: j.endedAt,
+	}
 }
 
 // View 生成快照。since 为调用方已持有的全局行号；若落在被丢弃区段则返回现存全部行。
@@ -162,6 +196,121 @@ func (s *Service) JobSummaries() []JobView {
 	return out
 }
 
+// loadJobs 启动时加载最近任务摘要；运行中的任务（上次进程退出/重启遗留）
+// 标为 error 并注明「面板重启中断」，避免与 schedule.lastRun 矛盾。
+// 首次升级且尚无历史文件时，把旧的 schedule.lastRun 迁移为一条摘要，保证立刻一致。
+func (s *Service) loadJobs() {
+	if s.jobsPath == "" {
+		return
+	}
+	var store jobStore
+	data, err := os.ReadFile(s.jobsPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("读取备份任务历史失败", "path", s.jobsPath, "err", err)
+			return
+		}
+	} else if err := json.Unmarshal(data, &store); err != nil {
+		slog.Warn("备份任务历史损坏，已按空历史处理", "path", s.jobsPath, "err", err)
+		store = jobStore{}
+	}
+	changed := false
+	if len(store.Jobs) == 0 {
+		if rec, ok := s.legacyLastRunRecord(); ok {
+			store.Jobs = append(store.Jobs, rec)
+			changed = true
+		}
+	}
+	if len(store.Jobs) > keepJobs {
+		changed = true
+	}
+	jobs := make([]*BackupJob, 0, len(store.Jobs))
+	for _, rec := range store.Jobs {
+		if rec.ID == "" || len(jobs) >= keepJobs {
+			continue
+		}
+		status := rec.Status
+		switch status {
+		case "running":
+			status = "error"
+			rec.Error = i18n.L("job.backup.interrupted", nil)
+			changed = true
+		case "success", "error":
+		default:
+			status = "error"
+			changed = true
+		}
+		jobs = append(jobs, &BackupJob{
+			ID: rec.ID, Kind: rec.Kind, Target: rec.Target, Trigger: rec.Trigger,
+			StartedAt: rec.StartedAt, status: status, errStr: rec.Error, endedAt: rec.EndedAt,
+		})
+	}
+	sort.SliceStable(jobs, func(i, j int) bool {
+		return jobs[i].StartedAt.After(jobs[j].StartedAt)
+	})
+	s.jobsMu.Lock()
+	s.jobs = jobs
+	s.jobsMu.Unlock()
+	if changed {
+		s.persistJobs()
+	}
+}
+
+// legacyLastRunRecord 把旧版本仅存的 schedule.lastRun 转成一条任务摘要（一次性迁移）。
+func (s *Service) legacyLastRunRecord() (jobRecord, bool) {
+	lr := s.loadSchedule().LastRun
+	if lr == nil || lr.Time.IsZero() {
+		return jobRecord{}, false
+	}
+	status := "success"
+	errStr := ""
+	if !lr.OK {
+		status = "error"
+		errStr = lr.Error
+		if errStr == "" {
+			errStr = i18n.L("job.backup.failed", nil)
+		}
+	}
+	return jobRecord{
+		ID: fmt.Sprintf("schedule-%d", lr.Time.UnixMilli()), Kind: JobCreate,
+		Target: lr.Name, Trigger: TriggerSchedule, Status: status, Error: errStr,
+		StartedAt: lr.Time, EndedAt: lr.Time,
+	}, true
+}
+
+// persistJobs 原子写回任务摘要（只存摘要不存日志行；写前快照串行化，
+// 防止并发 start/finish 互相覆盖同一临时文件）。
+func (s *Service) persistJobs() {
+	if s.jobsPath == "" {
+		return
+	}
+	s.jobsFileMu.Lock()
+	defer s.jobsFileMu.Unlock()
+	s.jobsMu.Lock()
+	records := make([]jobRecord, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		records = append(records, j.record())
+	}
+	s.jobsMu.Unlock()
+	data, err := json.MarshalIndent(jobStore{Version: 1, Jobs: records}, "", "  ")
+	if err != nil {
+		slog.Warn("序列化备份任务历史失败", "err", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(s.jobsPath), 0o755); err != nil {
+		slog.Warn("创建备份任务历史目录失败", "path", s.jobsPath, "err", err)
+		return
+	}
+	tmp := s.jobsPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		slog.Warn("写入备份任务历史失败", "path", tmp, "err", err)
+		return
+	}
+	if err := os.Rename(tmp, s.jobsPath); err != nil {
+		slog.Warn("替换备份任务历史文件失败", "path", s.jobsPath, "err", err)
+	}
+}
+
 // startJob 注册并异步执行任务；已有任务运行中时拒绝。fn 返回 error 即任务失败。
 func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) error) (*BackupJob, error) {
 	s.activeMu.Lock()
@@ -179,6 +328,7 @@ func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) e
 		Trigger:   trigger,
 		StartedAt: time.Now(),
 		status:    "running",
+		done:      make(chan struct{}),
 	}
 	s.jobsMu.Lock()
 	s.jobs = append([]*BackupJob{job}, s.jobs...)
@@ -186,16 +336,19 @@ func (s *Service) startJob(kind, target, trigger string, fn func(j *BackupJob) e
 		s.jobs = s.jobs[:keepJobs]
 	}
 	s.jobsMu.Unlock()
+	s.persistJobs()
 
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				job.finish(i18n.E("job.backup.internal", map[string]any{"error": fmt.Sprint(r)}))
 			}
+			s.persistJobs()
 			s.jobDone(job)
 			s.activeMu.Lock()
 			s.active = false
 			s.activeMu.Unlock()
+			close(job.done)
 		}()
 		err := fn(job)
 		job.finish(err)

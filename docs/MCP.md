@@ -24,7 +24,7 @@ initialize instructions 只在存在插件组时附带展开提示；纯核心�
 
 组说明取自插件 `Meta.MCPToolsSummary`（外部插件 `plugin.yaml` 的 `mcpToolsSummary`），只描述真正注册成 MCP 工具的能力，不复用插件描述——避免模型照着「含前端页的完整能力」去调用不存在的工具。工具名统一 `<插件ID>_<工具名>`，插件内部重复写前缀会自动去重。
 
-**插件继承官方 MCP**：插件可在 `OnInit` 通过 `ctx.RegisterInheritedMCP(...)` 声明 HTTP/SSE 型远程 MCP（如 Cloudflare 官方 `https://mcp.cloudflare.com/mcp`，Code Mode 仅 `search`/`execute` 两个工具）。面板自动拉取工具清单，以 `<插件ID>_<声明ID>_<远端工具名>` 并入该插件收纳组；AI 运维与外部 `/mcp` 客户端同样经 `expand_tools` / `call_tool` 使用。URL、Token 与开关由插件自己的设置表单维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 读写），不进入设置页「外部 MCP」。未显式列入 `ReadOnlyTools` 的远端工具默认按处置类门控；工具数超过 `MaxTools`（默认 100）直接拒绝同步，防止 `?codemode=false` 灌入数千工具。工具快照只缓存清单与端点摘要，不保存 Token。Cloudflare 插件默认开启，可在插件设置关闭。
+**插件继承官方 MCP**：插件可在 `OnInit` 通过 `ctx.RegisterInheritedMCP(...)` 声明 HTTP/SSE 型远程 MCP（如 Cloudflare 官方 `https://mcp.cloudflare.com/mcp`：`search`、`docs`、`whoami`、`dns_records`、`d1_studio`、`workers_diagram` 为只读，`execute` 可执行任意 API 调用按处置类门控）。面板自动拉取工具清单，以 `<插件ID>_<声明ID>_<远端工具名>` 并入该插件收纳组；AI 运维与外部 `/mcp` 客户端同样经 `expand_tools` / `call_tool` 使用。URL、Token 与开关由插件自己的设置表单维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 读写），不进入设置页「外部 MCP」。未显式列入 `ReadOnlyTools` 的远端工具默认按处置类门控；工具数超过 `MaxTools`（默认 100）直接拒绝同步，防止 `?codemode=false` 灌入数千工具。工具快照只缓存清单与端点摘要，不保存 Token。Cloudflare 插件默认开启，可在插件设置关闭。
 
 API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作。旧 Key 未设置作用域时按 admin 兼容；建议新 Key 默认 read，按需升级。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。
 

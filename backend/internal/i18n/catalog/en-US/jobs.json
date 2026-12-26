@@ -16,6 +16,7 @@
   "job.backup.list_sep": ", ",
   "job.backup.free_unknown": "unknown",
   "job.backup.failed": "Backup job failed",
+  "job.backup.interrupted": "Interrupted by panel restart",
   "job.backup.internal": "Internal error: {error}",
   "job.backup.busy": "Another backup job is running; wait for it to finish",
   "job.backup.gdrive_chunk": "Drive upload chunk {i}/{n} ({done}/{total})",

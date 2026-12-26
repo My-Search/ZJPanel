@@ -3,7 +3,7 @@
 > 版本：v1.0.0（2026-12-09）
 > 状态：**已实施，待真实 Cloudflare Token 验收**
 > 关联模块：`backend/sdk/plugin`、`backend/internal/plugin`、`backend/internal/inheritedmcp`、`backend/internal/mcp`、`backend/internal/extmcp`、`backend/internal/http/routes_mcp.go`、`backend/plugins/cloudflare`、`frontend/src/views/PluginsPage.vue`
-> 目标场景：Cloudflare 插件自带官方 MCP（`https://mcp.cloudflare.com/mcp`），用户不再手动在「外部 MCP」里添加，AI 运维与外部 `/mcp` 客户端都能直接使用官方 `search`/`execute`。
+> 目标场景：Cloudflare 插件自带官方 MCP（`https://mcp.cloudflare.com/mcp`），用户不再手动在「外部 MCP」里添加，AI 运维与外部 `/mcp` 客户端都能直接使用官方只读工具与 `execute`。
 
 ---
 
@@ -12,7 +12,7 @@
 1. **插件自己声明、面板自动接入**：插件在 `OnInit` 调 `ctx.RegisterInheritedMCP(sdk.InheritedMCP{...})`，面板在插件启用后登录远端 MCP、拉取工具清单，并以 `<插件ID>_<声明ID>_<远端工具名>` 注册进 `plugin:<插件ID>` 收纳组。
 2. **进插件组，而不是 `ext_` 通道**：继承工具与插件现有工具同组、同权限模型；AI 运维 Agent 与外部 `/mcp` 客户端都通过 `expand_tools` / `call_tool` 使用，`/mcp` 的 `read / write / admin` 作用域与审计照常生效。
 3. **配置随插件设置走**：URL、Token、开关由插件自己的 `SettingDef` 表单声明与维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 管理），不新增中央「外部 MCP」条目；手动添加第三方 MCP 的现有能力完全不变。
-4. **默认从严**：除插件显式列在 `ReadOnlyTools` 里的工具外，继承工具一律 `Mutating=true`；不信任远端 `annotations`。Cloudflare 只把 `search` 声明为只读，`execute` 按处置类处理。
+4. **默认从严**：除插件显式列在 `ReadOnlyTools` 里的工具外，继承工具一律 `Mutating=true`；不信任远端 `annotations`。Cloudflare 把 `search`、`docs`、`whoami`、`dns_records`、`d1_studio`、`workers_diagram` 声明为只读，`execute` 按处置类处理。
 5. **可用性优先**：插件启用时先用磁盘快照注册工具（重启面板不依赖网络），再异步刷新；远端故障保留旧工具并记录状态，不影响插件原有能力。
 
 ## 2. 与「外部 MCP」的边界
@@ -132,7 +132,7 @@ Disable / StopAll:
   - `official_mcp`（switch，默认 `true`）：开启后继承官方 MCP；关闭只保留 6 个精选工具。
   - `official_mcp_token`（password，可选）：留空复用 `api_token`；需要更宽权限（如 `Account Resources: Read`）时单独填。
   - `official_mcp_url`（text，可选）：留空 `https://mcp.cloudflare.com/mcp`；支持反代/加速地址，禁止 `?codemode=false`。
-- 声明：`ID=official`、`Name=Cloudflare 官方 MCP`、`Transport=http`、`AuthMode=bearer`、`TimeoutSec=60`、`ReadOnlyTools=["search"]`、`MaxTools=100`。
+- 声明：`ID=official`、`Name=Cloudflare 官方 MCP`、`Transport=http`、`AuthMode=bearer`、`TimeoutSec=60`、`ReadOnlyTools=["search","docs","whoami","dns_records","d1_studio","workers_diagram"]`、`MaxTools=100`。
 - 官方 Token 注意：支持用户/账号 API Token（Bearer）；开启 Client IP Address Filtering 的 Token 不受官方 MCP 支持；账号 Token 建议带 `Account Resources: Read` 以便自动识别账号。
 - 无 `api_token` 且无 `official_mcp_token` 时只记日志跳过，不影响插件原有工具。
 

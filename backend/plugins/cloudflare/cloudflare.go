@@ -216,8 +216,16 @@ func (p *Plugin) inheritedMCPDef() (sdk.InheritedMCP, bool) {
 		AuthMode:   "bearer",
 		Token:      token,
 		TimeoutSec: 60,
-		// Code Mode 的 search 是只读检索；execute 可执行任意 API 调用，默认按处置类处理。
-		ReadOnlyTools: []string{"search"},
+		// 官方 MCP 的只读工具：Code Mode 的 search、文档/账号/只读查询类辅助工具；
+		// execute 可执行任意 API 调用，默认按处置类处理。
+		ReadOnlyTools: []string{
+			"search",
+			"docs",
+			"whoami",
+			"dns_records",
+			"d1_studio",
+			"workers_diagram",
+		},
 		// 防 ?codemode=false 把约 3000 个端点工具灌进注册表。
 		MaxTools: 100,
 	}, true

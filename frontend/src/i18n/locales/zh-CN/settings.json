@@ -420,6 +420,7 @@
         "statusSummary": "工具 {tools} 个 · 只读 {readOnly} 个 · 同步 {synced}",
         "protocolSuffix": " · 协议 {protocol}",
         "syncError": "同步错误：{error}",
+        "staleWarning": "工具清单已超过 7 天未重新同步，点「同步工具」刷新",
         "lastCall": "最近调用：{error}",
         "syncTools": "同步工具",
         "deleteServerConfirm": "删除该 Server？",

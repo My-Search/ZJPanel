@@ -420,6 +420,7 @@
         "statusSummary": "{tools} tools · {readOnly} read-only · {synced} synced",
         "protocolSuffix": " · protocol {protocol}",
         "syncError": "Sync error: {error}",
+        "staleWarning": "Tool list has not been re-synced for over 7 days. Click \"Sync tools\" to refresh.",
         "lastCall": "Last call: {error}",
         "syncTools": "Sync tools",
         "deleteServerConfirm": "Delete this server?",

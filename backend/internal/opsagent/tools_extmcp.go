@@ -32,7 +32,7 @@ func (s *Service) extManageAllTools() []agentTool {
 	return []agentTool{
 		{
 			Name:    "extmcp_list",
-			Desc:    "查看面板外部 MCP 配置：Server 列表、传输类型、启用状态、同步时间、工具数、只读数与错误；密钥只显示是否已设置，不回显明文。",
+			Desc:    "查看面板外部 MCP 配置：Server 列表、传输类型、启用状态、同步时间、是否过期（超过 7 天未同步）、工具数、只读数与错误；密钥只显示是否已设置，不回显明文。",
 			Schema:  map[string]any{"type": "object", "properties": map[string]any{}},
 			Builtin: true, Source: "builtin",
 		},

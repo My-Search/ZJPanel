@@ -43,6 +43,7 @@ type fakeMCP struct {
 	tools       []ToolSpec
 	lastAuth    string
 	slow        time.Duration
+	listDelay   time.Duration
 }
 
 func newFakeMCP(t *testing.T) (*fakeMCP, *httptest.Server) {
@@ -105,6 +106,16 @@ func newFakeMCP(t *testing.T) (*fakeMCP, *httptest.Server) {
 		}
 		switch req.Method {
 		case "tools/list":
+			f.mu.Lock()
+			delay := f.listDelay
+			f.mu.Unlock()
+			if delay > 0 {
+				select {
+				case <-time.After(delay):
+				case <-r.Context().Done():
+					return
+				}
+			}
 			writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": listToolsResult{Tools: f.tools}})
 		case "tools/call":
 			name, _ := req.Params["name"].(string)
@@ -305,6 +316,88 @@ func TestProviderRestartPreloadAndImmutableID(t *testing.T) {
 	renamed.PrevID = "fake"
 	if err := p2.SaveConfig(Config{Version: 1, Servers: []Server{renamed}}); err == nil {
 		t.Fatal("PrevID 改名未被拒")
+	}
+}
+
+// TestProviderStartAutoSyncsEnabled Start 仅加载快照不阻塞，已启用 Server 在后台自动刷新；停用 Server 不拉取。
+func TestProviderStartAutoSyncsEnabled(t *testing.T) {
+	f, ts := newFakeMCP(t)
+	f.mu.Lock()
+	f.listDelay = 500 * time.Millisecond
+	wantTools := len(f.tools)
+	f.mu.Unlock()
+
+	db := testDB(t)
+	box := pkg.NewSecretBox([]byte("0123456789abcdef0123456789abcdef"))
+	dir := t.TempDir()
+	srv := Server{ID: "fake", Name: "Fake", Enabled: true, Transport: TransportHTTP, URL: ts.URL,
+		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll}
+	off := Server{ID: "off", Name: "Off", Enabled: false, Transport: TransportHTTP, URL: ts.URL,
+		AuthMode: AuthNone, AllowPrivate: true, ToolMode: ToolModeAll}
+	if err := saveConfig(db, Config{Version: 1, Servers: []Server{srv, off}}); err != nil {
+		t.Fatalf("写入配置失败: %v", err)
+	}
+	p := New(db, box, dir)
+	defer p.CloseAll()
+	start := time.Now()
+	p.Start()
+	if d := time.Since(start); d >= 400*time.Millisecond {
+		t.Fatalf("Start 等待了远端同步，耗时 %v", d)
+	}
+	if st := p.Status("fake"); !st.SyncedAt.IsZero() {
+		t.Fatalf("Start 返回时不应已完成同步: %+v", st)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for p.Status("fake").SyncedAt.IsZero() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	st := p.Status("fake")
+	if st.ToolCount != wantTools || st.SyncedAt.IsZero() || st.Stale {
+		t.Fatalf("启动自动同步异常: %+v", st)
+	}
+	if ost := p.Status("off"); ost.ToolCount != 0 || !ost.SyncedAt.IsZero() {
+		t.Fatalf("停用 Server 不应自动同步: %+v", ost)
+	}
+}
+
+// TestProviderStatusStaleAfterSevenDays 已启用 Server 的快照超过 7 天标 stale；刚同步、停用或未同步不标。
+func TestProviderStatusStaleAfterSevenDays(t *testing.T) {
+	p, _, _, _ := newTestProvider(t)
+	mk := func(id string, enabled bool) Server {
+		return Server{ID: id, Name: id, Enabled: enabled, Transport: TransportHTTP,
+			URL: "https://example.com/mcp", ToolMode: ToolModeAll}
+	}
+	p.ResetForTest(Config{Version: 1, Servers: []Server{mk("fresh", true), mk("old", true), mk("off", false)}})
+	now := time.Now()
+	oldAt := now.Add(-syncStaleAfter - time.Hour)
+	p.SetCacheForTest(CacheEntry{SyncedAt: now.Add(-time.Hour)}, "fresh")
+	p.SetCacheForTest(CacheEntry{SyncedAt: oldAt}, "old")
+	p.SetCacheForTest(CacheEntry{SyncedAt: oldAt}, "off")
+	if !p.Status("old").Stale {
+		t.Fatalf("超过 7 天未同步应标过期: %+v", p.Status("old"))
+	}
+	if p.Status("fresh").Stale {
+		t.Fatalf("刚同步不应标过期: %+v", p.Status("fresh"))
+	}
+	if p.Status("off").Stale {
+		t.Fatalf("停用 Server 不应标过期: %+v", p.Status("off"))
+	}
+	foundOld := false
+	for _, v := range p.View() {
+		switch v.ID {
+		case "old":
+			foundOld = true
+			if !v.Status.Stale {
+				t.Fatalf("View 未透传 stale: %+v", v.Status)
+			}
+		case "fresh":
+			if v.Status.Stale {
+				t.Fatalf("View 误标过期: %+v", v.Status)
+			}
+		}
+	}
+	if !foundOld {
+		t.Fatal("View 缺少 old Server")
 	}
 }
 

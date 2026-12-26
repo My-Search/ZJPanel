@@ -120,10 +120,12 @@ type Service struct {
 	bus *bus.Bus
 
 	// 任务注册表与全局互斥：同一时刻只允许一个备份任务。
-	jobsMu   sync.Mutex
-	jobs     []*BackupJob // 新→旧
-	activeMu sync.Mutex
-	active   bool
+	jobsMu     sync.Mutex
+	jobs       []*BackupJob // 新→旧
+	jobsPath   string       // 最近任务摘要持久化路径（DataDir/backup-jobs.json）
+	jobsFileMu sync.Mutex   // 串行化任务摘要文件写入，避免并发 start/finish 抢同一 .tmp
+	activeMu   sync.Mutex
+	active     bool
 
 	// 定时备份调度器（boot 注入共享 cron；可为 nil，保存配置仍生效仅不调度）。
 	schedMu sync.Mutex
@@ -138,16 +140,19 @@ type Service struct {
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, hub *ws.Hub, eventBus *bus.Bus) *Service {
-	return &Service{
+	s := &Service{
 		cfg:        cfg,
 		db:         db,
 		box:        box,
 		backupsDir: filepath.Join(cfg.DataDir, "backups"),
+		jobsPath:   filepath.Join(cfg.DataDir, jobsFile),
 		hub:        hub,
 		bus:        eventBus,
 
 		providerFactory: NewProvider,
 	}
+	s.loadJobs()
+	return s
 }
 
 // remoteProvider 构造当前配置的远程存储 Provider（测试可替换 providerFactory）。

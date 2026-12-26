@@ -311,6 +311,7 @@
             {{ t('settings.ai.extmcp.statusSummary', { tools: s.status.toolCount, readOnly: s.status.readOnlyCount, synced: syncedText(s) }) }}
             <span v-if="s.status.protocol">{{ t('settings.ai.extmcp.protocolSuffix', { protocol: s.status.protocol }) }}</span>
           </div>
+          <div v-if="s.status.stale" class="ai-ext-warn">{{ t('settings.ai.extmcp.staleWarning') }}</div>
           <div v-if="s.status.error" class="ai-ext-err">{{ t('settings.ai.extmcp.syncError', { error: s.status.error }) }}</div>
           <div v-if="s.status.lastCallError" class="ai-ext-err">{{ t('settings.ai.extmcp.lastCall', { error: s.status.lastCallError }) }}</div>
         </div>
@@ -948,6 +949,7 @@ const extBadge = (s: ExtMCPServerView): 'success' | 'warning' | 'error' | 'defau
   const until = s.status.circuitOpenUntil ? new Date(s.status.circuitOpenUntil).getTime() : 0
   if (until > Date.now()) return 'error'
   if (s.status.error) return 'warning'
+  if (s.status.stale) return 'warning'
   if (!s.status.syncedAt || new Date(s.status.syncedAt).getFullYear() < 2000) return 'default'
   return 'success'
 }
@@ -1326,6 +1328,7 @@ onMounted(load)
 .ai-ext-url { font-size: 12px; color: var(--color-slate); margin-top: 3px; word-break: break-all; }
 .ai-ext-meta { font-size: 11px; color: var(--color-slate); margin-top: 3px; }
 .ai-ext-err { font-size: 11px; color: #cf1322; margin-top: 3px; word-break: break-all; }
+.ai-ext-warn { font-size: 11px; color: #d48806; margin-top: 3px; word-break: break-all; }
 .ai-ext-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 .ai-ext-grid :deep(.ant-form-item) { margin-bottom: 12px; }
 .ai-ext-clear { margin: -4px 0 12px; }

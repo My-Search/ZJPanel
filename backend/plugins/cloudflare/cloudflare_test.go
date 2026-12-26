@@ -252,7 +252,16 @@ func TestInheritedMCPDef(t *testing.T) {
 	if def.Token != "test-token" {
 		t.Fatalf("留空 official_mcp_token 应复用 api_token，实际 %q", def.Token)
 	}
-	if len(def.ReadOnlyTools) != 1 || def.ReadOnlyTools[0] != "search" || def.MaxTools != 100 {
+	gotReadOnly := map[string]bool{}
+	for _, name := range def.ReadOnlyTools {
+		gotReadOnly[name] = true
+	}
+	for _, want := range []string{"search", "docs", "whoami", "dns_records", "d1_studio", "workers_diagram"} {
+		if !gotReadOnly[want] {
+			t.Fatalf("只读清单缺少 %q: %+v", want, def.ReadOnlyTools)
+		}
+	}
+	if len(def.ReadOnlyTools) != 6 || def.MaxTools != 100 {
 		t.Fatalf("只读清单/工具上限不符: %+v", def)
 	}
 

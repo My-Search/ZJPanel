@@ -16,6 +16,7 @@
   "job.backup.list_sep": "、",
   "job.backup.free_unknown": "未知",
   "job.backup.failed": "备份任务失败",
+  "job.backup.interrupted": "面板重启中断",
   "job.backup.internal": "内部错误：{error}",
   "job.backup.busy": "已有备份任务在执行中，请等待完成后再操作",
   "job.backup.gdrive_chunk": "Drive 上传分片 {i}/{n}（{done}/{total}）",

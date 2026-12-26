@@ -25,6 +25,7 @@ const (
 	circuitCooldown  = 60 * time.Second
 	maxServers       = 20
 	maxDescRunes     = 600
+	syncStaleAfter   = 7 * 24 * time.Hour
 )
 
 // Tool 暴露给 Agent 的外部工具（含防御门控所需的 Mutating 与来源信息）。
@@ -64,6 +65,7 @@ type StatusView struct {
 	ToolCount        int       `json:"toolCount"`
 	ReadOnlyCount    int       `json:"readOnlyCount"`
 	Error            string    `json:"error"`
+	Stale            bool      `json:"stale"`
 	CircuitOpenUntil time.Time `json:"circuitOpenUntil"`
 	LastCallError    string    `json:"lastCallError"`
 }
@@ -133,13 +135,14 @@ type Provider struct {
 	box       *pkg.SecretBox
 	cachePath string
 
-	mu      sync.RWMutex
-	cfg     Config
-	cache   Cache
-	tools   []Tool
-	mapping map[string]int
-	clients map[string]rpcClient
-	runtime map[string]*runtimeState
+	mu             sync.RWMutex
+	cfg            Config
+	cache          Cache
+	tools          []Tool
+	mapping        map[string]int
+	clients        map[string]rpcClient
+	runtime        map[string]*runtimeState
+	cachePersistMu sync.Mutex // 串行化快照写入，避免多 Server 并发同步抢同一 .tmp
 }
 
 // New 创建 Provider（尚未加载配置；boot 装配后调用 Start 预热）。
@@ -155,13 +158,15 @@ func New(db *gorm.DB, box *pkg.SecretBox, dataDir string) *Provider {
 	}
 }
 
-// Start 加载配置与磁盘快照并预热映射（重启后挂起的 confirm 确认单仍能找回目标工具）。
+// Start 加载配置与磁盘快照并预热映射（重启后挂起的 confirm 确认单仍能找回目标工具），
+// 随后在后台异步同步已启用的 Server（不阻塞启动；失败只记录状态）。
 func (p *Provider) Start() {
 	p.mu.Lock()
 	p.cfg = loadConfig(p.db)
 	p.cache = p.loadCache()
 	p.rebuildLocked()
 	p.mu.Unlock()
+	p.syncEnabledAsync()
 }
 
 // ResetForTest 仅测试使用：替换配置并重建（不写库）。
@@ -230,6 +235,9 @@ func (p *Provider) statusLocked(s Server) StatusView {
 		if s.ReadOnly(t.Name) {
 			st.ReadOnlyCount++
 		}
+	}
+	if s.Enabled && !entry.SyncedAt.IsZero() && time.Since(entry.SyncedAt) > syncStaleAfter {
+		st.Stale = true
 	}
 	if rt != nil {
 		st.CircuitOpenUntil = rt.openUntil
@@ -791,26 +799,44 @@ func (p *Provider) mergeConfig(in Config) (Config, error) {
 	return out, nil
 }
 
-func (p *Provider) syncEnabled() {
+func (p *Provider) syncEnabledIDs() []string {
 	p.mu.RLock()
-	servers := append([]Server{}, p.cfg.Servers...)
-	p.mu.RUnlock()
-	var wg sync.WaitGroup
-	for _, s := range servers {
-		if !s.Enabled {
-			continue
+	defer p.mu.RUnlock()
+	ids := make([]string, 0, len(p.cfg.Servers))
+	for _, s := range p.cfg.Servers {
+		if s.Enabled {
+			ids = append(ids, s.ID)
 		}
+	}
+	return ids
+}
+
+func (p *Provider) syncOne(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if _, err := p.Sync(ctx, id); err != nil {
+		slog.Warn("外部 MCP 同步失败", "server", id, "err", err)
+	}
+}
+
+// syncEnabled 保存配置后同步所有已启用 Server（调用方等待完成）。
+func (p *Provider) syncEnabled() {
+	var wg sync.WaitGroup
+	for _, id := range p.syncEnabledIDs() {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-			defer cancel()
-			if _, err := p.Sync(ctx, id); err != nil {
-				slog.Warn("外部 MCP 同步失败", "server", id, "err", err)
-			}
-		}(s.ID)
+			p.syncOne(id)
+		}(id)
 	}
 	wg.Wait()
+}
+
+// syncEnabledAsync 面板启动后在后台刷新已启用 Server 的工具快照，不阻塞启动。
+func (p *Provider) syncEnabledAsync() {
+	for _, id := range p.syncEnabledIDs() {
+		go p.syncOne(id)
+	}
 }
 
 // rebuildLocked 由配置 + 快照重建工具表与反向映射。调用方必须持写锁。
@@ -1142,6 +1168,8 @@ func (p *Provider) persistCache() {
 	if p.cachePath == "" {
 		return
 	}
+	p.cachePersistMu.Lock()
+	defer p.cachePersistMu.Unlock()
 	p.mu.RLock()
 	data, err := json.MarshalIndent(p.cache, "", "  ")
 	p.mu.RUnlock()
