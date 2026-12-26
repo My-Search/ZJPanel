@@ -170,10 +170,11 @@ type NotifyTab = 'unread' | 'read'
 const tab = ref<NotifyTab>('unread')
 const displayList = computed(() => (tab.value === 'unread' ? notify.unreadList : notify.readList))
 
-// 加载指定 tab 数据；打开弹窗只拉未读，切到已读 tab 时才拉已读
-async function loadTab(target: NotifyTab) {
+// 加载指定 tab 数据；打开弹窗只拉未读，切到已读 tab 时才拉已读。
+// quiet=true 用于 WS 推送触发的后台刷新：失败不弹全局提示（弹窗开着时下一轮 WS 帧/重开再拉）。
+async function loadTab(target: NotifyTab, quiet = false) {
   loading.value = true
-  try { await notify.fetchList(target, 30) } finally { loading.value = false }
+  try { await notify.fetchList(target, 30, quiet) } finally { loading.value = false }
 }
 async function switchTab(next: NotifyTab) {
   if (tab.value === next) return
@@ -289,7 +290,7 @@ let stopWs: (() => void) | null = null
 stopWs = wsTopic('notify', () => {
   notify.fetchUnread()
   // 弹窗开着时刷新当前 tab；未读 tab 才需要即时刷新（已读不会因推送变化）
-  if (popOpen.value && tab.value === 'unread') loadTab('unread')
+  if (popOpen.value && tab.value === 'unread') loadTab('unread', true)
 })
 // 点击铃铛与通知面板以外区域 → 收起通知列表
 const bellWrap = ref<HTMLElement | null>(null)

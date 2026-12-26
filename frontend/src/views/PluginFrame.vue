@@ -9,7 +9,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { get } from '../api'
+import { getQuiet } from '../api'
 import { currentLocale } from '../i18n'
 
 const route = useRoute()
@@ -18,7 +18,7 @@ const route = useRoute()
 const ver = ref('')
 const ready = ref(false)
 onMounted(async () => {
-  try { ver.value = (await get<any>('/api/update/current')).version || '' } catch { /* 取不到则不加戳 */ }
+  try { ver.value = (await getQuiet<any>('/api/update/current')).version || '' } catch { /* 取不到则不加戳 */ }
   ready.value = true
 })
 const frameSrc = computed(() => {

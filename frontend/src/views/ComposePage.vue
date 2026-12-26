@@ -52,7 +52,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { get, post } from '../api'
+import { get, getQuiet, post } from '../api'
 
 const { t } = useI18n()
 const projects = ref<any[]>([])
@@ -107,7 +107,9 @@ const action = async (r: any, act: string) => {
   // 操作已转为后台任务：轮询快照直至终态（实时流式视图在应用页）
   let since = 0
   for (;;) {
-    const res: any = await get(`/api/compose/${r.id}/job`, { since })
+    // 1s 轮询兜底：后台自动请求，失败静默退出循环（不再弹全局 toast）
+    let res: any
+    try { res = await getQuiet(`/api/compose/${r.id}/job`, { since }) } catch { break }
     const job = res?.job
     if (!res?.found || !job) break
     for (const line of job.lines || []) outContent.value += line + '\n'

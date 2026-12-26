@@ -362,7 +362,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { get, post, sseTopic, upload } from '../api'
+import { get, getQuiet, post, sseTopic, upload } from '../api'
 import { fmtBytes, fmtNumber, fmtTime } from '../utils/format'
 import { intlLocale } from '../i18n'
 import { timezoneOption } from '../utils/timezone'
@@ -405,7 +405,8 @@ const treeData = computed(() =>
 )
 watch(treeData, (d) => { treeExpanded.value = d.map((n: any) => n.key) })
 const loadTree = async () => {
-  try { treeSummary.value = await get('/api/logmap/summary', { minutes: 1440, recent: 0, paths: 1 }) } catch { /* 拦截器提示 */ }
+  // 60s 轮询 + 首屏加载：摘要树失败静默，等下一轮/SSE 流补齐
+  try { treeSummary.value = await getQuiet('/api/logmap/summary', { minutes: 1440, recent: 0, paths: 1 }) } catch { /* 后台刷新失败静默 */ }
 }
 let treeTimer: any = null
 
@@ -1573,12 +1574,17 @@ const onChartOver = (p: any) => {
   if (f?.key) openInspect(f)
 }
 
+// 15s 轮询 + 首屏兜底拉摘要：后台自动请求，失败静默保留上一帧（SSE 流与下一轮定时器会补上）
 const load = async () => {
-  summary.value = await get('/api/logmap/summary', {
-    minutes: minutes.value,
-    recent: 50,
-    detail: 1, // 仪表盘与地图页都要能悬停查看请求明细（UA/Referer 随 recent 返回）
-  })
+  let next: any
+  try {
+    next = await getQuiet('/api/logmap/summary', {
+      minutes: minutes.value,
+      recent: 50,
+      detail: 1, // 仪表盘与地图页都要能悬停查看请求明细（UA/Referer 随 recent 返回）
+    })
+  } catch { return }
+  summary.value = next
   seedCapture(summary.value.recent)
   geoLoaded.value = summary.value.geoLoaded
   if (summary.value.serverLoc?.length === 2) {

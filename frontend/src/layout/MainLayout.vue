@@ -86,7 +86,7 @@
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
-import { get, getQuiet, put, fmtVer, wsTopic } from '../api'
+import { getQuiet, put, fmtVer, wsTopic } from '../api'
 import { browserLocale, currentLocale, hasLocaleOverride, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
 import { browserTimezone, setPanelTimezone, storeTimezoneMirror } from '../utils/timezone'
@@ -194,8 +194,9 @@ const doLogout = async () => {
   router.push('/login')
 }
 
+// 顶栏版本号只是展示信息：取不到保持空串，失败不弹全局 toast
 const loadVersion = async () => {
-  try { version.value = (await get<any>('/api/update/current')).version } catch { /* ignore */ }
+  try { version.value = (await getQuiet<any>('/api/update/current')).version } catch { /* ignore */ }
 }
 
 // 登录后同步语言偏好：

@@ -502,7 +502,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { del, fmtBytes, get, getQuiet, post, put, wsTopic } from '../api'
+import { del, fmtBytes, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { fmtDateTime, fmtNumber } from '../utils/format'
 import { intlLocale } from '../i18n'
@@ -733,8 +733,9 @@ const applyBlocks = (p: any) => {
   blocks.blockIps = p.blockIps || []
   blocks.blockCountries = p.blockCountries || []
 }
+// 策略读取：首屏/激活刷新失败保持默认值或旧值（调用方统一兜底），静默不弹全局提示
 const loadPolicy = async (withDraft = false) => {
-  const p = await get<any>('/api/security/policy')
+  const p = await getQuiet<any>('/api/security/policy')
   applyBlocks(p)
   Object.assign(pol, {
     enabled: p.enabled, observe: p.observe, autoBan: p.autoBan,
@@ -748,8 +749,9 @@ const loadPolicy = async (withDraft = false) => {
   }
 }
 // 自动封禁/到期回收频繁发生：只同步封禁列表，不动用户正在编辑的策略开关
+// （WS 快照 / 首屏快照都会触发，属后台自动刷新 → 静默）
 const refreshBlocks = async () => {
-  applyBlocks(await get<any>('/api/security/policy'))
+  applyBlocks(await getQuiet<any>('/api/security/policy'))
 }
 
 const syncForm = () => {
@@ -814,7 +816,7 @@ const firstLoad = async () => {
   await Promise.all([
     loadPolicy(true).catch(() => { /* 首屏失败保持默认 */ }),
     loadWaf(true).catch(() => { /* 首屏失败保持默认 */ }),
-    get<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 由 ws 兜底 */ }),
+    getQuiet<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 由 ws 兜底 */ }),
   ])
   loading.value = false
   ready.value = true
@@ -831,7 +833,7 @@ onActivated(async () => {
     await firstLoad()
   } else {
     loadPolicy(false).catch(() => { /* 静默 */ })
-    get<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 静默 */ })
+    getQuiet<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 静默 */ })
   }
   stopWs?.()
   stopWs = wsTopic('security', onSnap)

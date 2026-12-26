@@ -685,7 +685,7 @@ const runTask = async (task: any) => {
   await openRuns(task)
   viewRunId.value = r.runId
   try {
-    const d = await get(`/api/cert/runs/${r.runId}`)
+    const d = await getQuiet(`/api/cert/runs/${r.runId}`)
     runLog.value = d.log || ''
   } catch { /* 运行记录可能尚未可见，忽略 */ }
   watchRun(r.runId, task)
@@ -699,8 +699,9 @@ const openRuns = async (task: any) => {
   runLog.value = ''
   await loadTaskRuns(task)
 }
-const loadTaskRuns = async (task: any) => {
-  taskRuns.value = await get('/api/cert/runs', { taskId: task.id })
+// quiet=true：WS 日志帧 / 轮询收尾的自动刷新，失败不弹全局提示；用户点开抽屉用默认请求
+const loadTaskRuns = async (task: any, quiet = false) => {
+  taskRuns.value = await (quiet ? getQuiet('/api/cert/runs', { taskId: task.id }) : get('/api/cert/runs', { taskId: task.id }))
 }
 const viewRun = async (r: any) => {
   viewRunId.value = r.id
@@ -715,12 +716,13 @@ const watchRun = (runId: number, task: any) => {
   stopRunPoll()
   runPollTimer = setInterval(async () => {
     try {
-      const d = await get(`/api/cert/runs/${runId}`)
+      // 2s 轮询兜底：后台自动请求，失败静默并停止本轮轮询（WS 帧仍会推日志）
+      const d = await getQuiet(`/api/cert/runs/${runId}`)
       if (viewRunId.value === runId && d?.log && d.log !== runLog.value) runLog.value = d.log
       if (d?.status && d.status !== 'running') {
         stopRunPoll()
         loadAll()
-        if (runsOpen.value && runsTask.value?.id === task.id) loadTaskRuns(task)
+        if (runsOpen.value && runsTask.value?.id === task.id) loadTaskRuns(task, true)
       }
     } catch { stopRunPoll() }
   }, 2000)
@@ -773,7 +775,7 @@ onActivated(() => {
         runLog.value += m.line + '\n'
         scrollLogBottom()
       }
-      if (runsOpen.value) loadTaskRuns(runsTask.value)
+      if (runsOpen.value) loadTaskRuns(runsTask.value, true)
     }
   })
 })

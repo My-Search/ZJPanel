@@ -885,8 +885,10 @@ const uptimeText = computed(() => {
   return s ? fmtDuration(s) : '-'
 })
 
-const load = async () => {
-  const raw = await get<any[]>('/api/hosts')
+// quiet=true：5s 轮询 / host-event 自动刷新 / 后台回补用，失败静默（getQuiet）；
+// 用户操作触发的刷新保持默认请求，失败有全局提示。
+const load = async (quiet = false) => {
+  const raw = quiet ? await getQuiet<any[]>('/api/hosts') : await get<any[]>('/api/hosts')
   // 后端内置的「本机」伪主机不在主机列表展示：面板容器内的 Shell 走「终端 → 本地终端」，
   // 本机端口转发/防火墙随该条目一并从主机页隐藏，记录本身保留（插件/AI 仍可用）。
   const list = (raw || []).filter((h: any) => !h.local)
@@ -913,11 +915,11 @@ const agentChecking = ref(false)
 const refreshAgentStatus = async () => {
   agentChecking.value = true
   try {
-    await load()
+    await load(true)
     await loadMetrics()
     if (current.value) message.success(current.value.online ? t('hosts.list.agentOnline') : t('hosts.list.agentStillOffline'))
   } catch (e: any) {
-    message.error(e?.message || t('hosts.list.refreshFailed'))
+    message.error(e?.response?.data?.error || t('hosts.list.refreshFailed'))
   } finally {
     agentChecking.value = false
   }
@@ -998,7 +1000,7 @@ const pollNow = async () => {
   if (document.hidden || pollBusy) return
   pollBusy = true
   try {
-    try { await load() } catch { /* 网络抖动不影响下一轮 */ }
+    try { await load(true) } catch { /* 网络抖动不影响下一轮 */ }
     await loadMetrics()
     // 防御页跟随轮询拉取最近检查：后台定时检查出结果后无需手动刷新页面
     if (tab.value === 'defense') await loadChecks()
@@ -1012,7 +1014,7 @@ const scheduleHostRefresh = () => {
   if (hostEventTimer) return
   hostEventTimer = setTimeout(() => {
     hostEventTimer = null
-    load(); loadMetrics(); loadEvents()
+    load(true); loadMetrics(); loadEvents()
   }, 600)
 }
 
@@ -1033,7 +1035,7 @@ const installAgent = async () => {
     output.value = r.output || ''
     outOpen.value = true
     message.success(t('hosts.list.installStarted'))
-    setTimeout(load, 3000)
+    setTimeout(() => { void load(true) }, 3000) // 延迟补拉：后台自动刷新，失败静默
   } catch (e: any) {
     output.value = e?.response?.data?.output || ''
     outOpen.value = !!output.value
@@ -1074,7 +1076,7 @@ const waitAgentVersion = async (hostId: number, fromVer: string) => {
       if (!h) return
       if (h.agentVersion && h.agentVersion !== fromVer) {
         message.success(t('hosts.list.upgradedTo', { ver: fmtVer(h.agentVersion) }))
-        await load()
+        await load(true)
         return
       }
     } catch { /* 网络抖动继续等 */ }
@@ -1097,7 +1099,7 @@ const reinstallAgent = async () => {
     output.value = r.output || t('hosts.list.reinstallDispatched')
     outOpen.value = true
     message.success(hasSsh ? t('hosts.list.reinstallStartedSsh') : t('hosts.list.reinstallStartedAgent'))
-    setTimeout(load, 3000)
+    setTimeout(() => { void load(true) }, 3000) // 延迟补拉：后台自动刷新，失败静默
   } catch (e: any) {
     output.value = e?.response?.data?.output || ''
     outOpen.value = !!output.value

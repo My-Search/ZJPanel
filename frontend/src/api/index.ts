@@ -16,6 +16,12 @@ http.interceptors.request.use((config) => {
   return config
 })
 
+// 同文案短时去重：断网/面板重启时页面多路并发请求会同时失败，同一句提示只留一条，
+// 避免一次闪断叠出好几条一模一样的 toast。
+const TOAST_DEDUPE_MS = 2000
+let lastToastText = ''
+let lastToastAt = 0
+
 http.interceptors.response.use(
   (resp) => resp,
   (err) => {
@@ -28,7 +34,13 @@ http.interceptors.response.use(
     if (status === 401 && !location.pathname.startsWith(ENTRY_BASE + '/login')) {
       location.href = ENTRY_BASE + '/login'
     } else if (msg && !silent) {
-      message.error(String(msg).slice(0, 200))
+      const text = String(msg).slice(0, 200)
+      const now = Date.now()
+      if (text !== lastToastText || now - lastToastAt > TOAST_DEDUPE_MS) {
+        lastToastText = text
+        lastToastAt = now
+        message.error(text)
+      }
     }
     return Promise.reject(err)
   },
@@ -38,7 +50,9 @@ http.interceptors.response.use(
 export type ReqCfg = { timeout?: number; silent?: boolean }
 
 export const get = <T = any>(url: string, params?: any, cfg?: ReqCfg) => http.get<T>(url, { params, ...cfg }).then(r => r.data)
-// 轮询/后台刷新用：失败不弹全局 toast，由调用方就地展示，避免同一个错误每 15s 弹一次
+// 后台自动请求用（轮询 / 定时刷新 / WS 重连回补 / 可见性恢复后的补拉 / 首屏并发铺数据）：
+// 失败不弹全局 toast，由调用方就地展示或静默等下一轮自愈。
+// 反之，用户点击/提交触发的请求用 get/post/put/del，失败时保留全局提示。
 export const getQuiet = <T = any>(url: string, params?: any) =>
   http.get<T>(url, { params, silent: true } as any).then(r => r.data)
 export const post = <T = any>(url: string, data?: any, cfg?: ReqCfg) => http.post<T>(url, data, cfg as any).then(r => r.data)

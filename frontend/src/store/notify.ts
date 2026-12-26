@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { get, post, put } from '../api'
+import { get, getQuiet, post, put } from '../api'
 
 export interface NotifyItem {
   id: number
@@ -33,12 +33,14 @@ export const useNotify = defineStore('notify', () => {
   const readList = ref<NotifyItem[]>([])
   const settings = ref<NotifySettings | null>(null)
 
+  // 后台轮询（60s）/ WS 推送来了就刷一次未读计数：自动刷新，失败不打扰用户
   async function fetchUnread() {
-    try { unread.value = (await get<any>('/api/notify/unread')).unread ?? 0 } catch { /* ignore */ }
+    try { unread.value = (await getQuiet<any>('/api/notify/unread')).unread ?? 0 } catch { /* ignore */ }
   }
-  // scope: unread 仅未读 / read 仅已读
-  async function fetchList(scope: 'unread' | 'read', limit = 30) {
-    const r = await get<any>(`/api/notify/list?scope=${scope}&limit=${limit}`)
+  // scope: unread 仅未读 / read 仅已读；quiet=true 供 WS 推送触发的自动刷新用（失败不弹全局提示）
+  async function fetchList(scope: 'unread' | 'read', limit = 30, quiet = false) {
+    const url = `/api/notify/list?scope=${scope}&limit=${limit}`
+    const r = await (quiet ? getQuiet<any>(url) : get<any>(url))
     const items: NotifyItem[] = r.list || []
     if (scope === 'unread') unreadList.value = items
     else readList.value = items

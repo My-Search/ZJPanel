@@ -8,6 +8,9 @@ import { onActivated, onDeactivated, onUnmounted } from 'vue'
 // 只受 visibilitychange 控制，两种场景都可安全使用。
 // enabled：额外的运行门控（如「父级 tab 是否激活」），每次 tick/start 前惰性求值，
 // 不满足时定时器空转不发请求；恢复时机由调用方驱动（resume/stop）。
+//
+// 注意：轮询是后台自动请求，回调里必须走静默通道（getQuiet，或内部已静默的 store 方法）。
+// 这里只吞掉回调抛出的异常，拦不住 axios 拦截器弹全局 toast——用普通 get 会每轮失败弹一次。
 export function usePolling(fn: () => unknown, intervalMs: number, opts: { immediate?: boolean; enabled?: () => boolean } = {}) {
   const immediate = opts.immediate !== false
   const enabled = opts.enabled ?? (() => true)

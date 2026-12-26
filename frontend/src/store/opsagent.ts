@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { get, post, put, del, upload } from '../api'
+import { get, getQuiet, post, put, del, upload } from '../api'
 import { t } from '../i18n'
 
 export interface OpsSession {
@@ -462,6 +462,10 @@ const stashBody = (s?: OpsComposerStash) => ({
   references: s?.references || [],
 })
 
+// 状态同步类 fetch*（供轮询 / WS 重连回补 / 可见性恢复 / 页内切换自动拉取）一律走 getQuiet：
+// 它们失败会被本地 catch 吞掉并由下一轮自动自愈，不能经拦截器弹全局「网络请求失败」。
+// 用户主动提交的动作（post/put/del）与设置页首屏加载仍走普通请求，失败保留全局提示。
+
 export const api: OpsAgentAPI = reactive({
   open: false,
   sessions: [] as OpsSession[],
@@ -484,7 +488,7 @@ export const api: OpsAgentAPI = reactive({
   extmcp: null as ExtMCPView | null,
 
   async fetchRunning() {
-    try { api.running = (await get<any>('/api/opsagent/running-count')).count ?? 0 } catch { /* ignore */ }
+    try { api.running = (await getQuiet<any>('/api/opsagent/running-count')).count ?? 0 } catch { /* ignore */ }
   },
   /**
    * 会话列表：默认取最近 20 条；后端三组排序（进行中 → 完成未查看 → 已查看）。
@@ -495,7 +499,7 @@ export const api: OpsAgentAPI = reactive({
       const limit = opts.limit ?? 20
       const offset = opts.offset ?? 0
       const q = api.sessionQuery ? `&q=${encodeURIComponent(api.sessionQuery)}` : ''
-      const r = await get<{ items: OpsSession[]; total: number }>(`/api/opsagent/sessions?limit=${limit}&offset=${offset}${q}`)
+      const r = await getQuiet<{ items: OpsSession[]; total: number }>(`/api/opsagent/sessions?limit=${limit}&offset=${offset}${q}`)
       api.sessionsTotal = r.total ?? 0
       api.sessions = opts.append ? [...api.sessions, ...r.items] : r.items
       void api.fetchRunning() // 角标走独立接口：分页后 items 只是切片，不能当 running 依据
@@ -546,7 +550,7 @@ export const api: OpsAgentAPI = reactive({
     // 新消息覆盖掉（表现为消息闪一下就消失）。
     const seq = (msgFetchSeq[id] || 0) + 1
     msgFetchSeq[id] = seq
-    const rows = await get<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?afterId=${afterId}`)
+    const rows = await getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?afterId=${afterId}`)
     if (msgFetchSeq[id] !== seq) return rows
     const cur = api.messages[id] || []
     const map = new Map(cur.map(m => [m.id, m]))
@@ -561,7 +565,7 @@ export const api: OpsAgentAPI = reactive({
     const cur = api.messages[id] || []
     if (!cur.length) return 0
     const limit = 200
-    const rows = await get<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?beforeId=${cur[0].id}&limit=${limit}`)
+    const rows = await getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?beforeId=${cur[0].id}&limit=${limit}`)
     const map = new Map(cur.map(m => [m.id, m]))
     for (const r of rows) map.set(r.id, r)
     const merged = [...map.values()].sort((a, b) => a.id - b.id)
@@ -571,25 +575,25 @@ export const api: OpsAgentAPI = reactive({
   },
   async fetchQueue(id: number) {
     try {
-      const r = await get<{ items: OpsQueueItem[] }>(`/api/opsagent/sessions/${id}/queue`)
+      const r = await getQuiet<{ items: OpsQueueItem[] }>(`/api/opsagent/sessions/${id}/queue`)
       api.queues[id] = r.items || []
     } catch { /* ignore：队列回填失败不阻塞主流程，WS 后续帧会补齐 */ }
   },
   async fetchDrafts(id: number) {
     try {
-      const r = await get<{ items: OpsDraft[] }>(`/api/opsagent/sessions/${id}/drafts`)
+      const r = await getQuiet<{ items: OpsDraft[] }>(`/api/opsagent/sessions/${id}/drafts`)
       api.drafts[id] = r.items || []
     } catch { /* ignore：暂存回填失败不阻塞主流程，WS 后续帧会补齐 */ }
   },
   async fetchTodos(id: number) {
     try {
-      const r = await get<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
+      const r = await getQuiet<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
       api.todos[id] = r.items || []
     } catch { /* 无清单按空处理 */ }
   },
   async fetchJobs(id: number) {
     try {
-      const r = await get<{ items: OpsJob[] }>(`/api/opsagent/sessions/${id}/jobs`)
+      const r = await getQuiet<{ items: OpsJob[] }>(`/api/opsagent/sessions/${id}/jobs`)
       api.jobs[id] = r.items || []
     } catch { /* 后台任务回填失败不阻塞主流程，WS 帧会补齐 */ }
   },
@@ -611,7 +615,7 @@ export const api: OpsAgentAPI = reactive({
   async fetchSessionDetail(id: number) {
     const seq = nextApprovalSeq(id)
     try {
-      const d = await get<any>(`/api/opsagent/sessions/${id}`)
+      const d = await getQuiet<any>(`/api/opsagent/sessions/${id}`)
       // 请求发出后若有审批帧或更新的详情请求，迟到的快照不能复活旧卡。
       if (approvalSeq[id] === seq) setApproval(id, d?.activeApproval)
       // 上下文用量单独存 map：列表刷新整表替换 sessions 时不会被抹掉
@@ -836,7 +840,7 @@ export const api: OpsAgentAPI = reactive({
     await Promise.all([api.loadInspects(), api.fetchSessions()])
   },
   async loadExtMCP() {
-    api.extmcp = await get<ExtMCPView>('/api/opsagent/extmcp')
+    api.extmcp = await getQuiet<ExtMCPView>('/api/opsagent/extmcp')
   },
   async saveExtMCP(servers: ExtMCPServerDraft[], allowStdio?: boolean) {
     const r = await put<any>('/api/opsagent/extmcp', { version: 1, servers, allowStdio: allowStdio ?? api.extmcp?.allowStdio ?? false })

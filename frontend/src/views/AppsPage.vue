@@ -804,7 +804,8 @@ const refreshRuntime = () => {
 // 并发去重：应用页在 keep-alive 内，首次进入时 onMounted 与 onActivated 会在同一 tick
 // 各调一次 scan；不合并会重复扫描 compose 目录并重复 SyncDB（dir 唯一索引还会让后一次 500）。
 let scanPromise: Promise<void> | null = null
-const scan = () => {
+// quiet=true：任务结束等自动触发的重扫，失败静默（下一轮轮询/切页会再扫）
+const scan = (quiet = false) => {
   if (scanPromise) return scanPromise
   scanPromise = (async () => {
     scanning.value = true
@@ -814,8 +815,8 @@ const scan = () => {
       // 四路首屏数据互不依赖，全部并发：等待 ≈ 最慢一路，而不是四路串行之和。
       // allSettled 而非 all：Docker 不可用时仍要展示项目/站点，反之亦然。
       const [projRes, sitesRes, ctrRes, setRes, hiddenRes] = await Promise.allSettled([
-        get('/api/compose/scan'),
-        get('/api/sites'),
+        quiet ? getQuiet('/api/compose/scan') : get('/api/compose/scan'),
+        quiet ? getQuiet('/api/sites') : get('/api/sites'),
         getQuiet<any>('/api/docker/containers'),
         getQuiet<any>('/api/settings'),
         getQuiet<any>('/api/compose/hidden'),
@@ -899,7 +900,7 @@ const pollOnce = async () => {
   if (outPolling || outStatus.value !== 'running' || outJobProjectId.value == null) return
   outPolling = true
   try {
-    applySnapshot(await get(`/api/compose/${outJobProjectId.value}/job`, { since: outNext, file: outJobFile.value }))
+    applySnapshot(await getQuiet(`/api/compose/${outJobProjectId.value}/job`, { since: outNext, file: outJobFile.value }))
   } catch { /* 下轮重试 */ } finally { outPolling = false }
 }
 
@@ -911,7 +912,7 @@ const markFinished = (status: 'success' | 'error', error: string, endedAt: strin
   stopOutWatch()
   if (status === 'success') message.success(t('apps.job.successToast', { title: outTitle.value, seconds: outElapsed.value }))
   else message.error(t('apps.job.errorToast', { title: outTitle.value, error: outError.value || t('apps.job.checkOutput') }))
-  scan()
+  scan(true)
 }
 
 // 订阅 WS 实时帧 + 引导快照 + 3s 轮询兜底（WS 断连丢帧/终帧丢失时由快照补齐）
@@ -976,7 +977,7 @@ const resumeOutJob = async (projectId: number, projectName: string, file: string
   if (outStatus.value === 'running') return
   const af = file && file !== primaryFile.value ? file : ''
   let r: any
-  try { r = await get(`/api/compose/${projectId}/job`, { since: 0, file: af }) } catch { return }
+  try { r = await getQuiet(`/api/compose/${projectId}/job`, { since: 0, file: af }) } catch { return }
   if (!r?.found || r.job?.status !== 'running') return
   stopOutWatch()
   outText.value = ''
@@ -1254,9 +1255,9 @@ let reqTimer: any = null
 const loadSiteReq = async (force = false) => {
   if (!force && Date.now() - reqSummaryAt < 30000) return // 30s 内展开过其它行直接复用缓存
   try {
-    reqSummary.value = await get('/api/logmap/summary', { minutes: 1440, recent: 0, paths: 1 })
+    reqSummary.value = await getQuiet('/api/logmap/summary', { minutes: 1440, recent: 0, paths: 1 })
     reqSummaryAt = Date.now()
-  } catch { /* 拦截器提示 */ }
+  } catch { /* 30s 自动刷新失败静默，下一轮再试 */ }
 }
 const siteReq = (domain: string) => (reqSummary.value?.sites || []).find((s: any) => s.site === domain) || null
 // 树结构：路径（·次数），节点样式与完整地图页请求树一致

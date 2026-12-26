@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { get } from '../api'
+import { getQuiet } from '../api'
 
 /** 侧栏插件菜单项：badge 为后端下发的数字角标（0 表示无角标）。 */
 export type PluginMenuItem = { pluginId: string; title: string; icon: string; path: string; badge?: number }
@@ -17,8 +17,10 @@ export const usePluginMenu = defineStore('pluginMenu', {
       // 强制刷新（重连/插件变更）：以服务端快照为准，先丢掉可能已过期的本地角标镜像；
       // 请求期间到达的 WS 事件仍会写回镜像并在下面覆盖，不会丢。
       if (force) this.badges = {}
+      // 菜单只是侧栏导航数据：首屏/重连回补/插件变更后自动补拉，失败不弹全局 toast，
+      // 由下次重连或插件变更再次触发。
       try {
-        const items = await get<PluginMenuItem[]>('/api/plugins/menu')
+        const items = await getQuiet<PluginMenuItem[]>('/api/plugins/menu')
         // 角标可能先于菜单到达（WS 早于首屏请求），这里用本地镜像补齐。
         for (const it of items) {
           const b = this.badges[it.pluginId]
