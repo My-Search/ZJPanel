@@ -340,11 +340,13 @@ func (j *commandJob) finish(exit int, runErr error) {
 				"status": j.row.Status, "exit_code": j.row.ExitCode, "output": j.row.Output,
 				"error": j.row.Error, "finished_at": j.row.FinishedAt, "updated_at": now,
 			})
-		j.mu.Unlock()
-
+		// 回写原工具行必须在解锁前完成：解锁后 snapshotView 立刻对外暴露终态，
+		// 并发 await 会马上读取原工具行并标记已通知；若此时还没回写，读到的仍是「已转后台」的旧内容。
 		if background {
 			j.writeBackgroundResult(view)
 		}
+		j.mu.Unlock()
+
 		j.svc.unregisterCommandJob(jobID)
 		if background {
 			j.svc.broadcastJobs(sessionID)
