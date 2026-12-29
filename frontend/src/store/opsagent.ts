@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { createMessagePager, type MessageState } from './messagePager'
 import { get, getQuiet, post, put, del, upload } from '../api'
 import { t } from '../i18n'
 
@@ -378,14 +379,12 @@ export interface InspectTaskView extends InspectTask {
  * 注意：方法必须直接读写 api 自身字段——不能再用「state 定义 + 展开进 reactive」的写法，
  * 展开是一次性浅拷贝，组件读到的 api.* 会与被修改的 state.* 脱钩，表现为接口全部成功但界面纹丝不动。
  */
-export interface OpsAgentAPI {
+export interface OpsAgentAPI extends MessageState {
   open: boolean
   sessions: OpsSession[]
   sessionsTotal: number // 后端命中的会话总数（搜索/分页「加载更多」依据）
   sessionQuery: string  // 当前会话搜索关键词（侧栏搜索框）
   currentId: number | null
-  messages: Record<number, OpsMessage[]>
-  msgHasOlder: Record<number, boolean> // 该会话是否还有更早消息可翻
   queues: Record<number, OpsQueueItem[]> // 各会话的服务端排队消息（刷新/后台不丢）
   drafts: Record<number, OpsDraft[]> // 各会话的暂存草稿（服务端持久化，换电脑可见）
   todos: Record<number, OpsTodo[]>
@@ -406,6 +405,9 @@ export interface OpsAgentAPI {
   markAllViewed(): Promise<void>
   fetchMessages(id: number, afterId?: number): Promise<OpsMessage[]>
   fetchOlderMessages(id: number): Promise<number>
+  fetchNewerMessages(id: number): Promise<number>
+  showLatest(id: number): void
+  previousMessageId(id: number, messageId: number): Promise<number>
   fetchQueue(id: number): Promise<void>
   fetchTodos(id: number): Promise<void>
   fetchJobs(id: number): Promise<void>
@@ -474,6 +476,7 @@ export const api: OpsAgentAPI = reactive({
   currentId: null as number | null,
   messages: {} as Record<number, OpsMessage[]>,
   msgHasOlder: {} as Record<number, boolean>,
+  msgTail: {} as Record<number, OpsMessage[]>,
   queues: {} as Record<number, OpsQueueItem[]>,
   drafts: {} as Record<number, OpsDraft[]>,
   todos: {} as Record<number, OpsTodo[]>,
@@ -544,35 +547,11 @@ export const api: OpsAgentAPI = reactive({
     for (const s of api.sessions) s.viewedAt = viewedAt
     scheduleSessionsRefresh()
   },
-  async fetchMessages(id: number, afterId = 0) {
-    // 同一会话可能有多个全量回补并发（发送后回读、切会话、WS 重连、前台恢复）。
-    // 只让最后一次请求落地；并且按 id upsert 合并，避免较晚返回的旧快照把 WS 刚推来的
-    // 新消息覆盖掉（表现为消息闪一下就消失）。
-    const seq = (msgFetchSeq[id] || 0) + 1
-    msgFetchSeq[id] = seq
-    const rows = await getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?afterId=${afterId}`)
-    if (msgFetchSeq[id] !== seq) return rows
-    const cur = api.messages[id] || []
-    const map = new Map(cur.map(m => [m.id, m]))
-    for (const r of rows) map.set(r.id, r)
-    const merged = [...map.values()].sort((a, b) => a.id - b.id)
-    api.messages[id] = merged.length > maxMessagesInMemory ? merged.slice(merged.length - maxMessagesInMemory) : merged
-    if (afterId === 0) api.msgHasOlder[id] = rows.length >= 200
-    return rows
-  },
-  /** 往前加载更早一页（beforeId 游标），返回本页条数；空页表示已到最早。 */
-  async fetchOlderMessages(id: number): Promise<number> {
-    const cur = api.messages[id] || []
-    if (!cur.length) return 0
-    const limit = 200
-    const rows = await getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?beforeId=${cur[0].id}&limit=${limit}`)
-    const map = new Map(cur.map(m => [m.id, m]))
-    for (const r of rows) map.set(r.id, r)
-    const merged = [...map.values()].sort((a, b) => a.id - b.id)
-    api.messages[id] = merged.length > maxMessagesInMemory ? merged.slice(merged.length - maxMessagesInMemory) : merged
-    api.msgHasOlder[id] = rows.length >= limit
-    return rows.length
-  },
+  fetchMessages: (id: number, afterId = 0) => pager.sync(id, afterId),
+  fetchOlderMessages: (id: number) => pager.page(id, 'older'),
+  fetchNewerMessages: (id: number) => pager.page(id, 'newer'),
+  showLatest: (id: number) => pager.latest(id),
+  previousMessageId: (id: number, messageId: number) => pager.previous(id, messageId),
   async fetchQueue(id: number) {
     try {
       const r = await getQuiet<{ items: OpsQueueItem[] }>(`/api/opsagent/sessions/${id}/queue`)
@@ -602,9 +581,10 @@ export const api: OpsAgentAPI = reactive({
     await api.fetchJobs(id)
   },
   selectSession(id: number | null) {
+    if (api.currentId !== id && api.currentId != null) pager.latest(api.currentId)
     api.currentId = id
     if (id == null) return
-    if (!api.messages[id]) void api.fetchMessages(id)
+    if (api.msgHasOlder[id] == null) void api.fetchMessages(id)
     void api.fetchQueue(id)       // 刷新/重开后回填服务端排队消息
     void api.fetchDrafts(id)      // 暂存区（服务端持久化）
     void api.fetchTodos(id)       // 任务清单
@@ -752,10 +732,8 @@ export const api: OpsAgentAPI = reactive({
   async rewind(id: number, messageId: number) {
     const r = await post<{ ok: boolean; result: OpsRewindResult }>(`/api/opsagent/sessions/${id}/rewind`, { messageId })
     const result = r.result
-    const cur = (api.messages[id] || []).filter(m => m.id <= messageId)
-    const map = new Map(cur.map(m => [m.id, m]))
-    map.set(result.note.id, result.note)
-    api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
+    pager.rewind(id, messageId)
+    pager.upsert(id, result.note)
     api.queues[id] = []
     api.todos[id] = []
     const s = api.sessions.find(x => x.id === id)
@@ -777,8 +755,7 @@ export const api: OpsAgentAPI = reactive({
   },
   async removeSession(id: number) {
     await del(`/api/opsagent/sessions/${id}`)
-    delete api.messages[id]
-    delete api.msgHasOlder[id]
+    pager.remove(id)
     delete api.todos[id]
     delete api.queues[id]
     delete api.drafts[id]
@@ -786,7 +763,6 @@ export const api: OpsAgentAPI = reactive({
     delete api.context[id]
     delete api.approvals[id]
     delete approvalSeq[id]
-    delete msgFetchSeq[id]
     if (api.currentId === id) api.currentId = null
     await api.fetchSessions()
   },
@@ -874,26 +850,23 @@ export const api: OpsAgentAPI = reactive({
       nextApprovalSeq(frame.sessionId)
       setApproval(frame.sessionId, frame.activeApproval)
     } else if (frame.type === 'message' && frame.sessionId != null && frame.message) {
-      const id: number = frame.sessionId
-      const cur = api.messages[id] || []
-      const map = new Map(cur.map(m => [m.id, m]))
-      map.set(frame.message.id, frame.message)
-      api.messages[id] = [...map.values()].sort((a, b) => a.id - b.id)
+      pager.upsert(frame.sessionId, frame.message)
     } else if (frame.type === 'delta' && frame.sessionId != null && frame.messageId != null) {
       // 流式增量（path: content | reasoning）：按 messageId 追加；行缺失（如重连丢帧）时
       // 先补占位行再拉一次全量修复，之后的增量继续在本地追加
       const sid: number = frame.sessionId
-      const cur = api.messages[sid] || []
-      let row = cur.find(m => m.id === frame.messageId)
-      if (!row) {
+      let row = pager.live(sid).find(m => m.id === frame.messageId)
+      if (row) {
+        pager.touch(sid, frame.messageId)
+      } else {
         row = {
           id: frame.messageId, sessionId: sid, role: 'assistant', content: '',
           meta: '{"streaming":true}', createdAt: new Date().toISOString(),
         }
-        api.messages[sid] = [...cur, row].sort((a, b) => a.id - b.id)
+        pager.upsert(sid, row)
         if (!missingFetch.has(sid)) {
           missingFetch.add(sid)
-          void api.fetchMessages(sid).finally(() => missingFetch.delete(sid))
+          void api.fetchMessages(sid).catch(() => { /* 后续定稿帧或重连会补齐 */ }).finally(() => missingFetch.delete(sid))
         }
       }
       if (frame.path === 'reasoning') row.reasoning = (row.reasoning || '') + (frame.append || '')
@@ -907,9 +880,7 @@ export const api: OpsAgentAPI = reactive({
       // 清单行随后由 type=message 帧补齐，这里只做截断。
       const sid: number = frame.sessionId
       const cut: number = Number(frame.messageId) || 0
-      if (cut > 0 && api.messages[sid]) {
-        api.messages[sid] = api.messages[sid].filter(m => m.id <= cut)
-      }
+      pager.rewind(sid, cut)
       api.queues[sid] = []
       api.todos[sid] = []
     } else if (frame.type === 'queue' && frame.sessionId != null) {
@@ -962,8 +933,8 @@ export function useOpsAgent(): OpsAgentAPI {
   return api
 }
 
-// 单会话在内存中保留的消息上限（安全兜底；DB 保留完整历史，可继续往前翻）。
-const maxMessagesInMemory = 5000
+const pager = createMessagePager(api, (id, query) =>
+  getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${id}/messages?${query}`))
 
 // 「加载更多」进行中标记（模块级并发守卫：触底滚动会连发多次调用）
 let loadingMore = false
@@ -980,13 +951,10 @@ function setApproval(id: number, card?: OpsApproval | null) {
     typeof card.toolArgs === 'string' ? card : null
 }
 
-// 各会话消息回补请求序号：并发全量请求只允许最后一次落地，避免旧快照覆盖新消息。
-const msgFetchSeq: Record<number, number> = {}
-
 // 最近一条已加载消息 id（增量回补游标）：发送/确认/回答之后只会新增行，按它做增量即可；
 // 取 0（会话没加载过）时仍走整页回补，行为与旧逻辑一致。
 function latestMessageId(sessionID: number): number {
-  const rows = api.messages[sessionID]
+  const rows = pager.live(sessionID)
   return rows && rows.length ? rows[rows.length - 1].id : 0
 }
 

@@ -165,7 +165,7 @@
           <template v-else>
             <div class="om-col">
               <div v-if="ops.currentId != null && ops.msgHasOlder[ops.currentId]" class="om-load-older">
-                <a-button size="small" type="link" :loading="loadingOlder" @click="loadOlder">{{ t('opsagent.loadOlder') }}</a-button>
+                <a-button size="small" type="link" :loading="paging === 'older'" @click="loadPage('older')">{{ t('opsagent.loadOlder') }}</a-button>
               </div>
               <template v-for="u in projection.units" :key="u.type === 'turn' ? u.turn.key : 's' + u.msg.id">
                 <!-- 压缩分隔条：早期上下文已压成摘要（原始记录保留在库）；
@@ -180,8 +180,11 @@
                 </div>
                 <!-- 回退清单：回退点之后被截断的文件变更，可一键复制给模型还原 -->
                 <OpsRewindNote v-else-if="u.type === 'note'" :msg="u.msg" />
-                <OpsTurnGroup v-else :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" @edit="onEdit" @open-file="onOpenFile" />
+                <OpsTurnGroup v-else :data-turn="u.turn.key" :turn="u.turn" :busy="busySession" :last-id="lastMessageId" @fork="onFork" @rewind="onRewind" @edit="onEdit" @open-file="onOpenFile" />
               </template>
+              <div v-if="hasNewer" class="om-load-older">
+                <a-button size="small" type="link" :loading="paging === 'newer'" @click="loadPage('newer')">{{ t('opsagent.loadNewer') }}</a-button>
+              </div>
               <!-- 等待首 token / 工具间隙的思考占位 -->
               <div v-if="projection.showThinking" class="om-thinking">
                 <LoadingOutlined spin class="om-thinking-icon" />
@@ -189,7 +192,7 @@
               </div>
             </div>
             <transition name="om-fadeup">
-              <button v-if="showBackToBottom" class="om-to-bottom" @click="resetToBottom">
+              <button v-if="showBackToBottom || hasNewer" class="om-to-bottom" @click="backToLatest">
                 <ArrowDownOutlined /> {{ t('opsagent.backToBottom') }}
               </button>
             </transition>
@@ -948,7 +951,7 @@ const onListScroll = (e: Event) => {
 }
 
 // 时间线滚动（底部锚定状态机）与回合投影
-const { setScrollEl, showBackToBottom, onContentChanged, resetToBottom } = useTimelineScroll()
+const { scrollRef, setScrollEl, showBackToBottom, onContentChanged, resetToBottom, holdPosition } = useTimelineScroll()
 
 const curSession = computed(() => ops.sessions.find(s => s.id === ops.currentId) || null)
 // ---- 会话任务清单：仅未完成时展示在输入框上方，默认收起 ----
@@ -998,7 +1001,7 @@ const queueTip = computed(() => {
 // 回退截断该点之后的消息并生成文件还原清单。
 // 分叉允许运行中执行：切点之前已定稿的消息不会再被 runner 改写；
 // 回退/编辑仍要求会话空闲，避免与 runner 抢写库。
-const lastMessageId = computed(() => curMessages.value.length ? curMessages.value[curMessages.value.length - 1].id : 0)
+const lastMessageId = computed(() => liveMessages.value.at(-1)?.id ?? 0)
 const forking = ref(false)
 // 下载会话：后端直接导出全量消息为 Markdown（与前端当前加载到哪一页无关）。
 async function downloadSession(s: OpsSession) {
@@ -1068,7 +1071,10 @@ function confirmRewind(opts: {
         message.success(r.files.length
           ? t('opsagent.rewind.doneFiles', { n: r.files.length })
           : t('opsagent.rewind.noFiles'))
-        opts.onDone?.(r)
+        if (ops.currentId === id) {
+          resetToBottom()
+          opts.onDone?.(r)
+        }
       } catch (e: any) {
         message.error(e?.response?.data?.error || t('opsagent.rewind.failed'))
       } finally {
@@ -1091,10 +1097,14 @@ function onRewind(msg: OpsMessage) {
 async function onEdit(msg: OpsMessage) {
   const id = ops.currentId
   if (id == null || busySession.value) return
-  // 找这条消息之前的一条消息 id 作为回退点；没有则回退到会话开头（messageId=0）。
-  const rows = curMessages.value
-  const idx = rows.findIndex(m => m.id === msg.id)
-  const prev = idx > 0 ? rows[idx - 1].id : 0
+  let prev: number
+  try {
+    prev = await ops.previousMessageId(id, msg.id)
+  } catch (e: any) {
+    message.error(e?.response?.data?.error || t('opsagent.loadOlderFailed'))
+    return
+  }
+  if (ops.currentId !== id || !curMessages.value.some(m => m.id === msg.id)) return
   const preview = (msg.content || '').replace(/\s+/g, ' ').slice(0, 60)
   confirmRewind({
     messageId: prev,
@@ -1140,24 +1150,40 @@ const onHostMenu = (info: { key: string | number }) => {
   hostId.value = k === 'none' ? undefined : Number(k)
 }
 const curMessages = computed(() => (ops.currentId != null ? ops.messages[ops.currentId] || [] : []))
-const loadingOlder = ref(false)
-async function loadOlder() {
+const hasNewer = computed(() => ops.currentId != null && !!ops.msgTail[ops.currentId])
+const liveMessages = computed(() => (ops.currentId != null && ops.msgTail[ops.currentId]) || curMessages.value)
+const paging = ref<'older' | 'newer' | null>(null)
+function backToLatest() {
+  if (ops.currentId != null) ops.showLatest(ops.currentId)
+  resetToBottom()
+}
+async function loadPage(direction: 'older' | 'newer') {
   const id = ops.currentId
-  if (id == null || loadingOlder.value) return
-  loadingOlder.value = true
+  if (id == null || paging.value) return
+  const older = direction === 'older'
+  paging.value = direction
+  // 两端可能同时增删行，不能靠 scrollHeight 差值定位。锚定当前边缘的回合。
+  const el = scrollRef.value
+  const turns = el?.querySelectorAll<HTMLElement>('[data-turn]')
+  const anchor = turns?.[older ? 0 : turns.length - 1]
+  const top = anchor?.getBoundingClientRect().top
+  holdPosition()
   try {
-    const n = await ops.fetchOlderMessages(id)
-    if (!n) message.info(t('opsagent.noOlder'))
+    const n = await (older ? ops.fetchOlderMessages(id) : ops.fetchNewerMessages(id))
+    if (ops.currentId !== id) return
+    if (!n && older && !ops.msgHasOlder[id]) message.info(t('opsagent.noOlder'))
+    await nextTick()
+    if (n && el && anchor?.isConnected && top != null) el.scrollTop += anchor.getBoundingClientRect().top - top
   } catch (e: any) {
-    message.error(e?.response?.data?.error || t('opsagent.loadOlderFailed'))
+    message.error(e?.response?.data?.error || t(older ? 'opsagent.loadOlderFailed' : 'opsagent.loadNewerFailed'))
   } finally {
-    loadingOlder.value = false
+    paging.value = null
   }
 }
 const curError = computed(() => curSession.value?.error || '')
 const projection = useConversationTurns(
   () => curMessages.value,
-  () => curSession.value?.status,
+  () => hasNewer.value ? undefined : curSession.value?.status,
 )
 const curMode = computed<OpsMode>(() => curSession.value?.defenseMode || newMode.value)
 const modeLocked = computed(() => {
@@ -1273,7 +1299,7 @@ async function decide(card: OpsApproval, approve: boolean, event: MouseEvent) {
 }
 // ask_user 独立于操作审批，后台任务或其他历史 pending 行不能遮住真正的提问。
 const pendingAsk = computed(() => {
-  const m = curMessages.value.find(m => m.role === 'tool' && isPending(m) && askOf(m))
+  const m = liveMessages.value.find(m => m.role === 'tool' && isPending(m) && askOf(m))
   if (!m) return null
   const ask = askOf(m)
   const callId = String(metaObj(m).callId || '')
@@ -1284,12 +1310,12 @@ const asking = ref(false)
 // 本回合（最后一条用户消息之后）的子代理工具行：用于输入框上方的运行中/已完成状态胶囊。
 // 子代理同步执行，所以同一父会话通常最多 1 个运行中；多会话/未来并行也按列表渲染。
 const lastUserMsgID = computed(() => {
-  for (let i = curMessages.value.length - 1; i >= 0; i--) {
-    if (curMessages.value[i].role === 'user') return curMessages.value[i].id
+  for (let i = liveMessages.value.length - 1; i >= 0; i--) {
+    if (liveMessages.value[i].role === 'user') return liveMessages.value[i].id
   }
   return 0
 })
-const turnSubAgents = computed(() => curMessages.value
+const turnSubAgents = computed(() => liveMessages.value
   .filter(m => m.role === 'tool' && subAgentOf(m) && m.id > lastUserMsgID.value)
   .map(m => ({ msg: m, info: subAgentOf(m)! })))
 const runningSubAgents = computed(() => turnSubAgents.value.filter(a => a.info.status === 'running'))
@@ -1633,7 +1659,7 @@ async function openWorkbench() {
   if (ops.currentId != null) {
     try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId)]) } catch { /* ignore */ }
   }
-  resetToBottom()
+  backToLatest()
 }
 
 async function loadHosts() {
@@ -1804,7 +1830,7 @@ usePolling(() => {
 }, 5000, { immediate: false })
 
 // 后台往返重同步：会话在服务端持续运行，页面隐藏期间 WS 可能断连丢帧（回来时间线缺内容/卡在旧位置）。
-// 回前台且工作台开着时全量回补当前会话消息，再强制贴底到最新。
+// 回前台且工作台开着时回补实时消息，不打断历史阅读。
 let hiddenAt = 0
 async function resyncToLatest() {
   try {
@@ -1812,13 +1838,13 @@ async function resyncToLatest() {
     if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId))
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
-  resetToBottom()
+  if (!hasNewer.value) onContentChanged()
 }
 const onVisibility = () => {
   if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
   const away = hiddenAt ? Date.now() - hiddenAt : 0
   hiddenAt = 0
-  // 短暂切窗（<10s）不打扰阅读位置；长时间离开回来一律聚到最新
+  // 短暂切窗（<10s）不重复请求，长时间离开后补齐缺帧。
   if (!ops.open || away < 10000) return
   void resyncToLatest()
 }

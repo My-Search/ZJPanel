@@ -53,6 +53,8 @@
     "thinking": "Thinking",
     "backToBottom": "Back to bottom",
     "loadOlder": "Load earlier messages",
+    "loadNewer": "Load newer messages",
+    "loadNewerFailed": "Failed to load newer messages",
     "noOlder": "You've reached the earliest message",
     "loadOlderFailed": "Failed to load earlier messages",
     "summary": "Earlier context compacted ({n} messages) · Summary injected into model context",

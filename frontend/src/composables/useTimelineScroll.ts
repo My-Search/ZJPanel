@@ -244,5 +244,12 @@ export function useTimelineScroll() {
     following, show: showBackToBottom.value, intent, intentAt, programmaticUntil, lastObservedScrollTop,
   })
 
-  return { scrollRef, setScrollEl, showBackToBottom, onContentChanged, resetToBottom }
+  // 点击翻页也是明确的阅读意图，不能让下一次内容更新把用户拉回底部。
+  const holdPosition = () => {
+    following = false
+    intent = 'none'
+    updateButton()
+  }
+
+  return { scrollRef, setScrollEl, showBackToBottom, onContentChanged, resetToBottom, holdPosition }
 }
