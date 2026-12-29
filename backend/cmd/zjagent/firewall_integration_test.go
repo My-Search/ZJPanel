@@ -60,8 +60,8 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 			t.Fatalf("表内容缺少 %q:\n%s", want, dump)
 		}
 	}
-	if st := managed(); st["status"] != fwmodel.StatusPending {
-		t.Fatalf("应用后应为 pending_confirm: %+v", st)
+	if st := managed(); st["status"] != fwmodel.StatusPending || st["protectedKnown"] != true || st["protocolScoped"] != true {
+		t.Fatalf("应用后应为 pending_confirm，并记录协议约束和自动保护端口: %+v", st)
 	}
 
 	if ok, out := firewallConfirmCmd(map[string]any{"revision": 1}); !ok {
@@ -146,8 +146,8 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 	if strings.Contains(dump, "8082") {
 		t.Fatalf("重启后未确认的 8082 不应残留:\n%s", dump)
 	}
-	if st := managed(); st["status"] != fwmodel.StatusActive {
-		t.Fatalf("重启回滚后应回到上一已确认版本 active: %+v", st)
+	if st := managed(); st["status"] != fwmodel.StatusRolledBack || st["appliedRevision"] != float64(3) || st["enabled"] != true {
+		t.Fatalf("重启回滚应明确标记 rolled_back，仍由已确认版本 3 执行: %+v", st)
 	}
 
 	// panic 应急停用：表保留但只剩动态封禁，公网恢复放行。

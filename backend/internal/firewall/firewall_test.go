@@ -24,7 +24,7 @@ func TestGenerateEnabledDefaultDrop(t *testing.T) {
 		"set allow_udp",
 		"tcp dport @allow_tcp accept",
 		"udp dport @allow_udp accept",
-		"ct status dnat ct original proto-dst @allow_tcp accept",
+		"meta l4proto tcp ct status dnat ct original proto-dst @allow_tcp accept",
 		"iifname \"lo\" accept",
 		"iifname \"docker0\" accept",
 		"iifname \"br-*\" accept",
@@ -72,7 +72,7 @@ func TestForwardChainAlwaysMatchesOriginalDst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Script, "ct status dnat ct original proto-dst @allow_tcp accept") {
+	if !strings.Contains(res.Script, "meta l4proto tcp ct status dnat ct original proto-dst @allow_tcp accept") {
 		t.Fatalf("FORWARD 必须按 DNAT 前原始端口匹配:\n%s", res.Script)
 	}
 	// 旧内核降级路径已移除：FORWARD 里出现裸 tcp dport 就是按容器端口匹配，
@@ -279,6 +279,44 @@ func TestProtectedPortsAlwaysIncludeSSH22(t *testing.T) {
 	ports = ProtectedTCPPorts(9000, true, []int{2222, 22})
 	if len(ports) != 3 || ports[0] != 22 || ports[1] != 2222 || ports[2] != 9000 {
 		t.Fatalf("本机模式应含 22/自定义 SSH/面板端口，实际 %v", ports)
+	}
+}
+
+func TestProtocolMatchesAndSnapshotUpgrade(t *testing.T) {
+	res, err := Generate(Policy{Enabled: true}, []Rule{
+		{Proto: ProtoTCP, PortSpec: "80", Enabled: true},
+		{Proto: ProtoUDP, PortSpec: "5300-5310", Enabled: true},
+		{Proto: ProtoBoth, SourceCIDR: "203.0.113.9, 2001:db8::1", Enabled: true},
+	}, Options{SSHPorts: []int{2222}, WanInterface: "eth0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, forward, ok := strings.Cut(res.Script, "chain forward {")
+	if !ok || !strings.Contains(input, "hook input priority filter; policy drop;") || !strings.Contains(forward, "hook forward priority -5; policy drop;") {
+		t.Fatal("INPUT、FORWARD 都必须默认拒绝")
+	}
+	old := res.Script
+	for _, proto := range []string{"tcp", "udp"} {
+		portMatch := "ct status dnat ct original proto-dst @allow_" + proto + " accept"
+		strict := "meta l4proto " + proto + " " + portMatch
+		if strings.Count(forward, "@allow_"+proto) != 1 || !strings.Contains(forward, strict) || !strings.Contains(input, proto+" dport @allow_"+proto+" accept") {
+			t.Fatalf("全局 %s 端口集合未限定协议", proto)
+		}
+		for _, src := range []string{"ip saddr 203.0.113.9", "ip6 saddr 2001:db8::1"} {
+			match := src + " meta l4proto " + proto
+			if !strings.Contains(input, match+" accept") || !strings.Contains(forward, match+" ct status dnat accept") {
+				t.Fatalf("来源全端口规则必须匹配协议：%s", match)
+			}
+		}
+		old = strings.Replace(old, strict, portMatch, 1)
+	}
+	if ProtocolScoped(old) || !ProtocolScoped(res.Script) {
+		t.Fatal("未区分新旧规则")
+	}
+	for _, script := range []string{old, res.Script} {
+		if got, hash := UpgradeProtocolMatches(script); got != res.Script || hash != res.Hash {
+			t.Fatal("迁移应幂等且只修改协议匹配，不改变网卡、SSH 端口或其他语义")
+		}
 	}
 }
 

@@ -15,7 +15,7 @@
           <div class="fw-title">
             <span>{{ t('hosts.firewall.title') }}</span>
             <a-switch
-              :checked="policy.enabled" :loading="applying" :disabled="!canEdit"
+              :checked="policy.enabled" :loading="applying" :disabled="!canToggle"
               :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" @change="onToggleEnabled"
             />
             <a-tooltip :title="statusTip">
@@ -40,8 +40,8 @@
       >
         <template #action>
           <a-space>
-            <a-button size="small" type="primary" :loading="confirming" @click="confirmApply">{{ t('hosts.firewall.confirmApply') }}</a-button>
-            <a-button size="small" danger :loading="rolling" @click="rollback">{{ t('hosts.firewall.rollbackNow') }}</a-button>
+            <a-button size="small" type="primary" :loading="confirming" :disabled="!canConfirm" @click="confirmApply">{{ t('hosts.firewall.confirmApply') }}</a-button>
+            <a-button size="small" danger :loading="rolling" :disabled="!canRollback" @click="rollback">{{ t('hosts.firewall.rollbackNow') }}</a-button>
           </a-space>
         </template>
       </a-alert>
@@ -77,10 +77,18 @@
       />
 
       <a-alert
+        v-else-if="agent.upgradeRequired" type="warning" show-icon style="margin-bottom: 12px"
+        :message="t('hosts.firewall.upgradeProtocol')"
+      />
+      <a-alert
         v-if="needsApply" type="warning" show-icon style="margin-bottom: 12px"
         :message="t('hosts.firewall.needsApply')"
       />
 
+      <a-alert
+        v-else-if="!pending && online && unverified" type="warning" show-icon style="margin-bottom: 12px"
+        :message="t('hosts.firewall.stale')"
+      />
       <a-row :gutter="[12, 12]">
         <a-col :xs="24" :lg="9">
           <a-card size="small" :title="t('hosts.firewall.baseline')">
@@ -89,6 +97,7 @@
                 <a-space wrap size="[4, 4]">
                   <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
                   <span class="hint">{{ t('hosts.firewall.protectedPortsHint') }}</span>
+                  <span v-if="managed.enabled && !managed.protectedKnown" class="hint">{{ t('hosts.firewall.estimatedPorts') }}</span>
                 </a-space>
               </a-descriptions-item>
               <a-descriptions-item :label="t('hosts.firewall.internalNetworks')">
@@ -167,7 +176,8 @@
           <a-card size="small">
             <template #title>
               {{ t('hosts.firewall.whitelist') }}
-              <a-tag v-if="policy.enabled" color="green" class="mini-tag">{{ t('hosts.firewall.defaultDeny') }}</a-tag>
+              <a-tag v-if="unverified || pending || !online" color="orange" class="mini-tag">{{ t('hosts.firewall.expected') }}</a-tag>
+              <a-tag v-else-if="policy.enabled && managed.status === 'active'" color="green" class="mini-tag">{{ t('hosts.firewall.defaultDeny') }}</a-tag>
               <a-tag v-else color="default" class="mini-tag">{{ t('hosts.firewall.notEnabled') }}</a-tag>
             </template>
             <template #extra>
@@ -367,10 +377,19 @@ const ruleForm = reactive<any>({
 const managed = computed<any>(() => agent.value?.managed || {})
 const pending = computed(() => managed.value.status === 'pending_confirm')
 const drift = computed(() => !!agent.value?.drift)
-const needsApply = computed(() =>
-  props.online && (managed.value.status === 'none' || managed.value.status === '') && rules.value.length > 0,
-)
-const canEdit = computed(() => props.online && !(props.local && agent.value?.nftAvailable === false))
+const needsApply = computed(() => props.online && managed.value.status === 'none' && (policy.enabled || policy.revision > 0))
+const unverified = computed(() => !!agent.value?.statusError || drift.value || policy.dirty || needsApply.value ||
+  (managed.value.status === 'active' && (!managed.value.protocolScoped || agent.value?.upgradeRequired)) ||
+  (!pending.value && policy.revision > 0 && managed.value.appliedRevision !== policy.revision))
+const canToggle = computed(() => props.online && !loading.value && !applying.value && !confirming.value && !rolling.value &&
+  !(props.local && agent.value?.nftAvailable === false) && (!agent.value?.upgradeRequired || policy.enabled))
+const canEdit = computed(() => canToggle.value && !agent.value?.upgradeRequired)
+// 手动确认/回滚：等待自动流程、漂移或版本不一致时禁用，避免与自动确认竞态。
+const canConfirm = computed(() => props.online && pending.value && !applying.value && !confirming.value && !rolling.value &&
+  !drift.value && !agent.value?.statusError && agent.value?.nftAvailable !== false &&
+  (!agent.value?.upgradeRequired || !policy.enabled) &&
+  managed.value.revision === policy.revision && managed.value.revision > 0)
+const canRollback = computed(() => props.online && pending.value && !applying.value && !confirming.value && !rolling.value)
 const systemRules = computed<string[]>(() => Array.isArray(agent.value?.systemRules) ? agent.value.systemRules : [])
 const bans = computed<any[]>(() => Array.isArray(agent.value?.bans) ? agent.value.bans : [])
 const protectedPorts = computed<number[]>(() => {
@@ -393,6 +412,9 @@ const antiColor = computed(() => {
 
 const statusLabel = computed(() => {
   if (!props.online) return t('hosts.firewall.agentOffline')
+  if (managed.value.status === 'rolled_back' || policy.status === 'rolled_back') return t('hosts.firewall.rolledBackState')
+  if (policy.status === 'failed') return t('hosts.firewall.failedState')
+  if (unverified.value) return t('hosts.firewall.unverified')
   switch (managed.value.status) {
     case 'pending_confirm': return pending.value ? t('hosts.firewall.verifyingSeconds', { seconds: pendingLeft.value }) : t('hosts.firewall.verifying')
     case 'active': return t('hosts.firewall.activeRevision', { n: managed.value.appliedRevision || managed.value.revision || 1 })
@@ -404,6 +426,8 @@ const statusLabel = computed(() => {
   }
 })
 const statusColor = computed(() => {
+  if (!props.online) return 'default'
+  if (unverified.value) return 'orange'
   switch (managed.value.status) {
     case 'pending_confirm': return 'orange'
     case 'active': return 'green'
@@ -413,6 +437,7 @@ const statusColor = computed(() => {
   }
 })
 const statusTip = computed(() => {
+  if (unverified.value) return t('hosts.firewall.stale')
   if (managed.value.status === 'active') {
     return t('hosts.firewall.tipActive', {
       hash: managed.value.hash || '-',
@@ -492,38 +517,55 @@ const applyState = (st: any) => {
   loadedAt.value = Date.now()
 }
 
+let stateRequest = 0
 const load = async () => {
-  if (!props.hostId) return
+  const request = ++stateRequest
+  const hostId = props.hostId
+  if (!hostId) return
   loading.value = true
   try {
-    const st = await get<any>(`/api/hosts/${props.hostId}/firewall/state`)
+    const st = await get<any>(`/api/hosts/${hostId}/firewall/state`)
+    if (request !== stateRequest || hostId !== props.hostId) return
     applyState(st)
     await loadRevisions()
   } catch (e: any) {
+    if (request !== stateRequest || hostId !== props.hostId) return
+    agent.value = { statusError: true }
     message.error(e?.response?.data?.error || t('hosts.firewall.loadFailed'))
   } finally {
-    loading.value = false
+    if (request === stateRequest) loading.value = false
   }
 }
 
+let quietBusy = false
 const loadQuiet = async () => {
-  if (!props.hostId) return
+  const hostId = props.hostId
+  if (!hostId || quietBusy || loading.value || applying.value || confirming.value || rolling.value) return
+  quietBusy = true
+  const request = ++stateRequest
   try {
-    const st = await getQuiet<any>(`/api/hosts/${props.hostId}/firewall/state`)
-    // 轮询只刷新执行器实际状态，不覆盖用户正在编辑的规则草稿
-    if (st?.agent) {
-      agent.value = st.agent
-      if (Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
-      if (Array.isArray(st.portForwardAllows)) portForwardAllows.value = st.portForwardAllows
+    const st = await getQuiet<any>(`/api/hosts/${hostId}/firewall/state`)
+    if (request !== stateRequest || hostId !== props.hostId || applying.value) return
+    // 草稿在 ruleForm 内，不能把其他客户端的新版本号和本地旧列表拼成已生效状态。
+    if (!ruleOpen.value) applyState(st)
+    else {
+      agent.value = st.agent || {}
       loadedAt.value = Date.now()
+      if (st.policy?.revision !== policy.revision || st.policy?.dirty) policy.dirty = true
     }
-  } catch { /* 轮询失败静默 */ }
+  } catch {
+    if (request === stateRequest && hostId === props.hostId) agent.value = { statusError: true }
+  } finally {
+    quietBusy = false
+  }
 }
 
 const loadRevisions = async () => {
-  if (!props.hostId) return
+  const hostId = props.hostId
+  if (!hostId) return
   try {
-    const list = await getQuiet<any[]>(`/api/hosts/${props.hostId}/firewall/revisions`)
+    const list = await getQuiet<any[]>(`/api/hosts/${hostId}/firewall/revisions`)
+    if (hostId !== props.hostId) return
     revisions.value = Array.isArray(list) ? list : []
   } catch { /* ignore */ }
 }
@@ -542,31 +584,50 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // applyAll 一键应用：保存 + 下发 → 1.5s 探活 → 自动确认；断网则等 deadman 回滚。
 const applyAll = async () => {
-  if (!props.hostId || applying.value) return
+  const hostId = props.hostId
+  if (!hostId || applying.value) return
+  const enabled = policy.enabled
+  const base = `/api/hosts/${hostId}/firewall`
+  ++stateRequest
   applying.value = true
   try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/apply`, {
-      enabled: policy.enabled,
+    const r = await post<any>(`${base}/apply`, {
+      enabled,
       confirmTimeoutSec: policy.confirmTimeoutSec || 180,
       force: true,
       allowConflict: allowConflict.value,
       rules: serializeRules(),
     })
+    if (hostId !== props.hostId) return
     if (r?.agent) agent.value = r.agent
     portForwardError.value = String(r?.agent?.portForwardError || '')
     if (portForwardError.value) message.warning(t('hosts.firewall.portForwardError', { error: portForwardError.value }))
     if (r?.policy) Object.assign(policy, r.policy)
     if (Array.isArray(r?.rules)) rules.value = r.rules
     if (r?.revision) policy.revision = r.revision
+    loadedAt.value = Date.now()
 
-    await sleep(1500)
-    // 真正从浏览器侧探活面板：这一步失败说明新规则可能把当前管理通道切断了，
-    // 不确认，交给执行器在 confirmTimeoutSec 后自动回滚。
-    await getQuiet<any>(`/api/hosts/${props.hostId}/firewall/state`)
-    await post(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: r.revision })
-    message.success(policy.enabled ? t('hosts.firewall.applied') : t('hosts.firewall.disabledApplied'))
+    // 关闭操作由后端直接确认；开启时只有浏览器、面板、执行器三方的版本和规则都一致才确认。
+    if (enabled) {
+      await sleep(1500)
+      if (hostId !== props.hostId) return
+      const state = await getQuiet<any>(`${base}/state`)
+      if (hostId !== props.hostId) return
+      const current = state?.agent?.managed
+      if (!state?.online || state.policy?.dirty !== false || state.policy?.revision !== r.revision ||
+          !state.policy.enabled || state.agent?.statusError || state.agent?.drift !== false ||
+          state.agent?.nftAvailable !== true || !current?.protocolScoped || !current.enabled ||
+          current.status !== 'pending_confirm' || current.revision !== r.revision || !current.hash ||
+          current.hash !== r.agent?.managed?.hash || !(current.remainingSeconds > 0)) {
+        throw new Error('firewall_unverified')
+      }
+      await post(`${base}/confirm`, { revision: r.revision })
+      if (hostId !== props.hostId) return
+    }
+    message.success(enabled ? t('hosts.firewall.applied') : t('hosts.firewall.disabledApplied'))
     await load()
   } catch (e: any) {
+    if (hostId !== props.hostId) return
     const err = e?.response?.data?.error
     if (err) message.error(err)
     else message.error(t('hosts.firewall.verifyFailed'))
@@ -577,15 +638,18 @@ const applyAll = async () => {
 }
 
 const onToggleEnabled = (checked: boolean) => {
-  policy.enabled = checked
-  const doIt = () => applyAll()
-  if (checked && rules.value.length === 0) {
+  const hostId = props.hostId
+  const doIt = () => {
+    if (hostId !== props.hostId) return
+    policy.enabled = checked
+    return applyAll()
+  }
+  if (checked && !rules.value.some(rule => rule.enabled)) {
     Modal.confirm({
       title: t('hosts.firewall.confirmEnableTitle'),
       content: t('hosts.firewall.confirmEnableContent'),
       okText: t('hosts.firewall.enableAnyway'), cancelText: t('common.cancel'),
       onOk: doIt,
-      onCancel: () => { policy.enabled = false },
     })
     return
   }
@@ -638,49 +702,65 @@ const removeRule = async (r: Rule) => {
 }
 
 const confirmApply = async () => {
+  const hostId = props.hostId
+  if (!hostId || confirming.value) return
+  ++stateRequest
   confirming.value = true
   try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0 })
+    const r = await post<any>(`/api/hosts/${hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0 })
+    if (hostId !== props.hostId) return
     if (r) agent.value = r
     message.success(t('hosts.firewall.confirmed'))
     await load()
     await loadRevisions()
   } catch (e: any) {
+    if (hostId !== props.hostId) return
     message.error(e?.response?.data?.error || t('hosts.firewall.confirmFailed'))
   } finally { confirming.value = false }
 }
 const rollback = async () => {
+  const hostId = props.hostId
+  if (!hostId || rolling.value) return
+  ++stateRequest
   rolling.value = true
   try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/rollback`)
+    const r = await post<any>(`/api/hosts/${hostId}/firewall/rollback`)
+    if (hostId !== props.hostId) return
     if (r) agent.value = r
     message.success(t('hosts.firewall.rolledBack'))
     await load()
     await loadRevisions()
   } catch (e: any) {
+    if (hostId !== props.hostId) return
     message.error(e?.response?.data?.error || t('hosts.firewall.rollbackFailed'))
   } finally { rolling.value = false }
 }
 
 const takeover = async () => {
+  const hostId = props.hostId
   takingOver.value = true
   try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/takeover`, { force: allowConflict.value })
+    const r = await post<any>(`/api/hosts/${hostId}/firewall/takeover`, { force: allowConflict.value })
+    if (hostId !== props.hostId) return
     message.success(r.output || t('hosts.firewall.takeoverDone'))
     await load()
   } catch (e: any) {
+    if (hostId !== props.hostId) return
     message.error(e?.response?.data?.error || t('hosts.firewall.takeoverFailed'))
   } finally { takingOver.value = false }
 }
 const doTakeover = () => takeover()
 
 const panic = async () => {
+  const hostId = props.hostId
   panicking.value = true
   try {
-    const r = await post<any>(`/api/hosts/${props.hostId}/firewall/panic`)
+    const r = await post<any>(`/api/hosts/${hostId}/firewall/panic`)
+    if (hostId !== props.hostId) return
     message.success(r.output || t('hosts.firewall.panicDone'))
     await load()
   } catch (e: any) {
+    if (hostId !== props.hostId) return
     message.error(e?.response?.data?.error || t('hosts.firewall.panicFailed'))
   } finally { panicking.value = false }
 }
@@ -712,6 +792,12 @@ onUnmounted(() => {
 })
 
 watch(() => props.hostId, () => {
+  ++stateRequest
+  ruleOpen.value = false
+  allowConflict.value = false
+  loading.value = false
+  rules.value = []
+  Object.assign(policy, { enabled: false, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
   revisions.value = []
   agent.value = {}
   portForwardAllows.value = []

@@ -25,7 +25,7 @@ import (
 const (
 	// StatusDisabled 未开启前置防火墙（或应急停用后），仅动态封禁生效。
 	StatusDisabled = "disabled"
-	// StatusPending 新规则已下发，等待连通性确认（超时自动回滚）。
+	// StatusPending 新规则已下发，等待规则核验与确认（超时自动回滚）。
 	StatusPending = "pending_confirm"
 	// StatusActive 已确认生效。
 	StatusActive = "active"
@@ -111,6 +111,9 @@ type ManagedState struct {
 	LastError        string `json:"lastError,omitempty"`
 	Panic            bool   `json:"panic,omitempty"`
 	ProtectedTCP     []int  `json:"protectedTcpPorts,omitempty"`
+	ProtectedKnown   bool   `json:"protectedKnown"`         // 旧快照只有当前探测值，不能视作已应用端口
+	ProtocolScoped   bool   `json:"protocolScoped"`         // 快照的 DNAT 通用规则已逐协议约束
+	PreviousHash     string `json:"previousHash,omitempty"` // 原地迁移旧快照前的哈希
 }
 
 // AntiSpoofInfo 公网网卡防私网源 IP 欺骗的探测结果（只读展示）。
@@ -404,8 +407,9 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
 	writePrivateAccepts(&b, "\t\t")
 	b.WriteString("\n\t\t# [Layer 6] 公网直接访问 Docker 映射端口（按 DNAT 前原始目标端口匹配）\n")
-	b.WriteString("\t\tct status dnat ct original proto-dst @allow_tcp accept\n")
-	b.WriteString("\t\tct status dnat ct original proto-dst @allow_udp accept\n")
+	for _, proto := range []string{ProtoTCP, ProtoUDP} {
+		fmt.Fprintf(&b, "\t\t%s accept\n", dnatMatch(proto, "@allow_"+proto))
+	}
 	writeSourceRules(&b, "\t\t", enabled, true)
 	b.WriteString("\t}\n")
 	b.WriteString("}\n")
@@ -487,6 +491,35 @@ func writePrivateAccepts(b *strings.Builder, indent string) {
 	fmt.Fprintf(b, "%sip6 saddr { %s } accept\n", indent, strings.Join(PrivateCIDRsV6, ", "))
 }
 
+// inet_service 只存端口数字，必须单独匹配传输协议。空端口表示限定来源的全部端口。
+func dnatMatch(proto, port string) string {
+	match := "meta l4proto " + proto + " ct status dnat"
+	if port != "" {
+		match += " ct original proto-dst " + port
+	}
+	return match
+}
+
+// UpgradeProtocolMatches 仅替换旧生成器的两条完整规则行。快照可能缺少 SSH 端口字段，
+// 不能按当前机器环境重新生成，否则会改变已确认的端口、接口或来源。
+func UpgradeProtocolMatches(script string) (string, string) {
+	for _, proto := range []string{ProtoTCP, ProtoUDP} {
+		set := "@allow_" + proto
+		old := "\n\t\tct status dnat ct original proto-dst " + set + " accept\n"
+		script = strings.ReplaceAll(script, old, "\n\t\t"+dnatMatch(proto, set)+" accept\n")
+	}
+	return script, hashScript(script)
+}
+
+func ProtocolScoped(script string) bool {
+	for _, proto := range []string{ProtoTCP, ProtoUDP} {
+		if !strings.Contains(script, "\n\t\t"+dnatMatch(proto, "@allow_"+proto)+" accept\n") {
+			return false
+		}
+	}
+	return true
+}
+
 // writeSourceRules 输出限定来源的白名单规则（INPUT 与 FORWARD 各一套）。
 func writeSourceRules(b *strings.Builder, indent string, rules []Rule, forward bool) {
 	for _, r := range rules {
@@ -523,35 +556,17 @@ func sourceRuleLines(r Rule, forward bool) []string {
 			return
 		}
 		src := family + " saddr " + sourceExpr(addrs)
-		line := func(l4 string) string {
-			base := src + " " + l4
-			if port != "" {
-				base += " dport " + port
+		for _, proto := range []string{ProtoTCP, ProtoUDP} {
+			if r.Proto != ProtoBoth && r.Proto != proto {
+				continue
 			}
-			return base
-		}
-		dnatLine := func(l4 string) string {
-			return src + " meta l4proto " + l4 + " ct status dnat ct original proto-dst " + port
-		}
-		switch r.Proto {
-		case ProtoTCP:
-			if forward && port != "" {
-				out = append(out, dnatLine("tcp"))
-			} else {
-				out = append(out, line("tcp"))
+			match := "meta l4proto " + proto
+			if forward {
+				match = dnatMatch(proto, port)
+			} else if port != "" {
+				match = proto + " dport " + port
 			}
-		case ProtoUDP:
-			if forward && port != "" {
-				out = append(out, dnatLine("udp"))
-			} else {
-				out = append(out, line("udp"))
-			}
-		default:
-			if forward && port != "" {
-				out = append(out, dnatLine("tcp"), dnatLine("udp"))
-			} else {
-				out = append(out, line("tcp"), line("udp"))
-			}
+			out = append(out, src+" "+match)
 		}
 	}
 	emit("ip", v4)

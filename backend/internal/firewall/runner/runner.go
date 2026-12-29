@@ -33,6 +33,7 @@ type Snapshot struct {
 	WanVPC       bool            `json:"wanVpc,omitempty"`
 	Script       string          `json:"script"`
 	Hash         string          `json:"hash"`
+	PreviousHash string          `json:"previousHash,omitempty"` // 同一已确认版本升级前的脚本哈希
 	// ProtectedTCPPorts 是应用时真正写进 allow_tcp 的自动保护端口。
 	// 状态页必须展示这份快照，而不是运行时重新探测 SSH 得到的集合，
 	// 否则界面显示的放行集合可能与内核不一致。
@@ -81,6 +82,8 @@ type StatusOpts struct {
 type Runner struct {
 	StatePath string
 	LegacyLog func(format string, args ...any)
+	// 自动回滚重建了整张表；释放 mu 后再向端口转发模块请求刷新，避免锁序反转。
+	AfterRollback func() error
 
 	mu    sync.Mutex
 	timer *time.Timer
@@ -169,11 +172,11 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 		Enabled: pol.Enabled, Rules: rules, PanelPort: req.PanelPort, LocalMode: req.LocalMode,
 		WanInterface: wan, WanVPC: route.VPC,
 		Script: res.Script, Hash: res.Hash, KernelHash: structuralHash(tableDump()),
+		ProtectedTCPPorts: res.ProtectedTCPPorts,
 	}
 	if st == nil {
 		st = &State{Status: firewall.StatusDisabled}
 	}
-	r.stopTimerLocked()
 	st.Revision = req.Revision
 	st.Status = firewall.StatusPending
 	st.ConfirmTimeoutSec = pol.ConfirmTimeoutSec
@@ -182,49 +185,77 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 	st.ConfirmDeadline = &deadline
 	st.LastError = ""
 	st.Panic = false
-	r.saveLocked(st)
+	if err := r.saveLocked(st); err != nil {
+		if rollbackErr := r.restoreActiveLocked(st); rollbackErr != nil {
+			return nil, fmt.Errorf("保存待确认规则失败: %w；恢复旧规则失败: %v", err, rollbackErr)
+		}
+		return nil, fmt.Errorf("保存待确认规则失败，已恢复旧规则: %w", err)
+	}
 	r.startDeadmanLocked(st.Revision, pol.ConfirmTimeoutSec)
 	return r.statusLocked(st, StatusOpts{PanelPort: req.PanelPort, LocalMode: req.LocalMode}), nil
 }
 
-// Confirm 确认 pending 版本，取消自动回滚。
+// Confirm 保留不传哈希的旧调用入口；本机和远程面板均传入下发时记录的哈希。
 func (r *Runner) Confirm(revision int64) (map[string]any, error) {
+	return r.ConfirmHash(revision, "")
+}
+
+// ConfirmHash 在持锁期间复核待确认快照与内核基线，确认成功落盘后才撤销回滚。
+func (r *Runner) ConfirmHash(revision int64, hash string) (map[string]any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	st := r.loadLocked()
-	if st == nil {
-		return nil, fmt.Errorf("没有可确认的防火墙变更")
+	if st == nil || (revision != 0 && st.Revision != revision) {
+		return nil, fmt.Errorf("没有匹配版本的防火墙变更")
 	}
-	if st.Status != firewall.StatusPending {
-		if st.Status == firewall.StatusActive && (revision == 0 || st.Revision == revision) {
-			return r.statusLocked(st, StatusOpts{}), nil
+	pending := st.Status == firewall.StatusPending
+	snap := st.Pending
+	if !pending {
+		// 只有已确认的同一版本可以重试，回滚后 revision 仍是最后下发的版本。
+		if st.AppliedRevision != st.Revision || st.Panic || (st.Status != firewall.StatusActive && st.Status != firewall.StatusDisabled) {
+			return nil, fmt.Errorf("当前没有待确认的防火墙变更")
 		}
-		return nil, fmt.Errorf("当前没有待确认的防火墙变更")
+		snap = st.Active
 	}
-	if revision != 0 && st.Revision != revision {
-		return nil, fmt.Errorf("变更版本不匹配（当前待确认 %d，请求 %d）", st.Revision, revision)
+	if snap == nil || snap.Hash == "" || (hash != "" && hash != snap.Hash) ||
+		(snap.Enabled && !firewall.ProtocolScoped(snap.Script)) || !snap.matchesKernel(tableDump()) {
+		return nil, fmt.Errorf("防火墙规则或内核状态与下发版本不一致")
 	}
-	r.stopTimerLocked()
-	now := time.Now()
-	if st.Pending != nil {
-		st.Active = st.Pending
-	}
-	st.Pending = nil
-	if st.Active != nil && !st.Active.Enabled {
-		st.Status = firewall.StatusDisabled
-	} else {
+	if pending {
+		now := time.Now()
+		if st.ConfirmDeadline == nil || !now.Before(*st.ConfirmDeadline) {
+			return nil, fmt.Errorf("防火墙确认已超时")
+		}
+		st.Active, st.Pending = snap, nil
 		st.Status = firewall.StatusActive
+		if !snap.Enabled {
+			st.Status = firewall.StatusDisabled
+		}
+		st.AppliedRevision = st.Revision
+		st.ConfirmedAt = &now
+		st.ConfirmDeadline = nil
+		st.LastError = ""
+		if err := r.saveLocked(st); err != nil {
+			return nil, err
+		}
+		r.stopTimerLocked()
 	}
-	st.AppliedRevision = st.Revision
-	st.ConfirmedAt = &now
-	st.ConfirmDeadline = nil
-	st.LastError = ""
-	r.saveLocked(st)
 	return r.statusLocked(st, StatusOpts{}), nil
 }
 
-// Rollback 立即回滚到上一份已确认规则；从未确认过则删除独立表。
+func (s *Snapshot) matchesKernel(dump string) bool {
+	if dump == "" || s.Script == "" {
+		return false
+	}
+	baseline := s.KernelHash
+	if baseline == "" { // 旧状态没有内核 dump 基线
+		baseline = structuralHash(s.Script)
+	}
+	return structuralHash(dump) == baseline
+}
+
+// Rollback 立即回滚到上一份已确认规则；从未确认过则仅保留动态封禁。
 func (r *Runner) Rollback() (map[string]any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -245,7 +276,9 @@ func (r *Runner) Rollback() (map[string]any, error) {
 	st.Pending = nil
 	st.ConfirmDeadline = nil
 	st.LastError = "已手动回滚"
-	r.saveLocked(st)
+	if err := r.saveLocked(st); err != nil {
+		return nil, err
+	}
 	return r.statusLocked(st, StatusOpts{}), nil
 }
 
@@ -298,11 +331,7 @@ func (r *Runner) RestoreOnBoot() {
 			r.logf("开机回滚未确认防火墙变更失败: %v", err)
 			return
 		}
-		if st.Active != nil && st.Active.Enabled {
-			st.Status = firewall.StatusActive
-		} else {
-			st.Status = firewall.StatusDisabled
-		}
+		st.Status = firewall.StatusRolledBack
 		st.Pending = nil
 		st.ConfirmDeadline = nil
 		st.LastError = "进程重启时存在未确认变更，已回滚"
@@ -311,16 +340,18 @@ func (r *Runner) RestoreOnBoot() {
 		return
 	}
 	if st.Active != nil && st.Active.Script != "" {
-		if err := applyPreservingBans(st.Active.Script, r.logf); err != nil {
+		if err := r.restoreActiveLocked(st); err != nil {
 			r.logf("开机恢复防火墙规则失败: %v", err)
 			return
 		}
-		st.Active.KernelHash = structuralHash(tableDump())
-		if st.Active.Enabled {
+		if st.Revision != st.AppliedRevision {
+			st.Status = firewall.StatusRolledBack
+		} else if st.Active.Enabled {
 			st.Status = firewall.StatusActive
 		} else {
 			st.Status = firewall.StatusDisabled
 		}
+		st.Pending = nil
 		st.AppliedAt = time.Now()
 		r.saveLocked(st)
 		r.logf("已恢复防火墙规则（版本 %d）", st.Revision)
@@ -333,17 +364,24 @@ func (r *Runner) RestoreOnBoot() {
 
 func (r *Runner) restoreActiveLocked(st *State) error {
 	if st.Active != nil && strings.TrimSpace(st.Active.Script) != "" {
-		if err := applyPreservingBans(st.Active.Script, r.logf); err != nil {
+		// 迁移在内存副本中完成，内核提交成功后才替换已确认快照。
+		snap := *st.Active
+		if snap.Enabled {
+			script, hash := firewall.UpgradeProtocolMatches(snap.Script)
+			if script != snap.Script {
+				snap.PreviousHash, snap.Script, snap.Hash = snap.Hash, script, hash
+			}
+		}
+		if err := applyPreservingBans(snap.Script, r.logf); err != nil {
 			return err
 		}
-		// 恢复后重新抓取实际内核 dump，作为后续漂移判断基线；
-		// 这也覆盖旧状态没有 KernelHash 的升级场景。
-		st.Active.KernelHash = structuralHash(tableDump())
+		snap.KernelHash = structuralHash(tableDump())
+		st.Active = &snap
 		return nil
 	}
 	// 从未确认过任何版本：回到「仅动态封禁」的最小表，而不是删表——
 	// 否则 WAF/SSH 防御的封禁集合会一起丢失，回滚期间攻击者立即被放行。
-	return applyScript(disabledOnlyScript())
+	return applyPreservingBans(disabledOnlyScript(), r.logf)
 }
 
 func (r *Runner) startDeadmanLocked(revision int64, seconds int) {
@@ -352,31 +390,36 @@ func (r *Runner) startDeadmanLocked(revision int64, seconds int) {
 		seconds = firewall.DefaultConfirmTimeout
 	}
 	r.timer = time.AfterFunc(time.Duration(seconds)*time.Second, func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		st := r.loadLocked()
-		if st == nil || st.Status != firewall.StatusPending || st.Revision != revision {
-			return
+		if r.rollbackExpired(revision) && r.AfterRollback != nil {
+			if err := r.AfterRollback(); err != nil {
+				r.logf("自动回滚后刷新端口转发放行失败: %v", err)
+			}
 		}
-		if err := r.restoreActiveLocked(st); err != nil {
-			st.Status = firewall.StatusFailed
-			st.LastError = "deadman 自动回滚失败: " + err.Error()
-			st.ConfirmDeadline = nil
-			r.saveLocked(st)
-			r.logf("防火墙 deadman 回滚失败: %v", err)
-			return
-		}
-		if st.Active != nil && st.Active.Enabled {
-			st.Status = firewall.StatusActive
-		} else {
-			st.Status = firewall.StatusDisabled
-		}
-		st.Pending = nil
-		st.ConfirmDeadline = nil
-		st.LastError = "超过确认时限，已自动回滚"
-		r.saveLocked(st)
-		r.logf("防火墙变更 %d 未确认，已自动回滚", revision)
 	})
+}
+
+func (r *Runner) rollbackExpired(revision int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.loadLocked()
+	if st == nil || st.Status != firewall.StatusPending || st.Revision != revision {
+		return false
+	}
+	if err := r.restoreActiveLocked(st); err != nil {
+		st.Status = firewall.StatusFailed
+		st.LastError = "deadman 自动回滚失败: " + err.Error()
+		st.ConfirmDeadline = nil
+		r.saveLocked(st)
+		r.logf("防火墙 deadman 回滚失败: %v", err)
+		return false
+	}
+	st.Status = firewall.StatusRolledBack
+	st.Pending = nil
+	st.ConfirmDeadline = nil
+	st.LastError = "超过确认时限，已自动回滚"
+	r.saveLocked(st)
+	r.logf("防火墙变更 %d 未确认，已自动回滚", revision)
+	return true
 }
 
 func (r *Runner) stopTimerLocked() {
@@ -535,6 +578,9 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 		if expected != nil {
 			managed.Enabled = expected.Enabled
 			managed.Hash = expected.Hash
+			managed.PreviousHash = expected.PreviousHash
+			managed.ProtocolScoped = expected.Enabled && firewall.ProtocolScoped(expected.Script)
+			managed.ProtectedKnown = len(expected.ProtectedTCPPorts) > 0
 			panelPort, localMode = expected.PanelPort, expected.LocalMode
 		}
 		if !st.AppliedAt.IsZero() {
@@ -551,16 +597,8 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 			managed.RemainingSeconds = left
 			managed.ConfirmDeadline = st.ConfirmDeadline.Format(time.RFC3339)
 		}
-		if expected != nil && expected.Script != "" {
-			current := structuralHash(dump)
-			baseline := expected.KernelHash
-			if baseline == "" {
-				// 旧状态没有内核 dump 基线：退化为脚本比对（只影响升级后的首次状态查询）。
-				baseline = structuralHash(expected.Script)
-			}
-			if dump == "" || current != baseline {
-				drift = true
-			}
+		if expected != nil {
+			drift = !expected.matchesKernel(dump)
 		}
 	}
 
@@ -632,19 +670,29 @@ func (r *Runner) loadLocked() *State {
 	return &st
 }
 
-func (r *Runner) saveLocked(st *State) {
+func (r *Runner) saveLocked(st *State) (err error) {
+	defer func() {
+		if err != nil {
+			r.logf("防火墙状态保存失败: %v", err)
+		}
+	}()
 	st.UpdatedAt = time.Now()
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	if dir := filepath.Dir(r.StatePath); dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(filepath.Dir(r.StatePath), 0o755); err != nil {
+		return err
 	}
 	tmp := r.StatePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
-		_ = os.Rename(tmp, r.StatePath)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
+	if err := os.Rename(tmp, r.StatePath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // ---- 辅助 ----

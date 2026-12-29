@@ -202,7 +202,7 @@ func TestStatusUsesSnapshotProtectedPorts(t *testing.T) {
 			found = true
 		}
 	}
-	if !found {
+	if !found || managed["protectedKnown"] != true {
 		t.Fatalf("应使用快照里的保护端口（含 2222），实际 %v", ports)
 	}
 }
@@ -220,6 +220,35 @@ func TestStatusProtectedPortsFallback(t *testing.T) {
 	ports, _ := managed["protectedTcpPorts"].([]any)
 	if len(ports) == 0 {
 		t.Fatal("没有快照字段时仍应回退到当前 SSH 探测（至少 22）")
+	}
+}
+
+func TestConfirmRequiresMatchingSnapshot(t *testing.T) {
+	r := New(t.TempDir() + "/fw.json")
+	res, err := fwmodel.Generate(fwmodel.Policy{Enabled: true}, nil, fwmodel.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := &Snapshot{Enabled: true, Hash: res.Hash, Script: res.Script, KernelHash: structuralHash(res.Script)}
+	if !snap.matchesKernel(res.Script) || snap.matchesKernel("") || snap.matchesKernel(strings.Replace(res.Script, "policy drop", "policy accept", 1)) {
+		t.Fatal("必须拒绝缺失或与基线不一致的表")
+	}
+	st := &State{Revision: 2, AppliedRevision: 1, Status: fwmodel.StatusActive, Active: snap}
+	if err := r.saveLocked(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Confirm(2); err == nil {
+		t.Fatal("不能确认已自动回滚的版本")
+	}
+	st.Status, st.Pending = fwmodel.StatusPending, snap
+	if err := r.saveLocked(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ConfirmHash(2, "wrong"); err == nil {
+		t.Fatal("不能确认不匹配的规则哈希")
+	}
+	if got := r.loadLocked(); got.Pending == nil || got.AppliedRevision != 1 || got.Status != fwmodel.StatusPending {
+		t.Fatal("校验失败不能取消回滚")
 	}
 }
 

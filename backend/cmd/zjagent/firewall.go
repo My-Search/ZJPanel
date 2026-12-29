@@ -27,6 +27,7 @@ func firewallRunner() *runner.Runner {
 	fwOnce.Do(func() {
 		fwRunner = runner.New(fwStatePath)
 		fwRunner.LegacyLog = logf
+		fwRunner.AfterRollback = refreshPortForwardAllows
 	})
 	return fwRunner
 }
@@ -52,7 +53,7 @@ func firewallApplyCmd(p map[string]any) (bool, string) {
 
 func firewallConfirmCmd(p map[string]any) (bool, string) {
 	rev := int64(intOf(p["revision"], 0))
-	status, err := firewallRunner().Confirm(rev)
+	status, err := firewallRunner().ConfirmHash(rev, str(p["hash"]))
 	if err != nil {
 		return false, err.Error()
 	}

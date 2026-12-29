@@ -113,7 +113,7 @@ func agentCaps() []string {
 	// 不再要求目标机开放 SSH 或配置凭据；旧 Agent 没有该能力位，面板会提示升级。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "defense", "audit", "firewall", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "defense", "audit", "firewall", "firewall_v2", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
 		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "exec", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:

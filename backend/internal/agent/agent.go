@@ -132,6 +132,7 @@ type Service struct {
 	// 本机（容器内）防火墙执行器：单容器部署时直接操作宿主内核的 inet zjpanel。
 	fwLocalOnce sync.Once
 	fwLocal     *runner.Runner
+	fwLocks     sync.Map // hostID → *sync.Mutex，串行化同主机的下发、确认和状态对账
 
 	// portFwdSync 主机上线回调：由 boot 注入端口转发服务，触发全量 revision 对账。
 	portFwdSync func(uint)
@@ -705,7 +706,7 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 	// 旧 Agent 必须由面板明确拒绝并提示升级。
 	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" &&
 		cap != "fsresolve" && cap != "fsread" && cap != "fsreadwin" && cap != "fswrite" && cap != "processes" &&
-		cap != "exec"
+		cap != "exec" && cap != "firewall_v2"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。

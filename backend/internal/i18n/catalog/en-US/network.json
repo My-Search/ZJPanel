@@ -3,6 +3,8 @@
   "network.firewall_state_failed": "Failed to load firewall state",
   "network.firewall_apply_failed": "Failed to apply firewall rules",
   "network.firewall_confirm_failed": "Failed to confirm firewall rules",
+  "network.firewall_upgrade_required": "Upgrade the host agent before enabling or confirming protocol-specific firewall rules. You can still disable or roll back.",
+  "network.firewall_unverified": "The firewall revision, rules or kernel state could not be verified. Refresh and reapply.",
   "network.firewall_rollback_failed": "Failed to roll back firewall rules",
   "network.firewall_takeover_failed": "Failed to take over firewall",
   "network.firewall_panic_failed": "Failed to trigger firewall panic mode",

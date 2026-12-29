@@ -12,10 +12,18 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/agent"
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 )
 
 func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
+	failFirewall := func(c *gin.Context, code string, err error) {
+		if e, ok := i18n.Coded(err); ok {
+			fail(c, http.StatusBadRequest, e.Code, e.Params)
+			return
+		}
+		failErr(c, http.StatusBadRequest, code, err)
+	}
 	hostID := func(c *gin.Context) (uint, bool) {
 		id := idParam(c)
 		if id == 0 {
@@ -69,7 +77,7 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		}
 		out, err := s.Agent.ApplyFirewall(id, req)
 		if err != nil {
-			failErr(c, http.StatusBadRequest, "network.firewall_apply_failed", err)
+			failFirewall(c, "network.firewall_apply_failed", err)
 			return
 		}
 		s.audit(c, "host.firewall.apply", "host="+strconv.Itoa(int(id))+" enabled="+strconv.FormatBool(req.Enabled))
@@ -85,10 +93,13 @@ func (s *Server) registerHostFirewallRoutes(g *gin.RouterGroup) {
 		var req struct {
 			Revision int64 `json:"revision"`
 		}
-		_ = c.ShouldBindJSON(&req)
+		if err := c.ShouldBindJSON(&req); err != nil || req.Revision < 0 {
+			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
+			return
+		}
 		out, err := s.Agent.ConfirmFirewall(id, req.Revision)
 		if err != nil {
-			failErr(c, http.StatusBadRequest, "network.firewall_confirm_failed", err)
+			failFirewall(c, "network.firewall_confirm_failed", err)
 			return
 		}
 		s.audit(c, "host.firewall.confirm", "host="+strconv.Itoa(int(id))+" rev="+strconv.FormatInt(req.Revision, 10))

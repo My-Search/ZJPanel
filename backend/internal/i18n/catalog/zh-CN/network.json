@@ -3,6 +3,8 @@
   "network.firewall_state_failed": "获取防火墙状态失败",
   "network.firewall_apply_failed": "应用防火墙规则失败",
   "network.firewall_confirm_failed": "确认防火墙规则失败",
+  "network.firewall_upgrade_required": "请先升级主机 Agent，再启用或确认按协议匹配的防火墙白名单。仍可停用或回滚。",
+  "network.firewall_unverified": "防火墙版本、规则或内核状态未通过核验，请刷新状态后重新应用。",
   "network.firewall_rollback_failed": "回滚防火墙规则失败",
   "network.firewall_takeover_failed": "接管防火墙失败",
   "network.firewall_panic_failed": "触发防火墙应急模式失败",
