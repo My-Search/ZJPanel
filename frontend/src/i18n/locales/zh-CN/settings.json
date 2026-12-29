@@ -9,22 +9,6 @@
       "backup": "备份与恢复",
       "sitecheck": "站点探测"
     },
-    "page": {
-      "title": "设置",
-      "desc": "管理面板的偏好、更新、安全与运维智能体",
-      "generalDesc": "界面语言、面板时区、访问安全入口与运行环境信息",
-      "updateDesc": "检查新版本并在线更新面板",
-      "maintenanceDesc": "自定义维护模式下向访客展示的页面模板",
-      "passwordDesc": "修改登录用户名与登录密码",
-      "auditDesc": "查看面板的关键操作与登录审计记录",
-      "backupDesc": "设置定时备份、加密、远程存储，并在需要时恢复数据"
-    },
-    "nav": {
-      "basic": "基础配置",
-      "maintain": "维护与更新",
-      "security": "账号与安全",
-      "data": "数据"
-    },
     "sitecheck": {
       "title": "站点探测",
       "enabled": "启用探测",
@@ -54,9 +38,7 @@
       "nginxHtmlDir": "Nginx HTML 目录",
       "composeRoot": "Compose 扫描根目录",
       "acmePort": "ACME 挑战端口",
-      "updateUrl": "更新清单 URL",
-      "preferences": "界面与区域",
-      "systemInfo": "系统信息"
+      "updateUrl": "更新清单 URL"
     },
     "locale": {
       "title": "界面语言",
@@ -75,8 +57,6 @@
     },
     "update": {
       "check": "检查更新",
-      "currentVersion": "当前版本",
-      "currentVersionHint": "检查更新会从更新清单获取最新版本，有新版本时可在此一键更新",
       "applyContainer": "一键更新（重建容器）",
       "applyBinary": "一键更新（下载并重启）",
       "restartingContainer": "正在更新容器：拉取镜像 → 重建容器（站点会短暂中断），等待恢复后自动刷新页面 ...",
@@ -113,10 +93,6 @@
       "savedToast": "已保存"
     },
     "password": {
-      "usernameSection": "登录用户名",
-      "usernameSectionDesc": "修改后需使用新的用户名登录面板",
-      "passwordSection": "登录密码",
-      "passwordSectionDesc": "修改完成后当前会话保持登录，下次登录请使用新密码",
       "currentUsername": "当前用户名",
       "newUsername": "新用户名（2-64位）",
       "currentPassword": "当前密码",
