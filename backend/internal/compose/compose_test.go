@@ -112,7 +112,7 @@ func TestRemoveHidesProjectAndClearsSites(t *testing.T) {
 			_ = sqlDB.Close()
 		}
 	})
-	if err := db.AutoMigrate(&model.ComposeProject{}, &model.Site{}); err != nil {
+	if err := db.AutoMigrate(&model.ComposeProject{}, &model.Site{}, &model.SiteCheckConfig{}, &model.SiteCheckState{}, &model.SiteCheckSample{}); err != nil {
 		t.Fatal(err)
 	}
 	ng := nginx.New(cfg)

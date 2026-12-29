@@ -107,11 +107,15 @@ func (s *Service) TestConfig() (string, error) {
 
 // Reload nginx -s reload（先测试，失败不动线上）
 func (s *Service) Reload() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadLocked()
+}
+
+func (s *Service) reloadLocked() (string, error) {
 	if !s.nginxAvailable() {
 		return "nginx 未安装，跳过 reload（本地开发模式）", nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if out, err := runCmd(s.cfg.NginxBin, "-t"); err != nil {
 		return out, fmt.Errorf("配置测试失败: %s", out)
 	}
@@ -164,8 +168,9 @@ func (s *Service) EnableSite(domain string) error {
 		return fmt.Errorf("站点配置不存在: %s", domain)
 	}
 	dst := s.EnabledPath(domain)
-	_ = os.Remove(dst)
-	_ = os.Remove(s.MaintenancePath(domain))
+	if err := s.DisableSite(domain); err != nil {
+		return err
+	}
 	if err := os.Symlink(src, dst); err != nil {
 		b, rerr := os.ReadFile(src)
 		if rerr != nil {
@@ -180,8 +185,10 @@ func (s *Service) DisableSite(domain string) error {
 	if err := ValidateName(domain); err != nil {
 		return err
 	}
-	_ = os.Remove(s.EnabledPath(domain))
-	return os.Remove(s.MaintenancePath(domain))
+	if err := removeIfPresent(s.EnabledPath(domain)); err != nil {
+		return err
+	}
+	return removeIfPresent(s.MaintenancePath(domain))
 }
 
 // SetMaintenance 维护态：移除正式 symlink，启用 _maintenance.conf（确保优先且唯一）。
@@ -189,18 +196,13 @@ func (s *Service) SetMaintenance(domain string, on bool) error {
 	if err := ValidateName(domain); err != nil {
 		return err
 	}
-	if on {
-		_ = os.Remove(s.EnabledPath(domain))
-		if _, err := os.Stat(s.MaintenancePath(domain)); err != nil {
-			return fmt.Errorf("维护配置未生成")
-		}
-		return nil
+	if !on {
+		return s.EnableSite(domain)
 	}
-	_ = os.Remove(s.MaintenancePath(domain))
-	if _, err := os.Stat(s.AvailablePath(domain)); err != nil {
-		return nil // 站点已删除
+	if _, err := os.Stat(s.MaintenancePath(domain)); err != nil {
+		return fmt.Errorf("维护配置未生成")
 	}
-	return os.Symlink(s.AvailablePath(domain), s.EnabledPath(domain))
+	return removeIfPresent(s.EnabledPath(domain))
 }
 
 type SiteFileState struct {
@@ -333,32 +335,20 @@ func (s *Service) WriteFile(root, rel, content string) error {
 
 // SaveAndReload 写配置 → nginx -t → reload；测试失败则回滚。
 func (s *Service) SaveAndReload(root, rel, content string) (string, error) {
-	old := ""
-	if b, err := s.ReadFile(root, rel); err == nil {
-		old = b
+	base := s.rootDir(root)
+	if base == "" {
+		return "", fmt.Errorf("未知根: %s", root)
 	}
-	if err := s.WriteFile(root, rel, content); err != nil {
+	if root == "logs" {
+		return "", fmt.Errorf("日志目录只读")
+	}
+	path, err := safeJoin(base, rel)
+	if err != nil {
 		return "", err
 	}
-	if !s.nginxAvailable() {
-		return "nginx 未安装，仅写入（本地开发模式）", nil
-	}
-	out, err := s.TestConfig()
-	if err != nil {
-		if old != "" {
-			_ = s.WriteFile(root, rel, old) // 回滚
-		} else {
-			base := s.rootDir(root)
-			if abs, jerr := safeJoin(base, rel); jerr == nil {
-				_ = os.Remove(abs)
-			}
-		}
-		return out, fmt.Errorf("nginx -t 未通过，已回滚: %s", strings.TrimSpace(errString(out)))
-	}
-	if out2, err2 := s.Reload(); err2 != nil {
-		return out2, fmt.Errorf("reload 失败: %s", errString(out2))
-	}
-	return out, nil
+	return s.ApplyConfigChange([]string{path}, func() error {
+		return s.WriteFile(root, rel, content)
+	}, nil)
 }
 
 func errString(s string) string {

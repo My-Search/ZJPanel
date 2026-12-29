@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -20,9 +21,10 @@ import (
 // Service 站点管理：DB 元数据 + sites-available conf 生成落盘 + symlink 状态切换 + 维护页。
 
 type Service struct {
-	cfg *pkg.Config
-	db  *gorm.DB
-	ng  *nginx.Service
+	changeMu sync.Mutex // 从读取站点元数据到配置和数据库提交，避免并发编辑基于过期记录生成配置。
+	cfg      *pkg.Config
+	db       *gorm.DB
+	ng       *nginx.Service
 	// OnChange 站点变更钩子（create/update/delete/state 后调用；boot 装配为
 	// compose 声明文件同步——面板侧变化自动写回 zjpanel.json）。
 	OnChange func(site *model.Site)
@@ -421,11 +423,15 @@ func (s *Service) deployRepoCert(certInfoID uint, domain string) error {
 	if err := s.db.First(&info, certInfoID).Error; err != nil {
 		return fmt.Errorf("证书仓库中不存在该证书 #%d", certInfoID)
 	}
-	certData, err := os.ReadFile(info.CertPath)
+	return s.copyCertificate(domain, info.CertPath, info.KeyPath)
+}
+
+func (s *Service) copyCertificate(domain, certPath, keyPath string) error {
+	certData, err := os.ReadFile(certPath)
 	if err != nil {
 		return fmt.Errorf("证书文件读取失败: %w", err)
 	}
-	keyData, err := os.ReadFile(info.KeyPath)
+	keyData, err := os.ReadFile(keyPath)
 	if err != nil {
 		return fmt.Errorf("私钥文件读取失败: %w", err)
 	}
@@ -443,6 +449,8 @@ func (s *Service) deployRepoCert(certInfoID uint, domain string) error {
 
 // Create 新建站点：写 conf → 启用 → nginx -t → reload，失败整体回退。
 func (s *Service) Create(req SaveReq) (*model.Site, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if err := ValidateDomain(req.Domain); err != nil {
 		return nil, err
 	}
@@ -453,7 +461,9 @@ func (s *Service) Create(req SaveReq) (*model.Site, error) {
 		return nil, fmt.Errorf("未知站点类型: %s", req.Type)
 	}
 	var cnt int64
-	s.db.Model(&model.Site{}).Where("domain = ?", req.Domain).Count(&cnt)
+	if err := s.db.Model(&model.Site{}).Where("domain = ?", req.Domain).Count(&cnt).Error; err != nil {
+		return nil, err
+	}
 	if cnt > 0 {
 		return nil, fmt.Errorf("站点已存在: %s", req.Domain)
 	}
@@ -479,38 +489,68 @@ func (s *Service) Create(req SaveReq) (*model.Site, error) {
 		SSL: req.SSL, MaintenanceHTML: req.MaintenanceHTML, Remark: req.Remark,
 		ComposeProjectID: req.ComposeProjectID, ComposeFile: req.ComposeFile,
 	}
-	// 证书来源（仓库复制 / 手动路径）在入库前处理，失败直接返回不残留半成品
-	if err := s.applySSLSource(site, req); err != nil {
-		return nil, err
-	}
-	if err := s.db.Create(site).Error; err != nil {
-		return nil, err
-	}
-	// 开启 SSL 且走约定目录时，尝试从匹配的泛域名证书目录回退复制
-	if site.SSL && site.SSLCertPath == "" {
-		s.ensureSiteSSL(site)
-	}
-	if err := s.writeSiteConf(site); err != nil {
-		s.db.Delete(site)
-		return nil, err
-	}
-	if err := s.ng.EnableSite(site.Domain); err != nil {
-		_ = os.Remove(s.ng.AvailablePath(site.Domain))
-		s.db.Delete(site)
-		return nil, err
-	}
-	if _, err := s.ng.Reload(); err != nil {
-		s.rollback(site)
+	err := s.applyChange(site, req.mayCopySSL(), func() error {
+		if err := s.prepareSSL(site, req); err != nil {
+			return err
+		}
+		if err := s.writeSiteConf(site); err != nil {
+			return err
+		}
+		return s.ng.EnableSite(site.Domain)
+	}, func() error { return s.db.Create(site).Error })
+	if err != nil {
 		return nil, err
 	}
 	s.notifyChange(site)
 	return site, nil
 }
 
-func (s *Service) rollback(site *model.Site) {
-	_ = s.ng.DisableSite(site.Domain)
-	_ = os.Remove(s.ng.AvailablePath(site.Domain))
-	s.db.Delete(site)
+// applyChange 只记录本次可能写入的站点文件，不读取手工指定的外部证书。
+func (s *Service) applyChange(site *model.Site, withSSL bool, write, commit func() error) error {
+	domain := site.Domain
+	if err := nginx.ValidateName(domain); err != nil {
+		return err
+	}
+	paths := []string{s.ng.AvailablePath(domain), s.ng.EnabledPath(domain), s.ng.MaintenancePath(domain)}
+	if withSSL {
+		paths = append(paths, s.SSLCertPath(domain), s.SSLKeyPath(domain))
+	}
+	_, err := s.ng.ApplyConfigChange(paths, write, commit)
+	return err
+}
+
+func (req SaveReq) mayCopySSL() bool {
+	return req.SSL && (req.SSLCertInfoID != nil || (strings.TrimSpace(req.SSLCertPath) == "" && strings.TrimSpace(req.SSLKeyPath) == ""))
+}
+
+func (s *Service) prepareSSL(site *model.Site, req SaveReq) error {
+	if err := s.applySSLSource(site, req); err != nil {
+		return err
+	}
+	if site.SSL && site.SSLCertPath == "" && !site.Advanced {
+		return s.ensureSiteSSL(site)
+	}
+	return nil
+}
+
+// Windows 等不能创建符号链接的环境，启用项是配置副本，更新后也要同步。
+func (s *Service) syncEnabledCopy(domain string) error {
+	path := s.ng.EnabledPath(domain)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	b, err := os.ReadFile(s.ng.AvailablePath(domain))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
 }
 
 // writeSiteConf 按 site 高级模式/生成模式落盘 conf。
@@ -529,16 +569,15 @@ func (s *Service) writeSiteConf(site *model.Site) error {
 	if site.Maintenance {
 		return s.WriteMaintenanceConf(site)
 	}
-	return nil
+	return s.syncEnabledCopy(site.Domain)
 }
 
 // ensureSiteSSL 站点开启 SSL 时，证书目录缺失则从匹配的泛域名证书目录回退复制。
 // 约定：泛域名证书部署在 /etc/nginx/ssl/<主域>/，站点引用 /etc/nginx/ssl/<站点域名>/。
-func (s *Service) ensureSiteSSL(site *model.Site) {
-	dir := s.SSLDir(site.Domain)
+func (s *Service) ensureSiteSSL(site *model.Site) error {
 	certPath := s.SSLCertPath(site.Domain)
 	if _, err := os.Stat(certPath); err == nil {
-		return // 已有证书
+		return nil // 已有证书
 	}
 	labels := strings.Split(site.Domain, ".")
 	for i := 1; i < len(labels)-1; i++ {
@@ -546,19 +585,10 @@ func (s *Service) ensureSiteSSL(site *model.Site) {
 		ci, err1 := os.Stat(filepath.Join(wildDir, "fullchain.pem"))
 		ki, err2 := os.Stat(filepath.Join(wildDir, "privkey.pem"))
 		if err1 == nil && err2 == nil && !ci.IsDir() && !ki.IsDir() {
-			if err := os.MkdirAll(dir, 0o755); err == nil {
-				data, _ := os.ReadFile(filepath.Join(wildDir, "fullchain.pem"))
-				if len(data) > 0 {
-					_ = os.WriteFile(certPath, data, 0o644)
-				}
-				kdata, _ := os.ReadFile(filepath.Join(wildDir, "privkey.pem"))
-				if len(kdata) > 0 {
-					_ = os.WriteFile(s.SSLKeyPath(site.Domain), kdata, 0o600)
-				}
-			}
-			return
+			return s.copyCertificate(site.Domain, filepath.Join(wildDir, "fullchain.pem"), filepath.Join(wildDir, "privkey.pem"))
 		}
 	}
+	return nil
 }
 
 func (s *Service) generateForSite(site *model.Site) string {
@@ -574,6 +604,8 @@ func (s *Service) generateForSite(site *model.Site) string {
 
 // Update 修改站点：非高级模式重新生成 conf；高级模式仅更新元数据。
 func (s *Service) Update(id uint, req SaveReq) (*model.Site, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return nil, fmt.Errorf("站点不存在")
@@ -602,14 +634,6 @@ func (s *Service) Update(id uint, req SaveReq) (*model.Site, error) {
 	site.SSL = req.SSL
 	site.MaintenanceHTML = req.MaintenanceHTML
 	site.Remark = req.Remark
-	// 证书来源（仓库复制 / 手动路径）
-	if err := s.applySSLSource(&site, req); err != nil {
-		return nil, err
-	}
-	// 开启 SSL 时若站点证书目录缺失，尝试从匹配的泛域名证书目录回退复制（手动指定路径时不适用）
-	if site.SSL && site.SSLCertPath == "" && !site.Advanced {
-		s.ensureSiteSSL(&site)
-	}
 	if req.ComposeProjectID != nil {
 		site.ComposeProjectID = req.ComposeProjectID
 	}
@@ -617,15 +641,20 @@ func (s *Service) Update(id uint, req SaveReq) (*model.Site, error) {
 	if req.ComposeFile != "" {
 		site.ComposeFile = req.ComposeFile
 	}
-	if err := s.db.Save(&site).Error; err != nil {
-		return nil, err
-	}
-	if !site.Advanced {
-		if err := s.writeSiteConf(&site); err != nil {
-			return nil, err
+	err := s.applyChange(&site, req.mayCopySSL(), func() error {
+		if err := s.prepareSSL(&site, req); err != nil {
+			return err
 		}
-	}
-	if _, err := s.ng.Reload(); err != nil {
+		if site.Advanced {
+			return nil
+		}
+		return s.writeSiteConf(&site)
+	}, func() error {
+		// 只更新本次可编辑字段，不覆盖等待 nginx 期间站点探测写入的状态。
+		return s.db.Model(&site).Select("Type", "Upstream", "Root", "SSL", "SSLCertPath", "SSLKeyPath",
+			"MaintenanceHTML", "Remark", "ComposeProjectID", "ComposeFile").Updates(&site).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.notifyChange(&site)
@@ -634,68 +663,67 @@ func (s *Service) Update(id uint, req SaveReq) (*model.Site, error) {
 
 // Delete 删除站点：下线 + 删 conf + 删记录。
 func (s *Service) Delete(id uint) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
-	_ = s.ng.SetMaintenance(site.Domain, false)
-	_ = s.ng.DisableSite(site.Domain)
-	_ = os.Remove(s.ng.AvailablePath(site.Domain))
-	_, _ = s.ng.Reload()
-	if err := s.db.Delete(&site).Error; err != nil {
+	err := s.applyChange(&site, false, func() error {
+		if err := s.ng.DisableSite(site.Domain); err != nil {
+			return err
+		}
+		err := os.Remove(s.ng.AvailablePath(site.Domain))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}, func() error {
+		return s.db.Transaction(func(tx *gorm.DB) error {
+			for _, record := range []any{&model.SiteCheckConfig{}, &model.SiteCheckState{}, &model.SiteCheckSample{}} {
+				if err := tx.Where("site_id = ?", id).Delete(record).Error; err != nil {
+					return err
+				}
+			}
+			return tx.Delete(&site).Error
+		})
+	})
+	if err != nil {
 		return err
 	}
-	// 站点探测配置/状态/样本随站点删除，避免遗留孤儿行。
-	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckConfig{}).Error
-	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckState{}).Error
-	_ = s.db.Where("site_id = ?", id).Delete(&model.SiteCheckSample{}).Error
 	s.notifyChange(&site)
 	return nil
 }
 
 // SetState 切换站点状态（enable/disable/maintenance）
 func (s *Service) SetState(id uint, state string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
-	switch state {
-	case "enable":
-		site.Maintenance = false
-		if res := s.db.Model(&site).Updates(map[string]any{"maintenance": false}); res.Error != nil {
-			return res.Error
+	site.Maintenance = state == "maintenance"
+	err := s.applyChange(&site, false, func() error {
+		switch state {
+		case "enable":
+			return s.ng.EnableSite(site.Domain)
+		case "disable":
+			return s.ng.DisableSite(site.Domain)
+		case "maintenance":
+			if err := s.WriteMaintenanceConf(&site); err != nil {
+				return err
+			}
+			return s.ng.SetMaintenance(site.Domain, true)
+		default:
+			return fmt.Errorf("未知状态: %s", state)
 		}
-		if err := s.ng.SetMaintenance(site.Domain, false); err != nil {
-			return err
-		}
-		if err := s.ng.EnableSite(site.Domain); err != nil {
-			return err
-		}
-	case "disable":
-		site.Maintenance = false
-		if res := s.db.Model(&site).Updates(map[string]any{"maintenance": false}); res.Error != nil {
-			return res.Error
-		}
-		if err := s.ng.DisableSite(site.Domain); err != nil {
-			return err
-		}
-	case "maintenance":
-		if err := s.WriteMaintenanceConf(&site); err != nil {
-			return err
-		}
-		site.Maintenance = true
-		if err := s.db.Model(&site).Update("maintenance", true).Error; err != nil {
-			return err
-		}
-		if err := s.ng.SetMaintenance(site.Domain, true); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("未知状态: %s", state)
+	}, func() error { return s.db.Model(&site).Update("maintenance", site.Maintenance).Error })
+	if err != nil {
+		return err
 	}
-	_, err := s.ng.Reload()
 	s.notifyChange(&site)
-	return err
+	return nil
 }
 
 // WriteMaintenanceConf 渲染维护 conf 并落盘。
@@ -708,6 +736,8 @@ func (s *Service) WriteMaintenanceConf(site *model.Site) error {
 
 // GetConf 读取站点 conf 原文（高级编辑用）。
 func (s *Service) GetConf(id uint) (string, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return "", fmt.Errorf("站点不存在")
@@ -727,37 +757,35 @@ func (s *Service) GetConf(id uint) (string, error) {
 // SaveConf 高级模式保存 conf：写文件 → 测试 → reload（失败回滚）。
 // 保存前补一次安全策略 include，避免用户手改 conf 时删掉它导致封禁对本站完全失效。
 func (s *Service) SaveConf(id uint, content string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
 	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
-	_, err := s.ng.SaveAndReload("nginx", "sites-available/"+site.Domain+".conf", content)
-	if err == nil {
-		s.db.Model(&site).Update("advanced", true)
-	}
-	return err
+	return s.applyChange(&site, false, func() error {
+		if err := s.ng.WriteFile("nginx", "sites-available/"+site.Domain+".conf", content); err != nil {
+			return err
+		}
+		return s.syncEnabledCopy(site.Domain)
+	}, func() error { return s.db.Model(&site).Update("advanced", true).Error })
 }
 
 // SetAdvanced 切换高级模式；退出高级模式时按元数据重新生成 conf。
 func (s *Service) SetAdvanced(id uint, advanced bool) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var site model.Site
 	if err := s.db.First(&site, id).Error; err != nil {
 		return err
 	}
 	site.Advanced = advanced
-	if err := s.db.Model(&site).Update("advanced", advanced).Error; err != nil {
-		return err
+	commit := func() error { return s.db.Model(&site).Update("advanced", advanced).Error }
+	if advanced {
+		return commit()
 	}
-	if !advanced {
-		if err := s.writeSiteConf(&site); err != nil {
-			return err
-		}
-		if _, err := s.ng.Reload(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.applyChange(&site, false, func() error { return s.writeSiteConf(&site) }, commit)
 }
 
 // ReloadNginx 供 compose 等模块更新 conf 后统一重载。
