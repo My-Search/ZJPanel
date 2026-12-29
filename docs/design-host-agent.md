@@ -332,26 +332,29 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 
 事件 kinds：`ssh_bruteforce`（warning/critical，action=banned/alert）、`ssh_breakin`（critical）。bus 载荷含 hostId/kind/severity/ip/user/count/action/detail，`eventKey` 按 ip 去重（同 IP 10 分钟一个会话）。
 
-### 主机防火墙托管（2026-11-29）
+### 主机防火墙托管
 
-从「只做封禁的叠加层」升级为可选「完全托管」：面板是规则事实源，Agent 把完整规则集声明式落到独立表 `inet zjpanel`，不修改 ufw/firewalld 既有规则。
+面板是规则事实源，Agent 把完整规则集声明式落到独立表 `inet zjpanel`，不修改 ufw/firewalld 既有规则。当前形态为**单一 `Enabled` 总开关 + 端口白名单**（已不再有 overlay/managed 模式或 per-rule `Direction/Action`）。
 
 | 能力 | 实现 | 代码位置 |
 |---|---|---|
-| 共享规则模型 | `Policy{Mode,DefaultInput,DeadmanSeconds}` + `Rule{Direction,Action,Proto,PortLo/Hi,Source,Note,Enabled,Order}`；校验端口/协议/IPv4 CIDR，overlay 拒绝 accept，forward 只允许 drop | `backend/internal/firewall/firewall.go` |
-| nft 生成 | 先 `nft -c` 校验再单事务替换；不可变放行（lo、established、ICMP、DHCP、**22 + 检测到的 SSH 端口** + 面板端口）；**内网来源天然放行**（RFC1918/CGNAT/链路本地/Docker + IPv6 ULA/LL，位于动态封禁之后、静态封禁之前，固定语义无开关）；动态封禁 set 重建时保留 TTL；端口封禁自动镜像 FORWARD（`ct status dnat ct original proto-dst`）覆盖容器发布端口 | 同上 |
-| 云防火墙预设 | 一键切托管 + 公网默认拒绝 + 内网天然放行，并幂等补 80/tcp、443/tcp、443/udp；22/面板端口保持不可变放行；已有封禁规则保留 | `internal/agent/firewall.go`、`routes_host_firewall.go` |
-| 两种模式 | overlay（默认）：`policy accept` + 只叠加封禁；managed：面板接管 INPUT 默认策略，可放行/封禁 | 同上 |
-| deadman | 应用后进入 pending，面板确认才落为 confirmed；超时/Agent 重启发现 pending → 自动回滚 apply 前现场；本地 CLI `zjagent firewall panic` 应急清空 | `backend/cmd/zjagent/firewall.go` |
+| 规则模型 | `Policy{Enabled,ConfirmTimeoutSec}` + `Rule{Proto,PortSpec,SourceCIDR,Comment,Enabled,Order}`；协议取 `tcp/udp/both`，`PortSpec` 支持单端口/端口段，`SourceCIDR` 支持一行粘贴多个 IPv4/IPv6 地址或 CIDR（同族合并为 nft 集合）；空端口表示「限定来源的全部端口」，必须是来源规则 | `backend/internal/firewall/firewall.go` |
+| nft 生成 | 先 `nft -c` 校验再单事务替换；`input` 与 `forward`（`priority -5`）都 `policy drop`；不可变放行（lo、established/related、invalid drop、ICMP/ICMPv6、DHCP、**22 + 探测到的 SSH 端口** + 仅本机模式的面板端口）；内网来源（RFC1918/CGNAT/Docker/链路本地/IPv6 ULA/LL）结构性天然放行无开关 | 同上 |
+| 协议约束 | `inet_service` 集合只存端口数字，**必须显式 `meta l4proto tcp|udp`**；端口白名单与容器映射（`meta l4proto <proto> ct status dnat ct original proto-dst @allow_<proto>`）都带协议条件，来源全端口规则同样按协议生成 | 同上 `dnatMatch` / `sourceRuleLines` |
+| 容器映射 | 按 conntrack DNAT **前原始目标端口**匹配，覆盖 Docker 发布端口；独立 `pf_allow` 子链只放行真实监听的端口转发端口，由 portforward 模块局部刷新，不参与整表重建 | `internal/firewall/runner/nft.go`、`internal/portforward` |
+| 应用与确认 | 应用后进 `pending_confirm`，只有面板持锁核验「版本 + 规则哈希 + 启用状态 + `protocolScoped` + `nftAvailable` + 内核 dump 无漂移 + 未超时」才转 `active`；`AppliedRevision` 与期望 `Revision` 分离，回滚后不清除真实生效版本 | `internal/firewall/runner/runner.go`、`internal/agent/firewall.go` |
+| deadman | 应用后启动倒计时（默认 180s，前端 1.5s 后核验并自动确认）；超时/Agent 重启发现 pending → 回滚到上一份**已确认**快照并标记 `rolled_back`，恢复动态封禁；本机/远程回滚后重刷 `pf_allow`；本地 CLI `zjagent firewall panic` 应急清空 | `backend/cmd/zjagent/firewall.go` |
 | 开机自恢复 | Agent 启动先于连接面板恢复已确认规则；未确认变更先回滚，避免重启后裸奔或带半套规则 | 同上 |
-| 接管 | 显式动作停用并禁用 ufw/firewalld，原状态备份到 `/var/lib/zjagent/firewall.*.bak`；检测到 nftables/iptables 默认拒绝时要求「知晓风险继续」 | 同上 |
-| 面板编排 | 策略/规则 CRUD、revision 快照、apply/confirm/rollback、状态合并、deadman 自动回滚同步 | `backend/internal/agent/firewall.go` |
-| 接口 | `GET /api/hosts/:id/firewall/state\|config\|revisions`、`PUT .../policy`、`POST/PUT/DELETE .../rules`、`POST .../apply\|confirm\|rollback\|takeover\|panic` | `backend/internal/http/routes_host_firewall.go` |
-| 前端 | 主机详情「防火墙」Tab：模式/默认策略/deadman、规则表、系统防火墙只读摘要、冲突与漂移提示、pending 倒计时确认/回滚、应用历史 | `frontend/src/components/HostFirewall.vue`、`HostsPage.vue` |
+| 旧快照迁移 | 升级后恢复已确认快照时，只对旧生成器的两条通用 FORWARD 规则做协议收紧（`UpgradeProtocolMatches`），不按当前环境重新探测 SSH/网卡，保留当时的端口、接口与来源；`PreviousHash` 衔接数据库旧哈希与执行器新哈希 | `internal/firewall/firewall.go`、`runner.go` |
+| 能力位 | 新增 Agent 能力 `firewall_v2`（仅 Linux）：启用/确认前缀要求，旧 Agent 仍可停用或回滚但不能下发启用中的白名单；旧 Agent 超时/重启只变更 active/disabled 的回报在面板侧折算为 `rolled_back` | `cmd/zjagent/platform.go`、`internal/agent/firewall.go` |
+| 接管 | 显式动作停用并禁用 ufw/firewalld，原状态备份到 `/var/lib/zjagent/firewall.*.bak`；检测到 nftables/iptables 默认拒绝时要求「知晓风险继续」 | `cmd/zjagent/firewall.go` |
+| 接口 | `GET /api/hosts/:id/firewall/state\|config\|revisions`、`PUT .../policy`、`POST .../apply\|confirm\|rollback\|takeover\|panic` | `backend/internal/http/routes_host_firewall.go` |
+| 前端 | 主机详情「防火墙」Tab：总开关、端口规则表、受保护端口与端口转发放行提示、系统防火墙只读摘要、冲突/漂移/未核验/需升级提示、pending 倒计时确认/回滚、应用历史 | `frontend/src/components/HostFirewall.vue` |
 
-验证：`go test ./...`；`nft -c -f` 在 nftables v1.1.6 容器中通过；`TestFirewallManagedLifecycle` 在 `--cap-add NET_ADMIN` 容器内跑通 apply → confirm → rollback → 封禁保留 → 重启恢复 → pending 回滚 → panic 全链路（默认跳过，`ZJ_TEST_NFT=1` 开启）。
+验证：`go test ./...`；`nft -c -f` 在 nftables 容器中通过；`TestFirewallManagedLifecycle` 等真实内核集成测试，以及 `internal/firewall` / `internal/agent` 下的协议匹配、快照迁移、超时/重启回滚对账单测，覆盖 apply → confirm → rollback → 封禁保留 → 重启 `rolled_back` → panic 语义（真实内核用例默认跳过，`ZJ_TEST_NFT=1` 开启）。
 
-已知边界：IPv4 来源匹配（端口规则对 inet 双栈生效）；FORWARD 默认放行，只叠加封禁；云安全组/上游 NAT 不在控制范围；MCP 写工具暂未开放（避免 AI 自主改默认策略）。规则优先级固定为：动态封禁 > 内网来源天然放行 > 不可变管理放行（SSH/面板/ICMP/DHCP）> 静态封禁 > 已建立连接 > 静态放行 > 默认策略，因此封禁始终优先于放行；需要「仅允许某来源」时用托管默认拒绝 + 该来源放行。内网放行是**结构性语义**（无开关）：按源地址信任 RFC1918/CGNAT/Docker/IPv6 ULA/LL，静态规则只作用于公网来向；内网若使用公网地址段（如 IPv6 全局地址互访）需按来源显式放行，主机直接暴露公网需确认上游已过滤伪造私网源地址。「云防火墙模式」预设 = managed + 默认拒绝 + 幂等放行 80/443，等价于云安全组入站白名单；SSH 22、面板端口始终不可变放行。该语义自 Agent v1.0.64 起生效，面板会拒绝向更老的 Agent 应用规则并提示升级。
+已知边界：控制面与执行器均按 IPv4/IPv6 双栈来源生成规则；FORWARD 只按 DNAT 连接与原始目标端口放行，非 DNAT 的公网直连转发不在白名单语义内；云安全组/上游 NAT 不在控制范围。规则优先级固定为：动态封禁 > 端口转发 `pf_allow` > 已建立连接/ICMP/DHCP > 私网与容器内部天然放行 > 静态白名单 > 默认拒绝。SSH 22、探测到的 SSH 端口、仅本机模式的面板端口、独立端口转发与基础网络例外是有意保留的管理通道；对这些端口添加来源规则不会缩小自动放行范围。
+
 
 
 ### 更早遗留（P1+）
