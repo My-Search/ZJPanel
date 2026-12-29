@@ -26,9 +26,9 @@ type collectedFile struct {
 	archive string
 }
 
-// walkDir 递归收集目录下所有普通文件；单文件不可读不阻断整体打包，skipDirs 按目录名跳过。
+// walkDir 递归收集普通文件，应用目录另外排除面板自身。
 // 符号链接/设备/套接字不收录：tar 无法原样还原它们，且可能指向目录之外。
-func walkDir(root, archivePrefix string, skipDirs map[string]bool, files *[]collectedFile) error {
+func walkDir(root, archivePrefix string, scope *composeScope, files *[]collectedFile) error {
 	root = filepath.Clean(root)
 	st, err := os.Stat(root)
 	if err != nil {
@@ -45,8 +45,14 @@ func walkDir(root, archivePrefix string, skipDirs map[string]bool, files *[]coll
 			return nil
 		}
 		if info.IsDir() {
-			if skipDirs != nil && skipDirs[filepath.Base(p)] {
-				return filepath.SkipDir
+			if scope != nil {
+				skip, err := scope.excluded(p, info)
+				if err != nil {
+					return err
+				}
+				if skip {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -75,13 +81,8 @@ func (s *Service) collect(items []string) ([]collectedFile, error) {
 	for _, it := range items {
 		switch it {
 		case ItemDatabase:
-			// SQLite 主库 + WAL/SHM 一并打包，避免恢复时丢未 checkpoint 的事务。
-			for _, ext := range []string{"", "-wal", "-shm"} {
-				p := filepath.Join(s.cfg.DataDir, "zjpanel.db"+ext)
-				if st, err := os.Stat(p); err == nil && !st.IsDir() {
-					files = append(files, collectedFile{src: p, archive: "db/" + filepath.Base(p)})
-				}
-			}
+			// 实际读取 Build 创建的一致性快照，清单仍记录原文件位置。
+			files = append(files, collectedFile{src: filepath.Join(s.cfg.DataDir, "zjpanel.db"), archive: "db/zjpanel.db"})
 		case ItemCerts:
 			addDir(filepath.Join(s.cfg.DataDir, "certs"), "certs")
 		case ItemSecurity:
@@ -122,6 +123,10 @@ func (s *Service) collectCompose(files *[]collectedFile) error {
 	if err != nil {
 		return err
 	}
+	scope, err := s.composeScope()
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -130,7 +135,9 @@ func (s *Service) collectCompose(files *[]collectedFile) error {
 		if !hasComposeFile(dir) {
 			continue
 		}
-		_ = walkDir(dir, filepath.Join("compose", e.Name()), nil, files)
+		if err := walkDir(dir, filepath.Join("compose", e.Name()), scope, files); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -238,12 +245,32 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 		if free >= 0 && free < minFreeBytes {
 			return nil, fmt.Errorf("磁盘剩余空间不足（仅 %s，低于 %s 水位），已中止打包", humanBytes(free), humanBytes(minFreeBytes))
 		}
-		st, err := os.Stat(f.src)
-		if err != nil || st.IsDir() {
+		src := f.src
+		database := f.archive == "db/zjpanel.db"
+		if database {
+			dir, err := os.MkdirTemp(s.backupsDir, ".snapshot-*")
+			if err != nil {
+				return nil, err
+			}
+			defer os.RemoveAll(dir)
+			if err := s.snapshotDatabase(dir); err != nil {
+				return nil, i18n.Wrap(err, "job.backup.snapshot_failed", nil)
+			}
+			src = filepath.Join(dir, "zjpanel.db")
+		}
+		fh, err := os.Open(src)
+		if err != nil {
+			if database {
+				return nil, err
+			}
 			continue
 		}
-		fh, err := os.Open(f.src)
-		if err != nil {
+		st, err := fh.Stat()
+		if err != nil || st.IsDir() {
+			fh.Close()
+			if err != nil {
+				return nil, err
+			}
 			continue
 		}
 		hdr := &tar.Header{
@@ -397,7 +424,15 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 	tr := tar.NewReader(gr)
 
 	res := &RestoreResult{Items: items}
-	dbStaged := false
+	var staged []string
+	var stageDir string
+	defer func() {
+		if stageDir != "" {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+	var scope *composeScope
+	skippedPanel := 0
 	restoreSet := map[string]bool{}
 	for _, it := range items {
 		restoreSet[it] = true
@@ -419,10 +454,33 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
-		dest, err := s.restoreTarget(hdr.Name)
+		if item == ItemDatabase && stageDir == "" {
+			stageDir, err = os.MkdirTemp(s.cfg.DataDir, restoreStagingDir+"-*")
+			if err != nil {
+				return nil, err
+			}
+		}
+		dest, err := s.restoreTarget(hdr.Name, stageDir)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			continue
+		}
+		if item == ItemCompose {
+			if scope == nil {
+				scope, err = s.composeScope()
+				if err != nil {
+					return nil, err
+				}
+			}
+			skip, err := scope.skipRestore(dest)
+			if err != nil {
+				return nil, err
+			}
+			if skip {
+				res.Skipped = append(res.Skipped, hdr.Name)
+				skippedPanel++
+				continue
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			res.Errors = append(res.Errors, err.Error())
@@ -437,35 +495,48 @@ func (s *Service) Restore(path string, items []string, step func(string)) (*Rest
 			res.Errors = append(res.Errors, err.Error())
 			continue
 		}
-		if _, err := io.Copy(out, tr); err != nil {
-			out.Close()
+		_, copyErr := io.Copy(out, tr)
+		if err := errors.Join(copyErr, out.Close()); err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			continue
 		}
-		out.Close()
-		res.Restored = append(res.Restored, hdr.Name)
 		if item == ItemDatabase {
-			dbStaged = true
+			staged = append(staged, hdr.Name)
+			continue
 		}
+		res.Restored = append(res.Restored, hdr.Name)
 		if len(res.Restored)%100 == 0 {
 			emitStep(step, "job.backup.restored", map[string]any{"n": len(res.Restored)})
 		}
 	}
-	// 数据库走两阶段提交：这里只是解到暂存目录，校验通过后标记为「重启后生效」。
-	// 非数据库项（证书/nginx/compose/插件数据）仍是就地写入，与原行为一致。
-	if dbStaged {
-		if err := s.markRestorePending(); err != nil {
+	// tar 的结束块早于 gzip 的校验尾部，必须读到底再发布待恢复标记。
+	if _, err := io.Copy(io.Discard, gr); err != nil {
+		return nil, err
+	}
+	if skippedPanel > 0 {
+		emitStep(step, "job.backup.panel_skipped", map[string]any{"n": skippedPanel})
+	}
+	if len(staged) > 0 && len(res.Errors) == 0 {
+		if err := s.markRestorePending(stageDir); err != nil {
 			res.Errors = append(res.Errors, err.Error())
 		} else {
+			stageDir = "" // 所有权交给 ApplyPendingRestore
+			res.Restored = append(res.Restored, staged...)
 			res.RestartRequired = true
 		}
+	}
+	if n := len(res.Errors); n > 0 {
+		return res, i18n.Wrap(errors.New(res.Errors[0]), "job.backup.restore_failed", map[string]any{"n": n})
+	}
+	if len(res.Restored) == 0 {
+		return res, i18n.E("job.backup.restore_empty", nil)
 	}
 	return res, nil
 }
 
 // restoreTarget 把包内归档路径映射回宿主机目标路径。
-func (s *Service) restoreTarget(archive string) (string, error) {
-	archive = filepath.ToSlash(strings.TrimPrefix(archive, "/"))
+func (s *Service) restoreTarget(archive, stageDir string) (string, error) {
+	archive = filepath.ToSlash(archive)
 	switch {
 	case strings.HasPrefix(archive, "db/"):
 		base := filepath.Base(archive)
@@ -473,7 +544,7 @@ func (s *Service) restoreTarget(archive string) (string, error) {
 			return "", fmt.Errorf("备份包包含不允许的数据库文件名: %s", base)
 		}
 		// 解到暂存目录，绝不在运行中直接覆盖 DataDir 里的主库。
-		return filepath.Join(s.cfg.DataDir, restoreStagingDir, base), nil
+		return filepath.Join(stageDir, base), nil
 	case strings.HasPrefix(archive, "certs/"):
 		return safeJoin(filepath.Join(s.cfg.DataDir, "certs"), strings.TrimPrefix(archive, "certs/"))
 	case archive == "security/policy.json":

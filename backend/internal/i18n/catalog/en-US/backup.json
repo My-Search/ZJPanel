@@ -10,7 +10,7 @@
   "backup.item.nginx.label": "Nginx site configuration",
   "backup.item.nginx.desc": "Site configuration files under sites-available, sites-enabled and conf.d",
   "backup.item.compose.label": "Compose project directories (whole directory)",
-  "backup.item.compose.desc": "Packages entire application directories containing docker-compose.yml: orchestration files, configs and mounted local data (Docker named volumes excluded)",
+  "backup.item.compose.desc": "Packages application directories with their Compose files, configuration and local data. Excludes the panel deployment, panel data and Docker named volumes.",
   "backup.list_failed": "Failed to load backups",
   "backup.create_failed": "Failed to create the backup job",
   "backup.save_schedule_failed": "Failed to save the backup schedule",

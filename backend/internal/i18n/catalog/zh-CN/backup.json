@@ -10,7 +10,7 @@
   "backup.item.nginx.label": "Nginx 站点配置",
   "backup.item.nginx.desc": "sites-available、sites-enabled、conf.d 下的站点配置文件",
   "backup.item.compose.label": "Compose 项目目录（整目录）",
-  "backup.item.compose.desc": "含 docker-compose.yml 的应用目录整体打包：编排文件、配置与挂载的本地数据（不含 Docker 命名卷）",
+  "backup.item.compose.desc": "整目录打包应用编排文件、配置与挂载的本地数据，不含面板自身部署目录、面板数据及 Docker 命名卷",
   "backup.list_failed": "读取备份列表失败",
   "backup.create_failed": "创建备份任务失败",
   "backup.save_schedule_failed": "保存定时备份配置失败",

@@ -421,15 +421,15 @@ func (s *Service) StartDownload(name string) (*BackupJob, error) {
 	})
 }
 
-// StartRestore 异步执行恢复（临时包用完即删）。恢复直接覆盖现有文件，
-// 完成后需要重启面板 / 重载 nginx 才完全生效，日志里会提醒。
+// StartRestore 异步执行恢复（临时包用完即删）。数据库暂存待重启，其他项原位写入。
+// 部分写入失败时仍输出统计，但必须将错误传给任务状态、历史和通知。
 func (s *Service) StartRestore(tempPath string, items []string) (*BackupJob, error) {
 	items = NormalizeItems(items)
 	return s.startJob(JobRestore, strings.Join(items, ","), TriggerManual, func(j *BackupJob) error {
 		defer s.RemoveTemp(tempPath)
 		j.push(s, i18n.L("job.backup.restore_start", nil))
 		res, err := s.Restore(tempPath, items, j.step(s))
-		if err != nil {
+		if res == nil {
 			return err
 		}
 		for _, e := range res.Errors {
@@ -438,6 +438,9 @@ func (s *Service) StartRestore(tempPath string, items []string) (*BackupJob, err
 		j.push(s, i18n.L("job.backup.restore_done", map[string]any{
 			"restored": len(res.Restored), "skipped": len(res.Skipped), "errors": len(res.Errors),
 		}))
+		if err != nil {
+			return err
+		}
 		if res.RestartRequired {
 			j.push(s, i18n.L("job.backup.restore_restart", nil))
 		}

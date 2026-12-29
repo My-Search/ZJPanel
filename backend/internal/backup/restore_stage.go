@@ -10,14 +10,13 @@ import (
 	"strings"
 	"time"
 
-	// 注册 database/sql 驱动名 "sqlite"（与 OpenDB 使用的 GORM 驱动同源），
-	// 只用于对「待生效」的数据库副本做 integrity_check。
+	// 快照和恢复校验使用与 OpenDB 同源的 database/sql 驱动。
 	_ "github.com/glebarez/go-sqlite"
 )
 
 // 数据库恢复采用两阶段提交，避免在面板运行中就地覆盖正在使用的库：
 //
-//	阶段 1（恢复请求时）：把包内 db/* 解到 DataDir/.restore-incoming/，校验完整性，
+//	阶段 1（恢复请求时）：把包内 db/* 解到 DataDir/.restore-incoming-*/，校验完整性，
 //	                       再写 restore-pending.json。此时线上库一个字节都没动。
 //	阶段 2（下次启动、任何写者之前）：校验通过后把旧库改名为 .pre-restore（可回退），
 //	                       删除旧 -wal/-shm，把新库 rename 进来。
@@ -35,7 +34,26 @@ type pendingRestore struct {
 	At  time.Time `json:"at"`
 }
 
-func (s *Service) stagingDir() string { return filepath.Join(s.cfg.DataDir, restoreStagingDir) }
+// 兼容旧版固定目录与新版每次恢复独立的暂存目录。
+func validStagingDir(dataDir, dir string) bool {
+	root, err := filepath.Abs(dataDir)
+	if err != nil || dir == "" {
+		return false
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil || filepath.Dir(abs) != root {
+		return false
+	}
+	base := filepath.Base(abs)
+	if base != restoreStagingDir {
+		suffix, ok := strings.CutPrefix(base, restoreStagingDir+"-")
+		if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+			return false
+		}
+	}
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+}
 
 // allowedDBFileName 限定备份包只能还原这三件套。
 // 旧实现用 filepath.Base 拼到 DataDir，archive 里写 db/secret.key 就能覆盖主密钥。
@@ -89,12 +107,9 @@ func verifyStagedDatabase(dir string) error {
 	return nil
 }
 
-// markRestorePending 校验副本并写入待生效标记。失败时清理副本，返回错误，
-// 调用方把它作为恢复失败上报（此时线上库仍未改动）。
-func (s *Service) markRestorePending() error {
-	dir := s.stagingDir()
+// 每次恢复在独立目录校验。只有标记原子替换成功后，旧的待生效副本才可清理。
+func (s *Service) markRestorePending(dir string) error {
 	if err := verifyStagedDatabase(dir); err != nil {
-		_ = os.RemoveAll(dir)
 		return err
 	}
 	// 单文件模式已确认：残留的附属文件不再有意义，清掉避免被误用。
@@ -102,14 +117,22 @@ func (s *Service) markRestorePending() error {
 		_ = os.Remove(filepath.Join(dir, "zjpanel.db"+suffix))
 	}
 	b, _ := json.Marshal(pendingRestore{Dir: dir, At: time.Now()})
-	tmp := filepath.Join(s.cfg.DataDir, restorePendingFile+".tmp")
+	marker := filepath.Join(s.cfg.DataDir, restorePendingFile)
+	var previous pendingRestore
+	if data, err := os.ReadFile(marker); err == nil {
+		_ = json.Unmarshal(data, &previous)
+	}
+	tmp := marker + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		_ = os.RemoveAll(dir)
 		return fmt.Errorf("写入恢复标记失败: %w", err)
 	}
-	if err := os.Rename(tmp, filepath.Join(s.cfg.DataDir, restorePendingFile)); err != nil {
-		_ = os.RemoveAll(dir)
+	if err := os.Rename(tmp, marker); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("写入恢复标记失败: %w", err)
+	}
+	previous.Dir = filepath.Clean(previous.Dir)
+	if previous.Dir != filepath.Clean(dir) && validStagingDir(s.cfg.DataDir, previous.Dir) {
+		_ = os.RemoveAll(previous.Dir)
 	}
 	return nil
 }
@@ -130,11 +153,15 @@ func ApplyPendingRestore(dataDir string) error {
 		_ = os.Remove(marker)
 		return fmt.Errorf("恢复标记损坏，已忽略（继续使用原数据库）: %w", err)
 	}
-	src := filepath.Join(p.Dir, "zjpanel.db")
-	if _, err := os.Stat(src); err != nil {
+	p.Dir = filepath.Clean(p.Dir)
+	if !validStagingDir(dataDir, p.Dir) {
 		_ = os.Remove(marker)
-		_ = os.RemoveAll(p.Dir)
-		return fmt.Errorf("待恢复的数据库副本不存在，已忽略（继续使用原数据库）: %w", err)
+		return fmt.Errorf("恢复暂存目录无效，已忽略（继续使用原数据库）")
+	}
+	src := filepath.Join(p.Dir, "zjpanel.db")
+	if st, err := os.Lstat(src); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		_ = os.Remove(marker)
+		return fmt.Errorf("待恢复的数据库副本缺失或无效，已忽略（继续使用原数据库）")
 	}
 	dst := filepath.Join(dataDir, "zjpanel.db")
 	bak := dst + ".pre-restore"
