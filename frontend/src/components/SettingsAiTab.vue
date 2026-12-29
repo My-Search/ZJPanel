@@ -1317,7 +1317,7 @@ onMounted(load)
 .ai-inspect-next { font-size: 11px; color: var(--color-slate); }
 /* 外部 MCP */
 .ai-ext-global { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; padding: 8px 10px; border: 1px solid rgba(250,173,20,.35); background: rgba(250,173,20,.06); border-radius: 8px; }
-.ai-ext-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ai-ext-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .ai-ext-list { max-height: 420px; overflow: auto; border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 2px 12px; }
 .ai-ext-row { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.12); }
 .ai-ext-row:last-child { border-bottom: none; }

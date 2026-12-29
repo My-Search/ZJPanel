@@ -1,426 +1,578 @@
 <template>
-  <!-- fill-page：长期记忆页需要列表占满剩余高度，只有这一页才把卡片/tabs 链拉满。
-       a-spin 的 inheritAttrs=false，普通 class 会被丢弃，必须用 wrapper-class-name。 -->
+  <!-- fill-page：长期记忆页需要列表占满剩余高度，只有这一页才把整条高度链拉满。
+       a-spin 的 inheritAttrs=false，普通 class 会被丢弃，必须用 wrapper-class-name。
+       企业级设置页：顶部标题 + 左侧分组导航 + 右侧统一「设置分组卡片」。 -->
   <a-spin :spinning="loading" :wrapper-class-name="isMemoryPage ? 'fill-page' : ''">
-  <a-card size="small" class="settings-card">
-    <a-tabs :activeKey="activeTab" @update:activeKey="onTabChange">
-      <a-tab-pane key="general" :tab="t('settings.tabs.general')">
-        <a-card size="small" :title="t('settings.locale.title')" style="margin-bottom: 16px">
-          <a-form layout="inline">
-            <a-form-item :label="t('settings.locale.label')">
-              <a-select
-                v-model:value="localeSel"
-                :options="localeOptions"
-                :loading="localeSaving"
-                style="width: 220px"
-                @change="onLocaleChange"
-              />
-            </a-form-item>
-          </a-form>
-          <div class="dim" style="margin-top: 8px">{{ t('settings.locale.hint') }}</div>
-        </a-card>
-        <a-card size="small" :title="t('settings.timezone.title')" style="margin-bottom: 16px">
-          <a-form layout="inline">
-            <a-form-item :label="t('settings.timezone.label')">
-              <a-select
-                v-model:value="timezoneSel"
-                :options="tzOptions"
-                :loading="timezoneSaving"
-                show-search
-                :filter-option="filterTimezone"
-                style="width: 300px"
-                @change="onTimezoneChange"
-              />
-            </a-form-item>
-          </a-form>
-          <div class="dim" style="margin-top: 8px">{{ t('settings.timezone.hint') }}</div>
-        </a-card>
-        <a-card size="small" :title="t('settings.entry.title')" style="margin-bottom: 16px">
-          <a-alert type="warning" show-icon style="margin-bottom: 12px"
-            :message="t('settings.entry.alert')" />
-          <a-form layout="inline" class="entry-form">
-            <a-form-item :label="t('settings.entry.label')">
-              <div class="entry-row">
-                <a-input v-model:value="entryInput" style="width: 260px" :placeholder="t('settings.entry.placeholder')" />
-                <a-button type="primary" :loading="entrySaving" @click="saveEntry">{{ t('settings.entry.save') }}</a-button>
-              </div>
-            </a-form-item>
-          </a-form>
-          <div class="dim" style="margin-top: 8px">
-            {{ t('settings.entry.currentStatus', { status: entryEnabled ? t('settings.entry.currentEnabled', { url: origin + entryPath }) : t('settings.entry.currentDisabled') }) }}
+    <div class="settings-page">
+      <header class="settings-hero">
+        <h1>{{ t('settings.page.title') }}</h1>
+        <p>{{ t('settings.page.desc') }}</p>
+      </header>
+
+      <div class="settings-shell">
+        <nav class="settings-nav" :aria-label="t('settings.page.title')">
+          <div v-for="g in navGroups" :key="g.key" class="nav-group">
+            <div class="nav-group-title">{{ g.label }}</div>
+            <button
+              v-for="it in g.items"
+              :key="it.key"
+              type="button"
+              class="nav-item"
+              :class="{ active: isNavActive(it.key) }"
+              :aria-current="isNavActive(it.key) ? 'page' : undefined"
+              @click="selectNav(it.key)"
+            >{{ it.label }}</button>
           </div>
-        </a-card>
-        <a-descriptions :column="narrow ? 1 : 2" bordered size="small">
-          <a-descriptions-item :label="t('settings.general.version')">{{ fmtVer(version) || '-' }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.port')">{{ settings.port }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.dataDir')">{{ settings.dataDir }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.nginxConfDir')">{{ settings.nginxPrefix }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.nginxLogsDir')">{{ settings.nginxLogsDir }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.nginxHtmlDir')">{{ settings.nginxHtmlDir }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.composeRoot')">{{ settings.composeRoot }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.acmePort')">{{ settings.challengePort }}</a-descriptions-item>
-          <a-descriptions-item :label="t('settings.general.updateUrl')" :span="narrow ? 1 : 2">{{ settings.updateUrl }}</a-descriptions-item>
-        </a-descriptions>
-      </a-tab-pane>
+        </nav>
 
-      <a-tab-pane key="sitecheck" :tab="t('settings.tabs.sitecheck')">
-        <a-card size="small" :title="t('settings.sitecheck.title')">
-          <a-form layout="inline" class="sitecheck-form">
-            <a-form-item :label="t('settings.sitecheck.enabled')">
-              <a-switch v-model:checked="checkSettings.enabled" />
-            </a-form-item>
-            <a-form-item :label="t('settings.sitecheck.concurrency')">
-              <a-input-number v-model:value="checkSettings.concurrency" :min="1" :max="20" />
-            </a-form-item>
-            <a-form-item :label="t('settings.sitecheck.interval')">
-              <a-input-number v-model:value="checkSettings.intervalSec" :min="30" :max="3600" />
-            </a-form-item>
-            <a-form-item>
-              <a-button type="primary" :loading="checkSaving" @click="saveCheckSettings">{{ t('common.save') }}</a-button>
-            </a-form-item>
-          </a-form>
-          <div class="dim" style="margin-top: 8px">{{ t('settings.sitecheck.hint') }}</div>
-        </a-card>
-      </a-tab-pane>
+        <main class="settings-main">
+          <!-- ==================== 常规 ==================== -->
+          <div v-if="activeTab === 'general'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.general') }}</h2>
+              <p>{{ t('settings.page.generalDesc') }}</p>
+            </div>
 
-      <a-tab-pane key="update" :tab="t('settings.tabs.update')">
-        <a-space direction="vertical" style="width: 100%">
-          <a-space>
-            <a-button type="primary" :loading="checking" @click="checkUpdate">{{ t('settings.update.check') }}</a-button>
-            <a-button v-if="info?.updateAvailable && !isDevBuild" type="primary" danger :loading="applying" @click="applyUpdate">
-              {{ info?.mode === 'container' ? t('settings.update.applyContainer') : t('settings.update.applyBinary') }}
-            </a-button>
-          </a-space>
-          <a-alert v-if="restarting" type="info" show-icon :message="restartingMessage" />
-          <!-- 上次更新的真实结果（状态文件跨重启保留）：失败必须看得见原因 -->
-          <a-alert v-else-if="updateState?.state === 'failed'" type="error" show-icon closable
-            :message="t('settings.update.failedAlert', { error: updateState.error || '—' })"
-            :description="t('settings.update.failedHint')" @close="ackUpdateState" />
-          <a-alert v-else-if="updateState?.state === 'done'" type="success" show-icon closable
-            :message="t('settings.update.doneAlert', { version: fmtVer(updateState.version || updateState.target || '') })"
-            @close="ackUpdateState" />
-          <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
-            :message="info.updateAvailable
-              ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })
-              : t('settings.update.upToDate', { current: fmtVer(info.current) })" />
-          <a-alert v-if="isDevBuild" type="warning" show-icon
-            :message="t('settings.update.devBuild')" />
-          <a-card v-if="info?.updateAvailable && changelogLoading" size="small" class="changelog-card">
-            <a-spin size="small" />
-            <span class="dim" style="margin-left: 8px">{{ t('settings.update.changelogLoading') }}</span>
-          </a-card>
-          <a-card v-else-if="info?.updateAvailable && changelog.length" size="small" class="changelog-card">
-            <template #title>
-              {{ t('settings.update.changelog') }}
-              <span class="dim changelog-hint">{{ t('settings.update.changelogHint', { from: fmtVer(info.current), to: fmtVer(info.latest), n: changelog.length }) }}</span>
-            </template>
-            <template #extra>
-              <a v-if="info.releaseUrl" :href="info.releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('settings.update.latestRelease') }}</a>
-            </template>
-            <a-collapse v-model:activeKey="openVersions" ghost>
-              <a-collapse-panel v-for="e in changelog" :key="e.version">
-                <template #header>
-                  <span class="cl-ver">{{ fmtVer(e.version) }}</span>
-                  <span v-if="e.name && e.name !== e.version && e.name !== fmtVer(e.version)" class="cl-name">{{ e.name }}</span>
-                  <span v-if="e.date" class="dim cl-date">{{ fmtDate(e.date) }}</span>
-                </template>
-                <StreamMarkdown v-if="e.notes" :text="e.notes" />
-                <div v-else class="dim">{{ t('settings.update.noNotes') }}</div>
-                <a v-if="e.url" :href="e.url" target="_blank" rel="noopener noreferrer" class="cl-link">{{ t('settings.update.viewOnGithub') }}</a>
-              </a-collapse-panel>
-            </a-collapse>
-          </a-card>
-          <a-alert v-else-if="info?.updateAvailable && !changelogLoading" type="info" show-icon
-            :message="changelogFailed
-              ? t('settings.update.changelogUnavailable')
-              : info.changelogError ? t('settings.update.changelogErrorPartial', { error: info.changelogError }) : t('settings.update.noNotes')" />
-          <a-alert v-if="info?.updateAvailable && changelog.length && info?.changelogError" type="warning" show-icon
-            :message="t('settings.update.changelogErrorMore', { error: info.changelogError })" />
-          <a-alert type="info" show-icon
-            :message="info?.mode === 'container'
-              ? t('settings.update.modeContainer')
-              : t('settings.update.modeBinary')" />
-          <a-alert v-if="settings.updateUrl?.includes('github.com')" type="warning" show-icon
-            :message="t('settings.update.ghMirror')" />
-        </a-space>
-      </a-tab-pane>
-
-      <a-tab-pane key="maintenance" :tab="t('settings.tabs.maintenance')">
-        <div style="height: 360px; border: 1px solid var(--border-card)">
-          <AceEditor v-model="maintTemplate" mode="html" />
-        </div>
-        <a-button type="primary" style="margin-top: 10px" @click="saveMaint">{{ t('settings.maintenance.save') }}</a-button>
-        <span class="dim" style="margin-left: 10px">{{ varHint }}</span>
-      </a-tab-pane>
-
-      <a-tab-pane key="password" :tab="t('settings.tabs.password')">
-        <a-form layout="vertical" style="max-width: 380px">
-          <a-form-item :label="t('settings.password.currentUsername')"><a-input :value="authName" disabled /></a-form-item>
-          <a-form-item :label="t('settings.password.newUsername')"><a-input v-model:value="newU" /></a-form-item>
-          <a-form-item :label="t('settings.password.currentPassword')"><a-input-password v-model:value="unPw" /></a-form-item>
-          <a-button type="primary" @click="changeUn">{{ t('settings.password.changeUsername') }}</a-button>
-        </a-form>
-        <a-divider style="max-width: 380px" />
-        <a-form layout="vertical" style="max-width: 380px">
-          <a-form-item :label="t('settings.password.oldPassword')"><a-input-password v-model:value="oldP" /></a-form-item>
-          <a-form-item :label="t('settings.password.newPassword')"><a-input-password v-model:value="newP" /></a-form-item>
-          <a-form-item :label="t('settings.password.confirmPassword')"><a-input-password v-model:value="newP2" @pressEnter="changePw" /></a-form-item>
-          <a-button type="primary" @click="changePw">{{ t('settings.password.change') }}</a-button>
-        </a-form>
-      </a-tab-pane>
-
-      <a-tab-pane key="audit" :tab="t('settings.tabs.audit')">
-        <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }" :scroll="{ x: 760 }">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
-            <template v-else-if="column.key === 'action'">
-              <span :title="record.action">{{ record.actionLabel || record.action }}</span>
-            </template>
-          </template>
-        </a-table>
-      </a-tab-pane>
-
-      <!-- 运维Agent：二级菜单为 tab 上的下拉，点它选子页；选中后子项名以 tag 形式跟在「Agent运维」后，
-           菜单只列其它子页、选完收起 -->
-      <a-tab-pane key="ai">
-        <template #tab>
-          <a-dropdown v-model:open="aiDropdownOpen" :trigger="['click']">
-            <span class="ai-tab-label" @click.stop>{{ t('settings.ai.tab') }}<a-tag v-if="aiSub" class="ai-tab-tag">{{ aiSubLabel }}</a-tag><DownOutlined class="ai-tab-caret" /></span>
-            <template #overlay>
-              <a-menu @click="onAiMenuClick">
-                <a-menu-item v-for="p in aiMenuPages" :key="p.key">{{ p.label }}</a-menu-item>
-              </a-menu>
-            </template>
-          </a-dropdown>
-        </template>
-        <SettingsAiTab :page="aiSub || 'llm'" />
-      </a-tab-pane>
-
-      <a-tab-pane key="backup" :tab="t('settings.tabs.backup')">
-        <a-spin :spinning="backupBusy">
-          <a-row :gutter="16">
-            <!-- 左：定时备份 + 备份范围 + 操作 -->
-            <a-col :xs="24" :md="10">
-              <a-card size="small" :title="t('settings.backup.schedule.title')" class="backup-card">
-                <a-form layout="vertical">
-                  <a-form-item>
-                    <a-space>
-                      <a-switch v-model:checked="schedule.enabled" />
-                      <span>{{ t('settings.backup.schedule.enable') }}</span>
-                    </a-space>
-                  </a-form-item>
-                  <template v-if="schedule.enabled">
-                    <a-form-item :label="t('settings.backup.schedule.frequency')">
-                      <a-select v-model:value="cronPreset" :options="cronPresets" style="width: 180px" @change="onCronPresetChange" />
-                      <a-input v-if="cronPreset === 'custom'" v-model:value="schedule.cron"
-                        :placeholder="t('settings.backup.schedule.cronPlaceholder')" style="margin-top: 8px" />
-                      <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.nextRun', { time: schedule.nextRun ? fmtTime(schedule.nextRun) : '-' }) }}</div>
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.schedule.items')">
-                      <a-select v-model:value="schedule.items" mode="multiple" :options="scheduleItemOptions"
-                        :placeholder="t('settings.backup.schedule.itemsPlaceholder')" allow-clear />
-                    </a-form-item>
-                  </template>
-                  <a-form-item :label="t('settings.backup.schedule.afterPack')">
-                    <a-space>
-                      <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">{{ t('settings.backup.schedule.uploadRemote') }}</a-checkbox>
-                      <span v-if="!remoteReady" class="dim">{{ t('settings.backup.schedule.remoteFirst') }}</span>
-                    </a-space>
-                    <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.remoteKeepHint') }}</div>
-                  </a-form-item>
-                  <a-form-item :label="t('settings.backup.schedule.keep')">
-                    <a-space>
-                      <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
-                      <span class="dim">{{ t('settings.backup.schedule.keepHint') }}</span>
-                    </a-space>
-                  </a-form-item>
-                  <div v-if="schedule.lastRun" class="dim" style="margin-bottom: 8px">
-                    {{ t('settings.backup.schedule.lastRun', { time: fmtTime(schedule.lastRun.time) }) }} ·
-                    {{ schedule.lastRun.ok ? t('common.success') : t('common.failed') + (schedule.lastRun.error ? t('settings.backup.schedule.errorSuffix', { error: schedule.lastRun.error }) : '') }}
+            <section class="sec">
+              <div class="sec-head"><h3>{{ t('settings.general.preferences') }}</h3></div>
+              <div class="sec-body">
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.locale.title') }}</div>
+                    <p class="row-desc">{{ t('settings.locale.hint') }}</p>
                   </div>
-                  <a-button type="primary" :loading="schedSaving" @click="saveSchedule">{{ t('settings.backup.schedule.save') }}</a-button>
-                </a-form>
-              </a-card>
-
-              <a-card size="small" :title="t('settings.backup.crypt.title')" class="backup-card">
-                <a-form layout="vertical">
-                  <a-form-item>
-                    <a-space>
-                      <a-switch v-model:checked="crypt.enabled" />
-                      <span>{{ t('settings.backup.crypt.enable') }}</span>
-                    </a-space>
-                    <div class="dim" style="margin-top: 6px">
-                      {{ t('settings.backup.crypt.hint') }}
-                      <code>{{ t('settings.backup.crypt.example') }}</code>
-                    </div>
-                  </a-form-item>
-                  <a-form-item v-if="crypt.enabled" :label="t('settings.backup.crypt.password')">
-                    <a-input-password v-model:value="crypt.password" :placeholder="crypt.passwordSet ? t('settings.backup.crypt.passwordPlaceholder') : ''" />
-                  </a-form-item>
-                  <a-button :loading="cryptSaving" @click="saveCrypt">{{ t('settings.backup.crypt.save') }}</a-button>
-                </a-form>
-              </a-card>
-
-              <a-card size="small" :title="t('settings.backup.scope.title')" class="backup-card">
-                <div class="scope-head">
-                  <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">{{ t('settings.backup.scope.selectAll') }}</a-checkbox>
-                  <span class="dim scope-save-state">{{ scopeSaving ? t('settings.backup.scope.saving') : (scopeSaved ? t('settings.backup.scope.saved') : '') }}</span>
+                  <div class="row-ctl">
+                    <a-select
+                      v-model:value="localeSel"
+                      :options="localeOptions"
+                      :loading="localeSaving"
+                      class="ctl-select"
+                      @change="onLocaleChange"
+                    />
+                  </div>
                 </div>
-                <a-checkbox-group v-model:value="backupItems" class="item-group" @change="onScopeChange">
-                  <div v-for="it in backupItemMetas" :key="it.key" class="item-row">
-                    <a-checkbox :value="it.key">
-                      <div class="item-label">{{ it.label }}</div>
-                      <div class="item-desc">{{ it.desc }}</div>
-                    </a-checkbox>
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.timezone.title') }}</div>
+                    <p class="row-desc">{{ t('settings.timezone.hint') }}</p>
                   </div>
-                </a-checkbox-group>
-                <a-divider style="margin: 12px 0" />
-                <a-space>
-                  <a-button type="primary" :loading="creating" :disabled="backupItems.length === 0" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
-                  <a-upload :show-upload-list="false" :before-upload="restoreBefore">
-                    <a-button :loading="restoring">{{ t('settings.backup.scope.restore') }}</a-button>
-                  </a-upload>
-                </a-space>
-                <div v-if="backupItems.length === 0" class="scope-empty-warning">{{ t('settings.backup.scope.emptyWarning') }}</div>
-                <div class="dim" style="margin-top: 8px">{{ t('settings.backup.scope.hint') }}</div>
-              </a-card>
-
-              <a-card size="small" :title="t('settings.backup.remote.title')" class="backup-card">
-                <a-form layout="vertical">
-                  <a-form-item :label="t('settings.backup.remote.kind')">
-                    <a-select v-model:value="remote.kind" :options="remoteKindOptions" @change="onKindChange" />
-                  </a-form-item>
-                  <template v-if="remote.kind === 'webdav'">
-                    <a-form-item :label="t('settings.backup.remote.webdavUrl')">
-                      <a-input v-model:value="remote.url" :placeholder="t('settings.backup.remote.webdavUrlPlaceholder')" />
-                    </a-form-item>
-                    <a-row :gutter="12">
-                      <a-col :span="12">
-                        <a-form-item :label="t('settings.backup.remote.username')">
-                          <a-input v-model:value="remote.username" />
-                        </a-form-item>
-                      </a-col>
-                      <a-col :span="12">
-                        <a-form-item :label="t('settings.backup.remote.password')">
-                          <a-input-password v-model:value="remote.password" :placeholder="remote.passwordSet ? t('settings.backup.remote.passwordPlaceholder') : ''" />
-                        </a-form-item>
-                      </a-col>
-                    </a-row>
-                    <a-form-item :label="t('settings.backup.remote.remoteDir')">
-                      <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirPlaceholder')" />
-                    </a-form-item>
-                  </template>
-                  <template v-if="remote.kind === 'googledrive' || remote.kind === 'onedrive'">
-                    <a-alert type="info" show-icon style="margin-bottom: 12px"
-                      :message="remote.kind === 'googledrive' ? t('settings.backup.remote.gdAppNeeded') : t('settings.backup.remote.azAppNeeded')"
-                      :description="remote.kind === 'googledrive'
-                        ? t('settings.backup.remote.gdAppDesc')
-                        : t('settings.backup.remote.azAppDesc')" />
-                    <a-form-item :label="t('settings.backup.remote.clientId')">
-                      <a-input v-model:value="remote.clientId" :placeholder="t('settings.backup.remote.clientIdPlaceholder')" />
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.remote.clientSecret')">
-                      <a-input-password v-model:value="remote.clientSecret"
-                        :placeholder="remote.clientSecretSet ? t('settings.backup.remote.clientSecretSetPlaceholder') : t('settings.backup.remote.clientSecretPlaceholder')" />
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.remote.redirectUri')">
-                      <a-input-group compact>
-                        <a-input :value="oauthRedirect" readonly style="width: calc(100% - 68px)" />
-                        <a-button style="width: 68px" @click="copyRedirect">{{ t('common.copy') }}</a-button>
-                      </a-input-group>
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.remote.remoteDir')">
-                      <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirOauthPlaceholder')" />
-                    </a-form-item>
-                    <a-form-item :label="t('settings.backup.remote.authStatus')">
-                      <a-space wrap>
-                        <a-tag :color="remote.authorized ? 'green' : 'default'">
-                          {{ remote.authorized ? t('settings.backup.remote.connected', { account: remote.account ? ' · ' + remote.account : '' }) : t('settings.backup.remote.unauthorized') }}
-                        </a-tag>
-                        <a-button size="small" type="primary" ghost :loading="authorizing" @click="startOAuth">
-                          {{ remote.authorized ? t('settings.backup.remote.reauthorize') : t('settings.backup.remote.authorize') }}
-                        </a-button>
-                        <a-popconfirm v-if="remote.authorized" :title="t('settings.backup.remote.disconnectConfirm')"
-                          :ok-text="t('settings.backup.remote.disconnect')" :cancel-text="t('common.cancel')" @confirm="clearOAuth">
-                          <a-button size="small" danger>{{ t('settings.backup.remote.disconnect') }}</a-button>
-                        </a-popconfirm>
-                      </a-space>
-                      <div v-if="authorizing" class="dim" style="margin-top: 6px">{{ t('settings.backup.remote.authorizing') }}</div>
-                    </a-form-item>
-                  </template>
-                  <a-form-item v-if="remote.kind !== 'local'" :label="t('settings.backup.remote.keep')">
-                    <a-space>
-                      <a-input-number v-model:value="remote.remoteKeep" :min="1" :max="999" style="width: 100px" />
-                      <span class="dim">{{ t('settings.backup.remote.keepHint') }}</span>
-                    </a-space>
-                  </a-form-item>
-                  <a-space>
-                    <a-button @click="testRemote">{{ t('settings.backup.remote.test') }}</a-button>
-                    <a-button type="primary" @click="saveRemote">{{ t('settings.backup.remote.save') }}</a-button>
-                  </a-space>
-                </a-form>
-              </a-card>
-            </a-col>
-
-            <!-- 右：任务进度 + 备份记录 -->
-            <a-col :xs="24" :md="14">
-              <a-card size="small" :title="t('settings.backup.job.title')" class="backup-card">
-                <div v-if="!job" class="dim">{{ t('settings.backup.job.empty') }}</div>
-                <template v-else>
-                  <div style="margin-bottom: 8px">
-                    <a-space wrap :size="8">
-                      <a-tag :color="jobStatus === 'success' ? 'green' : jobStatus === 'error' ? 'red' : 'blue'">
-                        {{ jobStatusText }}
-                      </a-tag>
-                      <span>{{ jobKindText(job.kind) }}</span>
-                      <span class="dim">{{ jobTargetText(job.target) }}</span>
-                      <span v-if="job.trigger === 'schedule'" class="dim">{{ t('settings.backup.job.scheduled') }}</span>
-                      <span v-if="jobStatus === 'running'" class="dim">{{ t('settings.backup.job.elapsed', { duration: jobElapsed }) }}</span>
-                      <span v-if="jobStatus === 'error'" style="color: #ef4444">{{ job.error }}</span>
-                    </a-space>
+                  <div class="row-ctl">
+                    <a-select
+                      v-model:value="timezoneSel"
+                      :options="tzOptions"
+                      :loading="timezoneSaving"
+                      show-search
+                      :filter-option="filterTimezone"
+                      class="ctl-select ctl-select-wide"
+                      @change="onTimezoneChange"
+                    />
                   </div>
-                  <pre ref="jobLogEl" class="runlog">{{ jobLines.join('\n') || t('settings.backup.job.waiting') }}</pre>
-                </template>
-                <template v-if="jobHistory.length">
-                  <a-divider style="margin: 10px 0" />
-                  <a-table :data-source="jobHistory" :columns="jobHistCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
-                    <template #bodyCell="{ column, record }">
-                      <template v-if="column.key === 'startedAt'">{{ fmtTime(record.startedAt) }}</template>
-                      <template v-if="column.key === 'kind'">{{ jobKindText(record.kind) }}</template>
-                      <template v-if="column.key === 'target'">{{ jobTargetText(record.target) }}</template>
-                      <template v-if="column.key === 'status'">
-                        <a-tag :color="record.status === 'success' ? 'green' : record.status === 'error' ? 'red' : 'blue'">
-                          {{ record.status === 'success' ? t('common.success') : record.status === 'error' ? t('common.failed') : t('settings.backup.job.running') }}
-                        </a-tag>
+                </div>
+              </div>
+            </section>
+
+            <section class="sec">
+              <div class="sec-head"><h3>{{ t('settings.entry.title') }}</h3></div>
+              <div class="sec-body">
+                <a-alert type="warning" show-icon :message="t('settings.entry.alert')" />
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.entry.label') }}</div>
+                    <p class="row-desc">
+                      {{ t('settings.entry.currentStatus', { status: entryEnabled ? t('settings.entry.currentEnabled', { url: origin + entryPath }) : t('settings.entry.currentDisabled') }) }}
+                    </p>
+                  </div>
+                  <div class="row-ctl entry-row">
+                    <a-input v-model:value="entryInput" :placeholder="t('settings.entry.placeholder')" />
+                    <a-button type="primary" :loading="entrySaving" @click="saveEntry">{{ t('settings.entry.save') }}</a-button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="sec">
+              <div class="sec-head"><h3>{{ t('settings.general.systemInfo') }}</h3></div>
+              <div class="sec-body">
+                <div class="info-grid">
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.version') }}</span><span class="info-v">{{ fmtVer(version) || '-' }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.port') }}</span><span class="info-v">{{ settings.port }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.dataDir') }}</span><span class="info-v">{{ settings.dataDir }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.nginxConfDir') }}</span><span class="info-v">{{ settings.nginxPrefix }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.nginxLogsDir') }}</span><span class="info-v">{{ settings.nginxLogsDir }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.nginxHtmlDir') }}</span><span class="info-v">{{ settings.nginxHtmlDir }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.composeRoot') }}</span><span class="info-v">{{ settings.composeRoot }}</span></div>
+                  <div class="info-item"><span class="info-k">{{ t('settings.general.acmePort') }}</span><span class="info-v">{{ settings.challengePort }}</span></div>
+                  <div class="info-item span-2"><span class="info-k">{{ t('settings.general.updateUrl') }}</span><span class="info-v">{{ settings.updateUrl }}</span></div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ==================== 站点探测 ==================== -->
+          <div v-else-if="activeTab === 'sitecheck'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.sitecheck') }}</h2>
+              <p>{{ t('settings.sitecheck.hint') }}</p>
+            </div>
+            <section class="sec">
+              <div class="sec-body">
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.sitecheck.enabled') }}</div>
+                  </div>
+                  <div class="row-ctl">
+                    <a-switch v-model:checked="checkSettings.enabled" />
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.sitecheck.concurrency') }}</div>
+                  </div>
+                  <div class="row-ctl">
+                    <a-input-number v-model:value="checkSettings.concurrency" :min="1" :max="20" class="ctl-number" />
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.sitecheck.interval') }}</div>
+                  </div>
+                  <div class="row-ctl">
+                    <a-input-number v-model:value="checkSettings.intervalSec" :min="30" :max="3600" class="ctl-number" />
+                  </div>
+                </div>
+              </div>
+              <div class="sec-foot">
+                <a-button type="primary" :loading="checkSaving" @click="saveCheckSettings">{{ t('common.save') }}</a-button>
+              </div>
+            </section>
+          </div>
+
+          <!-- ==================== 检查更新 ==================== -->
+          <div v-else-if="activeTab === 'update'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.update') }}</h2>
+              <p>{{ t('settings.page.updateDesc') }}</p>
+            </div>
+
+            <section class="sec">
+              <div class="sec-body">
+                <div class="row">
+                  <div class="row-main">
+                    <div class="row-title">{{ t('settings.update.currentVersion') }} · {{ fmtVer(version) || '-' }}</div>
+                    <p class="row-desc">{{ t('settings.update.currentVersionHint') }}</p>
+                  </div>
+                  <div class="row-ctl">
+                    <a-button type="primary" :loading="checking" @click="checkUpdate">{{ t('settings.update.check') }}</a-button>
+                    <a-button v-if="info?.updateAvailable && !isDevBuild" type="primary" danger :loading="applying" @click="applyUpdate">
+                      {{ info?.mode === 'container' ? t('settings.update.applyContainer') : t('settings.update.applyBinary') }}
+                    </a-button>
+                  </div>
+                </div>
+                <div v-if="restarting || updateState?.state === 'failed' || updateState?.state === 'done' || info || isDevBuild" class="alert-stack">
+                  <a-alert v-if="restarting" type="info" show-icon :message="restartingMessage" />
+                  <!-- 上次更新的真实结果（状态文件跨重启保留）：失败必须看得见原因 -->
+                  <a-alert v-else-if="updateState?.state === 'failed'" type="error" show-icon closable
+                    :message="t('settings.update.failedAlert', { error: updateState.error || '—' })"
+                    :description="t('settings.update.failedHint')" @close="ackUpdateState" />
+                  <a-alert v-else-if="updateState?.state === 'done'" type="success" show-icon closable
+                    :message="t('settings.update.doneAlert', { version: fmtVer(updateState.version || updateState.target || '') })"
+                    @close="ackUpdateState" />
+                  <a-alert v-if="info" :type="info.updateAvailable ? 'warning' : 'success'" show-icon
+                    :message="info.updateAvailable
+                      ? t('settings.update.available', { latest: fmtVer(info.latest), current: fmtVer(info.current) })
+                      : t('settings.update.upToDate', { current: fmtVer(info.current) })" />
+                  <a-alert v-if="isDevBuild" type="warning" show-icon
+                    :message="t('settings.update.devBuild')" />
+                </div>
+              </div>
+            </section>
+
+            <section v-if="info?.updateAvailable" class="sec">
+              <div v-if="info?.updateAvailable && changelogLoading" class="sec-body changelog-loading">
+                <a-spin size="small" />
+                <span class="dim">{{ t('settings.update.changelogLoading') }}</span>
+              </div>
+              <template v-else-if="info?.updateAvailable && changelog.length">
+                <div class="sec-head sec-head-row">
+                  <div>
+                    <h3>{{ t('settings.update.changelog') }}</h3>
+                    <p>{{ t('settings.update.changelogHint', { from: fmtVer(info.current), to: fmtVer(info.latest), n: changelog.length }) }}</p>
+                  </div>
+                  <a v-if="info.releaseUrl" :href="info.releaseUrl" target="_blank" rel="noopener noreferrer" class="sec-link">{{ t('settings.update.latestRelease') }}</a>
+                </div>
+                <div class="sec-body">
+                  <a-collapse v-model:activeKey="openVersions" ghost>
+                    <a-collapse-panel v-for="e in changelog" :key="e.version">
+                      <template #header>
+                        <span class="cl-ver">{{ fmtVer(e.version) }}</span>
+                        <span v-if="e.name && e.name !== e.version && e.name !== fmtVer(e.version)" class="cl-name">{{ e.name }}</span>
+                        <span v-if="e.date" class="dim cl-date">{{ fmtDate(e.date) }}</span>
                       </template>
-                      <template v-if="column.key === 'duration'">{{ jobDuration(record) }}</template>
-                    </template>
-                  </a-table>
-                </template>
-              </a-card>
+                      <StreamMarkdown v-if="e.notes" :text="e.notes" />
+                      <div v-else class="dim">{{ t('settings.update.noNotes') }}</div>
+                      <a v-if="e.url" :href="e.url" target="_blank" rel="noopener noreferrer" class="cl-link">{{ t('settings.update.viewOnGithub') }}</a>
+                    </a-collapse-panel>
+                  </a-collapse>
+                </div>
+              </template>
+              <div v-else-if="info?.updateAvailable && !changelogLoading" class="sec-body">
+                <a-alert type="info" show-icon
+                  :message="changelogFailed
+                    ? t('settings.update.changelogUnavailable')
+                    : info.changelogError ? t('settings.update.changelogErrorPartial', { error: info.changelogError }) : t('settings.update.noNotes')" />
+              </div>
+              <div v-if="info?.updateAvailable && changelog.length && info?.changelogError" class="sec-body sec-body-gap">
+                <a-alert type="warning" show-icon
+                  :message="t('settings.update.changelogErrorMore', { error: info.changelogError })" />
+              </div>
+            </section>
 
-              <a-card size="small" :title="t('settings.backup.records.title')">
-                <a-table :data-source="backupList" :columns="backupCols" size="small" row-key="name" :pagination="{ pageSize: 10 }" :scroll="{ x: 460 }">
+            <section class="sec">
+              <div class="sec-body">
+                <div class="alert-stack">
+                  <a-alert type="info" show-icon
+                    :message="info?.mode === 'container'
+                      ? t('settings.update.modeContainer')
+                      : t('settings.update.modeBinary')" />
+                  <a-alert v-if="settings.updateUrl?.includes('github.com')" type="warning" show-icon
+                    :message="t('settings.update.ghMirror')" />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ==================== 全局维护页模板 ==================== -->
+          <div v-else-if="activeTab === 'maintenance'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.maintenance') }}</h2>
+              <p>{{ t('settings.page.maintenanceDesc') }}</p>
+            </div>
+            <section class="sec">
+              <div class="sec-body">
+                <div class="editor-wrap">
+                  <AceEditor v-model="maintTemplate" mode="html" />
+                </div>
+                <div class="sec-foot-inline">
+                  <span class="dim">{{ varHint }}</span>
+                  <a-button type="primary" @click="saveMaint">{{ t('settings.maintenance.save') }}</a-button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ==================== 账号安全 ==================== -->
+          <div v-else-if="activeTab === 'password'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.password') }}</h2>
+              <p>{{ t('settings.page.passwordDesc') }}</p>
+            </div>
+            <div class="grid-2">
+              <section class="sec">
+                <div class="sec-head">
+                  <h3>{{ t('settings.password.usernameSection') }}</h3>
+                  <p>{{ t('settings.password.usernameSectionDesc') }}</p>
+                </div>
+                <div class="sec-body">
+                  <a-form layout="vertical" class="stack-form">
+                    <a-form-item :label="t('settings.password.currentUsername')"><a-input :value="authName" disabled /></a-form-item>
+                    <a-form-item :label="t('settings.password.newUsername')"><a-input v-model:value="newU" /></a-form-item>
+                    <a-form-item :label="t('settings.password.currentPassword')"><a-input-password v-model:value="unPw" /></a-form-item>
+                    <a-button type="primary" @click="changeUn">{{ t('settings.password.changeUsername') }}</a-button>
+                  </a-form>
+                </div>
+              </section>
+              <section class="sec">
+                <div class="sec-head">
+                  <h3>{{ t('settings.password.passwordSection') }}</h3>
+                  <p>{{ t('settings.password.passwordSectionDesc') }}</p>
+                </div>
+                <div class="sec-body">
+                  <a-form layout="vertical" class="stack-form">
+                    <a-form-item :label="t('settings.password.oldPassword')"><a-input-password v-model:value="oldP" /></a-form-item>
+                    <a-form-item :label="t('settings.password.newPassword')"><a-input-password v-model:value="newP" /></a-form-item>
+                    <a-form-item :label="t('settings.password.confirmPassword')"><a-input-password v-model:value="newP2" @pressEnter="changePw" /></a-form-item>
+                    <a-button type="primary" @click="changePw">{{ t('settings.password.change') }}</a-button>
+                  </a-form>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- ==================== 审计日志 ==================== -->
+          <div v-else-if="activeTab === 'audit'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.audit') }}</h2>
+              <p>{{ t('settings.page.auditDesc') }}</p>
+            </div>
+            <section class="sec">
+              <div class="sec-body sec-body-table">
+                <a-table :data-source="audit" :columns="auditCols" size="small" row-key="id" :pagination="{ pageSize: 15 }" :scroll="{ x: 760 }">
                   <template #bodyCell="{ column, record }">
-                    <template v-if="column.key === 'createdAt'">{{ fmtTime(record.createdAt) }}</template>
-                    <template v-if="column.key === 'size'">{{ fmtBytes(record.size) }}</template>
-                    <template v-if="column.key === 'items'">{{ t('settings.backup.records.items', { n: (record.items || []).length }) }}{{ record.encrypted ? ' 🔒' : '' }}</template>
-                    <template v-if="column.key === 'action'">
-                      <a-space :size="4">
-                        <a-button size="small" @click="downloadBackup(record)">{{ t('settings.backup.records.download') }}</a-button>
-                        <a-button size="small" @click="uploadRemote(record)">{{ t('settings.backup.records.upload') }}</a-button>
-                        <a-button size="small" danger @click="removeBackup(record)">{{ t('common.delete') }}</a-button>
-                      </a-space>
+                    <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
+                    <template v-else-if="column.key === 'action'">
+                      <span :title="record.action">{{ record.actionLabel || record.action }}</span>
                     </template>
                   </template>
                 </a-table>
-              </a-card>
-            </a-col>
-          </a-row>
-        </a-spin>
-      </a-tab-pane>
-    </a-tabs>
-  </a-card>
+              </div>
+            </section>
+          </div>
+
+          <!-- ==================== 运维智能体 ==================== -->
+          <div v-else-if="activeTab === 'ai'" class="page-pane page-ai">
+            <SettingsAiTab :page="aiSub || 'llm'" />
+          </div>
+
+          <!-- ==================== 备份与恢复 ==================== -->
+          <div v-else-if="activeTab === 'backup'" class="page-pane">
+            <div class="page-head">
+              <h2>{{ t('settings.tabs.backup') }}</h2>
+              <p>{{ t('settings.page.backupDesc') }}</p>
+            </div>
+            <a-spin :spinning="backupBusy">
+              <!-- 用 CSS Grid 排两列：antd a-row 的负外边距会顶出 .content 的横向滚动条 -->
+              <div class="backup-grid">
+                <!-- 左：定时备份 + 加密 + 备份范围 + 远程存储 -->
+                <div class="backup-col">
+                  <section class="sec backup-card">
+                    <div class="sec-head"><h3>{{ t('settings.backup.schedule.title') }}</h3></div>
+                    <div class="sec-body">
+                      <a-form layout="vertical">
+                        <a-form-item>
+                          <a-space>
+                            <a-switch v-model:checked="schedule.enabled" />
+                            <span>{{ t('settings.backup.schedule.enable') }}</span>
+                          </a-space>
+                        </a-form-item>
+                        <template v-if="schedule.enabled">
+                          <a-form-item :label="t('settings.backup.schedule.frequency')">
+                            <a-select v-model:value="cronPreset" :options="cronPresets" style="width: 180px" @change="onCronPresetChange" />
+                            <a-input v-if="cronPreset === 'custom'" v-model:value="schedule.cron"
+                              :placeholder="t('settings.backup.schedule.cronPlaceholder')" style="margin-top: 8px" />
+                            <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.nextRun', { time: schedule.nextRun ? fmtTime(schedule.nextRun) : '-' }) }}</div>
+                          </a-form-item>
+                          <a-form-item :label="t('settings.backup.schedule.items')">
+                            <a-select v-model:value="schedule.items" mode="multiple" :options="scheduleItemOptions"
+                              :placeholder="t('settings.backup.schedule.itemsPlaceholder')" allow-clear />
+                          </a-form-item>
+                        </template>
+                        <a-form-item :label="t('settings.backup.schedule.afterPack')">
+                          <a-space>
+                            <a-checkbox v-model:checked="schedule.uploadRemote" :disabled="!remoteReady">{{ t('settings.backup.schedule.uploadRemote') }}</a-checkbox>
+                            <span v-if="!remoteReady" class="dim">{{ t('settings.backup.schedule.remoteFirst') }}</span>
+                          </a-space>
+                          <div class="dim" style="margin-top: 6px">{{ t('settings.backup.schedule.remoteKeepHint') }}</div>
+                        </a-form-item>
+                        <a-form-item :label="t('settings.backup.schedule.keep')">
+                          <a-space>
+                            <a-input-number v-model:value="schedule.keep" :min="0" :max="999" style="width: 100px" />
+                            <span class="dim">{{ t('settings.backup.schedule.keepHint') }}</span>
+                          </a-space>
+                        </a-form-item>
+                        <div v-if="schedule.lastRun" class="dim" style="margin-bottom: 8px">
+                          {{ t('settings.backup.schedule.lastRun', { time: fmtTime(schedule.lastRun.time) }) }} ·
+                          {{ schedule.lastRun.ok ? t('common.success') : t('common.failed') + (schedule.lastRun.error ? t('settings.backup.schedule.errorSuffix', { error: schedule.lastRun.error }) : '') }}
+                        </div>
+                        <a-button type="primary" :loading="schedSaving" @click="saveSchedule">{{ t('settings.backup.schedule.save') }}</a-button>
+                      </a-form>
+                    </div>
+                  </section>
+
+                  <section class="sec backup-card">
+                    <div class="sec-head"><h3>{{ t('settings.backup.crypt.title') }}</h3></div>
+                    <div class="sec-body">
+                      <a-form layout="vertical">
+                        <a-form-item>
+                          <a-space>
+                            <a-switch v-model:checked="crypt.enabled" />
+                            <span>{{ t('settings.backup.crypt.enable') }}</span>
+                          </a-space>
+                          <div class="dim" style="margin-top: 6px">
+                            {{ t('settings.backup.crypt.hint') }}
+                            <code>{{ t('settings.backup.crypt.example') }}</code>
+                          </div>
+                        </a-form-item>
+                        <a-form-item v-if="crypt.enabled" :label="t('settings.backup.crypt.password')">
+                          <a-input-password v-model:value="crypt.password" :placeholder="crypt.passwordSet ? t('settings.backup.crypt.passwordPlaceholder') : ''" />
+                        </a-form-item>
+                        <a-button :loading="cryptSaving" @click="saveCrypt">{{ t('settings.backup.crypt.save') }}</a-button>
+                      </a-form>
+                    </div>
+                  </section>
+
+                  <section class="sec backup-card">
+                    <div class="sec-head"><h3>{{ t('settings.backup.scope.title') }}</h3></div>
+                    <div class="sec-body">
+                      <div class="scope-head">
+                        <a-checkbox :checked="allItemsChecked" @change="toggleAllItems">{{ t('settings.backup.scope.selectAll') }}</a-checkbox>
+                        <span class="dim scope-save-state">{{ scopeSaving ? t('settings.backup.scope.saving') : (scopeSaved ? t('settings.backup.scope.saved') : '') }}</span>
+                      </div>
+                      <a-checkbox-group v-model:value="backupItems" class="item-group" @change="onScopeChange">
+                        <div v-for="it in backupItemMetas" :key="it.key" class="item-row">
+                          <a-checkbox :value="it.key">
+                            <div class="item-label">{{ it.label }}</div>
+                            <div class="item-desc">{{ it.desc }}</div>
+                          </a-checkbox>
+                        </div>
+                      </a-checkbox-group>
+                      <a-divider style="margin: 12px 0" />
+                      <a-space>
+                        <a-button type="primary" :loading="creating" :disabled="backupItems.length === 0" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
+                        <a-upload :show-upload-list="false" :before-upload="restoreBefore">
+                          <a-button :loading="restoring">{{ t('settings.backup.scope.restore') }}</a-button>
+                        </a-upload>
+                      </a-space>
+                      <div v-if="backupItems.length === 0" class="scope-empty-warning">{{ t('settings.backup.scope.emptyWarning') }}</div>
+                      <div class="dim" style="margin-top: 8px">{{ t('settings.backup.scope.hint') }}</div>
+                    </div>
+                  </section>
+
+                  <section class="sec backup-card">
+                    <div class="sec-head"><h3>{{ t('settings.backup.remote.title') }}</h3></div>
+                    <div class="sec-body">
+                      <a-form layout="vertical">
+                        <a-form-item :label="t('settings.backup.remote.kind')">
+                          <a-select v-model:value="remote.kind" :options="remoteKindOptions" @change="onKindChange" />
+                        </a-form-item>
+                        <template v-if="remote.kind === 'webdav'">
+                          <a-form-item :label="t('settings.backup.remote.webdavUrl')">
+                            <a-input v-model:value="remote.url" :placeholder="t('settings.backup.remote.webdavUrlPlaceholder')" />
+                          </a-form-item>
+                          <a-row :gutter="12">
+                            <a-col :span="12">
+                              <a-form-item :label="t('settings.backup.remote.username')">
+                                <a-input v-model:value="remote.username" />
+                              </a-form-item>
+                            </a-col>
+                            <a-col :span="12">
+                              <a-form-item :label="t('settings.backup.remote.password')">
+                                <a-input-password v-model:value="remote.password" :placeholder="remote.passwordSet ? t('settings.backup.remote.passwordPlaceholder') : ''" />
+                              </a-form-item>
+                            </a-col>
+                          </a-row>
+                          <a-form-item :label="t('settings.backup.remote.remoteDir')">
+                            <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirPlaceholder')" />
+                          </a-form-item>
+                        </template>
+                        <template v-if="remote.kind === 'googledrive' || remote.kind === 'onedrive'">
+                          <a-alert type="info" show-icon style="margin-bottom: 12px"
+                            :message="remote.kind === 'googledrive' ? t('settings.backup.remote.gdAppNeeded') : t('settings.backup.remote.azAppNeeded')"
+                            :description="remote.kind === 'googledrive'
+                              ? t('settings.backup.remote.gdAppDesc')
+                              : t('settings.backup.remote.azAppDesc')" />
+                          <a-form-item :label="t('settings.backup.remote.clientId')">
+                            <a-input v-model:value="remote.clientId" :placeholder="t('settings.backup.remote.clientIdPlaceholder')" />
+                          </a-form-item>
+                          <a-form-item :label="t('settings.backup.remote.clientSecret')">
+                            <a-input-password v-model:value="remote.clientSecret"
+                              :placeholder="remote.clientSecretSet ? t('settings.backup.remote.clientSecretSetPlaceholder') : t('settings.backup.remote.clientSecretPlaceholder')" />
+                          </a-form-item>
+                          <a-form-item :label="t('settings.backup.remote.redirectUri')">
+                            <a-input-group compact>
+                              <a-input :value="oauthRedirect" readonly style="width: calc(100% - 68px)" />
+                              <a-button style="width: 68px" @click="copyRedirect">{{ t('common.copy') }}</a-button>
+                            </a-input-group>
+                          </a-form-item>
+                          <a-form-item :label="t('settings.backup.remote.remoteDir')">
+                            <a-input v-model:value="remote.remoteDir" :placeholder="t('settings.backup.remote.remoteDirOauthPlaceholder')" />
+                          </a-form-item>
+                          <a-form-item :label="t('settings.backup.remote.authStatus')">
+                            <a-space wrap>
+                              <a-tag :color="remote.authorized ? 'green' : 'default'">
+                                {{ remote.authorized ? t('settings.backup.remote.connected', { account: remote.account ? ' · ' + remote.account : '' }) : t('settings.backup.remote.unauthorized') }}
+                              </a-tag>
+                              <a-button size="small" type="primary" ghost :loading="authorizing" @click="startOAuth">
+                                {{ remote.authorized ? t('settings.backup.remote.reauthorize') : t('settings.backup.remote.authorize') }}
+                              </a-button>
+                              <a-popconfirm v-if="remote.authorized" :title="t('settings.backup.remote.disconnectConfirm')"
+                                :ok-text="t('settings.backup.remote.disconnect')" :cancel-text="t('common.cancel')" @confirm="clearOAuth">
+                                <a-button size="small" danger>{{ t('settings.backup.remote.disconnect') }}</a-button>
+                              </a-popconfirm>
+                            </a-space>
+                            <div v-if="authorizing" class="dim" style="margin-top: 6px">{{ t('settings.backup.remote.authorizing') }}</div>
+                          </a-form-item>
+                        </template>
+                        <a-form-item v-if="remote.kind !== 'local'" :label="t('settings.backup.remote.keep')">
+                          <a-space>
+                            <a-input-number v-model:value="remote.remoteKeep" :min="1" :max="999" style="width: 100px" />
+                            <span class="dim">{{ t('settings.backup.remote.keepHint') }}</span>
+                          </a-space>
+                        </a-form-item>
+                        <a-space>
+                          <a-button @click="testRemote">{{ t('settings.backup.remote.test') }}</a-button>
+                          <a-button type="primary" @click="saveRemote">{{ t('settings.backup.remote.save') }}</a-button>
+                        </a-space>
+                      </a-form>
+                    </div>
+                  </section>
+                </div>
+
+                <!-- 右：任务进度 + 备份记录 -->
+                <div class="backup-col">
+                  <section class="sec backup-card">
+                    <div class="sec-head"><h3>{{ t('settings.backup.job.title') }}</h3></div>
+                    <div class="sec-body">
+                      <div v-if="!job" class="dim">{{ t('settings.backup.job.empty') }}</div>
+                      <template v-else>
+                        <div style="margin-bottom: 8px">
+                          <a-space wrap :size="8">
+                            <a-tag :color="jobStatus === 'success' ? 'green' : jobStatus === 'error' ? 'red' : 'blue'">
+                              {{ jobStatusText }}
+                            </a-tag>
+                            <span>{{ jobKindText(job.kind) }}</span>
+                            <span class="dim">{{ jobTargetText(job.target) }}</span>
+                            <span v-if="job.trigger === 'schedule'" class="dim">{{ t('settings.backup.job.scheduled') }}</span>
+                            <span v-if="jobStatus === 'running'" class="dim">{{ t('settings.backup.job.elapsed', { duration: jobElapsed }) }}</span>
+                            <span v-if="jobStatus === 'error'" style="color: #ef4444">{{ job.error }}</span>
+                          </a-space>
+                        </div>
+                        <pre ref="jobLogEl" class="runlog">{{ jobLines.join('\n') || t('settings.backup.job.waiting') }}</pre>
+                      </template>
+                      <template v-if="jobHistory.length">
+                        <a-divider style="margin: 10px 0" />
+                        <a-table :data-source="jobHistory" :columns="jobHistCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
+                          <template #bodyCell="{ column, record }">
+                            <template v-if="column.key === 'startedAt'">{{ fmtTime(record.startedAt) }}</template>
+                            <template v-if="column.key === 'kind'">{{ jobKindText(record.kind) }}</template>
+                            <template v-if="column.key === 'target'">{{ jobTargetText(record.target) }}</template>
+                            <template v-if="column.key === 'status'">
+                              <a-tag :color="record.status === 'success' ? 'green' : record.status === 'error' ? 'red' : 'blue'">
+                                {{ record.status === 'success' ? t('common.success') : record.status === 'error' ? t('common.failed') : t('settings.backup.job.running') }}
+                              </a-tag>
+                            </template>
+                            <template v-if="column.key === 'duration'">{{ jobDuration(record) }}</template>
+                          </template>
+                        </a-table>
+                      </template>
+                    </div>
+                  </section>
+
+                  <section class="sec">
+                    <div class="sec-head"><h3>{{ t('settings.backup.records.title') }}</h3></div>
+                    <div class="sec-body sec-body-table">
+                      <a-table :data-source="backupList" :columns="backupCols" size="small" row-key="name" :pagination="{ pageSize: 10 }" :scroll="{ x: 460 }">
+                        <template #bodyCell="{ column, record }">
+                          <template v-if="column.key === 'createdAt'">{{ fmtTime(record.createdAt) }}</template>
+                          <template v-if="column.key === 'size'">{{ fmtBytes(record.size) }}</template>
+                          <template v-if="column.key === 'items'">{{ t('settings.backup.records.items', { n: (record.items || []).length }) }}{{ record.encrypted ? ' 🔒' : '' }}</template>
+                          <template v-if="column.key === 'action'">
+                            <a-space :size="4">
+                              <a-button size="small" @click="downloadBackup(record)">{{ t('settings.backup.records.download') }}</a-button>
+                              <a-button size="small" @click="uploadRemote(record)">{{ t('settings.backup.records.upload') }}</a-button>
+                              <a-button size="small" danger @click="removeBackup(record)">{{ t('common.delete') }}</a-button>
+                            </a-space>
+                          </template>
+                        </template>
+                      </a-table>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </a-spin>
+          </div>
+        </main>
+      </div>
+    </div>
   </a-spin>
 </template>
 
@@ -428,7 +580,6 @@
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { DownOutlined } from '@ant-design/icons-vue'
 import { getQuiet, put, post, del, fmtTime, fmtBytes, fmtVer, http, wsTopic } from '../api'
 import { browserLocale, currentLocale, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
 import { fmtDate, fmtDuration } from '../utils/format'
@@ -441,22 +592,12 @@ import StreamMarkdown from '../components/StreamMarkdown.vue'
 
 const { t } = useI18n()
 const auth = useAuth()
-const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 
 const authName = computed(() => auth.username)
-// 设置页 Tab：从授权回调返回时带 ?tab=backup，直接落到备份页。
-// 受控 activeKey（此前 v-model:value 并非 Tabs 的受控 prop，深链 ?tab= 实际不生效）
+// 设置页当前页签：从授权回调返回时带 ?tab=backup，直接落到备份页。
 const activeTab = ref('general')
-const onTabChange = (k: string | number) => {
-  // 「Agent运维」tab 点击只展开二级下拉（含 tab 边缘空白区命中），子页选择见 onAiMenuClick
-  if (k === 'ai') {
-    aiDropdownOpen.value = true
-    return
-  }
-  activeTab.value = String(k)
-}
 
-// ---- 运维Agent 二级菜单：tab 本身即下拉触发器，选中子页后 tab 显示子页名 ----
+// ---- 运维智能体子页：左侧导航直接列出二级项（模型 / 事件与防御 / …）----
 const aiPages = computed(() => [
   { key: 'llm', label: t('settings.ai.pages.llm') },
   { key: 'agent', label: t('settings.ai.pages.agent') },
@@ -467,17 +608,58 @@ const aiPages = computed(() => [
   { key: 'extmcp', label: t('settings.ai.pages.extmcp') },
 ])
 const aiSub = ref('')
-const aiDropdownOpen = ref(false)
-const aiSubLabel = computed(() => aiPages.value.find(p => p.key === aiSub.value)?.label || '')
-// 长期记忆页要撑满内容区（列表占满剩余高度）：只有这一页给卡片/tabs 链加 fill-page
+// 长期记忆页要撑满内容区（列表占满剩余高度）：只有这一页给整条高度链加 fill-page
 const isMemoryPage = computed(() => activeTab.value === 'ai' && aiSub.value === 'memory')
-// 下拉只列「可切换到的其它子页」，当前子页不出现；选中后收起菜单
-const aiMenuPages = computed(() => aiPages.value.filter(p => p.key !== aiSub.value))
-const onAiMenuClick = ({ key }: { key: string | number }) => {
-  aiSub.value = String(key)
-  activeTab.value = 'ai'
-  aiDropdownOpen.value = false // 选完收起（当前 antd 版本菜单项点击不会自动收起，显式关闭）
+
+// ---- 左侧设置导航：按用途分组，运维智能体的子页作为该组的二级项 ----
+const navGroups = computed(() => [
+  {
+    key: 'basic',
+    label: t('settings.nav.basic'),
+    items: [
+      { key: 'general', label: t('settings.tabs.general') },
+      { key: 'sitecheck', label: t('settings.tabs.sitecheck') },
+    ],
+  },
+  {
+    key: 'maintain',
+    label: t('settings.nav.maintain'),
+    items: [
+      { key: 'update', label: t('settings.tabs.update') },
+      { key: 'maintenance', label: t('settings.tabs.maintenance') },
+    ],
+  },
+  {
+    key: 'security',
+    label: t('settings.nav.security'),
+    items: [
+      { key: 'password', label: t('settings.tabs.password') },
+      { key: 'audit', label: t('settings.tabs.audit') },
+    ],
+  },
+  {
+    key: 'agent',
+    label: t('settings.ai.tab'),
+    items: aiPages.value.map(p => ({ key: `ai:${p.key}`, label: p.label })),
+  },
+  {
+    key: 'data',
+    label: t('settings.nav.data'),
+    items: [{ key: 'backup', label: t('settings.tabs.backup') }],
+  },
+])
+const selectNav = (key: string) => {
+  if (key.startsWith('ai:')) {
+    aiSub.value = key.slice(3)
+    activeTab.value = 'ai'
+  } else {
+    activeTab.value = key
+  }
 }
+const isNavActive = (key: string) =>
+  key.startsWith('ai:')
+    ? activeTab.value === 'ai' && (aiSub.value || 'llm') === key.slice(3)
+    : activeTab.value === key
 const settings = ref<any>({})
 
 // ---- 界面语言：auto = 每次打开面板跟随浏览器；zh-CN/en-US = 手动固定 ----
@@ -1253,54 +1435,201 @@ onUnmounted(() => {
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; }
-/* 长期记忆页：把 卡片 → tabs → 面板 整条高度链拉满内容区，列表占满剩余空白、自身滚动。
-   根节点选择器带 .content 是为了压过布局层 `.content > *` 的 flex: 1 0 auto
-   （basis auto 会按内容撑高，长记忆列表会把整页顶出滚动条而不是在列表内滚动）。
-   全链用 flex 传递高度，不用 height:100%（父级是 flex 项时百分比高度会退化成 auto）。 */
-.content > div.fill-page { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-.fill-page :deep(.ant-spin-container) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.fill-page .settings-card { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.fill-page .settings-card :deep(.ant-card-body) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.fill-page :deep(.ant-tabs) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.fill-page :deep(.ant-tabs-nav) { flex: none; }
-.fill-page :deep(.ant-tabs-content-holder) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.fill-page :deep(.ant-tabs-content) { flex: 1 1 0; min-height: 0; display: flex; }
-.fill-page :deep(.ant-tabs-tabpane) { flex: 1 1 auto; width: 100%; min-height: 0; display: flex; flex-direction: column; }
-/* 安全入口：输入框和保存按钮固定同一行，窄屏时输入框吃掉剩余宽度 */
-.entry-row { display: flex; align-items: center; gap: 8px; max-width: 100%; }
-/* 「Agent运维」下拉 tab：选中子页以 tag 形式跟在名称后 */
-.ai-tab-label { display: inline-flex; align-items: center; gap: 3px; }
-.ai-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
-.ai-tab-caret { font-size: 10px; color: var(--color-slate); }
-.backup-card { margin-bottom: 16px; }
-.scope-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.scope-save-state { font-size: 12px; min-height: 18px; }
-.scope-empty-warning { margin-top: 8px; font-size: 12px; color: #ef4444; }
-.item-group { margin-top: 12px; }
-.item-row { padding: 6px 0; }
-.item-label { font-size: 13px; }
-.item-desc { font-size: 12px; color: var(--color-slate); }
-/* 备份任务实时日志：与 AppsPage 的 compose 输出窗同款 */
-.runlog { max-height: 260px; overflow: auto; background: var(--surface-card); color: var(--color-ink); padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; margin: 0; }
-/* 更新日志：版本折叠列表；正文长时限高内滚，避免把设置页撑得过长 */
-.changelog-card { margin-bottom: 4px; }
-.changelog-hint { margin-left: 8px; font-size: 12px; font-weight: 400; }
-.changelog-card :deep(.ant-collapse-content-box) { max-height: 460px; overflow: auto; }
+
+/* ============ 页面骨架：顶部标题 + 左侧分组导航 + 右侧内容 ============ */
+.settings-page {
+  --sep: rgba(15, 23, 42, .07);
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+html[data-theme='dark'] .settings-page { --sep: rgba(255, 255, 255, .08); }
+.settings-hero { margin: 0 2px 18px; }
+.settings-hero h1 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+.settings-hero p { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--color-slate); }
+
+.settings-shell { display: flex; align-items: flex-start; gap: 24px; }
+.settings-nav {
+  flex: 0 0 208px; width: 208px;
+  position: sticky; top: 0;
+  display: flex; flex-direction: column; gap: 18px;
+  max-height: calc(100vh - 64px - 48px);
+  overflow-y: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: thin;
+}
+.nav-group { display: flex; flex-direction: column; gap: 2px; }
+.nav-group-title {
+  padding: 0 10px 4px;
+  font-size: 12px; line-height: 18px; color: var(--color-slate);
+  letter-spacing: .02em;
+}
+.nav-item {
+  display: block; width: 100%;
+  padding: 7px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--color-ink);
+  font-family: inherit; font-size: 13.5px; line-height: 20px; text-align: left;
+  cursor: pointer; transition: background var(--motion-fast), color var(--motion-fast);
+}
+.nav-item:hover { background: rgba(148, 163, 184, .16); }
+html[data-theme='dark'] .nav-item:hover { background: rgba(255, 255, 255, .07); }
+.nav-item.active { background: var(--bg-selected); color: var(--color-corporate-blue); font-weight: 500; }
+.nav-item:focus-visible { outline: 2px solid var(--color-action-blue); outline-offset: 1px; }
+
+.settings-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.page-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.page-head h2 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+.page-head p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--color-slate); }
+
+/* ============ 设置分组卡片与「标题 + 说明 / 控件」行 ============ */
+.sec {
+  background: var(--surface-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-cards);
+  box-shadow: var(--shadow-rest);
+  min-width: 0;
+}
+.sec-head { padding: 16px 22px 0; }
+.sec-head h3 { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.5; color: var(--color-ink); }
+.sec-head p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--color-slate); }
+.sec-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.sec-link { flex: none; font-size: 12.5px; line-height: 22px; }
+.sec-body { padding: 14px 22px 18px; }
+.sec-body-table { padding: 8px 10px 10px; }
+.sec-body-gap { padding-top: 0; }
+.sec-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+  padding: 12px 22px; border-top: 1px solid var(--sep);
+}
+.sec-foot-inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.sec-foot-inline .dim { flex: 1 1 auto; min-width: 200px; }
+
+.row { display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 14px 0; }
+.row + .row { border-top: 1px solid var(--sep); }
+.sec-body > .row:first-child { padding-top: 2px; }
+.sec-body > .row:last-child { padding-bottom: 2px; }
+.row-main { flex: 1 1 auto; min-width: 0; }
+.row-title { font-size: 13.5px; font-weight: 500; line-height: 22px; color: var(--color-ink); }
+.row-desc { margin: 3px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--color-slate); }
+.row-ctl { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.ctl-select { width: 220px; }
+.ctl-select-wide { width: 300px; }
+.ctl-number { width: 160px; }
+
+/* 卡片内不再有磁盘卡片的悬浮上移：设置页是静态表单，不是可点击入口 */
+.settings-page :deep(.ant-card:hover) { transform: none; box-shadow: var(--shadow-rest); }
+
+/* 访问安全入口：输入框 + 保存按钮同一行 */
+.entry-row { width: 360px; max-width: 100%; }
+.entry-row :deep(.ant-input) { flex: 1 1 auto; min-width: 0; }
+
+/* 运行环境信息：2 列键值网格（1px 细线由 gap + 底色画出） */
+.info-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px; background: var(--sep);
+  border: 1px solid var(--border-card); border-radius: 10px; overflow: hidden;
+}
+.info-item { display: flex; align-items: baseline; gap: 14px; padding: 10px 14px; background: var(--surface-card); min-width: 0; }
+.info-item.span-2 { grid-column: 1 / -1; }
+.info-k { flex: 0 0 104px; font-size: 12px; line-height: 20px; color: var(--color-slate); }
+.info-v { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 20px; color: var(--color-ink); word-break: break-all; }
+
+/* 检查更新：提示条纵向堆叠 */
+.alert-stack { display: flex; flex-direction: column; gap: 8px; }
+.sec-body > .row + .alert-stack { margin-top: 14px; }
+.changelog-loading { display: flex; align-items: center; gap: 10px; }
 .cl-ver { font-weight: 600; }
 .cl-name { margin-left: 8px; color: var(--color-slate); font-size: 12px; }
 .cl-date { margin-left: 8px; font-size: 12px; }
 .cl-link { display: inline-block; margin-top: 8px; font-size: 12px; }
 
+/* 全局维护页模板：代码编辑器 */
+.editor-wrap { height: 420px; border: 1px solid var(--border-card); border-radius: 8px; overflow: hidden; }
+
+/* 账号安全：用户名与密码两张卡片并排 */
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.stack-form :deep(.ant-form-item) { margin-bottom: 14px; }
+
+/* 备份与恢复（原有布局细节） */
+.backup-grid { display: grid; grid-template-columns: minmax(0, 10fr) minmax(0, 14fr); gap: 16px; align-items: start; }
+.backup-col { min-width: 0; }
+.backup-card { margin-bottom: 16px; }
+.backup-card:last-child { margin-bottom: 0; }
+.scope-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.scope-save-state { font-size: 12px; min-height: 18px; }
+.scope-empty-warning { margin-top: 8px; font-size: 12px; color: #ef4444; }
+/* antd 的 a-checkbox-group 默认是 inline-flex + nowrap，长描述会把整组撑成一行宽、
+   在窄屏把页面顶出横向滚动条；这里改成纵向整宽列表，文字正常换行 */
+.item-group { margin-top: 12px; display: flex; flex-direction: column; align-items: stretch; gap: 2px; white-space: normal; }
+.item-group :deep(.ant-checkbox-wrapper) { display: flex; align-items: flex-start; margin-right: 0; white-space: normal; }
+.item-group :deep(.ant-checkbox-wrapper > span:last-child) { flex: 1 1 auto; min-width: 0; }
+.item-row { padding: 6px 0; }
+.item-label { font-size: 13px; line-height: 20px; color: var(--color-ink); }
+.item-desc { font-size: 12px; line-height: 18px; color: var(--color-slate); word-break: break-word; }
+/* 备份任务实时日志：与 AppsPage 的 compose 输出窗同款 */
+.runlog { max-height: 260px; overflow: auto; background: var(--surface-card); color: var(--color-ink); padding: 10px 12px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--border-card); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; margin: 0; }
+
+/* 长期记忆页：把 页面 → 导航 → 内容 → 面板 整条高度链拉满内容区，列表占满剩余空白、自身滚动。
+   根节点选择器带 .content 是为了压过布局层 `.content > *` 的 flex: 1 0 auto
+   （basis auto 会按内容撑高，长记忆列表会把整页顶出滚动条而不是在列表内滚动）。
+   全链用 flex 传递高度，不用 height:100%（父级是 flex 项时百分比高度会退化成 auto）。 */
+.content > div.fill-page { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.fill-page :deep(.ant-spin-container) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page .settings-page { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page .settings-hero { flex: none; }
+.fill-page .settings-shell { flex: 1 1 0; min-height: 0; display: flex; align-items: stretch; }
+.fill-page .settings-nav { overflow-y: auto; }
+.fill-page .settings-main { flex: 1 1 0; min-height: 0; }
+.fill-page .page-ai { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.fill-page .page-ai :deep(.ai-card-fill) { flex: 1 1 auto; min-height: 0; margin-bottom: 0; }
+
+@media (max-width: 991px) {
+  /* 窄屏：左侧导航变为顶部横向滑动的胶囊标签 */
+  .settings-shell { flex-direction: column; align-items: stretch; gap: 14px; }
+  .settings-nav {
+    flex: none; width: 100%; max-height: none; position: static;
+    flex-direction: row; align-items: center; gap: 6px;
+    overflow-x: auto; overflow-y: hidden;
+    padding: 2px 2px 6px;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .nav-group { flex-direction: row; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .nav-group-title { display: none; }
+  .nav-item {
+    width: auto; white-space: nowrap; padding: 5px 12px;
+    border: 1px solid var(--border-card); background: var(--surface-card);
+    border-radius: 999px; font-size: 13px;
+  }
+  .nav-item:hover, html[data-theme='dark'] .nav-item:hover { background: var(--surface-card); }
+  .nav-item.active { border-color: var(--color-action-blue); background: var(--bg-selected); }
+  .grid-2 { grid-template-columns: 1fr; }
+  .info-grid { grid-template-columns: 1fr; }
+  .info-item.span-2 { grid-column: auto; }
+  /* 平板段（768–991）侧栏还在、内容区只剩 ~500px：表单行与备份两列都改为纵向堆叠 */
+  .row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .row-ctl { justify-content: flex-start; }
+  .row-ctl :deep(.ant-select), .row-ctl :deep(.ant-input-number) { width: 100%; }
+  .entry-row { width: 100%; }
+  .entry-row :deep(.ant-input) { width: 100%; min-width: 0; }
+  .backup-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+
 @media (max-width: 767px) {
-  /* 备份区：卡片间距收紧，日志高度降低，操作按钮更容易点到 */
+  .settings-hero { margin-bottom: 12px; }
+  .settings-hero h1 { font-size: 19px; }
+  .page-head h2 { font-size: 16px; }
+  .sec-head { padding: 14px 16px 0; }
+  .sec-body { padding: 12px 16px 14px; }
+  .sec-foot { padding: 10px 16px; }
+  .row { gap: 8px; padding: 12px 0; }
+  .info-item { padding: 9px 12px; gap: 10px; }
+  .info-k { flex-basis: 92px; }
   .backup-card { margin-bottom: 12px; }
   .item-row { padding: 8px 0; }
   .runlog { max-height: 220px; }
   .dim code { word-break: break-all; }
-  /* 安全入口：不再把保存按钮挤到下一行，输入框占满按钮之外的剩余宽度 */
-  .entry-row { width: 100%; flex-wrap: nowrap; }
-  .entry-row :deep(.ant-input) { width: 100% !important; min-width: 0; }
-  .entry-row :deep(.ant-btn) { flex: 0 0 auto; }
-  .entry-form :deep(.ant-form-item) { margin-inline-end: 0; }
+  .editor-wrap { height: 360px; }
+  .grid-2 { gap: 12px; }
 }
 </style>

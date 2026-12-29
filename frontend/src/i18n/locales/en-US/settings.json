@@ -9,6 +9,22 @@
       "backup": "Backup & restore",
       "sitecheck": "Site checks"
     },
+    "page": {
+      "title": "Settings",
+      "desc": "Manage panel preferences, updates, security and the ops agent",
+      "generalDesc": "Interface language, panel timezone, secure entry and runtime environment",
+      "updateDesc": "Check for new releases and update the panel online",
+      "maintenanceDesc": "Customize the page template shown to visitors in maintenance mode",
+      "passwordDesc": "Change the login username and password",
+      "auditDesc": "Review key operations and sign-in audit records of the panel",
+      "backupDesc": "Configure scheduled backups, encryption, remote storage and restore data when needed"
+    },
+    "nav": {
+      "basic": "Basics",
+      "maintain": "Maintenance & updates",
+      "security": "Account & security",
+      "data": "Data"
+    },
     "sitecheck": {
       "title": "Site checks",
       "enabled": "Enable checks",
@@ -38,7 +54,9 @@
       "nginxHtmlDir": "Nginx HTML directory",
       "composeRoot": "Compose scan root",
       "acmePort": "ACME challenge port",
-      "updateUrl": "Update manifest URL"
+      "updateUrl": "Update manifest URL",
+      "preferences": "Interface & region",
+      "systemInfo": "System information"
     },
     "locale": {
       "title": "Interface language",
@@ -57,6 +75,8 @@
     },
     "update": {
       "check": "Check for updates",
+      "currentVersion": "Current version",
+      "currentVersionHint": "Checking for updates fetches the latest release from the manifest; update here in one click when a new version is available",
       "applyContainer": "One-click update (rebuild container)",
       "applyBinary": "One-click update (download & restart)",
       "restartingContainer": "Updating the container: pulling the image, then rebuilding (sites are briefly interrupted). The page refreshes automatically once the panel is back ...",
@@ -93,6 +113,10 @@
       "savedToast": "Saved"
     },
     "password": {
+      "usernameSection": "Login username",
+      "usernameSectionDesc": "Sign in with the new username after the change",
+      "passwordSection": "Login password",
+      "passwordSectionDesc": "The current session stays signed in; use the new password on the next sign-in",
       "currentUsername": "Current username",
       "newUsername": "New username (2-64 chars)",
       "currentPassword": "Current password",
@@ -235,7 +259,7 @@
         "deletedToast": "Deleted"
       },
       "restore": {
-        "startedToast": "Restore job started. Restart the panel and reload nginx when it finishes",
+        "startedToast": "Restore started. Check the result before restarting the panel for a restored database or reloading nginx for restored configuration.",
         "failedToast": "Restore failed",
         "uploadFailedToast": "Restore failed: the archive upload was interrupted"
       }
