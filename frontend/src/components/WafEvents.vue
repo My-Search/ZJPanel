@@ -4,11 +4,14 @@
     <a-select v-model:value="days" :options="[1,7,30].map(value => ({ value,label:t('edge.period',{days:value}) }))" />
     <a-button @click="load">{{ t('common.refresh') }}</a-button>
     <a-button :disabled="!report" @click="download({ site, days, report }, 'waf-report')">{{ t('edge.report') }}</a-button>
+    <HelpTip :text="t('edge.eventHint')" />
   </div>
-  <a-descriptions v-if="report" size="small" bordered :column="{xs:1,sm:2,lg:3}">
-    <a-descriptions-item v-for="key in fields" :key="key" :label="t('edge.' + key)">{{ fmtNumber(report[key]) }}</a-descriptions-item>
-  </a-descriptions>
-  <div class="tools"><span class="dim">{{ t('edge.eventHint') }}</span></div>
+  <div v-if="report" class="report">
+    <span v-for="key in fields" :key="key" class="report-item">
+      <span class="dim">{{ t('edge.' + key) }}</span>
+      <b>{{ fmtNumber(report[key]) }}</b>
+    </span>
+  </div>
   <a-table row-key="id" :data-source="events" size="small" :loading="loading" :pagination="{pageSize:15}" :scroll="{ x: 830 }">
     <a-table-column key="time" :title="t('waf.column.time')"><template #default="{record}">{{ fmtDateTime(record.time) }}<div class="dim">#{{ record.revision }} · {{ record.profile }}</div></template></a-table-column>
     <a-table-column key="source" :title="t('waf.column.source')"><template #default="{record}">{{ record.ip }}<div class="dim">{{ record.site }}</div></template></a-table-column>
@@ -28,8 +31,7 @@
         <a-descriptions-item :label="t('edge.arg')">{{ selected.param || '—' }}</a-descriptions-item>
         <a-descriptions-item v-if="selected.banUntil && !selected.banUntil.startsWith('0001')" :label="t('edge.until')">{{ fmtDateTime(selected.banUntil) }}</a-descriptions-item>
       </a-descriptions>
-      <p>{{ t('edge.reviewHint') }}</p>
-      <a-textarea v-model:value="reason" :rows="2" :maxlength="160" />
+      <a-textarea v-model:value="reason" :rows="3" :maxlength="160" :placeholder="t('edge.reviewHint')" />
       <a-space wrap style="margin-top:12px">
         <a-button type="primary" :loading="saving" :disabled="reason.trim() === selected.review" @click="save">{{ t('common.save') }}</a-button>
         <a-button v-if="selected.review && selected.rule && selected.param" @click="propose">{{ t('edge.propose') }}</a-button>
@@ -43,6 +45,7 @@ import { useI18n } from 'vue-i18n'
 import { get, put } from '../api'
 import { fmtDateTime, fmtNumber } from '../utils/format'
 import { edgeURL, download, type EdgeEvent, type Exception } from './edgeWaf'
+import HelpTip from '../shared/ui/HelpTip.vue'
 const props = defineProps<{ domains: string[]; onlyReviews: boolean }>()
 const emit = defineEmits<{ exception: [value: Exception] }>()
 const { t } = useI18n()
@@ -88,4 +91,10 @@ function propose() {
 }
 watch([site, days, () => props.onlyReviews], load, { immediate: true })
 </script>
-<style scoped>.path { overflow-wrap: anywhere; font-family: monospace; }</style>
+<style scoped>.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.tools > .ant-select { width: 150px; max-width: 100%; }
+.report { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.report-item { display: inline-flex; align-items: baseline; gap: 6px; }
+.report-item b { font-size: 13px; color: var(--color-ink); }
+.path { overflow-wrap: anywhere; font-family: monospace; }
+</style>

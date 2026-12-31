@@ -25,7 +25,7 @@ const api: Record<string, unknown> = {
   '/api/waf/edge/preview': { samples: 0, matches: 0, wouldDeny: 0, successful: 0 },
 }
 for (const width of [1366, 390]) {
-  test(`WAF ${width}: 九区导航、共享草稿、预演、回执和误报例外`, async ({ page, baseURL }) => {
+  test(`WAF ${width}: 五个分区、共享草稿、预演、回执和误报例外`, async ({ page, baseURL }) => {
     const errors: string[] = []
     const event = {
       id: 'demo', site, ruleIds: '941100,949110', rule: 941100, param: 'title', path: '/demo', method: 'POST',
@@ -53,27 +53,28 @@ for (const width of [1366, 390]) {
       return route.fulfill({ json: api[url.pathname] ?? {} })
     })
     await page.goto('/waf')
-    const nav = page.getByRole('navigation', { name: 'WAF 功能导航' })
+    // 旧版布局保留：安全概览 / 策略与规则 / 攻击日志命中，新功能单独一个「实时防护」标签
+    await expect(page.getByRole('tab')).toHaveCount(4)
+    await page.getByRole('tab', { name: '实时防护' }).click()
+    const nav = page.getByRole('navigation', { name: '实时防护导航' })
     const open = async (name: string) => {
       const button = nav.getByRole('button', { name, exact: true })
       await button.click()
       await expect(button).toHaveAttribute('aria-pressed', 'true')
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     }
-    await expect(nav.getByRole('button')).toHaveCount(9)
-    await expect(page.getByText(/Nginx 与判定进程均已加载版本 #2/)).toBeVisible()
+    await expect(nav.getByRole('button')).toHaveCount(5)
+    await expect(page.getByText('运行中 · 版本 #2')).toBeVisible()
     await open('站点防护')
     await expect(page.getByText(site, { exact: true }).first()).toBeVisible()
     await open('防护策略')
-    await page.getByPlaceholder('新名称', { exact: false }).first().fill('docs')
-    await page.getByRole('button', { name: '复制模板' }).click()
+    // 只改常用项即可看到草稿标记，不再需要复制/管理多个模板
+    const threshold = page.locator('.ant-input-number-input').first()
+    await threshold.fill('6')
     await expect(page.getByText('未发布的修改')).toBeVisible()
     await page.getByRole('button', { name: '流量预演' }).click()
     await expect(page.getByText(/抽样检查 0 个请求/)).toBeVisible()
-    await open('CC 防护')
-    await open('访问控制')
-    await open('系统设置')
-    await open('攻击日志')
+    await open('事件与误报')
     await expect(page.getByText(/已请求拒绝，待核实/)).toBeVisible()
     await expect(page.getByText('已确认拒绝', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: '事件详情' }).click()
@@ -84,16 +85,16 @@ for (const width of [1366, 390]) {
     await expect(modal.getByRole('button', { name: '生成参数例外草稿' })).toBeVisible()
     await modal.getByRole('button', { name: 'Close' }).click()
     await expect(modal).toBeHidden()
-    await open('误报管理')
+    await page.locator('.ant-radio-button-wrapper').filter({ hasText: '只看误报' }).click()
+    await expect.poll(() => reviewFilter).toBe(true)
     await page.getByRole('button', { name: '已标误报' }).click()
-    expect(reviewFilter).toBe(true)
     await expect(modal.getByRole('textbox')).toHaveValue('正常编辑标题')
     await modal.getByRole('button', { name: '生成参数例外草稿' }).click()
-    await expect(nav.getByRole('button', { name: '规则管理' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(nav.getByRole('button', { name: '规则例外' })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByPlaceholder('参数名')).toHaveValue('title')
     await expect(page.getByPlaceholder('精确路径')).toHaveValue('/demo')
     await open('防护策略')
-    await expect(page.getByText('docs', { exact: true }).first()).toBeVisible()
+    await expect(page.locator('.ant-input-number-input').first()).toHaveValue('6')
     expect(writes).toBe(0)
     // 另一窗口抢先发布。基准版本过期时保留草稿，并阻止拿原版本反复提交。
     await page.route('**/api/waf/edge/policy', async route => {

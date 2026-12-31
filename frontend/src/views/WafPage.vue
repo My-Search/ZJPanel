@@ -1,426 +1,404 @@
 <template>
   <a-spin :spinning="loading">
     <div class="waf-page">
-      <nav class="waf-nav" :aria-label="t('edge.navigation')">
-        <a-button v-for="key in sections" :key="key" :aria-pressed="tab === key"
-          :type="tab === key ? 'primary' : 'default'" @click="tab = key">
-          {{ t(`edge.sections.${key}`) }}
-        </a-button>
-      </nav>
-      <!-- 实时防护只维护一份草稿；概览只查询健康状态，不读取站点和历史策略。 -->
-      <WafInline :section="tab" @navigate="tab = $event" />
-      <section v-show="tab === 'overview'" class="tab-body">
-        <!-- 顶部告警：流量风险优先；风险正常时提示防护链路是否有环节未生效 -->
-        <a-alert
-          v-if="snap.level === 'critical'"
-          type="error" show-icon banner class="banner"
-          :message="t('waf.banner.highRisk', { health: snap.health, active: snap.active })"
-          :description="t('waf.banner.highRiskDesc')"
-        />
-        <a-alert
-          v-else-if="snap.level === 'warn'"
-          type="warning" show-icon banner class="banner"
-          :message="t('waf.banner.warn', { health: snap.health })"
-        />
-        <a-alert
-          v-else-if="blockReason"
-          type="warning" show-icon banner class="banner"
-          :message="t('waf.banner.blockReason', { reason: blockReason })"
-          :description="t('waf.banner.blockReasonDesc')"
-        >
-          <template #action>
-            <a-button size="small" @click="tab = 'settings'">{{ t('waf.banner.adjustPolicy') }}</a-button>
-          </template>
-        </a-alert>
-        <!-- 指标条：态势与规则数据合成同一行，两个来源共用一套卡片规格 -->
-        <a-row :gutter="12">
-          <a-col :xs="12" :md="6">
-            <a-card size="small" class="stat">
-              <div class="stat-label">{{ t('waf.stat.health') }}</div>
-              <div class="stat-value" :style="{ color: healthColor }">{{ snap.health ?? '—' }}<span class="unit">/100</span></div>
-              <div class="stat-sub">{{ levelText }}</div>
-            </a-card>
-          </a-col>
-          <a-col :xs="12" :md="6">
-            <a-card size="small" class="stat">
-              <div class="stat-label">{{ t('waf.stat.rps') }}</div>
-              <div class="stat-value">{{ fmtNum(snap.rps) }}<span class="unit">req/s</span></div>
-              <div class="stat-sub">{{ t('waf.stat.baseline', { rps: fmtNum(snap.baselineRps) }) }}</div>
-            </a-card>
-          </a-col>
-          <a-col :xs="12" :md="6">
-            <a-card size="small" class="stat">
-              <div class="stat-label">{{ t('waf.stat.httpErrors') }}</div>
-              <div class="stat-value">
-                {{ fmtNum(snap.status?.['4xx']) }}<span class="unit">/</span><span :style="{ color: (snap.status?.['5xx'] || 0) > 0 ? '#ef4444' : undefined }">{{ fmtNum(snap.status?.['5xx']) }}</span>
-              </div>
-              <div class="stat-sub">{{ t('waf.stat.errRate', { rate: snap.errRate ?? 0 }) }}</div>
-            </a-card>
-          </a-col>
-          <a-col :xs="12" :md="6">
-            <a-card size="small" class="stat">
-              <div class="stat-label">{{ t('waf.stat.hits') }}</div>
-              <div class="stat-value">{{ fmtNum(stats.lastHour) }}<span class="unit">{{ t('waf.stat.hitsUnit') }}</span></div>
-              <div class="stat-sub">{{ t('waf.stat.rulesMeta', { enabled: enabledRules, total: cfg.rules.length, mode: hitModeText }) }}</div>
-            </a-card>
-          </a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :xs="24" :lg="16">
-            <a-card size="small" :title="t('waf.overview.rpsChart')">
-              <div ref="rpsBox" class="chart"></div>
-            </a-card>
-          </a-col>
-          <a-col :xs="24" :lg="8">
-            <a-card size="small" :title="t('waf.overview.kernel')" style="height: 100%">
-              <a-descriptions :column="1" size="small">
-                <a-descriptions-item label="ESTABLISHED">{{ fmtNum(l4.conn) }}</a-descriptions-item>
-                <a-descriptions-item label="SYN_RECV">{{ fmtNum(l4.synRecv) }}</a-descriptions-item>
-                <a-descriptions-item label="TIME_WAIT">{{ fmtNum(l4.timeWait) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('waf.overview.inBandwidth')">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
-                <a-descriptions-item :label="t('waf.overview.acceptOverflow')">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
-              </a-descriptions>
-              <div class="hint">{{ t('waf.overview.kernelHint') }}</div>
-            </a-card>
-          </a-col>
-        </a-row>
+      <!-- 顶部告警：流量风险优先；风险正常时提示防护链路是否有环节未生效 -->
+      <a-alert
+        v-if="snap.level === 'critical'"
+        type="error" show-icon banner class="banner"
+        :message="t('waf.banner.highRisk', { health: snap.health, active: snap.active })"
+      >
+        <template #action>
+          <a-button size="small" @click="tab = 'overview'">{{ t('waf.tab.overview') }}</a-button>
+        </template>
+      </a-alert>
+      <a-alert
+        v-else-if="snap.level === 'warn'"
+        type="warning" show-icon banner class="banner"
+        :message="t('waf.banner.warn', { health: snap.health })"
+      />
+      <a-alert
+        v-else-if="blockReason"
+        type="warning" show-icon banner class="banner"
+        :message="t('waf.banner.blockReason', { reason: blockReason })"
+      >
+        <template #action>
+          <a-button size="small" @click="tab = 'policy'">{{ t('waf.banner.adjustPolicy') }}</a-button>
+        </template>
+      </a-alert>
 
-        <a-row :gutter="12">
-          <a-col :xs="24" :lg="14">
-            <a-card size="small" :title="t('waf.overview.events')" :body-style="{ padding: '0 8px 8px' }">
-              <a-table
-                :data-source="snap.events || []" :columns="eventCols" row-key="id"
-                size="small" :pagination="false" :scroll="{ x: 560, y: 260 }"
-                :locale="{ emptyText: t('waf.overview.eventsEmpty') }"
-              >
-                <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'time'">{{ fmtClock(record.time) }}</template>
-                  <template v-else-if="column.key === 'severity'">
-                    <a-tag :color="record.severity === 'critical' ? 'red' : record.severity === 'warn' ? 'orange' : 'blue'">
-                      {{ record.severity === 'critical' ? t('waf.eventSeverity.critical') : record.severity === 'warn' ? t('waf.eventSeverity.warn') : t('waf.eventSeverity.info') }}
-                    </a-tag>
+      <!-- 指标条：态势与规则数据合成同一行，两个来源共用一套卡片规格 -->
+      <a-row :gutter="12">
+        <a-col :xs="12" :md="6">
+          <a-card size="small" class="stat">
+            <div class="stat-label">{{ t('waf.stat.health') }}</div>
+            <div class="stat-value" :style="{ color: healthColor }">{{ snap.health ?? '—' }}<span class="unit">/100</span></div>
+            <div class="stat-sub">{{ levelText }}</div>
+          </a-card>
+        </a-col>
+        <a-col :xs="12" :md="6">
+          <a-card size="small" class="stat">
+            <div class="stat-label">{{ t('waf.stat.rps') }}</div>
+            <div class="stat-value">{{ fmtNum(snap.rps) }}<span class="unit">req/s</span></div>
+            <div class="stat-sub">{{ t('waf.stat.baseline', { rps: fmtNum(snap.baselineRps) }) }}</div>
+          </a-card>
+        </a-col>
+        <a-col :xs="12" :md="6">
+          <a-card size="small" class="stat">
+            <div class="stat-label">{{ t('waf.stat.httpErrors') }}</div>
+            <div class="stat-value">
+              {{ fmtNum(snap.status?.['4xx']) }}<span class="unit">/</span><span :style="{ color: (snap.status?.['5xx'] || 0) > 0 ? '#ef4444' : undefined }">{{ fmtNum(snap.status?.['5xx']) }}</span>
+            </div>
+            <div class="stat-sub">{{ t('waf.stat.errRate', { rate: snap.errRate ?? 0 }) }}</div>
+          </a-card>
+        </a-col>
+        <a-col :xs="12" :md="6">
+          <a-card size="small" class="stat">
+            <div class="stat-label">{{ t('waf.stat.hits') }}</div>
+            <div class="stat-value">{{ fmtNum(stats.lastHour) }}<span class="unit">{{ t('waf.stat.hitsUnit') }}</span></div>
+            <div class="stat-sub">{{ t('waf.stat.rulesMeta', { enabled: enabledRules, total: cfg.rules.length, mode: hitModeText }) }}</div>
+          </a-card>
+        </a-col>
+      </a-row>
+
+      <a-tabs v-model:activeKey="tab" class="waf-tabs">
+        <a-tab-pane key="overview" :tab="t('waf.tab.overview')">
+          <div class="tab-body">
+            <a-row :gutter="12">
+              <a-col :xs="24" :lg="16">
+                <a-card size="small" :title="t('waf.overview.rpsChart')">
+                  <div ref="rpsBox" class="chart"></div>
+                </a-card>
+              </a-col>
+              <a-col :xs="24" :lg="8">
+                <a-card size="small" :title="t('waf.overview.kernel')" style="height: 100%">
+                  <a-descriptions :column="1" size="small">
+                    <a-descriptions-item label="ESTABLISHED">{{ fmtNum(l4.conn) }}</a-descriptions-item>
+                    <a-descriptions-item label="SYN_RECV">{{ fmtNum(l4.synRecv) }}</a-descriptions-item>
+                    <a-descriptions-item label="TIME_WAIT">{{ fmtNum(l4.timeWait) }}</a-descriptions-item>
+                    <a-descriptions-item :label="t('waf.overview.inBandwidth')">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
+                    <a-descriptions-item :label="t('waf.overview.acceptOverflow')">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
+                  </a-descriptions>
+                </a-card>
+              </a-col>
+            </a-row>
+
+            <a-row :gutter="12">
+              <a-col :xs="24" :lg="14">
+                <a-card size="small" :title="t('waf.overview.events')" :body-style="{ padding: '0 8px 8px' }">
+                  <a-table
+                    :data-source="snap.events || []" :columns="eventCols" row-key="id"
+                    size="small" :pagination="false" :scroll="{ x: 560, y: 260 }"
+                    :locale="{ emptyText: t('waf.overview.eventsEmpty') }"
+                  >
+                    <template #bodyCell="{ column, record }">
+                      <template v-if="column.key === 'time'">{{ fmtClock(record.time) }}</template>
+                      <template v-else-if="column.key === 'severity'">
+                        <a-tag :color="record.severity === 'critical' ? 'red' : record.severity === 'warn' ? 'orange' : 'blue'">
+                          {{ record.severity === 'critical' ? t('waf.eventSeverity.critical') : record.severity === 'warn' ? t('waf.eventSeverity.warn') : t('waf.eventSeverity.info') }}
+                        </a-tag>
+                      </template>
+                      <template v-else-if="column.key === 'kind'">{{ record.kind }}</template>
+                      <template v-else-if="column.key === 'source'">
+                        <div v-if="record.site" class="mono" :title="record.site">{{ record.site }}</div>
+                        <div v-if="record.ip">
+                          <span class="mono">{{ record.ip }}</span>
+                          <a-tag v-if="record.country" class="cc">{{ record.country }}</a-tag>
+                        </div>
+                        <span v-if="!record.site && !record.ip && !record.country" class="dim">-</span>
+                      </template>
+                      <template v-else-if="column.key === 'detail'">
+                        <span class="detail">{{ record.detail }}</span>
+                        <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, record.kind)">{{ t('waf.action.block') }}</a>
+                      </template>
+                    </template>
+                  </a-table>
+                </a-card>
+              </a-col>
+              <a-col :xs="24" :lg="10">
+                <a-card size="small" :title="t('waf.overview.countries')" :body-style="{ padding: '0 8px 8px' }">
+                  <div v-if="!snap.geoLoaded" class="hint" style="padding: 2px 4px 6px">
+                    {{ t('waf.overview.geoMissing') }}
+                  </div>
+                  <a-table
+                    :data-source="snap.topCountries || []" :columns="countryCols" row-key="name"
+                    size="small" :pagination="false" :scroll="{ x: 320, y: 260 }"
+                    :locale="{ emptyText: t('common.empty') }"
+                  >
+                    <template #bodyCell="{ column, record }">
+                      <template v-if="column.key === 'name'">
+                        <span class="mono">{{ record.name }}</span>
+                      </template>
+                      <template v-else-if="column.key === 'count'">{{ fmtNum(record.count) }} <span class="pct">{{ record.pct }}%</span></template>
+                      <template v-else-if="column.key === 'act'">
+                        <a-button size="small" danger type="text" :disabled="!snap.geoLoaded" @click="askBlockCountry(record.name)">{{ t('waf.action.block') }}</a-button>
+                      </template>
+                    </template>
+                  </a-table>
+                </a-card>
+              </a-col>
+            </a-row>
+
+            <a-row :gutter="12">
+              <a-col :xs="24" :lg="12">
+                <a-card size="small">
+                  <template #title>
+                    {{ t('waf.manual.title') }}
+                    <HelpTip :text="t('waf.manual.hint')" />
                   </template>
-                  <template v-else-if="column.key === 'kind'">{{ record.kind }}</template>
-                  <template v-else-if="column.key === 'source'">
-                    <div v-if="record.site" class="mono" :title="record.site">{{ record.site }}</div>
-                    <div v-if="record.ip">
-                      <span class="mono">{{ record.ip }}</span>
-                      <a-tag v-if="record.country" class="cc">{{ record.country }}</a-tag>
+                  <a-input-group compact>
+                    <a-input v-model:value="ipInput" :placeholder="t('waf.manual.ipPlaceholder')" style="width: calc(100% - 180px)" />
+                    <a-select v-model:value="ipMinutes" style="width: 90px">
+                      <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
+                    </a-select>
+                    <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
+                  </a-input-group>
+                </a-card>
+              </a-col>
+              <a-col :xs="24" :lg="12">
+                <a-card size="small" :title="t('waf.blocked.title')">
+                  <div v-if="!blockedRows.length" class="hint">{{ t('waf.blocked.empty') }}</div>
+                  <a-table
+                    v-else :data-source="blockedRows" :columns="blockCols" row-key="key"
+                    size="small" :pagination="false" :scroll="{ x: 400, y: 160 }"
+                  >
+                    <template #bodyCell="{ column, record }">
+                      <template v-if="column.key === 'kind'">
+                        <a-tag :color="record.kind === 'country' ? 'blue' : 'default'">{{ record.kind === 'country' ? t('waf.blocked.country') : 'IP' }}</a-tag>
+                      </template>
+                      <template v-else-if="column.key === 'until'">{{ record.until ? fmtTime(record.until) : t('waf.duration.permanent') }}</template>
+                      <template v-else-if="column.key === 'act'">
+                        <a-button size="small" type="link" @click="unblock(record)">{{ t('waf.blocked.unblock') }}</a-button>
+                      </template>
+                    </template>
+                  </a-table>
+                </a-card>
+              </a-col>
+            </a-row>
+          </div>
+        </a-tab-pane>
+
+        <a-tab-pane key="edge" :tab="t('waf.tab.edge')">
+          <WafInline :active="tab === 'edge'" />
+        </a-tab-pane>
+
+        <a-tab-pane key="policy" :tab="t('waf.tab.policy')">
+          <div class="tab-body">
+            <div class="pipeline">
+              <span class="pipe-title">{{ t('waf.pipeline.title') }}</span>
+              <template v-for="(node, i) in pipeline" :key="node.label">
+                <span v-if="i > 0" class="pipe-arrow">→</span>
+                <span class="pipe-node" :class="node.state"><i class="pipe-dot"></i>{{ node.label }} · {{ node.text }}</span>
+              </template>
+              <HelpTip :text="t('waf.pipeline.hint')" />
+            </div>
+
+            <a-row :gutter="12">
+              <a-col :xs="24" :lg="12">
+                <a-card size="small" :title="t('waf.settings.title')" :body-style="{ paddingTop: '12px' }">
+                  <template #extra>
+                    <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? t('waf.mode.detecting') : t('waf.mode.closed') }}</a-tag>
+                  </template>
+                  <a-form layout="vertical" :model="form">
+                    <div class="form-grid">
+                      <a-form-item :label="t('waf.settings.enabled')">
+                        <a-switch v-model:checked="form.enabled" :checked-children="t('waf.pipeline.on')" :un-checked-children="t('waf.pipeline.off')" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.settings.hitMode') }}<HelpTip :text="t('waf.settings.observeHint')" /></template>
+                        <a-radio-group v-model:value="form.blockMode">
+                          <a-radio-button value="observe">{{ t('waf.mode.observe') }}</a-radio-button>
+                          <a-radio-button value="block">{{ t('waf.mode.block') }}</a-radio-button>
+                        </a-radio-group>
+                      </a-form-item>
                     </div>
-                    <span v-if="!record.site && !record.ip && !record.country" class="dim">-</span>
+                    <a-collapse ghost class="sub-collapse">
+                      <a-collapse-panel key="adv" :header="t('waf.settings.advanced')">
+                        <div class="form-grid">
+                          <a-form-item>
+                            <template #label>{{ t('waf.settings.banResetHours') }}<HelpTip :text="t('waf.settings.banResetHoursHint')" /></template>
+                            <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
+                          </a-form-item>
+                          <a-form-item>
+                            <template #label>{{ t('waf.settings.banLadder') }}<HelpTip :text="t('waf.settings.banLadderHint')" /></template>
+                            <a-input v-model:value="ladderText" placeholder="10,60,1440" />
+                          </a-form-item>
+                        </div>
+                        <a-form-item>
+                          <template #label>{{ t('waf.settings.exempt') }}<HelpTip :text="t('waf.settings.exemptHint')" /></template>
+                          <a-textarea v-model:value="exemptText" :rows="3" placeholder="127.0.0.1&#10;::1&#10;10.0.0.0/8" />
+                        </a-form-item>
+                      </a-collapse-panel>
+                    </a-collapse>
+                    <a-button type="primary" :loading="savingWaf" @click="saveSettings">{{ t('waf.settings.save') }}</a-button>
+                  </a-form>
+                </a-card>
+              </a-col>
+
+              <a-col :xs="24" :lg="12">
+                <a-card size="small" :title="t('waf.enforce.title')" :body-style="{ paddingTop: '12px' }">
+                  <template #extra>
+                    <a-tag :color="!pol.enabled ? 'default' : pol.observe ? 'orange' : 'red'">{{ enforceText }}</a-tag>
                   </template>
-                  <template v-else-if="column.key === 'detail'">
-                    <span class="detail">{{ record.detail }}</span>
-                    <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, record.kind)">{{ t('waf.action.block') }}</a>
-                  </template>
+                  <a-form layout="vertical">
+                    <div class="form-grid four">
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.enable') }}<HelpTip :text="t('waf.enforce.enableHint')" /></template>
+                        <a-switch v-model:checked="pol.enabled" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.observe') }}<HelpTip :text="t('waf.enforce.observeHint')" /></template>
+                        <a-switch v-model:checked="pol.observe" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.autoBan') }}<HelpTip :text="t('waf.enforce.autoBanHint')" /></template>
+                        <a-switch v-model:checked="pol.autoBan" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.cc') }}<HelpTip :text="t('waf.enforce.ccHint')" /></template>
+                        <a-switch v-model:checked="pol.ccEnabled" />
+                      </a-form-item>
+                      <a-form-item :label="t('waf.enforce.ccRate')">
+                        <a-input-number v-model:value="pol.ccRate" :min="1" :max="2000" style="width: 100%" />
+                      </a-form-item>
+                      <a-form-item :label="t('waf.enforce.ccBurst')">
+                        <a-input-number v-model:value="pol.ccBurst" :min="0" :max="2000" style="width: 100%" />
+                      </a-form-item>
+                    </div>
+                    <a-collapse ghost class="sub-collapse">
+                      <a-collapse-panel key="wl" :header="t('waf.enforce.advanced')">
+                        <a-form-item>
+                          <template #label>{{ t('waf.enforce.whitelist') }}<HelpTip :text="t('waf.enforce.saveHint')" /></template>
+                          <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
+                        </a-form-item>
+                      </a-collapse-panel>
+                    </a-collapse>
+                    <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
+                  </a-form>
+                </a-card>
+              </a-col>
+            </a-row>
+
+            <a-collapse class="mod-collapse">
+              <a-collapse-panel key="realip">
+                <template #header>
+                  {{ t('waf.realIp.title') }}
+                  <a-tag v-if="!pol.realIpEnabled" color="default" class="tag-inline">{{ t('waf.mode.closed') }}</a-tag>
+                  <a-tag v-else-if="realIpSupported === false" color="red" class="tag-inline">{{ t('waf.realIp.unsupported') }}</a-tag>
+                  <a-tag v-else-if="realIpSupported === true" color="green" class="tag-inline">{{ t('waf.realIp.supported') }}</a-tag>
+                  <a-tag v-else color="default" class="tag-inline">{{ t('waf.realIp.probing') }}</a-tag>
                 </template>
-              </a-table>
-            </a-card>
-          </a-col>
-          <a-col :xs="24" :lg="10">
-            <a-card size="small" :title="t('waf.overview.countries')" :body-style="{ padding: '0 8px 8px' }">
-              <div v-if="!snap.geoLoaded" class="hint" style="padding: 2px 4px 6px">
-                {{ t('waf.overview.geoMissing') }}
-              </div>
+                <a-alert
+                  v-if="pol.realIpEnabled && realIpSupported === false"
+                  type="warning" show-icon style="margin-bottom: 12px"
+                  :message="t('waf.realIp.unsupportedMsg')"
+                />
+                <a-form layout="vertical">
+                  <div class="form-grid">
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.enable') }}<HelpTip :text="t('waf.realIp.enableHint')" /></template>
+                      <a-switch v-model:checked="pol.realIpEnabled" />
+                    </a-form-item>
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.header') }}<HelpTip :text="t('waf.realIp.headerHint')" /></template>
+                      <a-input v-model:value="pol.realIpHeader" placeholder="CF-Connecting-IP" />
+                    </a-form-item>
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.cidrs') }}<HelpTip :text="t('waf.realIp.cidrsHint')" /></template>
+                      <a-textarea v-model:value="realIpFromText" :rows="2" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
+                    </a-form-item>
+                  </div>
+                  <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
+                </a-form>
+              </a-collapse-panel>
+            </a-collapse>
+
+            <a-card size="small" :title="t('waf.rules.title', { n: cfg.rules.length })" :body-style="{ padding: '0 8px 8px' }">
+              <template #extra>
+                <a-space>
+                  <a-button size="small" @click="openTest">{{ t('waf.rules.test') }}</a-button>
+                  <a-button size="small" type="primary" @click="openAdd">{{ t('waf.rules.add') }}</a-button>
+                </a-space>
+              </template>
               <a-table
-                :data-source="snap.topCountries || []" :columns="countryCols" row-key="name"
-                size="small" :pagination="false" :scroll="{ x: 320, y: 260 }"
-                :locale="{ emptyText: t('common.empty') }"
+                :data-source="cfg.rules" :columns="ruleCols" row-key="id"
+                size="small" :pagination="false" :scroll="{ x: 760, y: 420 }"
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'name'">
-                    <span class="mono">{{ record.name }}</span>
+                    <div class="rule-name">{{ record.name }}</div>
+                    <div class="rule-desc">{{ record.builtin ? record.desc : record.pattern }}</div>
                   </template>
-                  <template v-else-if="column.key === 'count'">{{ fmtNum(record.count) }} <span class="pct">{{ record.pct }}%</span></template>
+                  <template v-else-if="column.key === 'category'">
+                    <a-tag :color="catColor(record.category)">{{ catText(record.category) }}</a-tag>
+                  </template>
+                  <template v-else-if="column.key === 'severity'">
+                    <a-tag :color="record.severity === 'high' ? 'red' : record.severity === 'medium' ? 'orange' : 'default'">
+                      {{ record.severity === 'high' ? t('waf.ruleSeverity.high') : record.severity === 'medium' ? t('waf.ruleSeverity.medium') : t('waf.ruleSeverity.low') }}
+                    </a-tag>
+                  </template>
+                  <template v-else-if="column.key === 'action'">
+                    <a-select
+                      :value="record.action" size="small" style="width: 92px"
+                      :options="actionOptions"
+                      @change="(v: any) => updateRule(record, record.enabled, v)"
+                    />
+                  </template>
+                  <template v-else-if="column.key === 'enabled'">
+                    <a-switch size="small" :checked="record.enabled" @change="(v: any) => updateRule(record, !!v, record.action)" />
+                  </template>
                   <template v-else-if="column.key === 'act'">
-                    <a-button size="small" danger type="text" :disabled="!snap.geoLoaded" @click="askBlockCountry(record.name)">{{ t('waf.action.block') }}</a-button>
+                    <a-button v-if="!record.builtin" size="small" danger type="text" @click="removeRule(record)">{{ t('common.delete') }}</a-button>
+                    <span v-else class="dim">{{ t('waf.rules.builtin') }}</span>
                   </template>
                 </template>
               </a-table>
             </a-card>
-          </a-col>
-        </a-row>
+          </div>
+        </a-tab-pane>
 
-        <a-row :gutter="12">
-          <a-col :xs="24" :lg="12">
-            <a-card size="small" :title="t('waf.manual.title')">
-              <a-space direction="vertical" style="width: 100%">
-                <a-input-group compact>
-                  <a-input v-model:value="ipInput" :placeholder="t('waf.manual.ipPlaceholder')" style="width: calc(100% - 180px)" />
-                  <a-select v-model:value="ipMinutes" style="width: 90px">
-                    <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
-                  </a-select>
-                  <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
-                </a-input-group>
-                <div class="hint">{{ t('waf.manual.hint') }}</div>
-              </a-space>
-            </a-card>
-          </a-col>
-          <a-col :xs="24" :lg="12">
-            <a-card size="small" :title="t('waf.blocked.title')">
-              <div v-if="!blockedRows.length" class="hint">{{ t('waf.blocked.empty') }}</div>
+        <a-tab-pane key="hits" :tab="t('waf.tab.hits', { n: fmtCount(stats.hits) })">
+          <div class="tab-body">
+            <a-card size="small" :body-style="{ padding: '8px 8px 8px' }">
+              <div class="hits-bar">
+                <a-select v-model:value="filter.category" :options="catOptions" style="width: 150px" allow-clear :placeholder="t('waf.hits.categoryAll')" @change="loadHits(true)" />
+                <a-input v-model:value="filter.ip" :placeholder="t('waf.hits.ipFilter')" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
+                <a-button @click="loadHits(true)">{{ t('waf.hits.query') }}</a-button>
+                <HelpTip :text="t('waf.hits.hint')" />
+                <span v-if="stats.hits > HITS_LIMIT" class="dim cap-hint">
+                  {{ t('waf.hits.capHint', { total: fmtCount(stats.hits), limit: HITS_LIMIT }) }}
+                </span>
+              </div>
               <a-table
-                v-else :data-source="blockedRows" :columns="blockCols" row-key="key"
-                size="small" :pagination="false" :scroll="{ x: 400, y: 160 }"
+                :data-source="hits" :columns="hitCols" row-key="_k"
+                size="small" :loading="hitsLoading"
+                :pagination="{ pageSize: 20, size: 'small' }" :scroll="{ x: 820, y: 460 }"
+                :locale="{ emptyText: t('waf.hits.empty') }"
               >
                 <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'kind'">
-                    <a-tag :color="record.kind === 'country' ? 'blue' : 'default'">{{ record.kind === 'country' ? t('waf.blocked.country') : 'IP' }}</a-tag>
+                  <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
+                  <template v-else-if="column.key === 'rule'">
+                    <div>{{ record.ruleName }}</div>
+                    <a-tag :color="catColor(record.category)">{{ catText(record.category) }}</a-tag>
+                    <a-tag v-if="record.count > 1" color="purple">×{{ record.count }}</a-tag>
                   </template>
-                  <template v-else-if="column.key === 'until'">{{ record.until ? fmtTime(record.until) : t('waf.duration.permanent') }}</template>
-                  <template v-else-if="column.key === 'act'">
-                    <a-button size="small" type="link" @click="unblock(record)">{{ t('waf.blocked.unblock') }}</a-button>
+                  <template v-else-if="column.key === 'source'">
+                    <div class="mono">{{ record.ip }}</div>
+                    <div class="dim">{{ record.site }}{{ record.country ? ' · ' + record.country : '' }}</div>
+                  </template>
+                  <template v-else-if="column.key === 'path'">
+                    <div class="mono ellipsis" :title="record.path">{{ record.method }} {{ record.path }}</div>
+                    <div v-if="record.snippet" class="snippet" :title="record.snippet">{{ record.snippet }}</div>
+                  </template>
+                  <template v-else-if="column.key === 'action'">
+                    <a-tag :color="record.outcome === 'failed' ? 'error' : 'default'">{{ t('edge.legacy.' + (record.outcome || 'unknown')) }}</a-tag>
+                    <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, t('waf.reason.wafManual'), 1440)">{{ t('waf.action.block') }}</a>
                   </template>
                 </template>
               </a-table>
             </a-card>
-          </a-col>
-        </a-row>
-      </section>
-
-      <section v-if="tab === 'settings'" class="tab-body">
-        <a-alert show-icon :type="stats.storeErrors ? 'warning' : 'info'"
-          :message="t('edge.legacyHealth', { queue: stats.backlog ?? '—', pending: stats.pending ?? '—', errors: stats.storeErrors ?? '—' })" />
-        <div class="pipeline">
-          <span class="pipe-title">{{ t('waf.pipeline.title') }}</span>
-          <template v-for="(node, i) in pipeline" :key="node.label">
-            <span v-if="i > 0" class="pipe-arrow">→</span>
-            <span class="pipe-node" :class="node.state"><i class="pipe-dot"></i>{{ node.label }} · {{ node.text }}</span>
-          </template>
-          <span class="pipe-hint">{{ t('waf.pipeline.hint') }}</span>
-        </div>
-
-        <a-card size="small" :title="t('waf.settings.title')" :body-style="{ paddingTop: '12px' }">
-          <template #extra>
-            <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? t('waf.mode.detecting') : t('waf.mode.closed') }}</a-tag>
-          </template>
-          <a-form layout="vertical" :model="form">
-            <a-row :gutter="16">
-              <a-col :xs="12" :md="4">
-                <a-form-item :label="t('waf.settings.enabled')">
-                  <a-switch v-model:checked="form.enabled" :checked-children="t('waf.pipeline.on')" :un-checked-children="t('waf.pipeline.off')" />
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="5">
-                <a-form-item :label="t('waf.settings.hitMode')">
-                  <a-radio-group v-model:value="form.blockMode">
-                    <a-radio-button value="observe">{{ t('waf.mode.observe') }}</a-radio-button>
-                    <a-radio-button value="block">{{ t('waf.mode.block') }}</a-radio-button>
-                  </a-radio-group>
-                  <div class="hint">{{ t('waf.settings.observeHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="5">
-                <a-form-item :label="t('waf.settings.banResetHours')">
-                  <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
-                  <div class="hint">{{ t('waf.settings.banResetHoursHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="24" :md="10">
-                <a-form-item :label="t('waf.settings.banLadder')">
-                  <a-input v-model:value="ladderText" placeholder="10,60,1440" />
-                  <div class="hint">{{ t('waf.settings.banLadderHint') }}</div>
-                </a-form-item>
-              </a-col>
-            </a-row>
-            <a-row :gutter="16">
-              <a-col :xs="24" :md="18">
-                <a-form-item :label="t('waf.settings.exempt')">
-                  <a-textarea v-model:value="exemptText" :rows="3" placeholder="127.0.0.1&#10;::1&#10;10.0.0.0/8" />
-                </a-form-item>
-              </a-col>
-              <a-col :xs="24" :md="6">
-                <a-form-item label=" ">
-                  <a-space direction="vertical">
-                    <a-button type="primary" :loading="savingWaf" @click="saveSettings">{{ t('waf.settings.save') }}</a-button>
-                    <div class="hint">{{ t('waf.settings.exemptHint') }}</div>
-                  </a-space>
-                </a-form-item>
-              </a-col>
-            </a-row>
-          </a-form>
-        </a-card>
-
-        <a-card size="small" :title="t('waf.enforce.title')" :body-style="{ paddingTop: '12px' }">
-          <template #extra>
-            <a-tag :color="!pol.enabled ? 'default' : pol.observe ? 'orange' : 'red'">{{ enforceText }}</a-tag>
-          </template>
-          <a-form layout="vertical">
-            <a-row :gutter="16">
-              <a-col :xs="12" :md="4">
-                <a-form-item :label="t('waf.enforce.enable')">
-                  <a-switch v-model:checked="pol.enabled" />
-                  <div class="hint">{{ t('waf.enforce.enableHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="4">
-                <a-form-item :label="t('waf.enforce.observe')">
-                  <a-switch v-model:checked="pol.observe" />
-                  <div class="hint">{{ t('waf.enforce.observeHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="6">
-                <a-form-item :label="t('waf.enforce.autoBan')">
-                  <a-switch v-model:checked="pol.autoBan" />
-                  <div class="hint">{{ t('waf.enforce.autoBanHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="4">
-                <a-form-item :label="t('waf.enforce.cc')">
-                  <a-switch v-model:checked="pol.ccEnabled" />
-                  <div class="hint">{{ t('waf.enforce.ccHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="3">
-                <a-form-item :label="t('waf.enforce.ccRate')">
-                  <a-input-number v-model:value="pol.ccRate" :min="1" :max="2000" style="width: 100%" />
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="3">
-                <a-form-item :label="t('waf.enforce.ccBurst')">
-                  <a-input-number v-model:value="pol.ccBurst" :min="0" :max="2000" style="width: 100%" />
-                </a-form-item>
-              </a-col>
-            </a-row>
-            <a-row :gutter="16">
-              <a-col :xs="24" :md="18">
-                <a-form-item :label="t('waf.enforce.whitelist')">
-                  <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
-                </a-form-item>
-              </a-col>
-              <a-col :xs="24" :md="6">
-                <a-form-item label=" ">
-                  <a-space direction="vertical">
-                    <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
-                    <div class="hint">{{ t('waf.enforce.saveHint') }}</div>
-                  </a-space>
-                </a-form-item>
-              </a-col>
-            </a-row>
-          </a-form>
-        </a-card>
-
-        <a-card size="small" :title="t('waf.realIp.title')" :body-style="{ paddingTop: '12px' }">
-          <template #extra>
-            <a-tag v-if="!pol.realIpEnabled" color="default">{{ t('waf.mode.closed') }}</a-tag>
-            <a-tag v-else-if="realIpSupported === false" color="red">{{ t('waf.realIp.unsupported') }}</a-tag>
-            <a-tag v-else-if="realIpSupported === true" color="green">{{ t('waf.realIp.supported') }}</a-tag>
-            <a-tag v-else color="default">{{ t('waf.realIp.probing') }}</a-tag>
-          </template>
-          <a-alert
-            v-if="pol.realIpEnabled && realIpSupported === false"
-            type="warning" show-icon style="margin-bottom: 12px"
-            :message="t('waf.realIp.unsupportedMsg')"
-            :description="t('waf.realIp.unsupportedDesc')"
-          />
-          <a-form layout="vertical">
-            <a-row :gutter="16">
-              <a-col :xs="12" :md="4">
-                <a-form-item :label="t('waf.realIp.enable')">
-                  <a-switch v-model:checked="pol.realIpEnabled" />
-                  <div class="hint">{{ t('waf.realIp.enableHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="12" :md="8">
-                <a-form-item :label="t('waf.realIp.header')">
-                  <a-input v-model:value="pol.realIpHeader" placeholder="CF-Connecting-IP" />
-                  <div class="hint">{{ t('waf.realIp.headerHint') }}</div>
-                </a-form-item>
-              </a-col>
-              <a-col :xs="24" :md="12">
-                <a-form-item :label="t('waf.realIp.cidrs')">
-                  <a-textarea v-model:value="realIpFromText" :rows="3" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
-                  <div class="hint">{{ t('waf.realIp.cidrsHint') }}</div>
-                </a-form-item>
-              </a-col>
-            </a-row>
-            <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
-          </a-form>
-        </a-card>
-      </section>
-      <section v-if="tab === 'rules'" class="tab-body">
-        <a-card size="small" :title="t('waf.rules.title', { n: cfg.rules.length })" :body-style="{ padding: '0 8px 8px' }">
-          <template #extra>
-            <a-space>
-              <a-button size="small" @click="openTest">{{ t('waf.rules.test') }}</a-button>
-              <a-button size="small" type="primary" @click="openAdd">{{ t('waf.rules.add') }}</a-button>
-            </a-space>
-          </template>
-          <a-table
-            :data-source="cfg.rules" :columns="ruleCols" row-key="id"
-            size="small" :pagination="false" :scroll="{ x: 760, y: 420 }"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'name'">
-                <div class="rule-name">{{ record.name }}</div>
-                <div class="rule-desc">{{ record.builtin ? record.desc : record.pattern }}</div>
-              </template>
-              <template v-else-if="column.key === 'category'">
-                <a-tag :color="catColor(record.category)">{{ catText(record.category) }}</a-tag>
-              </template>
-              <template v-else-if="column.key === 'severity'">
-                <a-tag :color="record.severity === 'high' ? 'red' : record.severity === 'medium' ? 'orange' : 'default'">
-                  {{ record.severity === 'high' ? t('waf.ruleSeverity.high') : record.severity === 'medium' ? t('waf.ruleSeverity.medium') : t('waf.ruleSeverity.low') }}
-                </a-tag>
-              </template>
-              <template v-else-if="column.key === 'action'">
-                <a-select
-                  :value="record.action" size="small" style="width: 92px"
-                  :options="actionOptions"
-                  @change="(v: any) => updateRule(record, record.enabled, v)"
-                />
-              </template>
-              <template v-else-if="column.key === 'enabled'">
-                <a-switch size="small" :checked="record.enabled" @change="(v: any) => updateRule(record, !!v, record.action)" />
-              </template>
-              <template v-else-if="column.key === 'act'">
-                <a-button v-if="!record.builtin" size="small" danger type="text" @click="removeRule(record)">{{ t('common.delete') }}</a-button>
-                <span v-else class="dim">{{ t('waf.rules.builtin') }}</span>
-              </template>
-            </template>
-          </a-table>
-        </a-card>
-      </section>
-      <section v-if="tab === 'hits'" class="tab-body">
-        <a-card size="small" :title="t('waf.tab.hits', { n: fmtCount(stats.hits) })" :body-style="{ padding: '8px 8px 8px' }">
-          <div class="hits-bar">
-            <a-select v-model:value="filter.category" :options="catOptions" style="width: 150px" allow-clear :placeholder="t('waf.hits.categoryAll')" @change="loadHits(true)" />
-            <a-input v-model:value="filter.ip" :placeholder="t('waf.hits.ipFilter')" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
-            <a-button @click="loadHits(true)">{{ t('waf.hits.query') }}</a-button>
-            <span class="dim">{{ t('waf.hits.hint') }}</span>
-            <span v-if="stats.hits > HITS_LIMIT" class="dim cap-hint">
-              {{ t('waf.hits.capHint', { total: fmtCount(stats.hits), limit: HITS_LIMIT }) }}
-            </span>
           </div>
-          <a-table
-            :data-source="hits" :columns="hitCols" row-key="_k"
-            size="small" :loading="hitsLoading"
-            :pagination="{ pageSize: 20, size: 'small' }" :scroll="{ x: 820, y: 460 }"
-            :locale="{ emptyText: t('waf.hits.empty') }"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'time'">{{ fmtTime(record.time) }}</template>
-              <template v-else-if="column.key === 'rule'">
-                <div>{{ record.ruleName }}</div>
-                <a-tag :color="catColor(record.category)">{{ catText(record.category) }}</a-tag>
-                <a-tag v-if="record.count > 1" color="purple">×{{ record.count }}</a-tag>
-              </template>
-              <template v-else-if="column.key === 'source'">
-                <div class="mono">{{ record.ip }}</div>
-                <div class="dim">{{ record.site }}{{ record.country ? ' · ' + record.country : '' }}</div>
-              </template>
-              <template v-else-if="column.key === 'path'">
-                <div class="mono ellipsis" :title="record.path">{{ record.method }} {{ record.path }}</div>
-                <div v-if="record.snippet" class="snippet" :title="record.snippet">{{ record.snippet }}</div>
-              </template>
-              <template v-else-if="column.key === 'action'">
-                <a-tag :color="record.outcome === 'failed' ? 'error' : 'default'">{{ t('edge.legacy.' + (record.outcome || 'unknown')) }}</a-tag>
-                <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, t('waf.reason.wafManual'), 1440)">{{ t('waf.action.block') }}</a>
-              </template>
-            </template>
-          </a-table>
-        </a-card>
-      </section>
+        </a-tab-pane>
+      </a-tabs>
 
       <a-modal v-model:open="testOpen" :title="t('waf.test.title')" :footer="null" width="760px">
         <div class="hint" style="margin-bottom: 12px">{{ t('waf.test.hint') }}</div>
@@ -488,7 +466,6 @@
               </a-form-item>
             </a-col>
           </a-row>
-          <div class="hint">{{ t('waf.add.hint') }}</div>
         </a-form>
       </a-modal>
     </div>
@@ -498,8 +475,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { sections, type WafSection } from '../components/edgeWaf'
 import WafInline from '../components/WafInline.vue'
+import HelpTip from '../shared/ui/HelpTip.vue'
 import { useI18n } from 'vue-i18n'
 import { del, fmtBytes, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
@@ -507,12 +484,13 @@ import { fmtDateTime, fmtNumber } from '../utils/format'
 import { intlLocale } from '../i18n'
 import { timezoneOption } from '../utils/timezone'
 
+type PageTab = 'overview' | 'edge' | 'policy' | 'hits'
+
 const { t } = useI18n()
 
 interface Rule { id: string; name: string; category: string; severity: string; action: string; scope?: string[]; pattern?: string; enabled: boolean; builtin: boolean; desc?: string }
 interface Settings { enabled: boolean; blockMode: string; banLadder: number[]; banResetHours: number; exempt: string[] }
-interface Hit { time: string; ruleId: string; ruleName: string; category: string; severity: string; action: string; site?: string; ip: string; country?: string; method?: string; path: string; snippet?: string; ua?: string; count: number }
-
+interface LogHit { time: string; ruleId?: string; ruleName: string; category: string; ip: string; site?: string; country?: string; method?: string; path: string; snippet?: string; count: number; outcome?: string }
 
 // ---- 安全中心（nginx 侧态势与封禁下发） ----
 const snap = ref<any>({ status: {}, events: [], topCountries: [], topIps: [], l4: {}, policy: {} })
@@ -546,7 +524,7 @@ const filter = reactive<{ category?: string; ip: string }>({ category: undefined
 // ---- 页面状态 ----
 const loading = ref(true)
 const ready = ref(false)
-const tab = ref<WafSection>('overview')
+const tab = ref<PageTab>('overview')
 const rpsBox = ref<HTMLElement | null>(null)
 
 // ---- 规则测试 / 新增规则 ----
@@ -783,7 +761,7 @@ const loadHits = async (showSpin = false) => {
   if (filter.ip.trim()) q.ip = filter.ip.trim()
   try {
     const r = await getQuiet<any>('/api/waf/hits', q)
-    hits.value = (r || []).map((h: Hit, i: number) => ({ ...h, _k: h.time + '-' + h.ruleId + '-' + i }))
+    hits.value = (r || []).map((h: LogHit, i: number) => ({ ...h, _k: h.time + '-' + h.ruleId + '-' + i }))
   } finally {
     if (showSpin) hitsLoading.value = false
   }
@@ -1021,12 +999,7 @@ const runTest = async () => {
 .stat-value { font-size: 24px; font-weight: 600; line-height: 1.25; color: var(--color-ink); font-variant-numeric: tabular-nums; }
 .unit { font-size: 12px; font-weight: 400; color: var(--color-slate); margin-left: 3px; }
 .stat-sub { font-size: 12px; color: var(--color-slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.waf-nav { display: flex; gap: 6px; flex-wrap: wrap; }
-.waf-nav .ant-btn { flex: 1 0 auto; }
-@media (max-width: 767px) {
-  .waf-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .waf-nav .ant-btn { white-space: normal; height: auto; padding: 6px 2px; overflow-wrap: anywhere; }
-}
+.waf-tabs :deep(.ant-tabs-nav) { margin-bottom: 8px; }
 .tab-body { display: flex; flex-direction: column; gap: 12px; }
 .chart { height: 240px; }
 .hint { color: var(--color-slate); font-size: 12px; margin-top: 4px; }
@@ -1041,13 +1014,19 @@ const runTest = async () => {
 .snippet { font-size: 12px; color: #ef4444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px; }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hits-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-.hits-bar .dim { opacity: 0.75; }
-.hits-bar .cap-hint { flex-basis: 100%; }
+.hits-bar .cap-hint { flex-basis: 100%; margin: 0; }
 .test-result { margin-top: 16px; }
 .test-hit { margin-top: 6px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 14px; }
+.form-grid.four { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+.sub-collapse { margin-bottom: 8px; }
+.sub-collapse :deep(.ant-collapse-header) { padding-inline: 0 !important; color: var(--color-slate); font-size: 12px; }
+.sub-collapse :deep(.ant-collapse-content-box) { padding-inline: 0 !important; }
+.mod-collapse { background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-cards); }
+.mod-collapse :deep(.ant-collapse-header) { font-weight: 500; }
+.tag-inline { margin-inline-start: 8px; }
 
-/* 生效链路条：把「检测 → 自动封禁 → nginx 下发」画成一条可见的线，
-   让两个原本分属不同页面的策略看起来是同一套防护流程 */
+/* 生效链路条：把「检测 → 自动封禁 → nginx 下发」画成一条可见的线 */
 .pipeline {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 10px 12px; font-size: 12px;
@@ -1060,7 +1039,6 @@ const runTest = async () => {
 .pipe-node.warn .pipe-dot { background: #f59e0b; }
 .pipe-node.off { color: var(--color-slate); }
 .pipe-arrow { color: var(--color-slate); }
-.pipe-hint { margin-left: auto; color: var(--color-slate); opacity: 0.8; }
 
 @media (max-width: 767px) {
   /* 观察模式横幅在窄屏把操作按钮放到正文下方，避免挤压说明文字 */
@@ -1070,7 +1048,6 @@ const runTest = async () => {
   .stat { height: auto; min-height: 76px; }
   .stat-value { font-size: 20px; }
   .chart { height: 200px; }
-  .pipe-hint { margin-left: 0; width: 100%; }
   /* 手动处置：IP 输入独占一行，时长与封禁按钮各半，避免整组输入被压扁 */
   .waf-page :deep(.ant-input-group-compact) { display: flex; flex-wrap: wrap; gap: 8px; }
   .waf-page :deep(.ant-input-group-compact > .ant-input) { flex: 1 1 100%; width: 100% !important; border-radius: 8px !important; }

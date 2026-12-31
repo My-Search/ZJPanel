@@ -4,21 +4,15 @@
     "health": "Defense status",
     "reported": "Reported {at}",
     "fetchFailed": "Unable to load data. Previous results may be outdated. Refresh to retry.",
-    "legacyHint": "Legacy agent: basic audits only. Upgrade to verify persistence and detector health.",
-    "running": "Checking {item} · {done}/{total} complete. Runs in the background.",
+    "legacyHint": "Legacy agents support basic checks only. Upgrade for full protection.",
+    "running": "Checking: {item} · {done}/{total}",
     "coverage": "Roots {roots} · Visited {visited} · Scripts checked {checked} · Reused {cached} · Skipped {skipped} · Unreadable {unreadable}",
     "tabs": {
       "overview": "Overview",
-      "baseline": "Baseline",
-      "login": "Logins",
-      "process": "Processes",
-      "files": "Files",
-      "exposure": "Exposure",
+      "checks": "Checks",
       "events": "Events",
-      "ban": "Bans",
-      "settings": "Settings",
-      "health": "Health",
-      "action": "Remediation"
+      "ban": "Ban",
+      "settings": "Settings"
     },
     "kind": {
       "ssh": "SSH configuration",
@@ -73,7 +67,7 @@
     "completeness": "{count}/{total} categories complete",
     "effective": "Host policy",
     "detectors": "Detector health",
-    "local": "Local agent uses the persisted policy when disconnected",
+    "local": "Local agent detection; follows the persisted policy when disconnected",
     "log": "SSH log",
     "lastRead": "Last log entry {at}",
     "enforcement": "Ban enforcement",
@@ -84,8 +78,8 @@
     "monitored": "Checked {n} · Errors {failed} · {at}",
     "latest": "Latest checks",
     "schedule": "Online hosts are checked every 6 hours. Complete coverage does not imply safety.",
-    "exposureHint": "Based on listeners, Docker bindings and effective rules. Internet reachability is not tested.",
-    "loginHint": "Per-login auditing is not verified. The list may not contain all logins.",
+    "exposureHint": "Based on listeners, Docker bindings and effective rules; reachability is not tested.",
+    "loginHint": "Per-login auditing is not verified yet; records may be incomplete.",
     "history": "Check history",
     "historical": "Read-only historical snapshot. Remediation is disabled.",
     "riskBreakdown": "{total} items · {n} critical · {warn} warnings",
@@ -94,7 +88,7 @@
     "expected": "Expected: {value}",
     "noEvidence": "No evidence available for assessment.",
     "recovery": "Recovery records",
-    "recoveryHint": "Only verified recovery records on this agent can be restored.",
+    "recoveryHint": "Only verified actions saved by the local agent can be restored.",
     "actions": {
       "quarantine": "Quarantine file",
       "permissions": "Restrict permissions",
@@ -120,13 +114,13 @@
       "management": "Protected management port"
     },
     "timeline": "Security events",
-    "retention": "Retained for 90 days · Ordered by occurrence",
+    "retention": "Kept for 90 days, ordered by time",
     "query": "IP, user, path or process",
     "target": "Subject",
     "days": "Last {n} days",
     "allTime": "All dates",
     "received": "Received: {time}",
-    "chain": "A login after repeated failures preceded file or process activity. Timing alone does not establish causation.",
+    "chain": "A break-in followed by file or process events. Time correlation is not causation.",
     "review": "Review",
     "note": "Investigation notes",
     "saveReview": "Update status",
@@ -146,7 +140,7 @@
     "sync": "Resend",
     "expectedPolicy": "Desired policy",
     "siteRoots": "Site roots on this host (automatic)",
-    "inheritance": "Entire policies are inherited. Host overrides group, group overrides global. Changes to a parent never replace a local override.",
+    "inheritance": "Host overrides group; group overrides global. Parent changes never replace local overrides.",
     "scope": {
       "host": "Host",
       "group": "Group",
@@ -163,7 +157,7 @@
       "processes": "Process monitoring",
       "banPrivate": "Allow private IP bans"
     },
-    "monitorHint": "Disabling real-time defense stops SSH, file and process detectors, not scheduled audits. Login auditing records accounts, sources and authentication methods.",
+    "monitorHint": "Disabling real-time defense stops local SSH, file and process checks; read-only audits are unaffected.",
     "window": "Window (seconds)",
     "duration": "First ban (seconds)",
     "ladder": "Repeat bans within 24h (seconds, comma-separated)",
@@ -174,7 +168,7 @@
     "exceptions": "Temporary exemptions · IP or CIDR and expiry with timezone",
     "remove": "Remove",
     "addException": "Add exemption",
-    "offlineHint": "Offline hosts receive updates on reconnect. Verify against the agent report.",
+    "offlineHint": "Pushed when the host reconnects; verification follows agent report.",
     "versions": "Policy versions",
     "rollback": "Roll back",
     "confirmPolicy": "Confirm policy change",
@@ -204,6 +198,10 @@
       "manual_ban": "Manual ban",
       "manual_unban": "Manual unban",
       "remediation": "Remediation"
-    }
+    },
+    "checks": "Checks",
+    "pendingOnly": "Pending only",
+    "advancedRules": "Advanced rules",
+    "policyTitle": "Defense policy"
   }
 }

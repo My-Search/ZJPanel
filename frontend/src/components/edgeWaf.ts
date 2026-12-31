@@ -1,4 +1,4 @@
-export const sections = ['overview', 'sites', 'profiles', 'rules', 'cc', 'access', 'hits', 'reviews', 'settings'] as const
+export const sections = ['sites', 'policies', 'exceptions', 'events', 'settings'] as const
 export type WafSection = typeof sections[number]
 
 export interface Profile {

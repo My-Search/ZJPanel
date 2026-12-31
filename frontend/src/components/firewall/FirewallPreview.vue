@@ -9,24 +9,24 @@
         <a-form layout="vertical" :disabled="busy">
           <div class="pair">
             <div v-for="k in entries" :key="k">
-              <a-form-item :label="k === 'ssh' ? `SSH · TCP ${ssh.join(', ')}` : `${t('fw.panel')} · TCP ${panel}`">
+              <a-form-item>
+                <template #label>{{ k === 'ssh' ? `SSH · TCP ${ssh.join(', ')}` : `${t('fw.panel')} · TCP ${panel}` }}<HelpTip :text="t(advanced ? 'fw.accessHint' : 'fw.upgrade')" /></template>
                 <a-select v-model:value="settings[k].mode" :options="options" :disabled="!advanced" @change="settings[k].sources = ''" />
                 <a-textarea v-if="settings[k].mode === 'sources'" v-model:value="settings[k].sources" :rows="2"
                   :placeholder="t('hosts.firewall.sourcePlaceholder')" style="margin-top: 8px" />
               </a-form-item>
             </div>
           </div>
-          <div class="muted">{{ t(advanced ? 'fw.accessHint' : 'fw.upgrade') }}</div>
           <a-alert v-if="conflicting" type="error" show-icon :message="t('fw.samePort')" />
           <div class="pair">
-            <a-form-item :label="t('fw.site')">
+            <a-form-item>
+              <template #label>{{ t('fw.site') }}<HelpTip :text="t('fw.siteHint')" /></template>
               <a-select v-model:value="settings.checkSiteId" :options="sites" :loading="loadingSites" />
             </a-form-item>
             <a-form-item :label="t('hosts.firewall.confirmTimeout')">
               <a-input-number v-model:value="draft.policy.confirmTimeoutSec" :min="60" :max="1800" :precision="0" addon-after="s" />
             </a-form-item>
           </div>
-          <div class="muted">{{ t('fw.siteHint') }}</div>
           <a-checkbox v-model:checked="settings.manualConfirm">{{ t('fw.manual') }}</a-checkbox>
         </a-form>
       </template>
@@ -35,8 +35,7 @@
       <b>{{ t('fw.diff') }}</b>
       <PolicyChanges :before="before" :after="draft" />
       <div v-if="applied" class="muted">{{ t('fw.impactBase', { n: applied.revision }) }}</div>
-      <div v-if="affected.length" class="bindings">{{ t('fw.affected') }} {{ affected.join(' · ') }}</div>
-      <div class="muted">{{ t('fw.impactHint') }}</div>
+      <div v-if="affected.length" class="bindings">{{ t('fw.affected') }} {{ affected.join(' · ') }}<HelpTip :text="t('fw.impactHint')" /></div>
       <a-alert v-if="previousRestricted && draft.policy.enabled" type="warning" show-icon :message="t('fw.previousRestricted')" />
       <a-alert v-if="draft.policy.enabled" type="info" show-icon :message="t(manual ? 'fw.waitManual' : 'fw.waitAuto')" />
       <a-checkbox v-if="ackRequired" v-model:checked="ack" :disabled="busy">{{ t('fw.ack') }}</a-checkbox>
@@ -49,6 +48,7 @@ import { useI18n } from 'vue-i18n'
 import { get } from '../../api'
 import { accessChanged, affectedBindings, copyBundle, type Bound, type Bundle, type Effective } from './policy'
 import PolicyChanges from './PolicyChanges.vue'
+import HelpTip from '../../shared/ui/HelpTip.vue'
 
 const props = defineProps<{
   before: Bundle; candidate: Bundle; hostId: number; panel: number; ssh: number[]; bound: Bound

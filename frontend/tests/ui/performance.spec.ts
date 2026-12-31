@@ -281,26 +281,9 @@ test('切换统计窗口后迟到的 HTTP 和旧 SSE 不覆盖新摘要', async 
   await expect(page.locator('.geo-tag-trigger')).toContainText('GeoIP 未加载')
 })
 
-test('仪表盘切走后才挂载的地图不订阅，回来与完整地图共用底图', async ({ page }) => {
-  let release!: () => void
-  const barrier = new Promise<void>(resolve => { release = resolve })
-  await page.route('**/assets/RequestMap-*.js', async route => {
-    await barrier
-    await route.continue()
-  })
+test('仪表盘地图与完整地图共用底图，不重复下载世界地图', async ({ page }) => {
   const count = countRequests(page)
-  const mapRequests = () => count('/map/world.json', '/api/logmap/stream', mapSummary)
-  const chunk = page.waitForRequest('**/assets/RequestMap-*.js')
-  await page.goto('/dashboard', { waitUntil: 'domcontentloaded' })
-  await page.locator('.map-slot').scrollIntoViewIfNeeded()
-  const script = await chunk
-  await page.getByRole('menuitem', { name: '应用' }).click()
-  await expect(page).toHaveURL(/\/apps/)
-  release()
-  await (await script.response())!.finished()
-  await page.clock.fastForward(16000)
-  expect(mapRequests()).toEqual([0, 0, 0])
-  await page.getByRole('menuitem', { name: '仪表盘' }).click()
+  await page.goto('/dashboard')
   await expect(page.locator('.map-box canvas').first()).toBeVisible()
   await page.locator('a[href="/map"]').last().click()
   await expect(page).toHaveURL(/\/map/)

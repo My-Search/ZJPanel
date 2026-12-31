@@ -26,14 +26,15 @@
     "tab": {
       "overview": "Overview",
       "policy": "Policy & rules",
-      "hits": "Access log matches ({n})"
+      "hits": "Access log matches ({n})",
+      "edge": "Inline protection"
     },
     "overview": {
       "rpsChart": "Live request rate (last 2 minutes)",
       "kernel": "Kernel-level metrics",
       "inBandwidth": "Inbound bandwidth",
       "acceptOverflow": "Accept queue overflows",
-      "kernelHint": "Logs only see the HTTP layer; anomalies such as SYN floods and connection pile-ups are caught at this layer.",
+      "kernelHint": "Logs only see HTTP; kernel metrics cover SYN floods and connection buildup",
       "events": "Security events (live)",
       "eventsEmpty": "No events. All clear.",
       "countries": "Top source regions (60s)",
@@ -42,7 +43,7 @@
     "manual": {
       "title": "Manual action",
       "ipPlaceholder": "IP or CIDR, e.g. 1.2.3.4 / 1.2.3.0/24",
-      "hint": "Preview the last five minutes before banning. A 2xx status does not necessarily mean legitimate traffic."
+      "hint": "Traffic from the last 5 minutes is previewed before blocking"
     },
     "duration": {
       "minutes": "{n} minutes",
@@ -58,7 +59,7 @@
     },
     "pipeline": {
       "title": "Active chain",
-      "hint": "Only applies to follow-up bans from access logs. It does not indicate a denied request.",
+      "hint": "Only affects bans triggered by access logs",
       "detect": "Rule detection",
       "autoBan": "Auto ban",
       "enforce": "nginx enforcement",
@@ -75,30 +76,32 @@
       "title": "Log analysis and escalating bans",
       "enabled": "Log-based detection",
       "hitMode": "Hit handling",
-      "observeHint": "Observe only logs, never bans",
+      "observeHint": "Observes without blocking",
       "banResetHours": "Offence counter reset (hours)",
-      "banResetHoursHint": "The auto-ban switch is configured under Ban enforcement below",
+      "banResetHoursHint": "Reset the ladder after this idle period",
       "banLadder": "Ban ladder (minutes)",
-      "banLadderHint": "1st/2nd/3rd… hits take successive ladder steps; beyond the last step the last value repeats",
+      "banLadderHint": "Used in order for repeated hits",
       "exempt": "Rule exemption addresses (one IP / CIDR per line)",
       "save": "Save detection policy",
-      "exemptHint": "Exempt addresses are neither checked nor logged when rules match. Built-in: 127.0.0.1 / ::1."
+      "exemptHint": "Exempt addresses are neither checked nor logged",
+      "advanced": "Advanced"
     },
     "enforce": {
       "title": "Ban enforcement (Security Center)",
       "enable": "Enable ban enforcement",
-      "enableHint": "Applies to source and region bans only, not rate limiting or inline protection",
+      "enableHint": "Controls IP and country bans, not rate limits or inline protection",
       "observe": "Observe bans",
-      "observeHint": "Keep ban records without enforcing source or region blocks",
+      "observeHint": "Keeps records without blocking",
       "autoBan": "Auto-ban from access logs",
-      "autoBanHint": "When off, log signals do not create bans. Existing bans are not removed.",
+      "autoBanHint": "Stops new automatic bans",
       "cc": "Global rate limit",
-      "ccHint": "Independent of ban observation mode",
+      "ccHint": "Applies independently of observe mode",
       "ccRate": "Rate r/s",
       "ccBurst": "Burst",
       "whitelist": "Trusted source whitelist (one IP / CIDR per line)",
       "save": "Save and enforce",
-      "saveHint": "Auto/manual/region bans and real IP restoration share this policy. Saving writes nginx and reloads; failures roll back automatically."
+      "saveHint": "Writes nginx and reloads; rolls back on failure",
+      "advanced": "Advanced"
     },
     "realIp": {
       "title": "Real IP restoration (sites behind CDN / reverse proxy)",
@@ -108,11 +111,11 @@
       "unsupportedMsg": "This nginx is not installed or was not built with http_realip_module; this configuration will not be applied",
       "unsupportedDesc": "Logs, geo bans and CC rate limits still use the direct connection address (sites behind CF see the node IP). Switch to an nginx build with the realip module, or use Cloudflare-side WAF.",
       "enable": "Enable restoration",
-      "enableHint": "Only trust the ranges below",
+      "enableHint": "Only trusts the listed ranges",
       "header": "Real IP request header",
-      "headerHint": "Cloudflare uses CF-Connecting-IP; self-hosted proxies commonly use X-Forwarded-For",
+      "headerHint": "Cloudflare uses CF-Connecting-IP; proxies often use X-Forwarded-For",
       "cidrs": "Trusted CDN / proxy ranges (one CIDR per line)",
-      "cidrsHint": "Cloudflare ranges are built in by default; these ranges are also protected, so auto bans will never write into them"
+      "cidrsHint": "Cloudflare ranges included and never auto-banned"
     },
     "rules": {
       "title": "Access log rules ({n})",
@@ -169,13 +172,13 @@
       "categoryAll": "All categories",
       "ipFilter": "Filter by IP",
       "query": "Search",
-      "hint": "Log analysis happens after the request. Bans only affect subsequent traffic. New records omit query values, raw payload snippets and user agents.",
+      "hint": "Post-hoc analysis; bans affect later requests only",
       "capHint": "{total} hit records in total; the table shows the latest {limit} in reverse chronological order. Use category / IP filters to see earlier records",
       "empty": "No hits. All clear."
     },
     "test": {
       "title": "Rule test",
-      "hint": "Build a request to see which rules it hits without banning; encoding matches the access log.",
+      "hint": "Tests which rules a request matches without blocking",
       "method": "Method",
       "path": "Path + query string",
       "run": "Test",
@@ -195,7 +198,7 @@
       "scope": "Scope",
       "action": "Action",
       "severity": "Severity",
-      "hint": "The regex engine validates the pattern before saving; invalid patterns are rejected and never written to the config."
+      "hint": "Patterns are compiled and validated before saving"
     },
     "toast": {
       "ipRequired": "Enter an IP or CIDR first",

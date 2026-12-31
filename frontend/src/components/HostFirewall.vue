@@ -23,9 +23,7 @@
             </a-tooltip>
             <a-tag v-if="drift" color="red">{{ t('hosts.firewall.drift') }}</a-tag>
             <a-tag v-if="policy.dirty" color="orange">{{ t('hosts.firewall.dirty') }}</a-tag>
-          </div>
-          <div class="hint">
-            {{ t('hosts.firewall.hintBefore') }}<span class="mono">inet zjpanel</span>{{ t('hosts.firewall.hintAfter') }}
+            <HelpTip :text="t('hosts.firewall.hintBefore') + 'inet zjpanel' + t('hosts.firewall.hintAfter')" />
           </div>
         </div>
         <a-space wrap>
@@ -97,21 +95,24 @@
       <a-row :gutter="[12, 12]">
         <a-col :xs="24" :lg="9">
           <a-card size="small" :title="t('hosts.firewall.baseline')">
-            <a-descriptions :column="1" size="small" class="base-desc">
-              <a-descriptions-item :label="t('hosts.firewall.protectedPorts')">
-                <a-space wrap size="[4, 4]">
-                  <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
-                  <span v-if="!protectedPorts.length">—</span>
-                  <span v-if="panelPort" class="hint">{{ t('fw.panelEntry', { port: panelPort }) }}</span>
-                  <span class="hint">{{ t('hosts.firewall.protectedPortsHint') }}</span>
-                  <span v-if="managed.enabled && !managed.protectedKnown" class="hint">{{ t('hosts.firewall.estimatedPorts') }}</span>
-                </a-space>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.internalNetworks')">
-                <span class="hint">{{ t('hosts.firewall.internalNetworksHint') }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.portForwardAllows')">
-                <div class="pf-allows">
+            <div class="base-list">
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.protectedPorts') }}<HelpTip :text="t('hosts.firewall.protectedPortsHint')" /></span>
+                <div class="base-val">
+                  <a-space wrap size="[4, 4]">
+                    <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
+                    <span v-if="!protectedPorts.length">—</span>
+                    <a-tag v-if="managed.enabled && !managed.protectedKnown" color="default">{{ t('hosts.firewall.estimatedPortsShort') }}</a-tag>
+                  </a-space>
+                </div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.internalNetworks') }}<HelpTip :text="t('hosts.firewall.internalNetworksHint')" /></span>
+                <div class="base-val"><a-tag color="green">{{ t('hosts.firewall.allowed') }}</a-tag></div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.portForwardAllows') }}<HelpTip :text="t('hosts.firewall.portForwardAllowsHint')" /></span>
+                <div class="base-val">
                   <a-space wrap size="[4, 4]">
                     <a-tag
                       v-for="(a, i) in portForwardAllows" :key="i"
@@ -120,62 +121,47 @@
                     >
                       {{ protoLabel(a.protocol) }} {{ a.listenPort }}
                     </a-tag>
-                    <span v-if="!portForwardAllows.length" class="hint">{{ t('hosts.firewall.portForwardNone') }}</span>
+                    <span v-if="!portForwardAllows.length" class="dim">{{ t('hosts.firewall.portForwardNone') }}</span>
                   </a-space>
-                  <div class="hint">{{ t('hosts.firewall.portForwardAllowsHint') }}</div>
                 </div>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.conntrack')">
-                <span class="hint">{{ t('hosts.firewall.conntrackHint') }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.antiSpoof')">
-                <a-tag :color="antiColor">{{ antiLabel }}</a-tag>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.confirmTimeout')">
-                <span class="hint">{{ t('hosts.firewall.confirmTimeoutHint', { seconds: policy.confirmTimeoutSec || 180 }) }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.ruleHash')">
-                <span class="mono hash">{{ managed.hash ? managed.hash.slice(0, 16) : '-' }}</span>
-              </a-descriptions-item>
-            </a-descriptions>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.conntrack') }}<HelpTip :text="t('hosts.firewall.conntrackHint')" /></span>
+                <div class="base-val"><a-tag color="green">{{ t('hosts.firewall.allowed') }}</a-tag></div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.antiSpoof') }}</span>
+                <div class="base-val"><a-tag :color="antiColor">{{ antiLabel }}</a-tag></div>
+              </div>
+            </div>
+            <div class="base-foot">
+              <span>{{ t('hosts.firewall.confirmTimeout') }} {{ policy.confirmTimeoutSec || 180 }}s</span>
+              <span>{{ backendLabel }}</span>
+              <span>{{ t('hosts.firewall.ruleCount') }} {{ agent.rules ?? '-' }}</span>
+              <span>{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
+              <span class="mono" :title="t('hosts.firewall.ruleHash')">{{ managed.hash ? managed.hash.slice(0, 12) : '-' }}</span>
+            </div>
 
-            <a-collapse v-if="systemRules.length" ghost size="small" class="sys-rules">
-              <a-collapse-panel key="1" :header="t('hosts.firewall.systemRulesHeader', { backend: agent.backend || t('hosts.firewall.notDetected'), count: systemRules.length })">
-                <pre class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
+            <a-collapse v-if="systemRules.length || !local" ghost size="small" class="sys-rules">
+              <a-collapse-panel key="maint" :header="t('hosts.firewall.maintenance')">
+                <pre v-if="systemRules.length" class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
+                <div class="sys-actions">
+                  <a-popconfirm
+                    v-if="!local"
+                    :title="t('hosts.firewall.takeoverConfirm')"
+                    :ok-text="t('hosts.firewall.takeover')" :cancel-text="t('common.cancel')" @confirm="doTakeover"
+                  >
+                    <a-button size="small" danger :loading="takingOver" :disabled="!online">{{ t('hosts.firewall.takeoverButton') }}</a-button>
+                  </a-popconfirm>
+                  <a-popconfirm
+                    :title="t('hosts.firewall.panicConfirm')"
+                    :ok-text="t('hosts.common.stop')" :cancel-text="t('common.cancel')" @confirm="doPanic"
+                  >
+                    <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">{{ t('hosts.firewall.panicButton') }}</a-button>
+                  </a-popconfirm>
+                </div>
               </a-collapse-panel>
             </a-collapse>
-
-            <div class="sys-actions">
-              <a-popconfirm
-                v-if="!local"
-                :title="t('hosts.firewall.takeoverConfirm')"
-                :ok-text="t('hosts.firewall.takeover')" :cancel-text="t('common.cancel')" @confirm="doTakeover"
-              >
-                <a-button size="small" danger :loading="takingOver" :disabled="!online">{{ t('hosts.firewall.takeoverButton') }}</a-button>
-              </a-popconfirm>
-              <a-popconfirm
-                :title="t('hosts.firewall.panicConfirm')"
-                :ok-text="t('hosts.common.stop')" :cancel-text="t('common.cancel')" @confirm="doPanic"
-              >
-                <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">{{ t('hosts.firewall.panicButton') }}</a-button>
-              </a-popconfirm>
-            </div>
-          </a-card>
-
-          <a-card size="small" :title="t('hosts.firewall.runtime')" style="margin-top: 12px">
-            <a-descriptions :column="1" size="small">
-              <a-descriptions-item :label="t('hosts.firewall.backend')">{{ backendLabel }}</a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.ruleCount')">{{ agent.rules ?? '-' }}</a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.panelPolicy')">
-                {{ statusLabel }}<span v-if="managed.revision">{{ t('hosts.firewall.revisionHash', { n: managed.revision }) }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.appliedRevision')">
-                {{ managed.appliedRevision ? '#' + managed.appliedRevision : '-' }}
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.dynamicBan')">
-                <span class="hint">{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
-              </a-descriptions-item>
-            </a-descriptions>
           </a-card>
         </a-col>
 
@@ -193,6 +179,7 @@
                   {{ t('hosts.firewall.addPort') }}
                 </a-button>
                 <a-button size="small" :loading="applying" :disabled="!canEdit" @click="review()">{{ t('hosts.firewall.applyNow') }}</a-button>
+                <HelpTip :text="t('hosts.firewall.applyHint', { seconds: policy.confirmTimeoutSec || 180 })" />
               </a-space>
             </template>
             <!-- 手机端：规则改成卡片，开关与操作不再藏在横向滚动之后 -->
@@ -265,9 +252,6 @@
                 </template>
               </template>
             </a-table>
-            <div class="hint" style="margin-top: 8px">
-              {{ t('hosts.firewall.applyHint', { seconds: policy.confirmTimeoutSec || 180 }) }}
-            </div>
           </a-card>
 
           <a-card size="small" :title="t('fw.history')" style="margin-top: 12px">
@@ -318,7 +302,8 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item :label="t('hosts.firewall.sourceLabel')">
+        <a-form-item>
+          <template #label>{{ t('hosts.firewall.sourceLabel') }}<HelpTip :text="t('hosts.firewall.sourceHint')" /></template>
           <a-textarea
             v-model:value="ruleForm.sourceCidr" :rows="2" allow-clear
             :placeholder="t('hosts.firewall.sourcePlaceholder')"
@@ -332,9 +317,6 @@
           v-if="proxyHint" type="info" show-icon class="proxy-hint"
           :message="proxyHint"
         />
-        <div class="hint" style="margin-top: 8px">
-          {{ t('hosts.firewall.sourceHint') }}
-        </div>
       </a-form>
     </a-modal>
   </div>
@@ -351,6 +333,7 @@ import { copyBundle, defaults, protoLabel, type Rule, type Bundle, type Version 
 import EffectivePolicy from './firewall/EffectivePolicy.vue'
 import FirewallPreview from './firewall/FirewallPreview.vue'
 import VersionReview from './firewall/VersionReview.vue'
+import HelpTip from '../shared/ui/HelpTip.vue'
 
 const { t } = useI18n()
 
@@ -846,8 +829,13 @@ usePolling(async () => {
 .source-empty { color: var(--color-slate); font-size: 12px; }
 .source-tip { max-height: 280px; overflow-y: auto; line-height: 1.7; font-size: 12px; padding-right: 4px; }
 .status-pill { cursor: help; }
-.base-desc :deep(.ant-descriptions-item-label) { width: 88px; color: var(--color-slate); font-size: 12px; }
-.pf-allows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.base-list { display: grid; gap: 0; }
+.base-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border-card); font-size: 13px; }
+.base-row:last-child { border-bottom: 0; }
+.base-label { color: var(--color-slate); white-space: nowrap; }
+.base-val { min-width: 0; text-align: end; }
+.base-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; color: var(--color-slate); }
+.dim { font-size: 12px; color: var(--color-slate); }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sys-rules { margin-top: 8px; }
 .rule-pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px; border-radius: 6px; background: rgba(15, 23, 42, .06); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
@@ -871,8 +859,6 @@ usePolling(async () => {
   .fw-head :deep(.ant-space) { width: 100%; justify-content: flex-end; }
   .fw-head :deep(.ant-space-item) { width: auto; }
   .fw-head :deep(.ant-btn) { width: auto; min-width: 96px; }
-  .base-desc :deep(.ant-descriptions-item-label) { width: 88px; }
-  .base-desc :deep(.ant-descriptions-item-content) { min-width: 0; }
   .sys-actions { gap: 8px; }
   .sys-actions > * { flex: 1 1 auto; }
   .sys-actions :deep(.ant-btn) { width: 100%; }

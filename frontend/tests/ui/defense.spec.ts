@@ -100,7 +100,8 @@ test('策略继承和版本保护，不用下发成功数冒充生效', async ({
 })
 
 test('登录、事件复核及双栈封禁，切换主机不沿用上台证据', async ({ page }) => {
-  await open(page); await section(page, 'login')
+  await open(page); await section(page, 'events')
+  await page.getByText('当前会话').click()
   await expect(page.getByText('test · pts/0')).toBeVisible()
   await page.getByText('爆破后登录', { exact: true }).click()
   await expect(page.locator('.event-json')).toContainText('sameAccount')
@@ -127,12 +128,12 @@ test('登录、事件复核及双栈封禁，切换主机不沿用上台证据',
 })
 
 for (const width of [390, 1366]) {
-  test(`防御分页 ${width}px：九页可访问且无页面横向溢出`, async ({ page }) => {
+  test(`防御分页 ${width}px：五个分区可访问且无页面横向溢出`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     if (width === 390) await page.addInitScript(() => localStorage.setItem('zjpanel-theme', 'dark'))
     await open(page)
-    await expect(page.locator('[data-section]')).toHaveCount(9)
-    for (const key of ['overview','baseline','login','process','files','exposure','events','ban','settings']) {
+    await expect(page.locator('[data-section]')).toHaveCount(5)
+    for (const key of ['overview','checks','events','ban','settings']) {
       await section(page, key)
       await expect(page.locator(`[data-section="${key}"]`)).toHaveAttribute('aria-current', 'page')
       await expect(page.locator('.host-defense .def-box').first()).toBeVisible()

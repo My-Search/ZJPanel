@@ -2,10 +2,10 @@
   "waf": {
     "banner": {
       "highRisk": "当前站点处于高风险状态：健康分 {health}/100，近 60 秒有 {active} 个严重事件",
-      "highRiskDesc": "先看「安全概览」定位来源，再决定封 IP 还是封地区；封禁前建议先点一次预演。",
+      "highRiskDesc": "",
       "warn": "检测到异常流量：健康分 {health}/100",
       "blockReason": "日志规则自动封禁未启用：{reason}",
-      "blockReasonDesc": "这里仅指访问日志触发的后续封禁。实时防护和 Nginx CC 限速单独配置，不受该提示影响。",
+      "blockReasonDesc": "",
       "adjustPolicy": "调整策略"
     },
     "stat": {
@@ -26,14 +26,15 @@
     "tab": {
       "overview": "安全概览",
       "policy": "策略与规则",
-      "hits": "访问日志命中（{n}）"
+      "hits": "访问日志命中（{n}）",
+      "edge": "实时防护"
     },
     "overview": {
       "rpsChart": "实时请求速率（近 2 分钟）",
       "kernel": "内核层观测",
       "inBandwidth": "入向带宽",
       "acceptOverflow": "accept 队列溢出",
-      "kernelHint": "日志只能看见 HTTP 层；SYN Flood、连接堆积这类流量异常靠这一层兜底。",
+      "kernelHint": "日志只能看见 HTTP 层，SYN Flood 等流量异常由内核层兜底",
       "events": "安全事件（实时）",
       "eventsEmpty": "暂无事件，一切正常",
       "countries": "来源地区 Top（60s）",
@@ -42,7 +43,7 @@
     "manual": {
       "title": "手动处置",
       "ipPlaceholder": "IP 或 CIDR，如 1.2.3.4 / 1.2.3.0/24",
-      "hint": "封禁前自动预演最近 5 分钟的流量。2xx 仅代表请求成功，不代表一定是正常访问。"
+      "hint": "封禁前自动预演最近 5 分钟流量；2xx 不代表访问正常"
     },
     "duration": {
       "minutes": "{n} 分钟",
@@ -58,7 +59,7 @@
     },
     "pipeline": {
       "title": "生效链路",
-      "hint": "只作用于访问日志产生的后续封禁，不代表当前请求被拒绝。",
+      "hint": "仅作用于访问日志产生的后续封禁",
       "detect": "规则检测",
       "autoBan": "自动封禁",
       "enforce": "nginx 下发",
@@ -75,30 +76,32 @@
       "title": "访问日志检测与阶梯封禁",
       "enabled": "访问日志检测",
       "hitMode": "命中处置",
-      "observeHint": "观察只记录不封禁",
+      "observeHint": "观察只记录，不封禁",
       "banResetHours": "累犯清零（小时）",
-      "banResetHoursHint": "自动封禁开关在下方「封禁下发」统一配置",
+      "banResetHoursHint": "超过该时长未再命中则从第一级重新计算",
       "banLadder": "封禁阶梯（分钟）",
-      "banLadderHint": "第 1/2/3… 次命中依次取阶梯，超出取最后一级",
+      "banLadderHint": "第 1/2/3 次命中依次取值",
       "exempt": "规则豁免地址（每行一个 IP / CIDR）",
       "save": "保存检测策略",
-      "exemptHint": "豁免地址命中规则也不判定、不记录；内置 127.0.0.1 / ::1。"
+      "exemptHint": "豁免地址不判定、不记录",
+      "advanced": "高级设置"
     },
     "enforce": {
       "title": "封禁下发（安全中心）",
       "enable": "启用封禁下发",
-      "enableHint": "只控制来源和地区封禁，不控制 CC 限速与实时防护",
+      "enableHint": "控制来源和地区封禁，不影响 CC 限速和实时防护",
       "observe": "封禁观察模式",
-      "observeHint": "保留封禁记录，但不执行来源和地区拦截",
+      "observeHint": "保留记录，不执行拦截",
       "autoBan": "日志自动封禁（扫描 / 爆破 / 规则）",
-      "autoBanHint": "关闭后日志检测不再新增封禁；不影响已有封禁",
+      "autoBanHint": "关闭后不再新增自动封禁",
       "cc": "全局 CC 限速",
-      "ccHint": "独立生效，不受封禁观察模式影响",
+      "ccHint": "独立生效，不受观察模式影响",
       "ccRate": "速率 r/s",
       "ccBurst": "突发 burst",
       "whitelist": "可信来源白名单（每行一个 IP / CIDR）",
       "save": "保存并下发",
-      "saveHint": "自动/手动/地区封禁和真实 IP 还原共用这份策略；保存写入 nginx 并 reload，失败自动回滚。"
+      "saveHint": "保存后写入 nginx 并 reload，失败自动回滚",
+      "advanced": "高级设置"
     },
     "realIp": {
       "title": "真实 IP 还原（CDN / 反代后站点）",
@@ -110,9 +113,9 @@
       "enable": "启用还原",
       "enableHint": "仅信任下列网段",
       "header": "真实 IP 请求头",
-      "headerHint": "Cloudflare 用 CF-Connecting-IP；自建反代常用 X-Forwarded-For",
+      "headerHint": "Cloudflare 用 CF-Connecting-IP，自建反代常用 X-Forwarded-For",
       "cidrs": "可信 CDN / 反代网段（每行一个 CIDR）",
-      "cidrsHint": "默认内置 Cloudflare 网段；这些网段同时受保护，自动封禁绝不会写入它们"
+      "cidrsHint": "默认内置 Cloudflare 网段，且不会被自动封禁"
     },
     "rules": {
       "title": "访问日志规则（{n}）",
@@ -169,13 +172,13 @@
       "categoryAll": "全部类别",
       "ipFilter": "按 IP 过滤",
       "query": "查询",
-      "hint": "访问日志为事后分析，封禁只影响后续访问。查询参数、原始命中片段和 UA 不再写入新记录。",
+      "hint": "访问日志为事后分析，封禁只影响后续访问",
       "capHint": "共 {total} 条命中记录，表格按时间倒序展示最近 {limit} 条；查看更早的记录请用类别 / IP 筛选",
       "empty": "暂无命中，一切正常"
     },
     "test": {
       "title": "规则测试",
-      "hint": "构造一条请求看会命中哪些规则，不会封禁；编码与 access log 保持一致。",
+      "hint": "构造请求检测会命中哪些规则，不会封禁",
       "method": "方法",
       "path": "路径 + 查询串",
       "run": "检测",
@@ -195,7 +198,7 @@
       "scope": "作用范围",
       "action": "动作",
       "severity": "严重级别",
-      "hint": "保存前会用正则引擎编译校验，坏正则直接拒绝，不会写进配置。"
+      "hint": "保存前会编译校验正则"
     },
     "toast": {
       "ipRequired": "请先填写 IP 或 CIDR",

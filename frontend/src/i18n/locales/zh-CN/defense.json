@@ -4,21 +4,15 @@
     "health": "防御状态",
     "reported": "上报于 {at}",
     "fetchFailed": "获取数据失败。已有结果可能过期，请刷新重试。",
-    "legacyHint": "旧版 Agent 仅支持基础检查，无法核验策略落盘和检测器状态。升级后可用完整防御能力。",
-    "running": "正在检查：{item} · 已完成 {done}/{total}，离开页面不影响运行",
+    "legacyHint": "旧版 Agent 仅支持基础检查，升级后可用完整防御能力。",
+    "running": "正在检查：{item} · {done}/{total}",
     "coverage": "目录 {roots} · 遍历 {visited} · 已查脚本 {checked} · 缓存复用 {cached} · 跳过 {skipped} · 不可读 {unreadable}",
     "tabs": {
-      "overview": "安全概览",
-      "baseline": "基线",
-      "login": "登录",
-      "process": "进程",
-      "files": "文件",
-      "exposure": "暴露面",
+      "overview": "概览",
+      "checks": "检查",
       "events": "事件",
       "ban": "封禁",
-      "settings": "设置",
-      "health": "防御健康",
-      "action": "处置"
+      "settings": "设置"
     },
     "kind": {
       "ssh": "SSH 配置",
@@ -83,9 +77,9 @@
     "backlog": "待确认 {n} · 已丢失 {lost}",
     "monitored": "已查 {n} · 异常 {failed} · {at}",
     "latest": "最近检查",
-    "schedule": "在线主机每 6 小时巡检。检查完整不代表不存在风险。",
-    "exposureHint": "按监听、Docker 映射与生效规则判断；未验证公网可达性。",
-    "loginHint": "未确认逐条登录审计已生效。事件记录不能代表所有登录。",
+    "schedule": "在线主机每 6 小时巡检；检查完整不代表不存在风险。",
+    "exposureHint": "按监听、Docker 映射和生效规则判断，未验证公网可达性。",
+    "loginHint": "逐条登录审计尚未确认生效，当前记录可能不完整。",
     "history": "检查历史",
     "historical": "这是历史快照，只能查看，不能执行处置。",
     "riskBreakdown": "共 {total} 项 · 高危 {n} · 警告 {warn}",
@@ -120,7 +114,7 @@
       "management": "管理端口保护"
     },
     "timeline": "安全事件",
-    "retention": "面板保留 90 天 · 按发生时间排序",
+    "retention": "保留 90 天，按发生时间排序",
     "query": "IP、用户、路径或进程",
     "target": "关联对象",
     "days": "近 {n} 天",
@@ -146,7 +140,7 @@
     "sync": "重新下发",
     "expectedPolicy": "期望策略",
     "siteRoots": "本机站点目录（自动加入）",
-    "inheritance": "按整份策略继承：单机优先于分组，分组优先于全局。修改上级不会覆盖下级已自定义的策略。",
+    "inheritance": "单机优先于分组，分组优先于全局；修改上级不会覆盖下级自定义策略。",
     "scope": {
       "host": "单机",
       "group": "分组",
@@ -163,7 +157,7 @@
       "processes": "进程与外联监控",
       "banPrivate": "允许封禁私网来源"
     },
-    "monitorHint": "关闭实时防御会同时停止本机 SSH、文件和进程检测，不影响只读巡检。逐条审计会记录账号、来源和认证方式。",
+    "monitorHint": "关闭实时防御会停止本机 SSH、文件和进程检测，不影响只读巡检。",
     "window": "统计窗口（秒）",
     "duration": "首次封禁（秒）",
     "ladder": "24 小时内再次封禁（秒，逗号分隔）",
@@ -204,6 +198,10 @@
       "manual_ban": "人工封禁",
       "manual_unban": "人工解封",
       "remediation": "安全处置"
-    }
+    },
+    "checks": "检查项",
+    "pendingOnly": "只看待处理",
+    "advancedRules": "高级规则",
+    "policyTitle": "防御策略"
   }
 }

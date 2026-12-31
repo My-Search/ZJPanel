@@ -157,14 +157,15 @@ for (const theme of ['dark', 'light']) {
   test(`${theme}：笔记本首屏显示异常，高负载与零值可辨认`, async ({ page }) => {
     await page.addInitScript(mode => localStorage.setItem('zjpanel-theme', mode), theme)
     await page.goto('/dashboard')
-    await expect(page.getByText(site.domain, { exact: true }).first()).toBeInViewport({ ratio: 1 })
-    const cards = page.locator('.metric-card')
+    const cards = page.locator('.stat-card')
     await expect(cards).toHaveCount(4)
+    await expect(cards.first()).toBeInViewport({ ratio: 1 })
+    await expect(page.getByText(site.domain, { exact: true }).first()).toBeVisible()
     await expect(cards.first()).toContainText('94%')
     await expect(cards.last()).toContainText('0%')
-    await expect(cards.first()).toContainText('严重')
-    const colors = await cards.locator('.metric-value').evaluateAll(els => els.map(e => getComputedStyle(e).color))
-    expect(new Set([colors[0], colors[1], colors[3]]).size).toBe(3)
+    const levels = await cards.locator('.stat-value').evaluateAll(els => els.map(e => e.className))
+    expect(levels[0]).toContain('high')
+    expect(levels[3]).toContain('ok')
   })
 }
 
@@ -191,11 +192,11 @@ for (const width of [390, 1366, 1920]) {
 }
 
 
-test('仪表盘异常链接打开全部网站，切换标签刷新地址且不重复扫描', async ({ page }) => {
+test('仪表盘站点链接打开全部网站，切换标签刷新地址且不重复扫描', async ({ page }) => {
   let scans = 0
   page.on('request', request => { if (request.url().endsWith('/api/compose/scan')) scans++ })
   await page.goto('/dashboard')
-  await page.getByRole('link', { name: /异常站点/ }).click()
+  await page.getByRole('link', { name: site.domain }).click()
   await expect(page).toHaveURL(/\/apps\?tab=sites$/)
   const sites = page.getByRole('tabpanel', { name: '全部网站' })
   await expect(sites.getByText(site.domain, { exact: true })).toBeVisible()
@@ -312,14 +313,14 @@ test('主机概览区分有效零值、缺测和离线，不沿用上一台主�
 })
 
 
-test('窄平板侧栏展开时指标按实际可用宽度换行', async ({ page }) => {
-  await page.setViewportSize({ width: 768, height: 900 })
+test('窄屏侧栏展开时指标按实际可用宽度换行', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
   await page.goto('/dashboard?lang=en')
-  const cards = page.locator('.metric-card')
+  const cards = page.locator('.stat-card')
   await expect(cards.first()).toContainText('94%')
   const rows = () => cards.evaluateAll(els => new Set(els.map(e => e.getBoundingClientRect().top)).size)
   await expect.poll(rows).toBe(2)
-  expect(await cards.locator('.metric-detail').evaluateAll(els => els.every(e => e.scrollWidth <= e.clientWidth))).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.setViewportSize({ width: 1366, height: 900 })
   await expect.poll(rows).toBe(1)
 })

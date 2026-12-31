@@ -1,26 +1,28 @@
 <template>
   <div class="def-box">
     <div class="def-bar">
-      <strong>{{ t('defense.effective') }}</strong>
       <div class="def-row">
+        <strong>{{ t('defense.policyTitle') }}</strong>
         <StateTag :state="verified" />
+        <HelpTip :text="t('defense.inheritance')" />
+      </div>
+      <div class="def-row">
+        <a-radio-group v-model:value="scope" :disabled="busy" size="small">
+          <a-radio-button value="host">{{ t('defense.scope.host') }}</a-radio-button>
+          <a-radio-button v-if="group" value="group">{{ t('defense.scope.group') }} · {{ group }}</a-radio-button>
+          <a-radio-button value="global">{{ t('defense.scope.global') }}</a-radio-button>
+        </a-radio-group>
+        <a-button size="small" :loading="loading" :disabled="saving" @click="load">{{ t('defense.reloadPolicy') }}</a-button>
         <a-button size="small" :disabled="!online || busy" @click="sync">{{ t('defense.sync') }}</a-button>
       </div>
     </div>
     <template v-if="view">
-      <div class="def-evidence">{{ t('defense.expectedPolicy') }} · {{ view.source }} · v{{ view.effective.revision || 0 }} · {{ view.hash }}</div>
-      <div class="def-evidence">Agent · {{ health?.hash ? `v${health.revision} · ${health.hash}` : '—' }} {{ health?.error }}</div>
-      <div v-if="view.effective.siteRoots?.length" class="def-hint">{{ t('defense.siteRoots') }} · {{ view.effective.siteRoots.join(', ') }}</div>
+      <div class="policy-status">
+        <span class="def-hint">{{ t('defense.expectedPolicy') }} · {{ view.source }} · v{{ view.effective.revision || 0 }} · {{ view.hash }}</span>
+        <span class="def-hint">Agent · {{ health?.hash ? `v${health.revision} · ${health.hash}` : '—' }} {{ health?.error }}</span>
+        <span v-if="view.effective.siteRoots?.length" class="def-hint">{{ t('defense.siteRoots') }} · {{ view.effective.siteRoots.join(', ') }}</span>
+      </div>
     </template>
-    <p class="def-hint">{{ t('defense.inheritance') }}</p>
-    <div class="def-bar">
-      <a-radio-group v-model:value="scope" :disabled="busy" size="small">
-        <a-radio-button value="host">{{ t('defense.scope.host') }}</a-radio-button>
-        <a-radio-button v-if="group" value="group">{{ t('defense.scope.group') }} · {{ group }}</a-radio-button>
-        <a-radio-button value="global">{{ t('defense.scope.global') }}</a-radio-button>
-      </a-radio-group>
-      <a-button size="small" :loading="loading" :disabled="saving" @click="load">{{ t('defense.reloadPolicy') }}</a-button>
-    </div>
     <a-alert v-if="error" type="warning" show-icon :message="t('defense.fetchFailed')" />
     <template v-if="view && policy">
       <div class="def-bar policy-block">
@@ -33,32 +35,36 @@
           <label v-for="k in switches" :key="k">{{ t(`defense.switch.${k}`) }}<a-switch v-model:checked="policy[k]" :disabled="locked" /></label>
           <label>{{ t('hosts.defense.autoBan') }}<a-switch v-model:checked="policy.ssh.autoBan" :disabled="locked" /></label>
         </div>
-        <p class="def-hint">{{ t('defense.monitorHint') }}</p>
-        <h4>{{ t('hosts.defense.sshBruteForce') }}</h4>
-        <div class="policy-grid">
-          <label>{{ t('defense.window') }}<a-input-number v-model:value="policy.ssh.windowSecs" :precision="0" :min="60" :max="86400" :disabled="locked" /></label>
-          <label>{{ t('hosts.defense.failThreshold') }}<a-input-number v-model:value="policy.ssh.maxFails" :precision="0" :min="3" :max="1000" :disabled="locked" /></label>
-          <label>{{ t('defense.duration') }}<a-input-number v-model:value="policy.ssh.banSeconds" :precision="0" :min="60" :max="604800" :disabled="locked" /></label>
+        <div class="policy-block">
+          <div class="sub-title">{{ t('hosts.defense.sshBruteForce') }}<HelpTip :text="t('defense.monitorHint')" /></div>
+          <div class="policy-grid">
+            <label>{{ t('defense.window') }}<a-input-number v-model:value="policy.ssh.windowSecs" :precision="0" :min="60" :max="86400" :disabled="locked" /></label>
+            <label>{{ t('hosts.defense.failThreshold') }}<a-input-number v-model:value="policy.ssh.maxFails" :precision="0" :min="3" :max="1000" :disabled="locked" /></label>
+            <label>{{ t('defense.duration') }}<a-input-number v-model:value="policy.ssh.banSeconds" :precision="0" :min="60" :max="604800" :disabled="locked" /></label>
+          </div>
         </div>
-        <div class="policy-fields">
-          <label>{{ t('defense.ladder') }}<a-input v-model:value="ladder" :disabled="locked" placeholder="21600, 86400, 604800" /></label>
-          <label>{{ t('hosts.defense.whitelist') }}<a-select v-model:value="policy.whitelist" v-bind="tags" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" /></label>
-          <label>{{ t('defense.trusted') }}<a-select v-model:value="policy.ssh.trusted" v-bind="tags" :disabled="locked" /></label>
-          <label>{{ t('defense.hours') }}<a-select v-model:value="policy.ssh.hours" mode="multiple" :disabled="locked" :options="hours" /></label>
-          <label>{{ t('defense.watch') }}<a-select v-model:value="policy.watch" v-bind="paths" :disabled="locked" /></label>
-          <label>{{ t('defense.webRoots') }}<a-select v-model:value="policy.webRoots" v-bind="paths" :disabled="locked" /></label>
-        </div>
-        <h4>{{ t('defense.exceptions') }}</h4>
-        <div v-for="(ex, i) in policy.exceptions" :key="i" class="def-row exception">
-          <a-input v-model:value="ex.ip" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" />
-          <a-input v-model:value="ex.until" :disabled="locked" placeholder="2030-01-01T12:00:00Z" />
-          <a-button :disabled="locked" @click="policy.exceptions.splice(i, 1)">{{ t('defense.remove') }}</a-button>
-        </div>
-        <a-button size="small" :disabled="locked" @click="addException">{{ t('defense.addException') }}</a-button>
+        <a-collapse ghost class="policy-more">
+          <a-collapse-panel key="advanced" :header="t('defense.advancedRules')">
+            <div class="policy-fields">
+              <label>{{ t('defense.ladder') }}<a-input v-model:value="ladder" :disabled="locked" placeholder="21600, 86400, 604800" /></label>
+              <label>{{ t('hosts.defense.whitelist') }}<a-select v-model:value="policy.whitelist" v-bind="tags" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" /></label>
+              <label>{{ t('defense.trusted') }}<a-select v-model:value="policy.ssh.trusted" v-bind="tags" :disabled="locked" /></label>
+              <label>{{ t('defense.hours') }}<a-select v-model:value="policy.ssh.hours" mode="multiple" :disabled="locked" :options="hours" /></label>
+              <label>{{ t('defense.watch') }}<a-select v-model:value="policy.watch" v-bind="paths" :disabled="locked" /></label>
+              <label>{{ t('defense.webRoots') }}<a-select v-model:value="policy.webRoots" v-bind="paths" :disabled="locked" /></label>
+            </div>
+            <div class="sub-title">{{ t('defense.exceptions') }}</div>
+            <div v-for="(ex, i) in policy.exceptions" :key="i" class="def-row exception">
+              <a-input v-model:value="ex.ip" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" />
+              <a-input v-model:value="ex.until" :disabled="locked" placeholder="2030-01-01T12:00:00Z" />
+              <a-button :disabled="locked" @click="policy.exceptions.splice(i, 1)">{{ t('defense.remove') }}</a-button>
+            </div>
+            <a-button size="small" :disabled="locked" @click="addException">{{ t('defense.addException') }}</a-button>
+          </a-collapse-panel>
+        </a-collapse>
       </template>
-      <div class="def-bar policy-block">
-        <span class="def-hint">{{ t('defense.offlineHint') }}</span>
-        <a-button type="primary" :loading="saving" :disabled="busy || (inherit && view.inherit)" @click="askSave(0)">{{ t('hosts.defense.saveAndPush') }}</a-button>
+      <div class="def-bar policy-foot">
+        <span class="def-row"><a-button type="primary" :loading="saving" :disabled="busy || (inherit && view.inherit)" @click="askSave(0)">{{ t('hosts.defense.saveAndPush') }}</a-button><HelpTip :text="t('defense.offlineHint')" /></span>
       </div>
     </template>
   </div>
@@ -88,6 +94,7 @@ import { getQuiet, post, put } from '../../api'
 import { fmtDateTime } from '../../utils/format'
 import type { Health, Policy, PolicyView } from './types'
 import StateTag from './StateTag.vue'
+import HelpTip from '../../shared/ui/HelpTip.vue'
 
 const props = defineProps<{ base: string; group: string; online: boolean; verified: string; health?: Health }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -172,7 +179,13 @@ async function sync() {
 .policy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 14px 24px; }
 .policy-grid label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .policy-block { margin: 14px 0; border-top: 1px solid var(--border-card); padding-top: 12px; }
-.policy-fields, h4 { margin: 16px 0 10px; }
+.policy-status { display: grid; gap: 2px; }
+.policy-foot { margin-top: 12px; }
+.sub-title { margin: 12px 0 8px; font-weight: 500; }
+.policy-more { margin-top: 4px; }
+.policy-more :deep(.ant-collapse-header) { padding-inline: 0 !important; }
+.policy-more :deep(.ant-collapse-content-box) { padding-inline: 0 !important; }
+.policy-fields { margin: 6px 0 10px; }
 .policy-fields label { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 6px; align-items: center; margin: 10px 0; }
 .policy-fields .ant-select { min-width: 0; }
 .exception { margin: 6px 0; }

@@ -1,7 +1,10 @@
 <template>
   <a-card size="small" :title="t('fw.effective')" style="margin-bottom: 12px">
     <template #extra>
-      <a-tag v-if="effective" :color="pending ? 'orange' : 'blue'">#{{ effective.revision }} · {{ t(pending ? 'hosts.firewall.revPending' : 'fw.kernel') }}</a-tag>
+      <a-space size="small">
+        <a-tag v-if="effective" :color="pending ? 'orange' : 'blue'">#{{ effective.revision }} · {{ t(pending ? 'hosts.firewall.revPending' : 'fw.kernel') }}</a-tag>
+        <HelpTip :text="t('fw.effectiveHint')" />
+      </a-space>
     </template>
     <a-empty v-if="!effective" :image="simpleImage" :description="t('fw.noSnapshot')" />
     <template v-else>
@@ -11,7 +14,7 @@
           <table>
             <thead><tr>
               <th>{{ t('hosts.firewall.port') }}</th><th>{{ t('hosts.firewall.source') }}</th>
-              <th>{{ t('fw.reason') }}</th><th>{{ t('fw.bound') }}</th><th>{{ t('fw.hits') }}</th>
+              <th>{{ t('fw.reason') }}</th><th>{{ t('fw.bound') }}</th><th>{{ t('fw.hits') }}<HelpTip :text="t('fw.hitHint')" /></th>
             </tr></thead>
             <tbody>
               <tr v-for="{ line, rule } in forwards" :key="line">
@@ -39,13 +42,11 @@
             </tbody>
           </table>
         </div>
-        <div class="note">{{ t('fw.hitHint') }}</div>
       </template>
       <details>
         <summary>{{ t('fw.forwardActual') }} · {{ chain?.length ?? '—' }}</summary>
         <pre>{{ chain?.join('\n') || t(chain ? 'hosts.firewall.portForwardNone' : 'hosts.firewall.unverified') }}</pre>
       </details>
-      <div class="note">{{ t('fw.effectiveHint') }}</div>
     </template>
   </a-card>
 </template>
@@ -53,6 +54,7 @@
 import { computed } from 'vue'
 import { Empty } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
+import HelpTip from '../../shared/ui/HelpTip.vue'
 import { fmtBytes } from '../../utils/format'
 import { effectiveRules, forwardAllow, matchesPort, protocols, protoLabel, type Access, type Bound, type Effective } from './policy'
 const props = defineProps<{
