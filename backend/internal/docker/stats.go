@@ -24,14 +24,19 @@ type ContainerStat struct {
 	Running    bool    `json:"running"`
 }
 
-// ContainersStats 一次性采集所有运行中容器的 CPU/内存占用。
-// 主流程只做「列容器 → 并发采统计 → 汇总」，具体算法与解析封装在独立方法中。
-func (s *Service) ContainersStats() ([]ContainerStat, error) {
+const (
+	maxStatsConcurrency = 8
+	statsTimeout        = 15 * time.Second // 小于前端 30s；超时保留上一帧，不返回半份快照
+)
+
+// ContainersStats 在同一请求预算内列容器、采集统计；排队期间也响应取消。
+func (s *Service) ContainersStats(parent context.Context) ([]ContainerStat, error) {
 	cli, err := s.ready()
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(parent, statsTimeout)
+	defer cancel()
 	list, err := cli.ContainerList(ctx, container.ListOptions{All: false})
 	if err != nil {
 		return nil, err
@@ -39,15 +44,22 @@ func (s *Service) ContainersStats() ([]ContainerStat, error) {
 	out := make([]ContainerStat, len(list))
 	var wg sync.WaitGroup
 	for i, c := range list {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return nil, ctx.Err()
+		case s.statsSlots <- struct{}{}:
+		}
 		out[i] = newContainerStat(c)
-		wg.Add(1)
-		go func(idx int, id string) {
-			defer wg.Done()
-			cpu, mem, memPct := readOneShotStats(ctx, cli, id)
-			out[idx].CPUPct, out[idx].MemBytes, out[idx].MemPct = cpu, mem, memPct
-		}(i, c.ID)
+		wg.Go(func() {
+			defer func() { <-s.statsSlots }()
+			out[i].CPUPct, out[i].MemBytes, out[i].MemPct = readOneShotStats(ctx, cli, c.ID)
+		})
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

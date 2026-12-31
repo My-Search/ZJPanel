@@ -88,6 +88,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePolling } from '../composables/usePolling'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ReloadOutlined } from '@ant-design/icons-vue'
@@ -122,7 +123,6 @@ const narrow = ref(window.matchMedia('(max-width: 767px)').matches)
 // 前端也不展示这三列，避免整列都是「-」。
 const isWindows = computed(() => /^windows/i.test(props.os || ''))
 
-let timer: any = null
 let searchTimer: any = null
 let busy = false
 let reqSeq = 0
@@ -179,7 +179,8 @@ const fmtRate = (v: number) => `${fmtBytes(v || 0)}/s`
 
 const load = async (manual = false) => {
   if (busy && !manual) return
-  if (!manual && (!props.active || document.hidden)) return
+  // 自动刷新已由 usePolling 门控；搜索防抖和手动刷新也不能在切走后发起。
+  if (manual && (!pageVisible.value || !props.active)) return
   busy = true
   const seq = ++reqSeq
   loading.value = true
@@ -208,8 +209,8 @@ const load = async (manual = false) => {
     if (seq === reqSeq) {
       loading.value = false
       manualBusy.value = false
+      busy = false
     }
-    busy = false
   }
 }
 
@@ -236,7 +237,7 @@ watch(search, () => {
 
 watch(
   () => props.active,
-  (v) => { if (v) load() },
+  v => { if (v && pageVisible.value && !autoRefresh.value) void load() },
 )
 
 watch(
@@ -246,28 +247,22 @@ watch(
     all.value = total.value = 0
     netSupported.value = true
     errMsg.value = ''
-    if (props.active) load(true)
+    ++reqSeq
+    busy = loading.value = manualBusy.value = false
+    if (props.active && pageVisible.value) void load(true)
   },
 )
 
-const startTimer = () => {
-  clearInterval(timer)
-  timer = setInterval(() => {
-    if (autoRefresh.value) load()
-  }, props.refreshMs)
-}
+const pageVisible = usePolling(() => load(), props.refreshMs, {
+  enabled: () => props.active && autoRefresh.value,
+})
 
 const onResize = () => { narrow.value = window.matchMedia('(max-width: 767px)').matches }
 
-onMounted(() => {
-  window.addEventListener('resize', onResize)
-  load(true)
-  startTimer()
-})
+onMounted(() => window.addEventListener('resize', onResize))
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
-  clearInterval(timer)
   clearTimeout(searchTimer)
 })
 </script>

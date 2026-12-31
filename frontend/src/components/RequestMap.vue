@@ -234,7 +234,7 @@
 
     <!-- 统计时间范围放在地图下方（与详细统计同区），避免误读为地图实时数据的过滤条件；compact 模式已并入上方工具条 -->
     <div v-if="!compact" class="stats-range">
-      <a-select v-model:value="minutes" style="width: 140px" :options="minuteOpts" @change="load" />
+      <a-select v-model:value="minutes" style="width: 140px" :options="minuteOpts" />
       <span class="dim">{{ t('map.stats.range') }}</span>
     </div>
 
@@ -358,8 +358,20 @@
   </div>
 </template>
 
+<script lang="ts">
+// 普通 script 在模块级执行，仪表盘和地图页共用同一次下载、解码；失败不缓存。
+let world: Promise<any> | undefined
+function loadWorld() {
+  return world ??= fetch('/map/world.json').then(response => {
+    if (!response.ok) throw new Error(`world.json: ${response.status}`)
+    return response.json()
+  }).catch(() => { world = undefined; return null })
+}
+</script>
+
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
+import { computed, onUnmounted, ref, nextTick, watch } from 'vue'
+import { usePageVisible, usePolling } from '../composables/usePolling'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { get, getQuiet, post, sseTopic, upload } from '../api'
@@ -408,7 +420,7 @@ const loadTree = async () => {
   // 60s 轮询 + 首屏加载：摘要树失败静默，等下一轮/SSE 流补齐
   try { treeSummary.value = await getQuiet('/api/logmap/summary', { minutes: 1440, recent: 0, paths: 1 }) } catch { /* 后台刷新失败静默 */ }
 }
-let treeTimer: any = null
+usePolling(loadTree, 60000, { enabled: () => !props.compact && treeOpen.value.length > 0 })
 
 const geoLoaded = ref<boolean | null>(null) // null=未探测（不渲染徽标），true/false=已确认加载状态
 const chartReady = ref(false)
@@ -548,7 +560,7 @@ const saveMask = async () => {
     // 一起提交给后端（否则后端只能按「国家质心落在图形内」近似，画了区域却漏拦/误拦）。
     let enforceCountries: string[] = []
     if (!off && maskEnforceDraft.value) {
-      const geo = preloadGeo ? await preloadGeo.catch(() => null) : null
+      const geo = await loadWorld()
       enforceCountries = countriesInMask(geo, { countries: maskCountries.value, rects, polygons })
       if (!enforceCountries.length) {
         // 图形没有与任何国家相交（或底图数据没加载到）：提前拦下，避免「保存成功但实际不拦截」。
@@ -1212,20 +1224,6 @@ const startSweep = () => {
 }
 
 
-// 预加载：echarts（1.1MB chunk）与世界地图数据（1MB）在模块加载时即并行拉起，
-// 不等组件挂载——串行懒加载是「地图迟迟不出来」的另一根因。结果缓存复用。
-let preloadEcharts: Promise<any> | null = null
-let preloadGeo: Promise<any> | null = null
-const preload = () => {
-  if (!preloadEcharts) preloadEcharts = import('echarts')
-  if (!preloadGeo) {
-    preloadGeo = fetch('/map/world.json').then(r => r.json())
-      .then((geo) => { return geo })
-      .catch(() => { preloadGeo = null; return null }) // 失败允许重试
-  }
-}
-preload()
-
 // 当前视角是否已偏离默认全球视角：zoom 不等于 1 或设置了 center。默认 center 为 null。
 const isGeoRoamed = () => {
   const g = (chart?.getOption() as any)?.geo?.[0]
@@ -1234,32 +1232,20 @@ const isGeoRoamed = () => {
 }
 
 const ensureChart = async () => {
-  if (chart) {
-    // 图表已存在但底图数据缺失（world.json 此前拉取失败）：重拉并补注册
-    if (!geoReady) {
-      if (!preloadGeo) preload()
-      const geo = preloadGeo ? await preloadGeo : null
-      if (geo) {
-        const echarts = await preloadEcharts
-        echarts.registerMap('world', geo as any)
-        geoReady = true
-        geoFailed.value = false
-      } else {
-        geoFailed.value = true
-      }
-    }
-    return
-  }
+  if (chart && geoReady) return
   if (initPromise) return initPromise
   initPromise = (async () => {
-    const [echarts, geo] = await Promise.all([preloadEcharts, preloadGeo])
+    // 地图真正可见时并行拉取绘图库和底图。底图下载失败，后续刷新可重试。
+    const [echarts, geo] = await Promise.all([import('../utils/mapCharts'), loadWorld()])
     if (!mapBox.value || !active) return // 初始化期间页面已被切走
     // 容器宽度为 0 时 echarts.init 会创建退化坐标系（getWidth()=0），之后 setOption/resize
     // 在 zrender 内部 copy 拿 null 矩阵抛错，画布永远出不来。等布局给出真实宽度再初始化，
     // 由 ResizeObserver / 定时 load 再次触发 renderMap。
     if (mapBox.value.clientWidth <= 0) return
-    if (geo) { echarts.registerMap('world', geo as any); geoReady = true }
     geoFailed.value = !geo
+    if (!geo) return
+    echarts.registerMap('world', geo)
+    geoReady = true
     // 限制 devicePixelRatio≤2：4K/Retina 屏默认 DPR=3 会让 canvas 像素量翻 9 倍，
     // 流星粒子动画填充率压力大；2 倍在地图线条/圆点上清晰度与性能更平衡。
     chart = echarts.init(mapBox.value, null, { renderer: 'canvas', devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2) })
@@ -1574,16 +1560,19 @@ const onChartOver = (p: any) => {
   if (f?.key) openInspect(f)
 }
 
-// 15s 轮询 + 首屏兜底拉摘要：后台自动请求，失败静默保留上一帧（SSE 流与下一轮定时器会补上）
+// HTTP 仅用于用户操作后刷新和 SSE 缺帧兜底，迟到的结果不能覆盖新窗口。
+let summarySeq = 0
 const load = async () => {
-  let next: any
+  if (!active) return
+  const seq = ++summarySeq
   try {
-    next = await getQuiet('/api/logmap/summary', {
-      minutes: minutes.value,
-      recent: 50,
-      detail: 1, // 仪表盘与地图页都要能悬停查看请求明细（UA/Referer 随 recent 返回）
-    })
-  } catch { return }
+    const next = await getQuiet('/api/logmap/summary', { minutes: minutes.value, recent: 50, detail: 1 })
+    if (active && seq === summarySeq) applySummary(next)
+  } catch { /* 等下一轮兜底或流恢复 */ }
+}
+
+// 首帧、实时摘要和 HTTP 兜底必须走同一条更新路径，尤其是服务器坐标和 GeoIP 状态。
+const applySummary = (next: any) => {
   summary.value = next
   seedCapture(summary.value.recent)
   geoLoaded.value = summary.value.geoLoaded
@@ -1596,7 +1585,6 @@ const load = async () => {
     if (cur[0] !== lon || cur[1] !== lat) {
       serverPoint.value = [lon, lat]
       localStorage.setItem('zjp_server_loc', JSON.stringify(serverPoint.value))
-      renderMap()
     }
   } else if (summary.value.serverLocSource === '') {
     // 后端明确说「未探测到」：清掉本地过期缓存并隐藏红点（后端探测失败宁可不显示）
@@ -1605,7 +1593,6 @@ const load = async () => {
       serverLocSource.value = ''
       serverLocCity.value = ''
       localStorage.removeItem('zjp_server_loc')
-      renderMap()
     }
   }
   renderMap()
@@ -1643,9 +1630,10 @@ const manualLat = ref<number | null>(null)
 const serverLocText = ref(t('map.geo.probing'))
 const sourceText = (s: string) =>
   s === 'manual' ? t('map.geo.source.manual') : s === 'online' ? t('map.geo.source.online') : s === 'geoip' ? t('map.geo.source.geoip') : (s || '-')
+type LocationPoint = { lat: number; lon: number }
 const loadServerLocInfo = async () => {
   try {
-    const info = await get('/api/logmap/serverloc')
+    const info = await get<{ loc?: LocationPoint; manual?: LocationPoint; source: string; city?: string }>('/api/logmap/serverloc')
     hasManual.value = !!info.manual
     if (info.manual) { manualLon.value = info.manual.lon; manualLat.value = info.manual.lat }
     if (info.loc) {
@@ -1679,33 +1667,38 @@ const clearServerLoc = async () => {
 watch(() => ui.isDark, () => renderMap())
 watch(() => props.height, () => chart?.resize())
 
-/**
- * 生命周期统一收敛到幂等 start/stop：组件既可能挂在普通页面，也可能作为
- * keep-alive 缓存页（仪表盘/请求地图页）的后代，onMounted 与 onActivated 都会触发。
- */
-// SSE 实时流：entry 逐条即时推送；summary 推送跟随所选统计窗口，窗口切换时重连。
-// 仪表盘与地图页都带 detail=1：悬停流向后的请求树/详情抽屉需要 UA/Referer。
-const onStreamMsg = (m: any) => {
-  if (m.type === 'summary') {
-    summary.value = m.data
-    seedCapture(m.data.recent) // 断线重连/页面刚打开时补齐历史请求
-    renderMap()
-  } else if (m.type === 'entry') handleEntry(m.data)
+// 正常由 SSE 首帧及之后每 10 秒的摘要驱动。流可能只剩 entry，不能仅按连接
+// 是否存活判断。首次 3 秒无摘要或后续超过 15 秒才补拉，恢复后自动停止补拉。
+let streamID = 0
+const connectStream = () => {
+  const id = ++streamID
+  ++summarySeq
+  stopStream?.()
+  clearTimeout(timer)
+  const fallback = async () => {
+    timer = null
+    await load()
+    // 等待 HTTP 时可能已收到新摘要、切换时间范围或离开页面。
+    if (active && id === streamID && timer === null) timer = setTimeout(fallback, 15000)
+  }
+  timer = setTimeout(fallback, 3000)
+  stopStream = sseTopic(`/api/logmap/stream?minutes=${minutes.value}&detail=1`, (m: any) => {
+    if (!active || streamID !== id) return
+    if (m.type === 'summary') {
+      ++summarySeq
+      clearTimeout(timer)
+      timer = setTimeout(fallback, 15000)
+      applySummary(m.data)
+    } else if (m.type === 'entry') handleEntry(m.data)
+  })
 }
-const connectStream = () => sseTopic(
-  `/api/logmap/stream?minutes=${minutes.value}&detail=1`,
-  onStreamMsg,
-)
-watch(minutes, () => { if (active) { stopStream?.(); stopStream = connectStream() } })
+watch(minutes, () => { if (active) connectStream() })
 
 const start = () => {
   if (active) return
   active = true
   renderMap() // 底图先行：不等摘要数据先把世界地图画出来，摘要/SSE 到达后再叠加数据
-  load()
-  stopStream = connectStream()
-  timer = setInterval(load, 15000)
-  if (!props.compact) { loadTree(); treeTimer = setInterval(loadTree, 60000) }
+  connectStream()
   startSweep()
   nextTick(() => {
     if (mapBox.value && !resizeObserver) {
@@ -1734,15 +1727,14 @@ const start = () => {
 const stop = () => {
   active = false
   stopStream?.(); stopStream = null
-  clearInterval(timer); timer = null
+  ++summarySeq
+  clearTimeout(timer); timer = null
   clearInterval(sweepTimer); sweepTimer = null
-  clearInterval(treeTimer); treeTimer = null
   clearTimeout(renderTimer); renderTimer = null; renderQueued = false // 丢弃待渲染帧，避免切走后回调
   resetInspect() // 页面切走时收起明细，避免 keep-alive 回来后还挂着旧冻结画面
 }
-onMounted(start)
-onActivated(start)
-onDeactivated(stop)
+const pageVisible = usePageVisible()
+watch(pageVisible, visible => { if (visible) start(); else stop() }, { immediate: true })
 onUnmounted(() => {
   stop()
   window.removeEventListener('mousemove', onBoxMove)

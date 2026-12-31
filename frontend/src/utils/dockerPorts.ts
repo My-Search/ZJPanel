@@ -1,3 +1,5 @@
+import type { DockerPort } from '../api/resources'
+
 // Docker 的容器端口按「绑定地址」逐条返回：同一个发布端口在 IPv4（0.0.0.0）和
 // IPv6（::）双栈下各占一条，绑定具体网卡/回环地址时还会再多出几条。这里只显示
 // 公网→容器端口，不归并的话同一映射会重复出现，端口多的容器（如邮件服务）会把
@@ -6,7 +8,7 @@
 // 保留并带上前缀，不把「仅监听 127.0.0.1」和「全网监听」混为一谈。
 const isWildcardHost = (ip?: string) => !ip || ip === '0.0.0.0' || ip === '::'
 
-export const dockerPortLabels = (ports?: any[]) => {
+export const dockerPortLabels = (ports?: DockerPort[]) => {
   const uniq = new Map<string, { ip: string; pub: number; priv: number; type: string }>()
   for (const p of ports || []) {
     const ip = isWildcardHost(p.ip) ? '' : String(p.ip)

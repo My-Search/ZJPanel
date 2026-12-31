@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"context"
+	"log/slog"
 	"time"
 
+	"gorm.io/gorm"
 	"zjpanel/backend/internal/model"
 )
 
@@ -60,9 +63,33 @@ func (s *Service) recordMetricsSample(hostID uint, m *Metrics) {
 		return
 	}
 	if prune {
-		cut := time.Now().Add(-hostSampleRetention)
-		s.db.Where("time < ?", cut).Delete(&model.HostMetricSample{})
+		// 不让离线积压的清理任务占用控制连接的心跳读循环。
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := s.pruneMetrics(ctx, time.Now().Add(-hostSampleRetention)); err != nil {
+				slog.Warn("主机历史指标清理未完成，下轮继续", "err", err)
+			}
+		}()
 	}
+}
+
+// 每批单独提交，给其他 SQLite 写入让出机会。子查询按时间索引取 ID，
+// 不依赖 SQLite 可选的 DELETE LIMIT 扩展。
+func (s *Service) pruneMetrics(ctx context.Context, cut time.Time) error {
+	const batch = 500
+	db := s.db.WithContext(ctx)
+	for {
+		result := deleteExpiredSamples(db, cut, batch)
+		if result.Error != nil || result.RowsAffected < batch {
+			return result.Error
+		}
+	}
+}
+
+func deleteExpiredSamples(db *gorm.DB, cut time.Time, batch int) *gorm.DB {
+	ids := db.Model(&model.HostMetricSample{}).Select("id").Where("time < ?", cut).Order("time").Limit(batch)
+	return db.Where("id IN (?)", ids).Delete(&model.HostMetricSample{})
 }
 
 // MetricsHistory 返回主机最近 minutes 分钟的历史采样（时间升序，带速率）。
