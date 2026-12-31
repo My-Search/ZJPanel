@@ -26,6 +26,9 @@ NGINX_BIN="${ZJPANEL_NGINX_BIN:-nginx}"
 if [ -n "${ZJPANEL_WAF_SOCKET:-}" ]; then
   # 持久化的版本探针在 nginx -t 时就需要此目录，不能等 worker 异步创建。
   mkdir -p -m 700 "$(dirname "$ZJPANEL_WAF_SOCKET")"
+  # docker restart 会保留容器 /run：上次 nginx 绑定的策略/探针套接字还在，
+  # 不清理会导致 nginx bind 报 Address in use 而反复启动失败。worker.sock 由 worker 管理。
+  rm -f "${ZJPANEL_WAF_SOCKET}.policy" "${ZJPANEL_WAF_SOCKET}.probe"
   if [ -f "${ZJPANEL_DATA:-/data}/waf/edge.db" ]; then
     # 恢复中断的发布必须早于 nginx -t；事件库故障不能阻止原有有效配置启动。
     /app/zjpanel waf-restore || echo '[entrypoint] 无法确认 WAF 发布状态，保留磁盘配置'
