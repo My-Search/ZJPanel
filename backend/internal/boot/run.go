@@ -24,6 +24,7 @@ import (
 	"zjpanel/backend/internal/cleanup"
 	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/docker"
+	"zjpanel/backend/internal/edgewaf"
 	httpapi "zjpanel/backend/internal/http"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
@@ -239,9 +240,18 @@ func Run() error {
 	metricsSvc := metrics.New(db, hub)
 	metricsSvc.Start()
 	logmapSvc := logmap.New(cfg)
-	logmapSvc.Start()
 
 	// 安全中心：订阅日志做秒级判定（P0 观测）+ 策略下发（P1 处置）+ 自动封禁告警（P2）
+	// 必须早于安全策略及站点的首次 reload，避免带入上一次异常退出留下的候选版本。
+	edge, edgeErr := edgewaf.New(cfg, nginxSvc)
+	if edgeErr != nil {
+		slog.Error("实时 WAF 事件库不可用，保留现有防护策略", "err", edgeErr)
+	} else {
+		defer edge.Close()
+		if err := edge.RecoverPending(); err != nil {
+			slog.Error("实时 WAF 中断发布恢复失败，请核对运行版本", "err", err)
+		}
+	}
 	securitySvc := security.New(cfg, logmapSvc, nginxSvc, hub, eventBus)
 	// 请求地图「地区屏蔽/开放」开启真实拦截时，同步为安全中心 nginx geo 规则；
 	// 启动前先灌入状态，随 Start 的首次 applyPolicy 一次下发。
@@ -281,17 +291,26 @@ func Run() error {
 	// 自动封禁开关只有一份：security/policy.json 的 autoBan。WAF 不再读自己的配置，
 	// 避免 waf_stats 与 security_overview 返回互相矛盾的状态。
 	wafSvc.SetAutoBanFunc(securitySvc.AutoBanEnabled)
-	wafSvc.SetBanFunc(func(reqs []waf.BanRequest) (int, error) {
+	wafSvc.SetBanResults(func(reqs []waf.BanRequest) (map[string]string, error) {
 		secReqs := make([]security.BanRequest, 0, len(reqs))
 		for _, r := range reqs {
-			secReqs = append(secReqs, security.BanRequest{IP: r.IP, Minutes: r.Minutes, Reason: "WAF: " + r.Reason})
+			secReqs = append(secReqs, security.BanRequest{
+				IP: r.IP, Minutes: r.Minutes, Reason: "WAF: " + r.Reason,
+				Until: r.At.Add(time.Duration(r.Minutes) * time.Minute),
+			})
 		}
-		return securitySvc.BanAuto(secReqs)
+		return securitySvc.BanResults(secReqs)
 	})
 	wafSvc.Start()
+	// 两个安全消费者注册后再读日志，避免首次扫描进入空闲档。
+	logmapSvc.Start()
+	defer wafSvc.Close()
+	defer securitySvc.Close()
+	defer logmapSvc.Close()
 
 	// 主机 Agent 控制面：反向 WS 注册表 + token + 指令队列。
 	agentSvc := agent.New(cfg, db, box, hub, eventBus)
+	agentSvc.SetFirewallSiteChecker(check)
 	// 主机页「终端」在无 SSH 凭据时走 Agent 交互 shell（Windows/macOS/Linux 通用）。
 	termMgr.SetAgentShell(agentSvc)
 	agentSvc.EnsureLocalHost()
@@ -336,6 +355,10 @@ func Run() error {
 	// 统一通知（先于插件装配：插件 ctx.Notify 依赖它）
 	notifySvc := notify.New(db, box, hub, eventBus)
 	notifySvc.Start() // 订阅面板事件主题（cert/sitecheck/plugin）+ 每日过期清理
+	agentSvc.SetDefenseHooks(logmapSvc.DefenseCountry, func(id uint, kind string) {
+		notifySvc.Send("core", notify.Input{Type: "security.alert", Level: "warn", Title: i18n.L("defense.alert", map[string]any{"id": id}), Body: i18n.L("agent.event.kind."+kind, nil)})
+	})
+	agentSvc.StartDefenseMaintenance()
 	// 安全中心严重事件 → 统一通知（同类事件 5 分钟内只推一次，由 security 内部节流）
 	securitySvc.SetNotify(func(title, body string) {
 		notifySvc.Send("core", notify.Input{Type: "security.alert", Level: "warn", Title: title, Body: body})
@@ -354,12 +377,12 @@ func Run() error {
 	pluginMgr.SetHub(hub)
 	// 插件的主机命令执行（SSHExec*）与终端/文件管理一致：Agent 在线优先走 Agent，否则回退 SSH。
 	pluginMgr.SetAgent(agentSvc)
-	pluginMgr.RegisterBuiltin(notifywebhook.New())
-	pluginMgr.RegisterBuiltin(webhooks.New())
-	pluginMgr.RegisterBuiltin(dbadmin.New())
-	pluginMgr.RegisterBuiltin(cronjobs.New())
-	pluginMgr.RegisterBuiltin(cloudflare.New())
-	pluginMgr.RegisterBuiltin(browserplugin.New())
+	pluginMgr.RegisterBuiltin(notifywebhook.New)
+	pluginMgr.RegisterBuiltin(webhooks.New)
+	pluginMgr.RegisterBuiltin(dbadmin.New)
+	pluginMgr.RegisterBuiltin(cronjobs.New)
+	pluginMgr.RegisterBuiltin(cloudflare.New)
+	pluginMgr.RegisterBuiltin(browserplugin.New)
 	pluginMgr.StartAll()
 
 	updater := update.New(cfg)
@@ -405,6 +428,7 @@ func Run() error {
 	srv.Logmap = logmapSvc
 	srv.Security = securitySvc
 	srv.WAF = wafSvc
+	srv.EdgeWAF = edge
 	srv.Agent = agentSvc
 	srv.PortForward = portFwdSvc
 	srv.Mesh = meshSvc
@@ -432,6 +456,8 @@ func Run() error {
 	srv.MCPSrv = mcpSrv
 	// AI 运维智能体：依赖 MCP 注册表（工具层）与统一通知（事件限流提醒），最后装配并启动
 	opsAgentSvc := opsagent.New(db, box, hub, eventBus, mcpReg, notifySvc, agentSvc, sftpMgr, cfg.DataDir)
+	opsAgentSvc.SetSiteServices(siteSvc, check)
+	opsAgentSvc.SetApplicationServices(composeSvc, dockerSvc)
 	defer opsAgentSvc.Close()
 	opsAgentSvc.Start()
 	opsAgentSvc.StartInspectScheduler(cronSvc) // 定时巡检挂共享 cron，设置页可改频率并即时重排
@@ -463,6 +489,15 @@ func Run() error {
 	go func() { errCh <- httpSrv.ListenAndServe() }()
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	if srv.EdgeWAF != nil {
+		go srv.EdgeWAF.Monitor(sigCtx, func(recovered bool) {
+			level, key := "warn", "notify.waf.edge.degraded"
+			if recovered {
+				level, key = "info", "notify.waf.edge.recovered"
+			}
+			notifySvc.Send("core", notify.Input{Type: "security.alert", Level: level, Title: i18n.L("notify.waf.edge.title", nil), Body: i18n.L(key, nil)})
+		})
+	}
 	var runErr error
 	select {
 	case err := <-errCh:

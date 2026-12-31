@@ -24,6 +24,8 @@
   "backup.remote_keep_invalid": "云端保留份数至少为 1 份",
   "backup.test_remote_failed": "测试远程连接失败",
   "backup.encryption_password_required": "请填写加密密码",
+  "backup.crypt_invalid": "无法读取备份加密设置，请检查数据库及原主密钥后重试",
+  "backup.crypt_unavailable": "备份加密设置暂不可用，请检查数据库及密钥服务后重试",
   "backup.save_crypt_failed": "保存加密配置失败",
   "backup.upload_remote_failed": "上传备份到远程失败",
   "backup.download_remote_failed": "从远程下载备份失败",

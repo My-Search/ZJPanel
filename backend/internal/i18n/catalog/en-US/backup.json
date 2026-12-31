@@ -24,6 +24,8 @@
   "backup.remote_keep_invalid": "Remote copies to keep must be at least 1",
   "backup.test_remote_failed": "Remote connection test failed",
   "backup.encryption_password_required": "Please enter an encryption password",
+  "backup.crypt_invalid": "Cannot read backup encryption settings. Verify the database and original master key before retrying.",
+  "backup.crypt_unavailable": "Backup encryption settings are unavailable. Check the database and key service, then retry.",
   "backup.save_crypt_failed": "Failed to save encryption settings",
   "backup.upload_remote_failed": "Failed to upload the backup to remote storage",
   "backup.download_remote_failed": "Failed to download the backup from remote storage",

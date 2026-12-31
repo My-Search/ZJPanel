@@ -8,7 +8,7 @@
   "security.warn.dryrun_no_data": "No recent request data",
   "security.warn.dryrun_no_requests": "No requests from this source in the last 5 minutes; banning yields no benefit",
   "security.warn.dryrun_risky": "{pct}% of requests from this source in the last 5 minutes were normal (2xx); banning would likely hurt real users",
-  "security.warn.dryrun_safe": "The normal-request ratio is low; banning is safe",
+  "security.warn.dryrun_safe": "The sample has few 2xx responses. Verify the source and its business use before blocking.",
   "waf.warn.rule_skipped": "WAF rule \"{rule}\" was skipped: {error}",
   "security.policy_save_failed": "Failed to save the security policy",
   "security.ip_required": "IP/CIDR is required",

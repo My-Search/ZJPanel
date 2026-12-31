@@ -46,14 +46,16 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	if err := db.AutoMigrate(
 		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
 		&model.AgentBootstrap{},
+		&model.DefenseEvent{}, &model.DefenseAction{}, &model.DefenseRevision{}, &model.DefenseCheck{},
 		&model.Site{}, &model.ComposeProject{}, &model.SiteCheckConfig{}, &model.SiteCheckState{}, &model.SiteCheckSample{},
 		&model.AcmeAccount{}, &model.DnsCredential{}, &model.CertTask{}, &model.CertInfo{}, &model.CertRun{},
-		&model.PluginRecord{}, &model.PluginSetting{}, &model.MetricSample{}, &model.HostMetricSample{}, &model.AuditLog{},
+		&model.PluginRecord{}, &model.PluginSetting{}, &model.PluginRevision{}, &model.PluginDiagnostic{}, &model.MetricSample{}, &model.HostMetricSample{}, &model.AuditLog{},
 		&model.Notification{}, &model.QuickCmd{},
 		&model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
 		&model.PortForward{},
 		&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentDraft{}, &model.OpsAgentAttachment{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{},
 		&model.OpsAgentFileChange{}, &model.OpsAgentJob{},
+		&model.OpsRun{}, &model.OpsChange{}, &model.OpsIncident{}, &model.OpsSignal{},
 		&model.WafHit{},
 	); err != nil {
 		return nil, err
