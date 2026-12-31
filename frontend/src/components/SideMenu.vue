@@ -19,6 +19,7 @@
 
 <script setup lang="ts">
 import { useTheme } from '../store/theme'
+import TerminalIcon from './icons/TerminalIcon.vue'
 import { useI18n } from 'vue-i18n'
 import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
@@ -32,7 +33,7 @@ import {
   BugOutlined, BookOutlined, TableOutlined, UserOutlined,
   TeamOutlined, PushpinOutlined, AlertOutlined, ClearOutlined,
 } from '@ant-design/icons-vue'
-import type { FunctionalComponent } from 'vue'
+import type { Component } from 'vue'
 
 defineProps<{ selected: string[]; pluginMenus: { pluginId: string; title: string; icon: string; path: string; badge?: number }[] }>()
 const emit = defineEmits<{
@@ -43,11 +44,12 @@ const ui = useTheme()
 const { t } = useI18n()
 
 // 主菜单数据化：模板只负责渲染，hover/键盘聚焦时发出 prefetch 意图，提前加载目标页 chunk
-const MAIN_MENUS: { key: string; titleKey: string; icon: FunctionalComponent }[] = [
+const MAIN_MENUS: { key: string; titleKey: string; icon: Component }[] = [
   { key: '/dashboard', titleKey: 'layout.menu.dashboard', icon: AppstoreOutlined },
   { key: '/apps', titleKey: 'layout.menu.apps', icon: ClusterOutlined },
   { key: '/nginx', titleKey: 'layout.menu.nginx', icon: CodeOutlined },
   { key: '/hosts', titleKey: 'layout.menu.hosts', icon: CloudServerOutlined },
+  { key: '/terminal', titleKey: 'layout.menu.terminal', icon: TerminalIcon },
   { key: '/certs', titleKey: 'layout.menu.certs', icon: SafetyCertificateOutlined },
   { key: '/waf', titleKey: 'layout.menu.waf', icon: SafetyOutlined },
   { key: '/mcp', titleKey: 'layout.menu.mcp', icon: ApiOutlined },
@@ -57,7 +59,7 @@ const MAIN_MENUS: { key: string; titleKey: string; icon: FunctionalComponent }[]
 const intent = (key: string) => emit('prefetch', key)
 
 // icon 名 → 组件映射；未收录的名字回落闪电（内置插件实际使用：clock-circle / database / thunderbolt）
-const PLUGIN_ICONS: Record<string, FunctionalComponent> = {
+const PLUGIN_ICONS: Record<string, Component> = {
   'thunderbolt': ThunderboltOutlined,
   'database': DatabaseOutlined,
   'clock-circle': ClockCircleOutlined,

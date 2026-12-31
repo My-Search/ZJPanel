@@ -52,7 +52,14 @@
       "installFailed": "Installation failed",
       "noOutput": "No output",
       "unknownError": "Unknown error",
-      "testOk": "Connection succeeded"
+      "testOk": "Connection succeeded",
+      "count": "{n} SSH hosts",
+      "empty": "No SSH hosts yet. Add one to start a session.",
+      "hostRequired": "Enter the host address",
+      "authAgent": "Agent managed",
+      "passwordKeepPh": "Leave blank to keep the current password",
+      "keepUnchangedHint": "Leave blank to keep the current private key",
+      "passphrasePh": "Required only if the key is passphrase-protected"
     },
     "file": {
       "uploadRelease": "Release to upload to {path}",

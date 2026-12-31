@@ -52,7 +52,14 @@
       "installFailed": "安装失败",
       "noOutput": "无输出",
       "unknownError": "未知错误",
-      "testOk": "连接成功"
+      "testOk": "连接成功",
+      "count": "共 {n} 台主机",
+      "empty": "还没有 SSH 主机，添加一台就能开始会话",
+      "hostRequired": "请填写主机地址",
+      "authAgent": "Agent 托管",
+      "passwordKeepPh": "留空则保持原密码不变",
+      "keepUnchangedHint": "留空则保持原私钥不变",
+      "passphrasePh": "私钥有口令保护时填写"
     },
     "file": {
       "uploadRelease": "松开上传到 {path}",

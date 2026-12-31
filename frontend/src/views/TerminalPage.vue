@@ -47,49 +47,95 @@
     </div>
 
     <!-- SSH 主机管理 -->
-    <a-modal v-model:open="showHostMgr" :title="t('terminal.hosts.title')" :footer="null" :width="860">
-      <a-button type="primary" style="margin-bottom: 12px" @click="openHostEditor()">{{ t('terminal.hosts.add') }}</a-button>
-      <a-table :data-source="hosts" :columns="hostCols" size="small" row-key="id" :pagination="false">
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-space>
-              <a-button size="small" @click="openHostEditor(record)">{{ t('common.edit') }}</a-button>
-              <a-button size="small" :loading="installingId === record.id" @click="injectAgent(record)">{{ t('terminal.hosts.installAgent') }}</a-button>
-              <a-button size="small" :disabled="record.authType === 'none'" :loading="testingId === record.id" @click="testHost(record)">{{ t('terminal.hosts.test') }}</a-button>
-              <a-popconfirm :title="t('terminal.hosts.deleteConfirm')" @confirm="delHost(record)"><a-button size="small" danger>{{ t('common.delete') }}</a-button></a-popconfirm>
-            </a-space>
+    <a-modal v-model:open="showHostMgr" :title="t('terminal.hosts.title')" :footer="null" :width="narrow ? '94vw' : 760" :body-style="{ paddingTop: '14px' }">
+      <div class="host-mgr">
+        <div class="host-mgr__bar">
+          <span class="host-mgr__count">{{ t('terminal.hosts.count', { n: hosts.length }) }}</span>
+          <a-button type="primary" @click="openHostEditor()">
+            <PlusOutlined /> {{ t('terminal.hosts.add') }}
+          </a-button>
+        </div>
+        <a-table
+          v-if="hosts.length"
+          :data-source="hosts"
+          :columns="hostCols"
+          size="small"
+          row-key="id"
+          :pagination="false"
+          :scroll="{ x: 560 }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'addr'">
+              <span class="host-addr" :title="hostAddr(record)">{{ hostAddr(record) }}</span>
+            </template>
+            <template v-else-if="column.key === 'auth'">
+              <span class="host-auth-tag">{{ hostAuthLabel(record) }}</span>
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <div class="host-row-actions">
+                <a-button size="small" type="text" :disabled="record.authType === 'none'" :loading="testingId === record.id" :title="t('terminal.hosts.test')" :aria-label="t('terminal.hosts.test')" @click="testHost(record)"><ThunderboltOutlined /></a-button>
+                <a-button size="small" type="text" :loading="installingId === record.id" :title="t('terminal.hosts.installAgent')" :aria-label="t('terminal.hosts.installAgent')" @click="injectAgent(record)"><CloudDownloadOutlined /></a-button>
+                <a-button size="small" type="text" :title="t('common.edit')" :aria-label="t('common.edit')" @click="openHostEditor(record)"><EditOutlined /></a-button>
+                <a-popconfirm :title="t('terminal.hosts.deleteConfirm')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="delHost(record)">
+                  <a-button size="small" type="text" danger :title="t('common.delete')" :aria-label="t('common.delete')"><DeleteOutlined /></a-button>
+                </a-popconfirm>
+              </div>
+            </template>
           </template>
-        </template>
-      </a-table>
+        </a-table>
+        <a-empty v-else class="host-mgr__empty" :description="t('terminal.hosts.empty')" />
+      </div>
     </a-modal>
 
-    <a-modal v-model:open="hostOpen" :title="editHost.id ? t('terminal.hosts.edit') : t('terminal.hosts.add')" @ok="saveHost">
-      <a-form layout="vertical">
-        <a-form-item :label="t('common.name')"><a-input v-model:value="editHost.name" :placeholder="t('terminal.hosts.namePh')" /></a-form-item>
-        <a-row :gutter="8">
-          <a-col :span="12"><a-form-item :label="t('terminal.hosts.host')"><a-input v-model:value="editHost.host" placeholder="1.2.3.4" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item :label="t('terminal.hosts.port')"><a-input-number v-model:value="editHost.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="8">
-          <a-col :span="12"><a-form-item :label="t('terminal.hosts.username')"><a-input v-model:value="editHost.username" placeholder="root" /></a-form-item></a-col>
-          <a-col :span="12">
-            <a-form-item :label="t('terminal.hosts.authType')">
-              <a-select v-model:value="editHost.authType" :options="authOptions" />
+    <!-- 添加/编辑 SSH 会话：连接信息与认证方式分块，窄屏自适应宽度 -->
+    <a-modal
+      v-model:open="hostOpen"
+      :title="editHost.id ? t('terminal.hosts.edit') : t('terminal.hosts.add')"
+      :width="narrow ? '94vw' : 540"
+      :mask-closable="false"
+      :confirm-loading="hostSaving"
+      :ok-text="t('common.save')"
+      :cancel-text="t('common.cancel')"
+      @ok="saveHost"
+    >
+      <a-form layout="vertical" class="host-form" @submit.prevent>
+        <a-form-item :label="t('common.name')" class="host-form__item">
+          <a-input v-model:value="editHost.name" :placeholder="t('terminal.hosts.namePh')" :maxlength="64" allow-clear />
+        </a-form-item>
+        <a-row :gutter="12">
+          <a-col :span="16">
+            <a-form-item :label="t('terminal.hosts.host')" class="host-form__item">
+              <a-input v-model:value="editHost.host" placeholder="1.2.3.4" allow-clear />
+            </a-form-item>
+          </a-col>
+          <a-col :span="8">
+            <a-form-item :label="t('terminal.hosts.port')" class="host-form__item">
+              <a-input-number v-model:value="editHost.port" :min="1" :max="65535" style="width: 100%" />
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item v-if="editHost.authType === 'password'" :label="t('terminal.hosts.password')">
-          <a-input-password v-model:value="editHost.password" />
+        <a-form-item :label="t('terminal.hosts.username')" class="host-form__item">
+          <a-input v-model:value="editHost.username" placeholder="root" allow-clear />
+        </a-form-item>
+        <a-form-item :label="t('terminal.hosts.authType')" class="host-form__item">
+          <a-radio-group v-model:value="editHost.authType" button-style="solid" class="host-auth-switch">
+            <a-radio-button value="password">{{ t('terminal.hosts.authPassword') }}</a-radio-button>
+            <a-radio-button value="key">{{ t('terminal.hosts.authKey') }}</a-radio-button>
+            <a-radio-button v-if="editHost.authType === 'none'" value="none">{{ t('terminal.hosts.authAgent') }}</a-radio-button>
+          </a-radio-group>
+        </a-form-item>
+        <a-form-item v-if="editHost.authType === 'password'" :label="t('terminal.hosts.password')" class="host-form__item">
+          <a-input-password v-model:value="editHost.password" :placeholder="editHost.id ? t('terminal.hosts.passwordKeepPh') : ''" />
         </a-form-item>
         <template v-else-if="editHost.authType === 'key'">
-          <a-form-item :label="t('terminal.hosts.privateKey')">
-            <a-textarea v-model:value="editHost.privateKey" :rows="5" :placeholder="t('terminal.hosts.privateKeyPlaceholder')" />
+          <a-form-item :label="t('terminal.hosts.privateKey')" :extra="editHost.id ? t('terminal.hosts.keepUnchangedHint') : undefined" class="host-form__item">
+            <a-textarea v-model:value="editHost.privateKey" :rows="5" class="host-form__key" :placeholder="t('terminal.hosts.privateKeyPlaceholder')" />
           </a-form-item>
-          <a-form-item :label="t('terminal.hosts.passphrase')"><a-input-password v-model:value="editHost.passphrase" /></a-form-item>
+          <a-form-item :label="t('terminal.hosts.passphrase')" class="host-form__item">
+            <a-input-password v-model:value="editHost.passphrase" :placeholder="t('terminal.hosts.passphrasePh')" />
+          </a-form-item>
         </template>
-        <a-form-item v-else :label="t('terminal.hosts.authType')">
-          <div class="dim" style="font-size: 12px">{{ t('terminal.hosts.agentOnlyHint') }}</div>
-        </a-form-item>
+        <a-alert v-else type="info" show-icon :message="t('terminal.hosts.authAgent')" :description="t('terminal.hosts.agentOnlyHint')" class="host-form__hint" />
       </a-form>
     </a-modal>
   </a-card>
@@ -102,7 +148,7 @@ import { useI18n } from 'vue-i18n'
 import { message, Modal } from 'ant-design-vue'
 import { get, post, del } from '../api'
 import { currentLocale } from '../i18n'
-import { DownOutlined, FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import { DownOutlined, FolderOpenOutlined, ThunderboltOutlined, PlusOutlined, EditOutlined, DeleteOutlined, CloudDownloadOutlined } from '@ant-design/icons-vue'
 import { useTermTheme } from '../utils/termTheme'
 import StatusStrip from '../components/StatusStrip.vue'
 import TermFilePanel from '../components/TermFilePanel.vue'
@@ -154,24 +200,22 @@ const hostOpen = ref(false)
 const editHost = ref<any>({})
 const testingId = ref(0)
 const installingId = ref(0)
+const hostSaving = ref(false)
 const termBoxes = new Map<string, HTMLElement>()
 
-const hostCols = computed(() => [
-  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 140 },
-  { title: t('terminal.hosts.addr'), key: 'addr', width: 220, customRender: (o: any) => o.record.authType === 'none' ? (o.record.host ? o.record.host + ' · Agent' : 'Agent') : `${o.record.username || 'root'}@${o.record.host}:${o.record.port}` },
-  {
-    title: t('terminal.hosts.auth'), dataIndex: 'authType', key: 'authType', width: 80,
-    customRender: (o: any) => o.record.authType === 'key' ? t('terminal.hosts.authKey')
-      : o.record.authType === 'none' ? 'Agent' : t('terminal.hosts.authPassword'),
-  },
-  { title: t('common.actions'), key: 'action', width: 200 },
-])
+// 移动端（<768）与桌面共用一套弹框：只收窄弹框宽度、操作列改用紧凑图标
+const narrow = ref(false)
+const mq = window.matchMedia('(max-width: 767px)')
+const syncNarrow = () => { narrow.value = mq.matches }
 
-// 认证方式下拉：标签走 i18n，值仍是后端约定；纯 Agent 主机保留 none 选项避免保存时误改密码
-const authOptions = computed(() => [
-  { label: t('terminal.hosts.authPassword'), value: 'password' },
-  { label: t('terminal.hosts.authKey'), value: 'key' },
-  ...(editHost.value?.authType === 'none' ? [{ label: t('terminal.hosts.authAgentOnly'), value: 'none' }] : []),
+const hostAddr = (h: any) => h.authType === 'none' ? (h.host ? `${h.host} · Agent` : 'Agent') : `${h.username || 'root'}@${h.host}:${h.port}`
+const hostAuthLabel = (h: any) => h.authType === 'key' ? t('terminal.hosts.authKey')
+  : h.authType === 'none' ? 'Agent' : t('terminal.hosts.authPassword')
+const hostCols = computed(() => [
+  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 150, ellipsis: true },
+  { title: t('terminal.hosts.addr'), key: 'addr', width: 200 },
+  { title: t('terminal.hosts.auth'), key: 'auth', width: 110 },
+  { title: t('common.actions'), key: 'action', width: 128, align: 'right' as const },
 ])
 
 const setTermBox = (id: string, el: any) => { if (el) termBoxes.set(id, el as HTMLElement) }
@@ -601,15 +645,24 @@ const openHostEditor = (host?: any) => {
   hostOpen.value = true
 }
 const saveHost = async () => {
-  // 校验失败的错误提示由 axios 拦截器统一弹出，此处只需保证不关闭弹窗、不误报成功
-  try {
-    await post('/api/ssh/hosts', editHost.value)
-  } catch {
+  if (hostSaving.value) return
+  const h = editHost.value
+  // 需要 SSH 凭据的主机必须填地址（Agent 托管 / 存量仅改名沿用后端口径，不在这里拦）
+  if (h.authType !== 'none' && !String(h.host || '').trim()) {
+    message.warning(t('terminal.hosts.hostRequired'))
     return
   }
-  message.success(t('terminal.saved'))
-  hostOpen.value = false
-  await loadHosts()
+  hostSaving.value = true
+  try {
+    await post('/api/ssh/hosts', h)
+    message.success(t('terminal.saved'))
+    hostOpen.value = false
+    await loadHosts()
+  } catch {
+    // 校验失败的错误提示由 axios 拦截器统一弹出，保持弹窗打开、不误报成功
+  } finally {
+    hostSaving.value = false
+  }
 }
 const delHost = async (h: any) => { await del(`/api/ssh/hosts/${h.id}`); loadHosts() }
 // 终端主机列表也能一键注入 Agent：复用 /api/hosts 的引导安装（幂等，可重复执行校正配置）
@@ -700,6 +753,8 @@ watch(() => fileLocate.seq, consumeFileLocate)
 
 onMounted(async () => {
   window.addEventListener('beforeunload', beforeUnloadHandler)
+  syncNarrow()
+  mq.addEventListener('change', syncNarrow)
   await loadHosts()
   await restoreSessions()
   await openFromQuery()
@@ -719,6 +774,7 @@ onDeactivated(() => window.removeEventListener('resize', fitAll))
 onUnmounted(() => {
   window.removeEventListener('resize', fitAll)
   window.removeEventListener('beforeunload', beforeUnloadHandler)
+  mq.removeEventListener('change', syncNarrow)
   tabs.value.forEach(t => {
     t.closing = true
     if (t.reconnTimer) clearTimeout(t.reconnTimer)
@@ -765,4 +821,36 @@ watch(() => ui.isDark, () => {
 .term-pane :deep(.ant-tabs-tabpane) { display: flex; flex-direction: column; height: 100%; }
 .term-box { flex: 1; min-height: 0; margin-top: 4px; overflow: hidden; }
 .status-strip { flex: none; }
+
+/* ===== SSH 主机弹框：工具栏 + 图标操作列 ===== */
+.host-mgr__bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.host-mgr__count { font-size: 12.5px; color: var(--color-slate); }
+.host-mgr__empty { padding: 28px 0 20px; }
+.host-addr {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; color: var(--color-ink);
+}
+.host-auth-tag {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  background: rgba(148, 163, 184, .14); color: var(--color-slate);
+  font-size: 12px; line-height: 20px; white-space: nowrap;
+}
+.host-row-actions { display: inline-flex; align-items: center; gap: 2px; }
+.host-row-actions :deep(.ant-btn) { width: 28px; height: 28px; padding: 0; }
+/* ===== 添加/编辑 SSH 会话弹框：表单节奏统一，窄屏不溢出 ===== */
+.host-form { display: flex; flex-direction: column; }
+.host-form__item { margin-bottom: 14px; }
+.host-form :deep(.ant-form-item-label) { padding-bottom: 4px; }
+.host-form :deep(.ant-form-item-label > label) { font-size: 12.5px; color: var(--color-slate); }
+.host-auth-switch { display: flex; width: 100%; }
+.host-auth-switch :deep(.ant-radio-button-wrapper) {
+  flex: 1 1 0; text-align: center; padding-inline: 6px;
+  font-size: 12.5px; white-space: nowrap;
+}
+.host-form__key, .host-form__key :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.host-form__hint { margin-top: 2px; }
 </style>
