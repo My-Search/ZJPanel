@@ -59,8 +59,9 @@ var DirectInterfaces = []string{"docker0", "br-*", "veth*", "wg*", "tailscale*",
 
 // Policy 前置云防火墙策略（单一布尔开关，无模式切换）。
 type Policy struct {
-	Enabled           bool `json:"enabled"`
-	ConfirmTimeoutSec int  `json:"confirmTimeoutSec"`
+	Settings          Settings `json:"settings"`
+	Enabled           bool     `json:"enabled"`
+	ConfirmTimeoutSec int      `json:"confirmTimeoutSec"`
 }
 
 // Rule 公网入站白名单规则。
@@ -83,7 +84,7 @@ type Ban struct {
 // Options 生成脚本时的宿主上下文。
 type Options struct {
 	PanelPort        int    // 面板监听端口
-	IncludePanelPort bool   // 仅本机模式把面板端口加入自动保护
+	IncludePanelPort bool   // 本机或同机 Agent 在管理策略中纳入面板端口
 	SSHPorts         []int  // 探测到的 SSH 端口（22 始终保留）
 	WanInterface     string // 默认公网网卡；非空时启用防私网源 IP 欺骗
 }
@@ -310,55 +311,29 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 		return enabled[i].ID < enabled[j].ID
 	})
 
-	protected := ProtectedTCPPorts(opt.PanelPort, opt.IncludePanelPort, opt.SSHPorts)
+	settings, err := p.Settings.Normalize()
+	if err != nil {
+		return Result{}, err
+	}
 	if !p.Enabled {
+		protected := ProtectedTCPPorts(opt.PanelPort, opt.IncludePanelPort, opt.SSHPorts)
 		script := disabledScript()
 		return Result{Script: script, Hash: hashScript(script), ProtectedTCPPorts: protected}, nil
 	}
 
-	// 全局白名单集合：仅「所有来源」的规则进集合；限定来源的规则逐条生成。
-	tcpPorts := append([]int(nil), protected...)
-	udpPorts := []int{}
-	var tcpSpecs, udpSpecs []string // 端口段等非单端口写法
-	for _, r := range enabled {
-		if r.SourceCIDR != "" {
-			continue
-		}
-		proto := r.Proto
-		if proto == ProtoBoth {
-			proto = "both"
-		}
-		lo, hi, _ := ParsePortSpec(r.PortSpec)
-		if proto == ProtoTCP || proto == "both" {
-			if lo > 0 && hi == lo {
-				tcpPorts = append(tcpPorts, lo)
-			} else if lo > 0 {
-				spec := FormatPortSpec(lo, hi)
-				if !containsString(tcpSpecs, spec) {
-					tcpSpecs = append(tcpSpecs, spec)
-				}
-			}
-		}
-		if proto == ProtoUDP || proto == "both" {
-			if lo > 0 && hi == lo {
-				udpPorts = append(udpPorts, lo)
-			} else if lo > 0 {
-				spec := FormatPortSpec(lo, hi)
-				if !containsString(udpSpecs, spec) {
-					udpSpecs = append(udpSpecs, spec)
-				}
-			}
-		}
+	protected, err := managementPorts(opt, settings)
+	if err != nil {
+		return Result{}, err
 	}
-	tcpPorts = uniqueInts(tcpPorts)
-	udpPorts = uniqueInts(udpPorts)
+	tcpPorts, tcpSpecs := publicPorts(ProtoTCP, protected, enabled)
+	udpPorts, udpSpecs := publicPorts(ProtoUDP, nil, enabled)
 
 	var b strings.Builder
 	b.WriteString("table inet zjpanel {\n")
 
 	writeBanSets(&b)
-	writePortSet(&b, "allow_tcp", append(portElements(tcpPorts), tcpSpecs...))
-	writePortSet(&b, "allow_udp", append(portElements(udpPorts), udpSpecs...))
+	writePortSet(&b, "allow_tcp", tcpSpecs)
+	writePortSet(&b, "allow_udp", udpSpecs)
 	// 端口转发专用放行链：只由面板/Agent 局部刷新，不参与整表重建。
 	b.WriteString("\t# 端口转发专用放行链（由 portforward 模块局部刷新）\n")
 	b.WriteString("\tchain pf_allow {\n\t}\n\n")
@@ -384,6 +359,8 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	b.WriteString("\t\t# [Layer 6] 天然内网直通（结构性放行，无开关）\n")
 	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
 	writePrivateAccepts(&b, "\t\t")
+	writeManagement(&b, opt, settings, false)
+	writeRuleCounters(&b, enabled, false)
 	b.WriteString("\n\t\t# [Layer 7] 公网白名单端口\n")
 	b.WriteString("\t\ttcp dport @allow_tcp accept\n")
 	b.WriteString("\t\tudp dport @allow_udp accept\n")
@@ -406,6 +383,8 @@ func Generate(p Policy, rules []Rule, opt Options) (Result, error) {
 	b.WriteString("\t\t# [Layer 5] 容器间/容器访问宿主机/组网隧道天然放行\n")
 	writeInterfaceAccepts(&b, "\t\t", DirectInterfaces)
 	writePrivateAccepts(&b, "\t\t")
+	writeManagement(&b, opt, settings, true)
+	writeRuleCounters(&b, enabled, true)
 	b.WriteString("\n\t\t# [Layer 6] 公网直接访问 Docker 映射端口（按 DNAT 前原始目标端口匹配）\n")
 	for _, proto := range []string{ProtoTCP, ProtoUDP} {
 		fmt.Fprintf(&b, "\t\t%s accept\n", dnatMatch(proto, "@allow_"+proto))
@@ -560,12 +539,7 @@ func sourceRuleLines(r Rule, forward bool) []string {
 			if r.Proto != ProtoBoth && r.Proto != proto {
 				continue
 			}
-			match := "meta l4proto " + proto
-			if forward {
-				match = dnatMatch(proto, port)
-			} else if port != "" {
-				match = proto + " dport " + port
-			}
+			match := portMatch(proto, port, forward)
 			out = append(out, src+" "+match)
 		}
 	}
@@ -607,28 +581,42 @@ func uniqueInts(in []int) []int {
 	return out
 }
 
-func portElements(ports []int) []string {
-	out := make([]string, 0, len(ports))
-	for _, p := range ports {
-		out = append(out, strconv.Itoa(p))
+// publicPorts 只合并不限制来源的同协议端口。nft 的 interval 集合不允许
+// 重叠（例如面板 TCP 9000 落在 8900-9100 内）；快照和计数器仍逐规则保留。
+func publicPorts(proto string, protected []int, rules []Rule) (singles []int, elements []string) {
+	type interval struct{ lo, hi int }
+	var spans []interval
+	for _, p := range protected {
+		spans = append(spans, interval{p, p})
+		singles = append(singles, p)
 	}
-	return out
-}
-
-func containsString(list []string, v string) bool {
-	for _, x := range list {
-		if x == v {
-			return true
+	for _, r := range rules {
+		if r.SourceCIDR != "" || (r.Proto != proto && r.Proto != ProtoBoth) {
+			continue
+		}
+		lo, hi, _ := ParsePortSpec(r.PortSpec) // 进入生成器前已校验
+		spans = append(spans, interval{lo, hi})
+		if lo == hi {
+			singles = append(singles, lo)
 		}
 	}
-	return false
+	sort.Slice(spans, func(i, j int) bool { return spans[i].lo < spans[j].lo })
+	for len(spans) > 0 {
+		merged := spans[0]
+		spans = spans[1:]
+		for len(spans) > 0 && spans[0].lo <= merged.hi {
+			merged.hi = max(merged.hi, spans[0].hi)
+			spans = spans[1:]
+		}
+		elements = append(elements, FormatPortSpec(merged.lo, merged.hi))
+	}
+	return uniqueInts(singles), elements
 }
 
-// ProtectedTCPPorts 合并 SSH 与（本机模式下的）面板端口为自动保护端口。
+// ProtectedTCPPorts 合并 SSH 与同机面板端口；显式管理限制由 managementPorts 处理。
 func ProtectedTCPPorts(panelPort int, includePanel bool, sshPorts []int) []int {
 	out := append([]int(nil), sshPorts...)
-	// 22 永远保留：即使 sshd 改到非标端口或配置解析不完整，也不把 SSH 关在门外；
-	// 若 22 没有监听，开放它不会产生实际暴露。
+	// 22 和探测到的端口使用同一套管理策略，即使未找到 sshd 配置也不能漏掉 22。
 	out = append(out, 22)
 	if includePanel {
 		out = append(out, panelPort)

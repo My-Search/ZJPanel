@@ -25,15 +25,17 @@ import (
 
 // Snapshot 一次已生成/已应用的完整规则快照。
 type Snapshot struct {
-	Enabled      bool            `json:"enabled"`
-	Rules        []firewall.Rule `json:"rules"`
-	PanelPort    int             `json:"panelPort"`
-	LocalMode    bool            `json:"localMode"`
-	WanInterface string          `json:"wanInterface,omitempty"`
-	WanVPC       bool            `json:"wanVpc,omitempty"`
-	Script       string          `json:"script"`
-	Hash         string          `json:"hash"`
-	PreviousHash string          `json:"previousHash,omitempty"` // 同一已确认版本升级前的脚本哈希
+	SSHPorts     []int             `json:"sshPorts,omitempty"`
+	Settings     firewall.Settings `json:"settings"`
+	Enabled      bool              `json:"enabled"`
+	Rules        []firewall.Rule   `json:"rules"`
+	PanelPort    int               `json:"panelPort"`
+	LocalMode    bool              `json:"localMode"`
+	WanInterface string            `json:"wanInterface,omitempty"`
+	WanVPC       bool              `json:"wanVpc,omitempty"`
+	Script       string            `json:"script"`
+	Hash         string            `json:"hash"`
+	PreviousHash string            `json:"previousHash,omitempty"` // 同一已确认版本升级前的脚本哈希
 	// ProtectedTCPPorts 是应用时真正写进 allow_tcp 的自动保护端口。
 	// 状态页必须展示这份快照，而不是运行时重新探测 SSH 得到的集合，
 	// 否则界面显示的放行集合可能与内核不一致。
@@ -62,14 +64,15 @@ type State struct {
 
 // Request 一次 apply 请求（面板 -> 执行器）。
 type Request struct {
-	Revision          int64           `json:"revision"`
-	Enabled           bool            `json:"enabled"`
-	Rules             []firewall.Rule `json:"rules"`
-	ConfirmTimeoutSec int             `json:"confirmTimeoutSec"`
-	PanelPort         int             `json:"panelPort"`
-	LocalMode         bool            `json:"localMode"`
-	Force             bool            `json:"force"`
-	AllowConflict     bool            `json:"allowConflict"`
+	Settings          firewall.Settings `json:"settings"`
+	Revision          int64             `json:"revision"`
+	Enabled           bool              `json:"enabled"`
+	Rules             []firewall.Rule   `json:"rules"`
+	ConfirmTimeoutSec int               `json:"confirmTimeoutSec"`
+	PanelPort         int               `json:"panelPort"`
+	LocalMode         bool              `json:"localMode"`
+	Force             bool              `json:"force"`
+	AllowConflict     bool              `json:"allowConflict"`
 }
 
 // StatusOpts 状态查询时的上下文（无历史快照时的兜底）。
@@ -116,7 +119,11 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 	if err := nftAvailable(); err != nil {
 		return nil, err
 	}
-	pol := firewall.NormalizePolicy(firewall.Policy{Enabled: req.Enabled, ConfirmTimeoutSec: req.ConfirmTimeoutSec})
+	settings, err := req.Settings.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	pol := firewall.NormalizePolicy(firewall.Policy{Enabled: req.Enabled, ConfirmTimeoutSec: req.ConfirmTimeoutSec, Settings: settings})
 	if err := firewall.ValidatePolicy(pol); err != nil {
 		return nil, err
 	}
@@ -172,7 +179,7 @@ func (r *Runner) Apply(req Request) (map[string]any, error) {
 		Enabled: pol.Enabled, Rules: rules, PanelPort: req.PanelPort, LocalMode: req.LocalMode,
 		WanInterface: wan, WanVPC: route.VPC,
 		Script: res.Script, Hash: res.Hash, KernelHash: structuralHash(tableDump()),
-		ProtectedTCPPorts: res.ProtectedTCPPorts,
+		ProtectedTCPPorts: res.ProtectedTCPPorts, SSHPorts: opt.SSHPorts, Settings: settings,
 	}
 	if st == nil {
 		st = &State{Status: firewall.StatusDisabled}
@@ -580,7 +587,7 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 			managed.Hash = expected.Hash
 			managed.PreviousHash = expected.PreviousHash
 			managed.ProtocolScoped = expected.Enabled && firewall.ProtocolScoped(expected.Script)
-			managed.ProtectedKnown = len(expected.ProtectedTCPPorts) > 0
+			managed.ProtectedKnown = len(expected.ProtectedTCPPorts) > 0 || len(expected.SSHPorts) > 0
 			panelPort, localMode = expected.PanelPort, expected.LocalMode
 		}
 		if !st.AppliedAt.IsZero() {
@@ -602,8 +609,9 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 		}
 	}
 
-	protected := firewall.ProtectedTCPPorts(panelPort, localMode, firewall.DetectSSHPorts())
-	if expected != nil && len(expected.ProtectedTCPPorts) > 0 {
+	ssh := firewall.DetectSSHPorts()
+	protected := firewall.ProtectedTCPPorts(panelPort, localMode, ssh)
+	if expected != nil && managed.ProtectedKnown {
 		// 快照是内核里真实生效的那一份；运行时探测只用于没有快照的旧状态。
 		protected = append([]int(nil), expected.ProtectedTCPPorts...)
 	}
@@ -650,6 +658,8 @@ func (r *Runner) statusLocked(st *State, opts StatusOpts) map[string]any {
 		"bans": listBanItems(), "checkedAt": time.Now(),
 		"conflict": conflict, "conflictDetail": detail,
 		"managed": managedMap, "drift": drift,
+		"detectedSSH": ssh, "bound": boundPorts(), "forwardChain": readForwardChain(dump),
+		"effective":    effectivePolicy(st, expected, drift, dump),
 		"systemRules":  systemRulesSummary(),
 		"antiSpoof":    anti,
 		"nftAvailable": nftAvailable() == nil,
