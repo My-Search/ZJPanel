@@ -264,11 +264,12 @@ func (s *Session) viewSize() (int, int) {
 // Manager 会话注册表：多会话并发；会话常驻直到用户手动关闭，
 // SSH 会话断线后自动重连而非销毁。
 type Manager struct {
-	db         *gorm.DB
-	box        *pkg.SecretBox
-	mu         sync.RWMutex
-	sessions   map[string]*Session
-	agentShell AgentShell
+	db            *gorm.DB
+	box           *pkg.SecretBox
+	mu            sync.RWMutex
+	sessions      map[string]*Session
+	agentShell    AgentShell
+	agentPresence agentPresence
 }
 
 func NewManager(db *gorm.DB, box *pkg.SecretBox) *Manager {

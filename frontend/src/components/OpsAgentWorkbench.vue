@@ -1682,8 +1682,8 @@ async function loadHosts() {
 // Agent 在回复里用「主机名:/路径」声明了主机时直接打开；没声明则按本次会话记住的主机（默认会话绑定主机）
 // 打开；可用主机多于一个时先弹小型主机选择层，选择结果在本会话内记住，后续再点直接用。
 const FILE_HOST_KEY = 'zj.opsagent.fileHost'
-const isSshHost = (h: HostMeta) => !h.local && (h.authType === 'password' || h.authType === 'key')
-// 能定位的主机：SSH（终端文件管理）、本机（面板本机）、Agent 在线（只读浏览）
+const isSshHost = (h: HostMeta) => !h.local && (h.authType === 'password' || h.authType === 'key' || h.online)
+// 能定位的主机：终端文件管理（SSH 或 Agent 在线）、面板本机
 const canLocate = (h: HostMeta) => h.local || isSshHost(h) || h.online
 const locatableHosts = () => hosts.value.filter(canLocate)
 

@@ -64,6 +64,7 @@ type client struct {
 	transferMu sync.Mutex
 	sources    map[string]context.CancelFunc
 	sinks      map[string]*transferSinkSession
+	fsStreams  map[string]context.CancelFunc
 
 	// 交互式终端：一个 Agent 可同时承载少量 shell 会话。
 	shellMu sync.Mutex
@@ -539,6 +540,10 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 		return c.fsReadCmd(p)
 	case "fs_write":
 		return c.fsWriteCmd(p)
+	case "fs_manage":
+		return c.fsManageCmd(p)
+	case "fs_stream":
+		return c.fsStreamCmd(p)
 	case "transfer_source":
 		return c.transferSourceCmd(p)
 	case "transfer_sink":

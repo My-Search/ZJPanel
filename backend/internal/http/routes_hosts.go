@@ -17,7 +17,6 @@ import (
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/panelself"
-	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
 )
 
@@ -297,15 +296,7 @@ func (s *Server) registerHostRoutes() {
 		if h.Name == "" {
 			h.Name = req.Host
 		}
-		if req.Password != "" {
-			h.PasswordEnc = s.box.SealCtx(pkg.CtxSSHPassword, req.Password)
-		}
-		if req.PrivateKey != "" {
-			h.PrivateKeyEnc = s.box.SealCtx(pkg.CtxSSHPrivateKey, req.PrivateKey)
-		}
-		if req.Passphrase != "" {
-			h.PassphraseEnc = s.box.SealCtx(pkg.CtxSSHPassphrase, req.Passphrase)
-		}
+		applyHostSecretFields(s.box, &h, req.Password, req.PrivateKey, req.Passphrase)
 		if h.AgentStatus == "" {
 			h.AgentStatus = "none"
 		}

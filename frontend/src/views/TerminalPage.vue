@@ -6,7 +6,7 @@
         <template #overlay>
           <a-menu>
             <a-menu-item v-for="h in hosts" :key="h.id" @click="newSsh(h)">
-              {{ t('terminal.hostOption', { name: h.name, addr: h.username + '@' + h.host + ':' + h.port }) }}
+              {{ t('terminal.hostOption', { name: h.name, addr: h.authType === 'none' ? (h.host ? h.host + ' · Agent' : 'Agent') : h.username + '@' + h.host + ':' + h.port }) }}
             </a-menu-item>
             <a-menu-item v-if="!hosts.length" disabled>{{ t('terminal.noHosts') }}</a-menu-item>
           </a-menu>
@@ -55,7 +55,7 @@
             <a-space>
               <a-button size="small" @click="openHostEditor(record)">{{ t('common.edit') }}</a-button>
               <a-button size="small" :loading="installingId === record.id" @click="injectAgent(record)">{{ t('terminal.hosts.installAgent') }}</a-button>
-              <a-button size="small" :loading="testingId === record.id" @click="testHost(record)">{{ t('terminal.hosts.test') }}</a-button>
+              <a-button size="small" :disabled="record.authType === 'none'" :loading="testingId === record.id" @click="testHost(record)">{{ t('terminal.hosts.test') }}</a-button>
               <a-popconfirm :title="t('terminal.hosts.deleteConfirm')" @confirm="delHost(record)"><a-button size="small" danger>{{ t('common.delete') }}</a-button></a-popconfirm>
             </a-space>
           </template>
@@ -81,10 +81,15 @@
         <a-form-item v-if="editHost.authType === 'password'" :label="t('terminal.hosts.password')">
           <a-input-password v-model:value="editHost.password" />
         </a-form-item>
-        <template v-else>
-          <a-form-item :label="t('terminal.hosts.privateKey')"><a-textarea v-model:value="editHost.privateKey" :rows="5" /></a-form-item>
+        <template v-else-if="editHost.authType === 'key'">
+          <a-form-item :label="t('terminal.hosts.privateKey')">
+            <a-textarea v-model:value="editHost.privateKey" :rows="5" :placeholder="t('terminal.hosts.privateKeyPlaceholder')" />
+          </a-form-item>
           <a-form-item :label="t('terminal.hosts.passphrase')"><a-input-password v-model:value="editHost.passphrase" /></a-form-item>
         </template>
+        <a-form-item v-else :label="t('terminal.hosts.authType')">
+          <div class="dim" style="font-size: 12px">{{ t('terminal.hosts.agentOnlyHint') }}</div>
+        </a-form-item>
       </a-form>
     </a-modal>
   </a-card>
@@ -153,15 +158,20 @@ const termBoxes = new Map<string, HTMLElement>()
 
 const hostCols = computed(() => [
   { title: t('common.name'), dataIndex: 'name', key: 'name', width: 140 },
-  { title: t('terminal.hosts.addr'), key: 'addr', width: 220, customRender: (o: any) => `${o.record.username}@${o.record.host}:${o.record.port}` },
-  { title: t('terminal.hosts.auth'), dataIndex: 'authType', key: 'authType', width: 80 },
+  { title: t('terminal.hosts.addr'), key: 'addr', width: 220, customRender: (o: any) => o.record.authType === 'none' ? (o.record.host ? o.record.host + ' · Agent' : 'Agent') : `${o.record.username || 'root'}@${o.record.host}:${o.record.port}` },
+  {
+    title: t('terminal.hosts.auth'), dataIndex: 'authType', key: 'authType', width: 80,
+    customRender: (o: any) => o.record.authType === 'key' ? t('terminal.hosts.authKey')
+      : o.record.authType === 'none' ? 'Agent' : t('terminal.hosts.authPassword'),
+  },
   { title: t('common.actions'), key: 'action', width: 200 },
 ])
 
-// 认证方式下拉：标签走 i18n，值仍是后端约定
+// 认证方式下拉：标签走 i18n，值仍是后端约定；纯 Agent 主机保留 none 选项避免保存时误改密码
 const authOptions = computed(() => [
   { label: t('terminal.hosts.authPassword'), value: 'password' },
   { label: t('terminal.hosts.authKey'), value: 'key' },
+  ...(editHost.value?.authType === 'none' ? [{ label: t('terminal.hosts.authAgentOnly'), value: 'none' }] : []),
 ])
 
 const setTermBox = (id: string, el: any) => { if (el) termBoxes.set(id, el as HTMLElement) }
@@ -516,9 +526,7 @@ const restoreSessions = async () => {
   // 清理 localStorage 中不再有对应后端会话的孤立快照
   cleanOrphanSnapshots((list || []).map((s: any) => s.id))
   for (const s of list || []) {
-    // Agent 交互终端会话归属主机页「终端」Tab，多标签 SSH 页不接管（也没有 SFTP 文件面板）。
-    if (s.kind === 'agent') continue
-    // 本地会话标签由后端存成固定中文，恢复时按当前语言重写；SSH 标签是主机名，不可译
+    // 本地与远程（SSH/Agent）常驻会话均恢复：Agent 终端现在也支持文件管理，标签归属统一在终端页。
     const tab = addTab(s.kind === 'local' ? t('terminal.local') : s.label)
     tab.sessionId = s.id // 关键：attach 必须带会话 ID——此前遗漏导致刷新恢复永远报「会话不存在」
     tab.down = !!s.disconnected

@@ -208,7 +208,8 @@ func (s *Server) createTerminalSession(tc *termConn, msg map[string]any) *termin
 	kind, _ := msg["kind"].(string)
 	switch kind {
 	case "ssh":
-		newSess, err = s.Term.CreateSSH(uint(numOf(msg["hostId"])))
+		// Agent 在线时优先走 Agent（不依赖 SSH 密码/密钥，改密码/换密钥后仍可用），离线回退 SSH。
+		newSess, err = s.Term.CreatePreferred(uint(numOf(msg["hostId"])))
 	case "agent":
 		newSess, err = s.Term.CreateAgent(uint(numOf(msg["hostId"])))
 	case "local":

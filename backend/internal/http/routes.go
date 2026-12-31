@@ -612,15 +612,21 @@ func (s *Server) registerSshRoutes() {
 	g := s.r.Group("/api/ssh", s.auth.Require())
 	g.GET("/hosts", func(c *gin.Context) {
 		var list []model.SshHost
-		// 终端页只列真正可用 SSH 的主机：Agent 命令安装的主机 authType=none，
-		// 走主机页的「Agent 终端」，列到这里只会点开即失败。
-		s.db.Where("(local = ? OR local IS NULL) AND auth_type IN ?", false, []string{"password", "key"}).
-			Order("id").Find(&list)
+		// 终端页列出所有非本机主机：有 SSH 凭据的主机以及已安装 Agent 的主机（纯 Agent 主机
+		// authType=none 也能在 Agent 在线时直接开终端与文件管理，不再隐藏）。
+		s.db.Where("(local = ? OR local IS NULL)", false).Order("id").Find(&list)
 		items := []map[string]any{}
 		for _, h := range list {
+			online := s.Agent != nil && s.Agent.Online(h.ID)
+			// 既没有 SSH 地址、Agent 又未上线的引导占位主机不在终端页展示（点开会失败）；
+			// 在线的纯 Agent 主机（命令安装时 host 可能为空）正常展示并可直接开 Agent 终端。
+			if strings.TrimSpace(h.Host) == "" && !online {
+				continue
+			}
 			items = append(items, map[string]any{
 				"id": h.ID, "name": h.Name, "host": h.Host, "port": h.Port,
 				"username": h.Username, "authType": h.AuthType, "createdAt": h.CreatedAt,
+				"online": online, "agentStatus": h.AgentStatus, "os": h.OS,
 			})
 		}
 		c.JSON(http.StatusOK, items)
@@ -637,39 +643,57 @@ func (s *Server) registerSshRoutes() {
 			PrivateKey string `json:"privateKey"`
 			Passphrase string `json:"passphrase"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.Host == "" || req.Username == "" {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, "ssh.host_required", nil)
+			return
+		}
+		h := model.SshHost{}
+		if req.ID > 0 {
+			// 必须先查出已有记录再覆盖新字段：先构造 h 再 First(&h) 会把新 AuthType/名称/端口/用户名
+			// 整行冲回旧库值（「切密钥保存后再编辑仍显示密码」的根因）。
+			if err := s.db.First(&h, req.ID).Error; err != nil {
+				fail(c, http.StatusBadRequest, "ssh.host_not_found", nil)
+				return
+			}
+		}
+		// 纯 Agent（none）主机可能没有 SSH 地址（一键命令安装），其余认证方式必须填主机地址与用户名。
+		if (req.AuthType != "none" && strings.TrimSpace(req.Host) == "") ||
+			(req.AuthType != "none" && strings.TrimSpace(req.Username) == "") {
 			fail(c, http.StatusBadRequest, "ssh.host_required", nil)
 			return
 		}
 		if req.Port <= 0 {
 			req.Port = 22
 		}
-		if req.AuthType != "password" && req.AuthType != "key" {
-			req.AuthType = "password"
+		if req.AuthType != "password" && req.AuthType != "key" && req.AuthType != "none" {
+			if req.ID == 0 || h.AuthType == "none" {
+				req.AuthType = "password"
+			} else {
+				req.AuthType = h.AuthType
+			}
 		}
-		if req.AuthType == "password" && req.Password == "" && req.ID == 0 {
+		h.Name, h.Host, h.Port, h.Username, h.AuthType = req.Name, req.Host, req.Port, req.Username, req.AuthType
+		if h.Name == "" {
+			h.Name = req.Host
+		}
+		if h.Port == 0 {
+			h.Port = 22
+		}
+		if h.Username == "" {
+			h.Username = "root"
+		}
+		// 切换认证方式后库里必须存有对应凭据（新建或从 none/key 切到 password 等场景）
+		if req.AuthType == "password" && req.Password == "" && h.PasswordEnc == "" {
 			fail(c, http.StatusBadRequest, "ssh.password_required", nil)
 			return
 		}
-		if req.AuthType == "key" && req.PrivateKey == "" && req.ID == 0 {
+		if req.AuthType == "key" && req.PrivateKey == "" && h.PrivateKeyEnc == "" {
 			fail(c, http.StatusBadRequest, "ssh.private_key_required", nil)
 			return
 		}
-		h := model.SshHost{ID: req.ID, Name: req.Name, Host: req.Host, Port: req.Port, Username: req.Username, AuthType: req.AuthType}
-		if req.ID > 0 {
-			if err := s.db.First(&h, req.ID).Error; err != nil {
-				fail(c, http.StatusBadRequest, "ssh.host_not_found", nil)
-				return
-			}
-		}
-		if req.Password != "" {
-			h.PasswordEnc = s.box.SealCtx(pkg.CtxSSHPassword, req.Password)
-		}
-		if req.PrivateKey != "" {
-			h.PrivateKeyEnc = s.box.SealCtx(pkg.CtxSSHPrivateKey, req.PrivateKey)
-		}
-		if req.Passphrase != "" {
-			h.PassphraseEnc = s.box.SealCtx(pkg.CtxSSHPassphrase, req.Passphrase)
+		applyHostSecretFields(s.box, &h, req.Password, req.PrivateKey, req.Passphrase)
+		if h.AgentStatus == "" {
+			h.AgentStatus = "none"
 		}
 		if err := s.db.Save(&h).Error; err != nil {
 			failErr(c, http.StatusInternalServerError, "ssh.save_failed", err)
@@ -698,6 +722,23 @@ func (s *Server) registerSshRoutes() {
 		_ = client.Close()
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
+}
+
+// applyHostSecretFields 把非空的密码/私钥/口令加密写入主机；传入新私钥但未填口令时清空旧口令，
+// 防止旧 passphrase 残留导致无密码的新私钥按旧口令解析失败。
+func applyHostSecretFields(box *pkg.SecretBox, h *model.SshHost, password, privateKey, passphrase string) {
+	if password != "" {
+		h.PasswordEnc = box.SealCtx(pkg.CtxSSHPassword, password)
+	}
+	if privateKey != "" {
+		h.PrivateKeyEnc = box.SealCtx(pkg.CtxSSHPrivateKey, privateKey)
+		if passphrase == "" {
+			h.PassphraseEnc = ""
+		}
+	}
+	if passphrase != "" {
+		h.PassphraseEnc = box.SealCtx(pkg.CtxSSHPassphrase, passphrase)
+	}
 }
 
 // ===================== 终端会话管理（刷新恢复标签用） =====================

@@ -68,6 +68,8 @@ var securityEventKinds = map[string]bool{
 var quietKinds = map[string]bool{
 	"fs_list":        true,
 	"fs_read":        true, // 文件内容不进 agent_commands（体积大且可能含敏感数据）
+	"fs_manage":      true, // 文件面板操作（含文本内容）不落指令表，避免膨胀与敏感内容落库
+	"fs_stream":      true, // 流式传输参数只含路径/ticket，且数据面走 HTTP 异步完成
 	"processes":      true, // 进程页按秒轮询，落库/广播会造成自激刷新与指令历史膨胀
 	"portfwd_status": true,
 	"relay_accept":   true,
@@ -161,6 +163,10 @@ type Service struct {
 	sampleMu sync.Mutex
 	sampleAt map[uint]time.Time
 	pruneAt  time.Time
+
+	// 面板↔Agent 文件管理流式桥（内存态一次性 ticket + 活跃会话）。
+	fsBridgeMu sync.Mutex
+	fsBridge   map[string]*fsBridgeSession
 }
 
 // tunnelMTU 隧道 MTU，与 mesh 包保持一致（1420）。

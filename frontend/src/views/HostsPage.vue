@@ -594,10 +594,11 @@ const meshPillTitle = (h: any) => {
 // Windows 主机默认不开 SSH 服务，Agent 在线时优先 ConPTY（更可靠）；
 // 只有 Windows + Agent 不在线时才退回用户自己填的 SSH 凭据。
 const useSshTerminal = (h: any) => {
-  if (!h) return false
-  if (h.authType !== 'password' && h.authType !== 'key') return false
-  if (String(h.os || '').toLowerCase() !== 'windows') return true
-  return !h.online
+  if (!h || h.local) return false
+  // Agent 在线时优先走 Agent 终端（不依赖 SSH 密码/密钥，主机改密码或换密钥后仍可用）；
+  // Agent 离线时才优先 SSH（后端 CreatePreferred 也会做同样的优选与回退兜底）。
+  if (h.online) return false
+  return h.authType === 'password' || h.authType === 'key'
 }
 
 const hosts = ref<any[]>([])

@@ -19,9 +19,9 @@
           <!-- 地址栏：整行路径，末端内嵌「输入路径跳转」入口 -->
           <div class="fm-path">
             <template v-if="!pathEditing">
-              <a-breadcrumb class="fm-crumb" separator="/">
+              <a-breadcrumb class="fm-crumb" :separator="sep">
                 <a-breadcrumb-item>
-                  <a class="fm-crumb-link fm-crumb-root" :title="t('terminal.file.root')" @click="nav('/')">
+                  <a class="fm-crumb-link fm-crumb-root" :title="t('terminal.file.root')" @click="nav(rootNavTarget)">
                     <HomeOutlined /> {{ t('terminal.file.root') }}
                   </a>
                 </a-breadcrumb-item>
@@ -36,7 +36,7 @@
               </button>
             </template>
             <a-input v-else ref="pathInputRef" v-model:value="pathInput" class="fm-path-input" size="small"
-              placeholder="/etc/nginx/nginx.conf" @press-enter="submitPath" @blur="pathEditing = false">
+              :placeholder="pathPlaceholder" @press-enter="submitPath" @blur="pathEditing = false">
               <template #suffix><span class="fm-dim">{{ t('terminal.file.pathEnter') }}</span></template>
             </a-input>
           </div>
@@ -44,8 +44,8 @@
           <!-- 工具栏：导航组 | 新建组，右侧补当前条目数 -->
           <div class="fm-bar">
             <div class="fm-tools">
-              <button type="button" class="fm-tool" :disabled="path === '/'" :title="t('terminal.file.up')" :aria-label="t('terminal.file.up')"
-                @click="nav(parentPath(path))">
+              <button type="button" class="fm-tool" :disabled="!canGoUp" :title="t('terminal.file.up')" :aria-label="t('terminal.file.up')"
+                @click="goUp">
                 <ArrowUpOutlined />
               </button>
               <button type="button" class="fm-tool" :class="{ 'is-busy': loading }" :title="t('common.refresh')" :aria-label="t('common.refresh')"
@@ -87,7 +87,7 @@
             <div class="fm-error-text">{{ error }}</div>
           </div>
           <a-button size="small" @click="load">{{ t('common.retry') }}</a-button>
-          <a-button size="small" :disabled="path === '/'" @click="nav(parentPath(path))">{{ t('terminal.file.up') }}</a-button>
+          <a-button size="small" :disabled="!canGoUp" @click="goUp">{{ t('terminal.file.up') }}</a-button>
         </div>
 
         <div v-else class="fm-table">
@@ -193,7 +193,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, getQuiet, post, upload } from '../api'
 import { fmtBytes, fmtDateTime, fmtShortClock } from '../utils/format'
-import { baseName, cleanPath, collapsePath, joinPath, parentPath } from '../utils/posixPath'
+import { cleanPath } from '../utils/posixPath'
 import {
   ArrowUpOutlined, ReloadOutlined, EyeOutlined, EyeInvisibleOutlined, FileAddOutlined,
   FolderAddOutlined, UploadOutlined, FolderOutlined, FileOutlined, MoreOutlined,
@@ -201,7 +201,7 @@ import {
 } from '@ant-design/icons-vue'
 import AceEditor from './AceEditor.vue'
 
-interface FEntry { name: string; size: number; perm: string; mode: string; modTime: string; isDir: boolean }
+interface FEntry { name: string; path?: string; size: number; perm: string; mode: string; modTime: string; isDir: boolean }
 
 const props = defineProps<{ hostId: number | null; initialPath?: string; initialSeq?: number; initialHostId?: number | null }>()
 const { t } = useI18n()
@@ -220,7 +220,10 @@ onMounted(() => {
 })
 onUnmounted(() => { panelRo?.disconnect(); panelRo = null })
 
-const path = ref('/')
+const path = ref('')
+const sep = ref('/')
+const roots = ref<string[]>(['/'])
+const curParent = ref('')
 const entries = ref<FEntry[]>([])
 // 外部跳转（Agent 消息入口）指定要定位的条目：进入所在目录后高亮并滚动到可见
 const highlight = ref('')
@@ -239,12 +242,59 @@ const confirm = ref<{ open: boolean; title: string; body: string; onOk: () => vo
 
 const api = (p: string) => `/api/sftp/hosts/${props.hostId}${p}`
 
-// ---- 路径工具（POSIX；远端一律绝对路径，见 utils/posixPath） ----
+// ---- 跨平台路径工具（sep 由后端按目标机平台下发；posixPath.ts 仅保留 Unix 语义） ----
+const isWinStr = (p: string) => sep.value === '\\' || /^[a-zA-Z]:[\\/]/.test(p || '') || (p || '').includes('\\')
+const cleanLocal = (raw: unknown) => {
+  const s = String(raw ?? '').replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim()
+  if (isWinStr(s)) {
+    const parts = s.replace(/\//g, '\\').split('\\').map(x => x.trim()).filter(Boolean)
+    if (!parts.length) return ''
+    return /^[a-zA-Z]:$/.test(parts[0]) ? parts.join('\\').replace(/^([a-zA-Z]:)$/, '$1\\') : parts.join('\\')
+  }
+  return cleanPath(s)
+}
+const collapseLocal = (p: string) => cleanLocal(p) || ''
+const parentLocal = (p: string) => {
+  const s = collapseLocal(p)
+  if (s.includes('\\')) {
+    const idx = s.lastIndexOf('\\')
+    if (idx < 0) return ''
+    if (idx === 2 && /^[a-zA-Z]:/.test(s)) return s.slice(0, 3) // C:\foo → C:\
+    return s.slice(0, idx)
+  }
+  const idx = s.lastIndexOf('/')
+  return idx <= 0 ? '/' : s.slice(0, idx)
+}
+const joinLocal = (dir: string, name: string) => {
+  const d = String(dir || '')
+  if (!d) return name
+  if (sep.value !== '\\') return d === '/' ? '/' + name : d.replace(/\/+$/, '') + '/' + name
+  const norm = d.replace(/\//g, '\\')
+  return (norm.endsWith('\\') ? norm : norm + '\\') + name
+}
+const baseNameLocal = (p: string) => collapseLocal(p).split(/[\\/]/).filter(Boolean).pop() || ''
+const rootNavTarget = computed(() => (roots.value.length > 1 ? '' : (roots.value[0] || '/')))
+const canGoUp = computed(() => (sep.value === '\\' ? path.value !== '' : path.value !== '/'))
+const pathPlaceholder = computed(() => (sep.value === '\\' ? 'C:\\Windows\\notepad.exe' : '/etc/nginx/nginx.conf'))
+
 const pathSegs = computed(() => {
   const segs: { name: string; path: string }[] = []
-  let acc = ''
-  for (const s of collapsePath(path.value).split('/').filter(Boolean)) {
-    acc += '/' + s
+  const cur = path.value
+  if (!cur || cur === '/') return segs
+  if (sep.value !== '\\') {
+    let acc = ''
+    for (const s of cur.split('/').filter(Boolean)) {
+      acc += '/' + s
+      segs.push({ name: s, path: acc })
+    }
+    return segs
+  }
+  const parts = cur.replace(/\//g, '\\').split('\\').filter(Boolean)
+  if (!parts.length) return segs
+  let acc = /^[a-zA-Z]:$/.test(parts[0]) ? parts[0] + '\\' : '\\' + parts[0]
+  segs.push({ name: parts[0], path: acc })
+  for (const s of parts.slice(1)) {
+    acc = acc.endsWith('\\') ? acc + s : acc + '\\' + s
     segs.push({ name: s, path: acc })
   }
   return segs
@@ -286,9 +336,15 @@ const load = async () => {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const r = await getQuiet<{ entries: FEntry[] }>(api('/list'), { path: target })
+    const query = target === '' && rootsOnlyPending ? { roots: 1 } : { path: target }
+    rootsOnlyPending = false
+    const r = await getQuiet<{ entries: FEntry[]; path?: string; parent?: string; roots?: string[]; sep?: string }>(api('/list'), query)
     if (seq !== loadSeq) return
     entries.value = r.entries || []
+    if (r.sep) sep.value = r.sep
+    if (Array.isArray(r.roots) && r.roots.length) roots.value = r.roots
+    curParent.value = typeof r.parent === 'string' ? r.parent : ''
+    if (typeof r.path === 'string') path.value = r.path
     error.value = ''
     // 刷新后目标条目已被删/改名：保留高亮会误导，直接清掉
     if (highlight.value && !entries.value.some(e => e.name === highlight.value)) highlight.value = ''
@@ -303,12 +359,27 @@ const load = async () => {
   }
 }
 
+let rootsOnlyPending = false
+
 const nav = (p: string) => {
-  path.value = collapsePath(p)
+  rootsOnlyPending = false
+  if (isWinStr(p)) sep.value = '\\'
+  path.value = collapseLocal(p)
   highlight.value = ''
   pathEditing.value = false
   error.value = ''
   void load()
+}
+
+// goUp 回上级：Windows 盘符根再向上进入盘符起点列表（后端 path=""），其余用后端返回的 parent。
+const goUp = () => {
+  if (sep.value === '\\' && curParent.value === '') {
+    rootsOnlyPending = true
+    path.value = ''
+    void load()
+    return
+  }
+  nav(curParent.value || parentLocal(path.value))
 }
 
 // 地址栏输入：文件路径也按「定位」处理（停在父目录并高亮），与消息里的路径行为一致
@@ -323,9 +394,9 @@ const submitPath = () => {
 // 旧实现靠列父目录猜类型：符号链接目录会被当成文件，父目录不可读时还会把文件当目录打开。
 const locate = async (raw: string) => {
   if (!props.hostId) return
-  const clean = cleanPath(raw)
+  const clean = cleanLocal(raw)
   const seq = ++loadSeq
-  if (clean === '/') { nav('/'); return }
+  if (!clean || clean === '/') { nav(clean || ''); return }
   loading.value = true
   error.value = ''
   try {
@@ -334,8 +405,8 @@ const locate = async (raw: string) => {
     loading.value = false
     if (r.stat?.isDir) { nav(clean); return }
     // 文件：进入所在目录并高亮该条目
-    path.value = parentPath(clean)
-    highlight.value = baseName(clean)
+    path.value = parentLocal(clean)
+    highlight.value = baseNameLocal(clean)
     pathEditing.value = false
     await load()
     if (!error.value && !highlight.value) {
@@ -348,7 +419,7 @@ const locate = async (raw: string) => {
     if (seq !== loadSeq) return
     loading.value = false
     // 目标打不开：面包屑不再停在打不开的路径上，退回父目录并把真实原因说清楚
-    const parent = parentPath(clean)
+    const parent = parentLocal(clean)
     if (parent !== clean) nav(parent)
     message.warning(t('terminal.file.locateFailed', { path: clean, error: errText(e, t('terminal.file.loadFailed')) }))
   }
@@ -356,11 +427,16 @@ const locate = async (raw: string) => {
 
 const rowClass = (rec: FEntry) => (rec.name === highlight.value ? 'fm-row-hit' : '')
 
-// 初始定位只对指定主机生效：之后用户手动切到其它 SSH 标签时从根目录开始，不用旧路径误导
+// 初始定位只对指定主机生效：之后用户手动切到其它主机标签时从默认起点开始，不用旧路径误导
 const applyInitial = () => {
   if (!props.hostId) return
-  const p = cleanPath(props.initialPath || '')
-  if (p === '/' || (props.initialHostId && props.initialHostId !== props.hostId)) { nav('/'); return }
+  sep.value = '/'
+  roots.value = ['/']
+  curParent.value = ''
+  rootsOnlyPending = false
+  const rawInit = (props.initialPath || '').trim()
+  const p = rawInit ? cleanLocal(rawInit) : ''
+  if (!p || (props.initialHostId && props.initialHostId !== props.hostId)) { nav(''); return }
   void locate(p)
 }
 
@@ -373,16 +449,16 @@ watch(() => props.initialSeq, () => {
 
 // rowOps: 双击进入目录 / 打开文件
 const rowOps = (rec: FEntry) => ({
-  onDblclick: () => { rec.isDir ? nav(joinPath(path.value, rec.name)) : openEditor(rec) },
+  onDblclick: () => { rec.isDir ? nav(joinLocal(path.value, rec.path || rec.name)) : openEditor(rec) },
 })
 
 const openEditor = async (rec: FEntry) => {
   try {
     const r = await get<{ read: { binary: boolean; content: string; size: number; truncated: boolean } }>(
-      api('/read'), { path: joinPath(path.value, rec.name) })
+      api('/read'), { path: joinLocal(path.value, rec.name) })
     const rd = r.read
     editing.value = {
-      path: joinPath(path.value, rec.name),
+      path: joinLocal(path.value, rec.name),
       content: rd.binary ? '' : rd.content,
       original: rd.binary ? '' : rd.content,
       binary: rd.binary, truncated: rd.truncated,
@@ -415,7 +491,7 @@ const closeEditor = () => { editing.value = null }
 
 // ---- 行操作 ----
 const rowAction = (key: string, rec: FEntry) => {
-  const full = joinPath(path.value, rec.name)
+  const full = joinLocal(path.value, rec.name)
   switch (key) {
     case 'download': {
       const a = document.createElement('a')
@@ -429,7 +505,7 @@ const rowAction = (key: string, rec: FEntry) => {
       prompt.value = {
         open: true, title: t('terminal.file.rename'), placeholder: rec.name, hint: full, value: rec.name,
         onOk: async () => {
-          const np = joinPath(path.value, prompt.value.value)
+          const np = joinLocal(path.value, prompt.value.value)
           if (np === full) return
           await post(api('/rename'), { from: full, to: np })
           prompt.value.open = false
@@ -452,7 +528,7 @@ const rowAction = (key: string, rec: FEntry) => {
       const dest = key === 'zip' ? full + '.zip' : full + '.tar.gz'
       message.loading({ content: t('terminal.file.compressing'), key: 'cmprs' })
       post(api('/compress'), { paths: [full], format: key, dest })
-        .then(() => { message.success({ content: t('terminal.file.compressDone', { name: baseName(dest) }), key: 'cmprs' }); load() })
+        .then(() => { message.success({ content: t('terminal.file.compressDone', { name: baseNameLocal(dest) }), key: 'cmprs' }); load() })
         .catch(() => message.error({ content: t('terminal.file.compressFailed'), key: 'cmprs' }))
       break
     }
@@ -486,7 +562,7 @@ const promptNew = (kind: 'file' | 'dir') => {
     onOk: async () => {
       const name = prompt.value.value.trim()
       if (!name) return
-      const full = joinPath(path.value, name)
+      const full = joinLocal(path.value, name)
       if (kind === 'file') {
         await post(api('/touch'), { path: full })
         prompt.value.open = false
@@ -534,7 +610,7 @@ const uploadFiles = async (items: { file: File; relativePath: string }[]) => {
     prog.currentName = item.relativePath
     prog.percent = Math.round((prog.current - 1) / prog.total * 100)
     try {
-      await upload(api('/upload') + `?path=` + encodeURIComponent(joinPath(path.value, item.relativePath)), item.file)
+      await upload(api('/upload') + `?path=` + encodeURIComponent(joinLocal(path.value, item.relativePath)), item.file)
     } catch {
       prog.failCount++
       prog.failed = true

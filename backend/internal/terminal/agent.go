@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"log/slog"
 
 	"zjpanel/backend/internal/model"
 )
@@ -15,11 +16,51 @@ type AgentShell interface {
 	CloseShell(hostID uint, id string)
 }
 
+// agentPresence 由实现了 AgentShell 的 agent.Service 通过类型断言自动提供，
+// 用于「Agent 在线时优先走 Agent 终端」的路由判断。
+type agentPresence interface {
+	Online(hostID uint) bool
+	Supports(hostID uint, cap string) bool
+}
+
 // SetAgentShell 注入 Agent shell 能力（boot 装配时调用）。
 func (m *Manager) SetAgentShell(a AgentShell) {
 	m.mu.Lock()
 	m.agentShell = a
+	m.agentPresence, _ = a.(agentPresence)
 	m.mu.Unlock()
+}
+
+// CanUseAgent 报告主机的 Agent 当前是否可承载交互式 shell（在线且具备 shell 能力位）。
+func (m *Manager) CanUseAgent(hostID uint) bool {
+	m.mu.Lock()
+	as, pres := m.agentShell, m.agentPresence
+	m.mu.Unlock()
+	return as != nil && pres != nil && pres.Online(hostID) && pres.Supports(hostID, "shell")
+}
+
+// CreatePreferred 创建远程主机终端会话：Agent 在线且支持 shell 时优先走 Agent
+// （主机改密码、换 SSH 密钥均不影响，也免去 SSH 认证失败白等超时）；否则回退 SSH。
+// 若 Agent 打开 shell 瞬时失败且主机配了 SSH 凭据，再兜底尝试一次 SSH。
+func (m *Manager) CreatePreferred(hostID uint) (*Session, error) {
+	var host model.SshHost
+	if err := m.db.First(&host, hostID).Error; err != nil {
+		return nil, fmt.Errorf("主机不存在")
+	}
+	if host.Local {
+		return m.CreateLocal()
+	}
+	if m.CanUseAgent(hostID) {
+		sess, err := m.CreateAgent(hostID)
+		if err == nil {
+			return sess, nil
+		}
+		slog.Warn("Agent 终端打开失败，回退 SSH", "hostId", hostID, "err", err)
+		if host.AuthType != "password" && host.AuthType != "key" {
+			return nil, err
+		}
+	}
+	return m.CreateSSH(hostID)
 }
 
 // CreateAgent 通过主机 Agent 打开交互式 shell。

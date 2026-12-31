@@ -87,10 +87,12 @@ const { ui, current: termTheme } = useTermTheme()
 const { t } = useI18n()
 const router = useRouter()
 const isLocal = computed(() => !!props.local)
-const isAgent = computed(() => !isLocal.value && props.transport === 'agent')
+// 真实会话通道以服务端 created 回执为准：后端在 Agent 在线时会把 'ssh' 请求提升为 Agent 会话。
+const sessionKind = ref<string>(props.transport === 'agent' ? 'agent' : 'ssh')
+const isAgent = computed(() => !isLocal.value && sessionKind.value === 'agent')
 const isWindows = computed(() => (props.os || '').toLowerCase() === 'windows')
-// 文件面板走 SFTP（/api/sftp/hosts/:id）：必须有 SSH 凭据，且目标不是 Windows。
-const filePanelAvailable = computed(() => !isLocal.value && !isAgent.value && !isWindows.value)
+// 文件面板统一走后端（Agent 在线走 Agent，否则 SSH SFTP）：非本机即可用；纯 SSH 的 Windows 老行为无 SFTP 面板，仅 Agent 会话开放。
+const filePanelAvailable = computed(() => !isLocal.value && (!isWindows.value || isAgent.value))
 const hostId = computed(() => props.hostId)
 
 const termEl = ref<HTMLElement>()
@@ -279,7 +281,7 @@ const connect = (fresh: boolean) => {
     if (fresh || !sessionId) {
       sock.send(JSON.stringify(props.local || !hostId.value
         ? { type: 'create', kind: 'local' }
-        : { type: 'create', kind: isAgent.value ? 'agent' : 'ssh', hostId: hostId.value }))
+        : { type: 'create', kind: 'ssh', hostId: hostId.value }))
     } else {
       attached = true
       sock.send(JSON.stringify({ type: 'attach', sessionId, since: consumed > 0 ? consumed : undefined }))
@@ -303,6 +305,7 @@ const connect = (fresh: boolean) => {
     switch (msg.type) {
       case 'created':
         sessionId = msg.session?.id || ''
+        if (msg.session?.kind) sessionKind.value = msg.session.kind
         boundKey = sessKey()
         state.value = 'online'
         consumed = msg.offset || 0
