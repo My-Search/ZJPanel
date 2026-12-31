@@ -3,6 +3,7 @@ package site
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -150,6 +151,34 @@ func TestSiteCommitFailureRestoresCertificateAndConfig(t *testing.T) {
 		if b, err := os.ReadFile(path); err != nil || string(b) != want {
 			t.Errorf("%s 未还原: %q %v", path, b, err)
 		}
+	}
+}
+
+func TestRefreshPanelSecurityIncludeSwitchesAdvancedConf(t *testing.T) {
+	s, _ := newChangeTest(t)
+	s.cfg.Port = 9000
+	panel, err := s.Create(SaveReq{Domain: "panel.example.test", Type: "proxy", Upstream: "127.0.0.1:9000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := s.ng.AvailablePath(panel.Domain)
+	legacy := "server {\n    listen 80;\n    server_name panel.example.test;\n" + nginx.SecurityIncludeLine(s.cfg.NginxPrefix) + "\n}\n"
+	if err := os.WriteFile(path, []byte(legacy), 0644); err != nil {
+		t.Fatal(err)
+	}
+	changed := s.RefreshPanelSecurityInclude()
+	if len(changed) != 1 || changed[0] != panel.Domain {
+		t.Fatalf("应刷新面板反代站点: %v", changed)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), nginx.PanelSecurityIncludeRel) || strings.Contains(string(got), nginx.SecurityIncludeRel) {
+		t.Fatalf("管理面 conf 应切换到不含 Edge WAF 的 include:\n%s", got)
+	}
+	if again := s.RefreshPanelSecurityInclude(); len(again) != 0 {
+		t.Fatalf("重复刷新不应再改动: %v", again)
 	}
 }
 

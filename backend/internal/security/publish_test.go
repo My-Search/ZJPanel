@@ -89,6 +89,10 @@ func TestConcurrentBanAndPolicyChanges(t *testing.T) {
 	if strings.Contains(inc, "return 444") || !strings.Contains(inc, "limit_req zone=zjp_cc;") || strings.Contains(inc, "burst=0") {
 		t.Fatal("observe bans must not disable global CC or render invalid burst=0")
 	}
+	panelInc := s.panelSecurityInclude(inc)
+	if strings.Contains(panelInc, "edge-*.inc") || !strings.Contains(panelInc, "limit_req zone=zjp_cc;") {
+		t.Fatalf("panel include should keep base security without Edge WAF: %s", panelInc)
+	}
 	p.BlockIPs = []Block{}
 	if err := s.SetPolicy(p); err != nil || len(s.PolicyCopy().BlockIPs) != 0 {
 		t.Fatal("explicit reset", err)

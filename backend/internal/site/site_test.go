@@ -1,9 +1,11 @@
 package site
 
 import (
+	"net"
 	"strings"
 	"testing"
 
+	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/pkg"
 )
 
@@ -91,5 +93,30 @@ func TestIsPanelUpstream(t *testing.T) {
 		if s.isPanelUpstream(u) {
 			t.Errorf("%q 不应识别为面板自身", u)
 		}
+	}
+	// 容器 host 网络下反代常写本机网卡网关地址（如 172.17.0.1），不能只认回环。
+	addrs, err := net.InterfaceAddrs()
+	if err == nil {
+		for _, a := range addrs {
+			ip, _, e := net.ParseCIDR(a.String())
+			if e == nil && ip.To4() != nil && !ip.IsLoopback() {
+				if !IsPanelUpstream(ip.String()+":9000", 9000) {
+					t.Errorf("本机网卡地址 %s 应识别为面板自身", ip)
+				}
+				break
+			}
+		}
+	}
+}
+
+func TestPanelSiteUsesPanelSecurityInclude(t *testing.T) {
+	s := &Service{cfg: &pkg.Config{Port: 9000, NginxPrefix: "/etc/nginx"}}
+	conf := s.ensureSecurityInclude(s.GenerateProxyConf("panel.example.com", "172.17.0.1:9000", true, "/c.pem", "/k.pem"), true)
+	if !strings.Contains(conf, nginx.PanelSecurityIncludeRel) || strings.Contains(conf, nginx.SecurityIncludeRel) {
+		t.Fatalf("面板站点应使用不含 Edge WAF 的安全片段:\n%s", conf)
+	}
+	business := s.ensureSecurityInclude(s.GenerateProxyConf("app.example.com", "172.17.0.1:3000", false, "", ""), false)
+	if !strings.Contains(business, nginx.SecurityIncludeRel) {
+		t.Fatalf("普通业务站点仍应使用完整安全片段:\n%s", business)
 	}
 }

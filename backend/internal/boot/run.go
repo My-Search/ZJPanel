@@ -277,10 +277,13 @@ func Run() error {
 	// 面板反代站点的 conf 模板带流式数据面指令（关请求缓冲，避免上传落盘到容器）。
 	// 模板升级后老站点 conf 不会自己变，这里对账一次；必须排在安全策略下发之后——
 	// 站点 conf include 了 zjp-security/server.inc，首次启动该文件还没生成时 reload 会失败。
-	if changed := siteSvc.RefreshPanelProxyConfs(); len(changed) > 0 {
-		slog.Info("已刷新面板反代站点 conf", "domains", strings.Join(changed, ","))
+	changed := siteSvc.RefreshPanelProxyConfs()
+	panelChanged := siteSvc.RefreshPanelSecurityInclude()
+	if len(changed)+len(panelChanged) > 0 {
+		domains := append(changed, panelChanged...)
+		slog.Info("已刷新面板站点安全配置", "domains", strings.Join(domains, ","))
 		if _, err := nginxSvc.Reload(); err != nil {
-			slog.Warn("刷新面板反代站点后 reload 失败", "err", err)
+			slog.Warn("刷新面板站点配置后 reload 失败", "err", err)
 		}
 	}
 

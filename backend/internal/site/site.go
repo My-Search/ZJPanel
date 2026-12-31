@@ -100,9 +100,11 @@ func (s *Service) headersBlock(upstream string) string {
         proxy_send_timeout %s;%s`, readTimeout, sendTimeout, extra)
 }
 
-// isPanelUpstream 判断反代目标是否指向面板自己（回环地址 + 面板端口）。
+// IsPanelUpstream 判断反代目标是否指向面板自己（本机地址 + 面板端口）。
 // upstream 允许带路径前缀（如 127.0.0.1:9000/api），这里先剥掉再解析。
-func (s *Service) isPanelUpstream(upstream string) bool {
+// 本机地址除回环外还包含本机网卡地址（如 Docker 桥接网关 172.17.0.1），
+// 容器 host 网络部署时面板反代站点常写成网关地址，只认回环会漏判。
+func IsPanelUpstream(upstream string, panelPort int) bool {
 	hp := upstream
 	if i := strings.Index(hp, "/"); i >= 0 {
 		hp = hp[:i]
@@ -111,7 +113,7 @@ func (s *Service) isPanelUpstream(upstream string) bool {
 	if err != nil {
 		return false
 	}
-	if port != strconv.Itoa(s.cfg.Port) {
+	if port != strconv.Itoa(panelPort) {
 		return false
 	}
 	host = strings.Trim(host, "[]")
@@ -119,7 +121,33 @@ func (s *Service) isPanelUpstream(upstream string) bool {
 		return true
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	local, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range local {
+		switch v := addr.(type) {
+		case *net.IPNet:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		case *net.IPAddr:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) isPanelUpstream(upstream string) bool {
+	return IsPanelUpstream(upstream, s.cfg.Port)
 }
 
 // RefreshPanelProxyConfs 按当前模板重写「反代到面板自身」的站点 conf（仅非高级模式）。
@@ -591,6 +619,62 @@ func (s *Service) ensureSiteSSL(site *model.Site) error {
 	return nil
 }
 
+func (s *Service) isPanelSite(site *model.Site) bool {
+	return site != nil && site.Type == "proxy" && s.isPanelUpstream(site.Upstream)
+}
+
+func (s *Service) ensureSecurityInclude(content string, panel bool) string {
+	if panel {
+		return nginx.EnsurePanelSecurityInclude(content, s.cfg.NginxPrefix)
+	}
+	return nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+}
+
+// RefreshPanelSecurityInclude 把反代到面板自身的站点（含高级模式手写 conf）切换到
+// 不含 Edge WAF 的管理面安全片段，避免策略误判把面板 API 一起拦截导致无法自救。
+func (s *Service) RefreshPanelSecurityInclude() []string {
+	var sites []model.Site
+	if err := s.db.Where("type = ?", "proxy").Find(&sites).Error; err != nil {
+		slog.Warn("读取站点列表失败，跳过管理面安全片段刷新", "err", err)
+		return nil
+	}
+	var changed []string
+	for i := range sites {
+		st := &sites[i]
+		if !s.isPanelUpstream(st.Upstream) {
+			continue
+		}
+		paths := []string{s.ng.AvailablePath(st.Domain)}
+		if _, err := os.Stat(s.ng.MaintenancePath(st.Domain)); err == nil {
+			paths = append(paths, s.ng.MaintenancePath(st.Domain))
+		}
+		updated := false
+		for _, path := range paths {
+			old, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			content := string(old)
+			next := nginx.EnsurePanelSecurityInclude(content, s.cfg.NginxPrefix)
+			if next == content {
+				continue
+			}
+			if err := os.WriteFile(path, []byte(next), 0o644); err != nil {
+				slog.Warn("刷新管理面安全片段失败", "domain", st.Domain, "path", path, "err", err)
+				continue
+			}
+			updated = true
+		}
+		if updated {
+			if err := s.syncEnabledCopy(st.Domain); err != nil {
+				slog.Warn("同步管理面启用配置失败", "domain", st.Domain, "err", err)
+			}
+			changed = append(changed, st.Domain)
+		}
+	}
+	return changed
+}
+
 func (s *Service) generateForSite(site *model.Site) string {
 	var content string
 	if site.Type == "static" {
@@ -598,8 +682,9 @@ func (s *Service) generateForSite(site *model.Site) string {
 	} else {
 		content = s.GenerateProxyConf(site.Domain, site.Upstream, site.SSL, site.SSLCertPath, site.SSLKeyPath)
 	}
-	// 注入安全策略 include（国家/IP 封禁 + CC 限速由安全中心统一渲染，站点只引用）
-	return nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+	// 注入安全策略 include（国家/IP 封禁 + CC 限速由安全中心统一渲染，站点只引用；
+	// 面板自身管理站点使用不含 Edge WAF 的片段）。
+	return s.ensureSecurityInclude(content, s.isPanelSite(site))
 }
 
 // Update 修改站点：非高级模式重新生成 conf；高级模式仅更新元数据。
@@ -730,7 +815,7 @@ func (s *Service) SetState(id uint, state string) error {
 // 维护态同样要注入安全策略 include：被攻击打进维护页后，封禁/CC 规则不能失效。
 func (s *Service) WriteMaintenanceConf(site *model.Site) error {
 	content := s.GenerateMaintenanceConf(site.Domain, site.SSL, site.SSLCertPath, site.SSLKeyPath)
-	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+	content = s.ensureSecurityInclude(content, s.isPanelSite(site))
 	return os.WriteFile(s.ng.MaintenancePath(site.Domain), []byte(content), 0o644)
 }
 
@@ -763,7 +848,7 @@ func (s *Service) SaveConf(id uint, content string) error {
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
-	return s.saveConfLocked(&site, nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix), true)
+	return s.saveConfLocked(&site, s.ensureSecurityInclude(content, s.isPanelSite(&site)), true)
 }
 
 func (s *Service) saveConfLocked(site *model.Site, content string, advanced bool) error {

@@ -9,12 +9,26 @@ import (
 )
 
 // SecurityIncludeRel 站点 conf 引用的安全策略片段（相对 NginxPrefix）。
-// 该文件由安全中心渲染：统一封禁判定 + CC 限速，站点 conf 只负责 include。
+// 该文件由安全中心渲染：统一封禁判定 + CC 限速 + Edge WAF，站点 conf 只负责 include。
 const SecurityIncludeRel = "zjp-security/server.inc"
+
+// PanelSecurityIncludeRel 反代到面板自身的管理站点专用片段：保留封禁判定与 CC 限速，
+// 但绝不包含 Edge WAF。Edge WAF 面向业务站点，规则误判时不能连管理面一起拦截，
+// 否则面板 API 被自己的策略 403 后将无法打开页面自救。
+const PanelSecurityIncludeRel = "zjp-security/server-panel.inc"
 
 // SecurityIncludeLine 生成注入到 server 块的 include 行。
 func SecurityIncludeLine(prefix string) string {
-	return fmt.Sprintf("    include %s;", filepath.ToSlash(filepath.Join(prefix, SecurityIncludeRel)))
+	return securityIncludeLine(prefix, SecurityIncludeRel)
+}
+
+// PanelSecurityIncludeLine 生成管理面站点专用的安全 include 行。
+func PanelSecurityIncludeLine(prefix string) string {
+	return securityIncludeLine(prefix, PanelSecurityIncludeRel)
+}
+
+func securityIncludeLine(prefix, rel string) string {
+	return fmt.Sprintf("    include %s;", filepath.ToSlash(filepath.Join(prefix, rel)))
 }
 
 // serverNameRe 只匹配真正的 server_name 指令行（行首可空白），
@@ -25,7 +39,23 @@ var serverNameRe = regexp.MustCompile(`(?m)^[ \t]*server_name[ \t]`)
 // 一个站点 conf 可能有 80/443 两个 server 块，只插第一个会导致 HTTPS 完全不受策略约束，
 // 所以这里按出现次数逐个检查；某块已有 include 时跳过该块，不因其它块已有就整份跳过。
 func EnsureSecurityInclude(content, prefix string) string {
-	line := SecurityIncludeLine(prefix) + "\n"
+	return ensureSecurityInclude(content, prefix, SecurityIncludeRel)
+}
+
+// EnsurePanelSecurityInclude 为管理面站点注入不含 Edge WAF 的安全 include。
+func EnsurePanelSecurityInclude(content, prefix string) string {
+	return ensureSecurityInclude(content, prefix, PanelSecurityIncludeRel)
+}
+
+func ensureSecurityInclude(content, prefix, rel string) string {
+	if rel == PanelSecurityIncludeRel {
+		// 管理面配置里如果还引用通用片段（含 Edge WAF），直接切换为管理面片段。
+		content = strings.ReplaceAll(content, SecurityIncludeRel, PanelSecurityIncludeRel)
+	}
+	line := securityIncludeLine(prefix, rel) + "\n"
+	hasInclude := func(s string) bool {
+		return strings.Contains(s, SecurityIncludeRel) || strings.Contains(s, PanelSecurityIncludeRel)
+	}
 	var b strings.Builder
 	rest := content
 	for {
@@ -37,7 +67,7 @@ func EnsureSecurityInclude(content, prefix string) string {
 		end := strings.Index(rest[loc[1]:], "\n")
 		if end < 0 {
 			b.WriteString(rest)
-			if !strings.Contains(rest[loc[1]:], SecurityIncludeRel) {
+			if !hasInclude(rest[loc[1]:]) {
 				b.WriteString("\n" + line)
 			}
 			break
@@ -49,7 +79,7 @@ func EnsureSecurityInclude(content, prefix string) string {
 			segEnd = pos + next[0]
 		}
 		b.WriteString(rest[:pos])
-		if !strings.Contains(rest[pos:segEnd], SecurityIncludeRel) {
+		if !hasInclude(rest[pos:segEnd]) {
 			b.WriteString(line)
 		}
 		rest = rest[pos:]

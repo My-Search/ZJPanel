@@ -58,3 +58,27 @@ server {
 		t.Fatalf("include 应插在 server_name 之后:\n%s", out)
 	}
 }
+
+func TestPanelSecurityIncludeVariant(t *testing.T) {
+	content := `server {
+    listen 44;
+    server_name panel.example.com;
+}
+`
+	out := EnsurePanelSecurityInclude(content, "/etc/nginx")
+	if !strings.Contains(out, PanelSecurityIncludeRel) || strings.Contains(out, SecurityIncludeRel) {
+		t.Fatalf("管理面应只注入不含 Edge WAF 的片段:\n%s", out)
+	}
+	if again := EnsurePanelSecurityInclude(out, "/etc/nginx"); again != out {
+		t.Fatalf("重复调用不应改动:\n%s", again)
+	}
+	// 已有管理面片段时，普通注入也不能再补一份 server.inc。
+	if mixed := EnsureSecurityInclude(out, "/etc/nginx"); mixed != out {
+		t.Fatalf("已有管理面片段不应被再注入 server.inc:\n%s", mixed)
+	}
+	legacy := "server {\n    listen 44;\n    server_name panel.example.com;\n" + SecurityIncludeLine("/etc/nginx") + "\n}\n"
+	converted := EnsurePanelSecurityInclude(legacy, "/etc/nginx")
+	if !strings.Contains(converted, PanelSecurityIncludeRel) || strings.Contains(converted, SecurityIncludeRel) {
+		t.Fatalf("旧通用片段应原地切换为管理面片段:\n%s", converted)
+	}
+}

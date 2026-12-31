@@ -1,6 +1,8 @@
 -- Nginx 根据当前版本的站点、方法、路径分流；关闭的请求连正文都不读取。
 if ngx.is_subrequest then return end
-local mode, limit = ngx.var.zjp_waf_policy:match('^(%a+):(%d+)$')
+local policy = ngx.var.zjp_waf_policy
+if not policy then return end
+local mode, limit = policy:match('^(%a+):(%d+)$')
 if mode == 'off' then return end
 local function unavailable()
     ngx.log(ngx.ERR, 'WAF decision unavailable')
@@ -10,26 +12,38 @@ if not mode then return unavailable() end
 local cap = tonumber(limit)
 local headers, err = ngx.req.get_headers(512, true)
 local size = tonumber(ngx.var.content_length)
-local has_body = (size and size > 0) or ngx.var.http_transfer_encoding or ngx.req.http_version() >= 2
+local proto = ngx.req.http_version()
+local te = ngx.var.http_transfer_encoding
+local has_body = (size and size > 0) or (te and te ~= '')
 local partial = err ~= nil or (size and size > cap)
 local data = ''
 local file
 if has_body and not partial then
-    -- 客户端上传由 Nginx 缓冲，完成后才连接 worker，避免慢请求占用判定槽位。
-    ngx.req.read_body()
-    data = ngx.req.get_body_data()
-    local path = ngx.req.get_body_file()
-    if not data and path then
-        file = io.open(path, 'rb')
-        if file then
-            size = file:seek('end')
-            if not size or size > cap or not file:seek('set') then file:close(); file = nil end
+    -- OpenResty 的 ngx.req.read_body 不支持没有 Content-Length 的 HTTP/2 请求，
+    -- 直接调用会抛错导致 500。此类请求跳过正文检查，仍按 URL/头部规则判定。
+    if proto >= 2 and not (size and size > 0) then
+        ngx.log(ngx.WARN, 'WAF skipped body: HTTP/2 request without Content-Length')
+    else
+        -- 客户端上传由 Nginx 缓冲，完成后才连接 worker，避免慢请求占用判定槽位。
+        local ok, readErr = pcall(ngx.req.read_body)
+        if not ok then
+            ngx.log(ngx.ERR, 'WAF read_body failed: ', readErr)
+        else
+            data = ngx.req.get_body_data()
+            local path = ngx.req.get_body_file()
+            if not data and path then
+                file = io.open(path, 'rb')
+                if file then
+                    size = file:seek('end')
+                    if not size or size > cap or not file:seek('set') then file:close(); file = nil end
+                end
+                if not file then partial = true end
+            elseif not data then
+                data = ''
+            end
+            if data and (#data > cap or (size and #data ~= size)) then partial = true end
         end
-        if not file then partial = true end
-    elseif not data then
-        data = ''
     end
-    if data and (#data > cap or (size and #data ~= size)) then partial = true end
 end
 if partial then data = '' end
 local meta = ngx.encode_args({

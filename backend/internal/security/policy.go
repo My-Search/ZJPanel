@@ -620,6 +620,15 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 	return b.String(), c.String(), warnings
 }
 
+// panelSecurityInclude 从安全片段中去掉 Edge WAF 的 include，供面板自身管理站点使用。
+func (s *Service) panelSecurityInclude(inc string) string {
+	if s.cfg == nil || s.cfg.WAFSocket == "" {
+		return inc
+	}
+	line := fmt.Sprintf("include %s;\n", filepath.ToSlash(filepath.Join(s.cfg.NginxPrefix, "zjp-security", "edge-*.inc")))
+	return strings.Replace(inc, line, "", 1)
+}
+
 // geoEntry 单条 geo 记录：裸 IP 补 /32，避免 nginx 把 IPv6 误判。
 func geoEntry(v string) string {
 	if strings.Contains(v, "/") {

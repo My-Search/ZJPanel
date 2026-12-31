@@ -23,6 +23,7 @@ func (s *Service) applyPolicy() (string, error) {
 // 不长期持 polMu，以免 nginx -t 期间阻塞检测或快照。
 func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	conf, inc, warnings := s.render(p)
+	panelInc := s.panelSecurityInclude(inc)
 	var probe nginx.Probe
 	version := uint64(time.Now().UnixNano())
 	if s.cfg.WAFSocket != "" && s.nginx.Available() {
@@ -39,7 +40,8 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	base := s.cfg.NginxPrefix
 	main := filepath.Join(base, "conf.d", "zjp-security.conf")
 	server := filepath.Join(base, nginx.SecurityIncludeRel)
-	paths := []string{main, server}
+	panelServer := filepath.Join(base, nginx.PanelSecurityIncludeRel)
+	paths := []string{main, server, panelServer}
 	// 迁移站点 include 同样纳入 Nginx 快照，失败不留下悬空引用。
 	var folders []string
 	if !s.migrated {
@@ -69,7 +71,7 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 		}
 	}
 	out, err := s.nginx.ApplyProbedConfigChange(paths, func() error {
-		for path, content := range map[string]string{main: conf, server: inc} {
+		for path, content := range map[string]string{main: conf, server: inc, panelServer: panelInc} {
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				return err
 			}
@@ -77,7 +79,7 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 				return err
 			}
 		}
-		for _, path := range paths[2:] {
+		for _, path := range paths[3:] {
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
