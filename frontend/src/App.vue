@@ -62,21 +62,18 @@ body { font-family: var(--font-sans); }
 html[data-theme='light'] body { background: #f8fafc; color: #0f172a; }
 html[data-theme='dark'] body { background: #141414; color: #e6e6e6; }
 
-/* ---------- 卡片：白底 + 1px 描边 + 12px 圆角 + 两级浅阴影，不用重阴影 ---------- */
-.ant-card { border-radius: var(--radius-cards); transition: box-shadow var(--motion-fast), transform var(--motion-fast); }
+/* 信息容器不位移。只有可操作项提供交互反馈，避免嵌套卡片叠加悬浮位移。 */
+.ant-card { border-radius: var(--radius-cards); }
 html[data-theme='light'] .ant-card { box-shadow: var(--shadow-rest); }
-html[data-theme='light'] .ant-card:hover { box-shadow: var(--shadow-hover); transform: translateY(-2px); }
-html[data-theme='dark'] .ant-card:hover { box-shadow: var(--shadow-hover); transform: translateY(-2px); }
+.ant-card .ant-card { box-shadow: none; }
 
-/* ---------- 按钮：8px 圆角；主按钮 hover 深蓝填充+上浮，active 缩放给出按压反馈 ---------- */
-.ant-btn { border-radius: var(--radius-buttons); transition: all var(--motion-fast); }
+.ant-btn { border-radius: var(--radius-buttons); transition: background-color var(--motion-fast), border-color var(--motion-fast); }
 .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):hover {
   background: var(--color-corporate-blue-deep);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-hover);
 }
-/* 所有按钮必须有按压反馈，否则像装饰 */
-.ant-btn:not(:disabled):active { transform: scale(0.98); }
+@media (prefers-reduced-motion: no-preference) {
+  .ant-btn:not(:disabled):active { transform: scale(0.98); }
+}
 
 /* ---------- 焦点环：2px Action Blue + 2px offset（无障碍底线，仅键盘触发避免与点击态叠加） ---------- */
 .ant-btn:focus-visible,

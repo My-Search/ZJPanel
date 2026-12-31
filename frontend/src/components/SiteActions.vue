@@ -1,20 +1,17 @@
 <template>
-  <!-- 不换行：按钮超出操作列宽时由表格横向滚动容纳 -->
-  <a-space :size="6" class="site-actions">
-    <a-button v-if="site.enabled !== false && !site.maintenance" size="small" @click="setState('maintenance')">{{ t('certs.site.action.maintenance') }}</a-button>
-    <a-button v-if="site.maintenance" size="small" type="primary" ghost @click="setState('enable')">{{ t('certs.site.action.restore') }}</a-button>
-    <a-button v-else-if="site.enabled !== false" size="small" @click="setState('disable')">{{ t('certs.site.action.disable') }}</a-button>
-    <a-button v-else size="small" type="primary" ghost @click="setState('enable')">{{ t('certs.site.action.enable') }}</a-button>
+  <RowActions class="site-actions">
     <a-button size="small" @click="openEdit">{{ t('common.edit') }}</a-button>
     <a-button size="small" @click="openConf">{{ t('certs.site.action.config') }}</a-button>
-    <!-- 仅 Compose 应用详情传入 projectId：取消关联保留站点与 nginx 配置，只解除应用归属 -->
-    <a-popconfirm v-if="composeProjectId" :title="unlinkTitle" :ok-text="t('certs.site.action.unlink')" :cancel-text="t('certs.site.action.unlinkCancel')" @confirm="unlink">
-      <a-button size="small">{{ t('certs.site.action.unlink') }}</a-button>
-    </a-popconfirm>
-    <a-popconfirm :title="deleteTitle" @confirm="remove">
-      <a-button size="small" danger>{{ t('common.delete') }}</a-button>
-    </a-popconfirm>
-  </a-space>
+    <template #more>
+      <a-menu-item v-if="site.enabled !== false && !site.maintenance" key="maintenance" @click="setState('maintenance')">{{ t('certs.site.action.maintenance') }}</a-menu-item>
+      <a-menu-item v-if="site.maintenance" key="restore" @click="setState('enable')">{{ t('certs.site.action.restore') }}</a-menu-item>
+      <a-menu-item v-else-if="site.enabled !== false" key="disable" @click="setState('disable')">{{ t('certs.site.action.disable') }}</a-menu-item>
+      <a-menu-item v-else key="enable" @click="setState('enable')">{{ t('certs.site.action.enable') }}</a-menu-item>
+      <a-menu-divider />
+      <a-menu-item v-if="composeProjectId" key="unlink" @click="confirmAction('unlink')">{{ t('certs.site.action.unlink') }}</a-menu-item>
+      <a-menu-item key="delete" danger @click="confirmAction('delete')">{{ t('common.delete') }}</a-menu-item>
+    </template>
+  </RowActions>
 
   <!-- 编辑站点 -->
   <a-modal v-model:open="editOpen" :title="t('certs.site.edit.title')" @ok="saveSite" :width="560">
@@ -58,15 +55,17 @@
 // SiteActions 站点行操作（维护/恢复、停用/启用、编辑、配置、[取消关联]、删除）。
 // 「全部网站」页与「Compose 应用 → 项目 → 网站」共用；「取消关联」只在传入 composeProjectId 时出现。
 // 所有操作完成后 emit('changed')，由父组件决定刷新方式。
-import { computed, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { Modal, message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { get, post, put, del } from '../api'
-import AceEditor from './AceEditor.vue'
+import RowActions from '../shared/ui/RowActions.vue'
+import type { Site } from '../api/resources'
 import SiteSSLSource from './SiteSSLSource.vue'
 import { buildSiteSavePayload } from '../utils/siteSSL'
 
-const props = defineProps<{ site: any; deleteTitle?: string; composeProjectId?: number }>()
+const AceEditor = defineAsyncComponent(() => import('./AceEditor.vue'))
+const props = defineProps<{ site: Site; deleteTitle?: string; composeProjectId?: number }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
 const { t } = useI18n()
 
@@ -97,7 +96,7 @@ const setState = async (state: string) => {
 }
 
 const openEdit = () => {
-  const s = props.site || {}
+  const s = props.site
   // 回填完整字段：后端 Update 会覆盖 Type/Upstream/Root/SSL/MaintenanceHTML/Remark，
   // 未回填的字段会被清空；composeProjectId 不传，后端保留原关联。
   // sslCertPath/sslKeyPath 供「手动指定路径」回显；仓库选择是一次性动作不回填。
@@ -122,7 +121,7 @@ const saveSite = async () => {
 
 const openConf = async () => {
   try {
-    const d = await get(`/api/sites/${props.site.id}/conf`)
+    const d = await get<{ content: string }>(`/api/sites/${props.site.id}/conf`)
     if (!d?.content) { message.error(t('certs.site.toast.readConfFailed')); return }
     confContent.value = d.content
     confOpen.value = true
@@ -138,26 +137,31 @@ const saveConf = async () => {
   } catch { /* 失败提示已由 axios 拦截器输出 */ }
 }
 
-const unlink = async () => {
-  if (!props.composeProjectId) return
-  try {
-    const r = await post(`/api/compose/${props.composeProjectId}/unlink`, { siteIds: [props.site.id] })
-    message.success(r?.message || t('certs.site.toast.unlinked'))
-    emit('changed')
-  } catch { /* 失败提示已由 axios 拦截器输出 */ }
-}
-
-const remove = async () => {
-  try {
-    await del(`/api/sites/${props.site.id}`)
-    message.success(t('certs.site.toast.deleted'))
-    emit('changed')
-  } catch { /* 失败提示已由 axios 拦截器输出 */ }
+// 弹层确认时固定对象；刷新、切换项目不能把确认应用到另一条记录。
+function confirmAction(action: 'unlink' | 'delete') {
+  const { id, domain } = props.site
+  const projectId = props.composeProjectId
+  const deleting = action === 'delete'
+  Modal.confirm({
+    title: deleting ? deleteTitle.value : unlinkTitle.value,
+    content: domain,
+    okText: deleting ? t('common.delete') : t('certs.site.action.unlink'),
+    okType: deleting ? 'danger' : 'primary',
+    cancelText: deleting ? t('common.cancel') : t('certs.site.action.unlinkCancel'),
+    async onOk() {
+      if (deleting) {
+        await del(`/api/sites/${id}`)
+        message.success(t('certs.site.toast.deleted'))
+      } else if (projectId) {
+        const r = await post<{ message?: string }>(`/api/compose/${projectId}/unlink`, { siteIds: [id] })
+        message.success(r.message || t('certs.site.toast.unlinked'))
+      }
+      emit('changed')
+    },
+  })
 }
 </script>
 
 <style scoped>
-/* 按钮组强制单行，宽度不足时交给表格横向滚动 */
-.site-actions { white-space: nowrap; }
 .dim { color: var(--color-slate); font-size: 12px; }
 </style>

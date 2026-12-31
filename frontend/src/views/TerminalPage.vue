@@ -142,6 +142,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePageVisible } from '../composables/usePolling'
 import { markRaw, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick, computed, watch, h } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -195,6 +196,7 @@ interface Tab {
 const hosts = ref<any[]>([])
 const tabs = ref<Tab[]>([])
 const activeTab = ref('')
+const pageVisible = usePageVisible()
 const showHostMgr = ref(false)
 const hostOpen = ref(false)
 const editHost = ref<any>({})
@@ -498,7 +500,10 @@ const dialWS = (tab: Tab, createMsg: Record<string, any> | null) => {
     }
   }
   // 状态栏轮询：连接建立后每 5s 拉一次（与后端采集周期一致）
-  const pullStats = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' })) }
+  // 隐藏的会话继续收发终端数据，但只采集当前可见标签的资源信息。
+  const pullStats = () => {
+    if (pageVisible.value && activeTab.value === tab.id && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' }))
+  }
   setTimeout(pullStats, 600)
   tab.statsTimer = setInterval(pullStats, 5000)
   ws.onclose = () => {
@@ -669,7 +674,7 @@ const delHost = async (h: any) => { await del(`/api/ssh/hosts/${h.id}`); loadHos
 const injectAgent = async (host: any) => {
   installingId.value = host.id
   try {
-    const r = await post(`/api/hosts/${host.id}/agent/install`, { panelUrl: '' })
+    const r = await post<{ output?: string }>(`/api/hosts/${host.id}/agent/install`, { panelUrl: '' })
     Modal.success({
       title: t('terminal.hosts.installDone'),
       width: 720,
@@ -686,7 +691,7 @@ const injectAgent = async (host: any) => {
 const testHost = async (h: any) => {
   testingId.value = h.id
   try {
-    const r = await post(`/api/ssh/hosts/${h.id}/test`)
+    const r = await post<{ ok: boolean; error: string }>(`/api/ssh/hosts/${h.id}/test`)
     if (r.ok) message.success(t('terminal.hosts.testOk'))
     else message.error(r.error)
   } finally { testingId.value = 0 }

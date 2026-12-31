@@ -44,19 +44,21 @@
           </div>
 
           <header class="form-head">
-            <h2>{{ initialized ? t('login.head.login') : t('login.head.init') }}</h2>
-            <p>{{ initialized ? t('login.subhead.login') : t('login.subhead.init') }}</p>
+            <h2>{{ initialized === false ? t('login.head.init') : t('login.head.login') }}</h2>
+            <p v-if="initialized === null">{{ checking ? t('common.loading') : t('login.alert.statusUnavailable') }}</p>
+            <p v-else>{{ initialized ? t('login.subhead.login') : t('login.subhead.init') }}</p>
           </header>
 
+          <a-button v-if="initialized === null && !checking" block @click="checkStatus">{{ t('common.retry') }}</a-button>
           <a-alert
-            v-if="!initialized"
+            v-if="initialized === false"
             type="info"
             show-icon
             :message="t('login.alert.minPassword')"
             style="margin: 20px 0 4px"
           />
 
-          <a-form class="login-form" layout="vertical" @submit.prevent="submit">
+          <a-form v-if="initialized !== null" class="login-form" layout="vertical" @submit.prevent="submit">
             <a-form-item :label="t('login.form.username')">
               <a-input
                 v-model:value="username"
@@ -72,8 +74,7 @@
                 v-model:value="password"
                 size="large"
                 :placeholder="t('login.placeholder.password')"
-                autocomplete="current-password"
-                @pressEnter="submit"
+                :autocomplete="initialized ? 'current-password' : 'new-password'"
               >
                 <template #prefix><LockOutlined /></template>
               </a-input-password>
@@ -109,7 +110,8 @@ const router = useRouter()
 const auth = useAuth()
 const { t } = useI18n()
 const uiLocale = computed(() => antdLocale())
-const initialized = ref(true)
+const initialized = ref<boolean | null>(null)
+const checking = ref(true)
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
@@ -143,26 +145,31 @@ const features = computed(() => [
   { icon: CloudServerOutlined, title: t('login.feature.host.title'), desc: t('login.feature.host.desc') },
 ])
 
-onMounted(async () => {
+const checkStatus = async () => {
+  checking.value = true
   try {
     const r = await auth.refresh(true)
-    initialized.value = r.initialized
-    if (r.loggedIn) router.replace('/')
-  } catch { /* ignore */ }
-})
+    if (r.loggedIn) await router.replace('/')
+    else initialized.value = r.initialized
+  } catch {
+    initialized.value = null
+  } finally {
+    checking.value = false
+  }
+}
+onMounted(checkStatus)
 
 const submit = async () => {
+  if (loading.value || initialized.value === null) return
   if (!username.value || !password.value) { message.warning(t('login.toast.credentialsRequired')); return }
+  if (!initialized.value && password.value.length < 8) { message.warning(t('login.toast.passwordTooShort')); return }
   loading.value = true
   try {
     if (initialized.value) await auth.login(username.value, password.value)
-    else {
-      if (password.value.length < 8) { message.warning(t('login.toast.passwordTooShort')); loading.value = false; return }
-      await auth.init(username.value, password.value)
-    }
-    router.replace('/')
+    else await auth.init(username.value, password.value)
+    await router.replace('/')
   } catch { /* message 已由拦截器展示 */ }
-  loading.value = false
+  finally { loading.value = false }
 }
 </script>
 

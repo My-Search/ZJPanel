@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '../store/auth'
-import { usePluginMenu } from '../store/pluginMenu'
+import { pluginMenuAt, usePluginMenu } from '../store/pluginMenu'
 import { t } from '../i18n'
 
 // 安全入口 base：后端在启用隐秘入口时于 index.html 注入 window.__ZJPANEL_BASE__；
@@ -25,7 +25,7 @@ const TITLE_MAP: Record<string, string> = {
 }
 
 // 页面 chunk 加载器集中定义：路由表与菜单预热共用同一份 import。
-// 菜单 hover/空闲时提前触发 import，点击时模块已在内存里，路由切换不再等网络。
+// 菜单悬停时按导航意图预热，不在登录后自动下载未打开的页面。
 type PageLoader = () => Promise<any>
 const pageLoaders: Record<string, PageLoader> = {
   '/login': () => import('../views/Login.vue'),
@@ -43,9 +43,6 @@ const pageLoaders: Record<string, PageLoader> = {
   '/settings': () => import('../views/SettingsPage.vue'),
   '/plugin': () => import('../views/PluginFrame.vue'),
 }
-
-// 主菜单里代码体积较大的页面：编辑器/终端依赖单独 chunk，按需预热避免拖慢首屏
-export const HEAVY_ROUTE_PATHS = ['/nginx', '/terminal', '/settings']
 
 // 预热一个页面 chunk：只下载模块，不执行页面逻辑；失败静默，真正导航时 router 会再次加载并报错
 export function prefetchRoute(path: string): void {
@@ -96,7 +93,7 @@ router.afterEach((to) => {
     // 插件页标题用后端本地化后的显示名，不再显示内部 ID（菜单未加载时回落 ID）
     const id = String(to.params.id || '')
     const menus = usePluginMenu()
-    const name = menus.items.find(i => i.pluginId === id)?.title || id
+    const name = pluginMenuAt(menus.items, id, to.query.path)?.title || id
     title = t('layout.pluginTab', { name })
   } else if (matched) {
     title = t(matched[1])

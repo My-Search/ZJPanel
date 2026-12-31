@@ -8,8 +8,8 @@
     </a-menu-item>
     <a-menu-divider v-if="pluginMenus.length" />
     <a-menu-item
-      v-for="pm in pluginMenus" :key="'/plugin/' + pm.pluginId" :title="pm.title"
-      @mouseenter="intent(pm.path || '/plugin/' + pm.pluginId)" @focus="intent(pm.path || '/plugin/' + pm.pluginId)" @pointerdown="intent(pm.path || '/plugin/' + pm.pluginId)"
+      v-for="pm in pluginMenus" :key="pluginMenuRoute(pm)" :title="pm.title"
+      @mouseenter="intent(pluginMenuRoute(pm))" @focus="intent(pluginMenuRoute(pm))" @pointerdown="intent(pluginMenuRoute(pm))"
     >
       <template #icon><component :is="pluginIcon(pm.icon)" /></template>{{ pm.title }}
       <span v-if="pm.badge" class="pm-badge">{{ pm.badge > 99 ? '99+' : pm.badge }}</span>
@@ -18,6 +18,7 @@
 </template>
 
 <script setup lang="ts">
+import { pluginMenuRoute, type PluginMenuItem } from '../store/pluginMenu'
 import { useTheme } from '../store/theme'
 import TerminalIcon from './icons/TerminalIcon.vue'
 import { useI18n } from 'vue-i18n'
@@ -35,7 +36,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { Component } from 'vue'
 
-defineProps<{ selected: string[]; pluginMenus: { pluginId: string; title: string; icon: string; path: string; badge?: number }[] }>()
+defineProps<{ selected: string[]; pluginMenus: PluginMenuItem[] }>()
 const emit = defineEmits<{
   (e: 'navigate', payload: { key: string }): void
   (e: 'prefetch', key: string): void

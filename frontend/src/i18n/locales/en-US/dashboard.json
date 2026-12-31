@@ -60,5 +60,21 @@
       "map": "View request map flow →"
     },
     "uptime": "{d}d {h}h {m}m"
+  },
+  "uiState": {
+    "empty": "No data",
+    "stale": "Outdated data",
+    "error": "Load failed",
+    "offline": "Offline",
+    "metricsError": "Metrics unavailable",
+    "warn": "Warning",
+    "critical": "Critical"
+  },
+  "overview": {
+    "attention": "Needs attention",
+    "sites": "Unhealthy sites",
+    "hosts": "Offline hosts",
+    "certs": "Site TLS ≤ 30 days",
+    "security": "Critical events · 1 min"
   }
 }

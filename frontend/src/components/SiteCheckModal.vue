@@ -183,6 +183,7 @@
 </template>
 
 <script setup lang="ts">
+import type { CheckPoint } from '../api/generated'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -202,7 +203,7 @@ const testing = ref(false)
 const checking = ref(false)
 const historyLoading = ref(false)
 const testResult = ref<any>(null)
-const history = ref<any[]>([])
+const history = ref<CheckPoint[]>([])
 const historyHours = ref(24)
 
 const methodOptions = [
@@ -272,7 +273,7 @@ const loadHistory = async () => {
   if (!props.site?.id) return
   historyLoading.value = true
   try {
-    const data = await get(`/api/sites/${props.site.id}/checks`, { hours: historyHours.value })
+    const data = await get<{ samples: CheckPoint[] | null }>(`/api/sites/${props.site.id}/checks`, { hours: historyHours.value })
     history.value = data?.samples || []
   } catch {
     history.value = []

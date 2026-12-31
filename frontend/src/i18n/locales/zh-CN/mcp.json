@@ -12,7 +12,7 @@
         "admin": "管理 admin"
       },
       "generate": "生成新 Key",
-      "scopeHint": "Key 作用域：read 只能查询；write 可执行普通变更；admin 才能执行危险动作。外部 MCP 处置口径与内置运维 Agent「自动处置」模式一致：普通处置直接执行；危险动作（删除/恢复/防火墙应用等）受 AI 设置「允许自动执行危险动作」开关控制（默认关闭，关闭时直接拒绝）。全程审计。旧 Key 未设置作用域时按 admin 兼容。",
+      "scopeHint": "外部 MCP 独立授权：read 只读，write 可普通变更，admin 且开启危险动作才可删除或恢复。主机命令另受命令开关约束。全程审计；旧 Key 未指定作用域按 admin 兼容。",
       "newKey": "新 Key（仅展示一次，请立即保存）：{key}"
     },
     "keys": {

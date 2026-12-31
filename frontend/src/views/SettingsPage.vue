@@ -243,10 +243,17 @@
               </a-card>
 
               <a-card size="small" :title="t('settings.backup.crypt.title')" class="backup-card">
-                <a-form layout="vertical">
+                <a-spin v-if="cryptState === 'loading'" size="small" />
+                <a-alert v-else-if="cryptState !== 'ready'" type="error" show-icon
+                  :message="cryptState === 'repair' ? t('settings.backup.crypt.repair') : t('settings.backup.crypt.unavailable')">
+                  <template #action>
+                    <a-button size="small" :disabled="cryptSaving" @click="loadCrypt">{{ t('common.retry') }}</a-button>
+                  </template>
+                </a-alert>
+                <a-form v-if="cryptState === 'ready' || cryptState === 'repair'" layout="vertical" :disabled="cryptSaving">
                   <a-form-item>
                     <a-space>
-                      <a-switch v-model:checked="crypt.enabled" />
+                      <a-switch v-model:checked="crypt.enabled" :disabled="cryptState === 'repair'" />
                       <span>{{ t('settings.backup.crypt.enable') }}</span>
                     </a-space>
                     <div class="dim" style="margin-top: 6px">
@@ -257,7 +264,7 @@
                   <a-form-item v-if="crypt.enabled" :label="t('settings.backup.crypt.password')">
                     <a-input-password v-model:value="crypt.password" :placeholder="crypt.passwordSet ? t('settings.backup.crypt.passwordPlaceholder') : ''" />
                   </a-form-item>
-                  <a-button :loading="cryptSaving" @click="saveCrypt">{{ t('settings.backup.crypt.save') }}</a-button>
+                  <a-button :loading="cryptSaving" :disabled="!canSaveCrypt" @click="saveCrypt">{{ t('settings.backup.crypt.save') }}</a-button>
                 </a-form>
               </a-card>
 
@@ -276,7 +283,7 @@
                 </a-checkbox-group>
                 <a-divider style="margin: 12px 0" />
                 <a-space>
-                  <a-button type="primary" :loading="creating" :disabled="backupItems.length === 0" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
+                  <a-button type="primary" :loading="creating" :disabled="backupItems.length === 0 || cryptState !== 'ready' || cryptSaving" @click="createBackup">{{ t('settings.backup.scope.create') }}</a-button>
                   <a-upload :show-upload-list="false" :before-upload="restoreBefore">
                     <a-button :loading="restoring">{{ t('settings.backup.scope.restore') }}</a-button>
                   </a-upload>
@@ -425,7 +432,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
+import { useElapsedClock, usePageVisible, usePolling } from '../composables/usePolling'
+import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue'
+import { isAxiosError } from 'axios'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined } from '@ant-design/icons-vue'
@@ -507,7 +516,7 @@ const onLocaleChange = async (v: string | number) => {
   try {
     await put('/api/settings/locale', { mode, locale: loc })
     storeLocaleMirror(mode, loc)
-    setLocale(loc)
+    await setLocale(loc)
     message.success(t('settings.locale.saved'))
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('settings.locale.saveFailed'))
@@ -604,7 +613,7 @@ const loadEntry = async () => {
 const saveEntry = async () => {
   entrySaving.value = true
   try {
-    const r = await put('/api/settings/entry', { entryPath: entryInput.value.trim() })
+    const r = await put<{ ok: boolean; entryPath: string; enabled: boolean }>('/api/settings/entry', { entryPath: entryInput.value.trim() })
     if (!r.ok) return
     entryPath.value = r.entryPath || ''
     entryEnabled.value = !!r.enabled
@@ -621,6 +630,12 @@ const saveEntry = async () => {
 }
 
 // ---- 备份与恢复 ----
+type BackupResult = { ok: boolean; error?: string }
+type BackupFile = { name: string; size: number; items: string[]; createdAt: string }
+type BackupJob = {
+  id: string; status: string; kind: string; target: string; trigger: string; startedAt: string; error?: string
+  total: number; start: number; lines?: string[]
+}
 const backupBusy = ref(false)
 const creating = ref(false)
 const restoring = ref(false)
@@ -633,7 +648,7 @@ let scopeLoaded = false
 let scopePending = 0
 let scopeSaveChain: Promise<void> = Promise.resolve()
 let scopeSavedTimer: number | undefined
-const backupList = ref<any[]>([])
+const backupList = ref<BackupFile[]>([])
 const remote = ref<any>({
   enabled: false, kind: 'local', url: '', username: '', password: '', passwordSet: false, remoteDir: '',
   clientId: '', clientSecret: '', clientSecretSet: false, refreshToken: '', account: '', authorized: false, remoteKeep: 2,
@@ -662,13 +677,13 @@ const allItemsChecked = computed(() => backupItemMetas.value.length > 0 && backu
 
 const loadBackup = async () => {
   computeRedirect()
-  const [itemsR, listR, remoteR, schedR, cryptR, scopeR] = await Promise.allSettled([
-    getQuiet('/api/backup/items'),
-    getQuiet('/api/backup/list'),
-    getQuiet('/api/backup/remote'),
+  void loadCrypt()
+  const [itemsR, listR, remoteR, schedR, scopeR] = await Promise.allSettled([
+    getQuiet<{ items: { key: string; label: string; desc: string }[] }>('/api/backup/items'),
+    getQuiet<{ list: BackupFile[] }>('/api/backup/list'),
+    getQuiet<{ authorized: boolean; kind: string; account: string }>('/api/backup/remote'),
     getQuiet('/api/backup/schedule'),
-    getQuiet('/api/backup/crypt'),
-    getQuiet('/api/backup/scope'),
+    getQuiet<{ items: string[] }>('/api/backup/scope'),
   ])
   if (itemsR.status === 'fulfilled') backupItemMetas.value = itemsR.value?.items || []
   if (listR.status === 'fulfilled') backupList.value = listR.value?.list || []
@@ -679,17 +694,11 @@ const loadBackup = async () => {
     schedule.value = { ...schedule.value, ...schedR.value }
     syncCronPreset()
   }
-  if (cryptR.status === 'fulfilled' && cryptR.value) {
-    crypt.value = { ...crypt.value, ...cryptR.value, password: '' }
-  }
   // 备份范围首次加载取服务端持久化值；未保存过后端回默认全选，空数组是用户显式取消全部。
   if (!scopeLoaded && !scopeTouched && scopeR.status === 'fulfilled' && Array.isArray(scopeR.value?.items)) {
     backupItems.value = scopeR.value.items
     scopeLoaded = true
   }
-  await fetchJob()
-  await loadJobHistory()
-  if (job.value?.status === 'running') startJobWatch()
 }
 
 // 勾选变化立即落库：串行队列保证快速连点时按操作顺序提交，最后显示的「已保存」只对应最新一次。
@@ -703,7 +712,7 @@ const persistScope = () => {
   scopeSaveChain = scopeSaveChain.then(async () => {
     let ok = false
     try {
-      const r = await put('/api/backup/scope', { items: snapshot })
+      const r = await put<BackupResult>('/api/backup/scope', { items: snapshot })
       ok = !!r?.ok
     } catch { /* 全局拦截器已提示 */ }
     scopePending -= 1
@@ -728,15 +737,15 @@ const toggleAllItems = (e: any) => {
 }
 
 // ---- 备份任务进度（WS 实时 + 2s 快照轮询兜底，模式同 AppsPage 的 compose 任务）----
-const job = ref<any>(null)
+const pageVisible = usePageVisible()
+const job = ref<BackupJob | null>(null)
 const jobLines = ref<string[]>([])
 const jobTotal = ref(0)
-const jobHistory = ref<any[]>([])
+const jobHistory = ref<BackupJob[]>([])
 const jobLogEl = ref<HTMLElement | null>(null)
-const nowTick = ref(Date.now())
-let jobWsOff: (() => void) | null = null
-let jobTimer: number | undefined
-let tickTimer: number | undefined
+let pendingJobSync = false
+const backupRunning = () => job.value?.status === 'running'
+const nowTick = useElapsedClock(backupRunning, pageVisible)
 const backupItemLabels = computed(() => {
   const m = new Map<string, string>()
   for (const it of backupItemMetas.value) m.set(String(it.key), String(it.label || it.key))
@@ -785,70 +794,82 @@ const jobDuration = (r: any) => {
   return fmtDuration(sec)
 }
 
-const mergeJob = (v: any) => {
-  if (!v) return
-  const wasRunning = job.value?.status === 'running' && job.value?.id === v.id
-  if (!job.value || v.id !== job.value.id) jobLines.value = []
-  job.value = v
-  jobTotal.value = v.total || 0
-  if (v.lines?.length) jobLines.value.push(...v.lines)
+// HTTP 快照在途期间，WS 可能已经追加了其中的部分行。两条通道只推进同一个游标。
+const appendJobLines = (start: number, lines: string[]) => {
+  const skip = Math.max(0, jobTotal.value - start)
+  if (skip >= lines.length) return
+  jobLines.value.push(...lines.slice(skip))
+  jobTotal.value = start + lines.length
   if (jobLines.value.length > 2000) jobLines.value.splice(0, jobLines.value.length - 2000)
   nextTick(() => { const el = jobLogEl.value; if (el) el.scrollTop = el.scrollHeight })
-  if (wasRunning && v.status && v.status !== 'running') {
-    if (v.status === 'success') message.success(t('settings.backup.job.doneToast'))
-    else message.error(t('settings.backup.job.failToast', { error: v.error || t('settings.backup.job.unknownError') }))
-    loadBackup()
-  }
 }
 
-const fetchJob = async () => {
-  try {
-    const r = await getQuiet('/api/backup/job', { since: jobTotal.value })
-    if (r?.job) mergeJob(r.job)
-  } catch { /* 忽略：轮询失败下次再试 */ }
-}
-
+let historySeq = 0
 const loadJobHistory = async () => {
+  const seq = ++historySeq
   try {
-    const r = await getQuiet('/api/backup/jobs')
-    jobHistory.value = r?.jobs || []
+    const r = await getQuiet<{ jobs: BackupJob[] }>('/api/backup/jobs')
+    if (seq === historySeq) jobHistory.value = r?.jobs || []
   } catch { /* ignore */ }
 }
 
-const stopJobWatch = () => {
-  if (jobWsOff) { jobWsOff(); jobWsOff = null }
-  window.clearInterval(jobTimer)
-  window.clearInterval(tickTimer)
-  jobTimer = tickTimer = undefined
-}
-
-const startJobWatch = () => {
-  if (jobWsOff) return
-  jobWsOff = wsTopic('backup-job', (m: any) => {
-    if (m.type === 'log') {
-      // 按全局行号去重：跳号说明漏帧，定向补拉快照
-      if (m.idx === jobTotal.value) {
-        jobLines.value.push(m.line)
-        jobTotal.value = m.idx + 1
-        nextTick(() => { const el = jobLogEl.value; if (el) el.scrollTop = el.scrollHeight })
-      } else fetchJob()
-    } else if (m.type === 'done') {
-      fetchJob().then(() => loadJobHistory())
+const readJob = (since: number) => getQuiet<{ job: BackupJob | null }>('/api/backup/job', { since })
+const syncJob = async (initial: boolean) => {
+  const since = backupRunning() ? jobTotal.value : 0
+  let finished = false
+  try {
+    let { job: snapshot } = await readJob(since)
+    // 离开期间可能换了新任务；旧任务的行号不能用于新任务。
+    if (pageVisible.value && since && snapshot && snapshot.id !== job.value?.id) {
+      snapshot = (await readJob(0)).job
     }
-  })
-  jobTimer = window.setInterval(async () => {
-    if (job.value?.status !== 'running') { window.clearInterval(jobTimer); jobTimer = undefined; return }
-    await fetchJob()
-  }, 2000)
-  tickTimer = window.setInterval(() => { nowTick.value = Date.now() }, 1000)
+    if (pageVisible.value) {
+      if (!snapshot || snapshot.id !== job.value?.id) {
+        jobLines.value = []
+        jobTotal.value = 0
+      } else if (backupRunning() && snapshot.status !== 'running') {
+        finished = true
+        if (snapshot.status === 'success') message.success(t('settings.backup.job.doneToast'))
+        else message.error(t('settings.backup.job.failToast', { error: snapshot.error || t('settings.backup.job.unknownError') }))
+      }
+      job.value = snapshot
+      if (snapshot?.lines) appendJobLines(snapshot.start, snapshot.lines)
+    }
+  } catch { /* 轮询失败保留上一帧 */ }
+  if (!pageVisible.value) { pendingJobSync = true; return }
+  // 进入设置页时备份资料已独立刷新；轮询取得终态时才需要额外刷新一次。
+  if (finished && !initial) void loadBackup()
+  // 历史列表有独立的请求序号，不能占用进度快照的在途锁、阻塞下一次轮询和完成通知。
+  if (initial || finished) void loadJobHistory()
 }
 
-// 任务化触发统一收尾：立即拉一次任务并开始监听。
-const followJob = async () => {
-  await fetchJob()
-  startJobWatch()
-  await loadJobHistory()
+// 轮询和 WS 跳号共用在途快照。创建操作必须在旧快照结束后再读取最新任务。
+let jobRequest: Promise<void> | undefined
+const fetchJob = (initial = false) => {
+  pendingJobSync = !pageVisible.value
+  if (pendingJobSync) return
+  return jobRequest ??= syncJob(initial).finally(() => { jobRequest = undefined })
 }
+const followJob = async () => {
+  if (jobRequest) await jobRequest
+  await fetchJob(true)
+}
+
+// 首帧和恢复由页面统一补齐；任务由服务端执行，不靠页面定时器驱动。
+usePolling(fetchJob, 2000, { visible: pageVisible, enabled: backupRunning, immediate: false, resume: false })
+
+watch(() => pageVisible.value && backupRunning(), (active, _, cleanup) => {
+  if (!active) return
+  cleanup(wsTopic<{ type: string; idx: number; line: string }>('backup-job', async m => {
+    if (m.type === 'log') {
+      if (m.idx === jobTotal.value) appendJobLines(m.idx, [m.line])
+      else if (m.idx > jobTotal.value) void fetchJob()
+    } else if (m.type === 'done') {
+      if (jobRequest) await jobRequest
+      if (backupRunning()) void fetchJob()
+    }
+  }))
+})
 
 const createBackup = async () => {
   if (backupItems.value.length === 0) {
@@ -857,7 +878,7 @@ const createBackup = async () => {
   }
   creating.value = true
   try {
-    const r = await post('/api/backup/create', { items: backupItems.value })
+    const r = await post<BackupResult>('/api/backup/create', { items: backupItems.value })
     if (r.ok) {
       message.info(t('settings.backup.job.startedToast'))
       await followJob()
@@ -870,7 +891,7 @@ const downloadBackup = (record: any) => {
 }
 
 const uploadRemote = async (record: any) => {
-  const r = await post(`/api/backup/${encodeURIComponent(record.name)}/upload-remote`)
+  const r = await post<BackupResult>(`/api/backup/${encodeURIComponent(record.name)}/upload-remote`)
   if (r.ok) {
     message.info(t('settings.backup.job.uploadStartedToast'))
     await followJob()
@@ -904,19 +925,57 @@ const syncCronPreset = () => {
   cronPreset.value = hit ? hit.value : 'custom'
 }
 // ---- 备份包加密 ----
-const crypt = ref<any>({ enabled: false, password: '', passwordSet: false })
+type CryptView = { enabled: boolean; passwordSet: boolean }
+const cryptState = ref<'loading' | 'ready' | 'unavailable' | 'repair'>('loading')
+const crypt = ref({ enabled: false, password: '', passwordSet: false })
 const cryptSaving = ref(false)
+const canSaveCrypt = computed(() => !cryptSaving.value && (
+  cryptState.value === 'ready' || (cryptState.value === 'repair' && !!crypt.value.password.trim())
+))
+let cryptLoadId = 0
+const loadCrypt = async () => {
+  if (cryptSaving.value) return
+  const id = ++cryptLoadId
+  cryptState.value = 'loading'
+  try {
+    const data = await getQuiet<CryptView>('/api/backup/crypt')
+    if (id !== cryptLoadId) return
+    if (typeof data?.enabled !== 'boolean' || typeof data.passwordSet !== 'boolean' || (data.enabled && !data.passwordSet)) {
+      cryptState.value = 'unavailable'
+      return
+    }
+    crypt.value = { enabled: data.enabled, passwordSet: data.passwordSet, password: '' }
+    cryptState.value = 'ready'
+  } catch (err) {
+    if (id !== cryptLoadId) return
+    // 网络故障或数据库离线时只允许重试，不能把未知状态当作关闭，也不应提示重设密码。
+    if (isAxiosError(err) && err.response?.data?.code === 'backup.crypt_invalid') {
+      crypt.value = { enabled: true, passwordSet: false, password: '' }
+      cryptState.value = 'repair'
+    } else {
+      cryptState.value = 'unavailable'
+    }
+  }
+}
 const saveCrypt = async () => {
+  if (!canSaveCrypt.value) return
   cryptSaving.value = true
   try {
-    const r = await put('/api/backup/crypt', crypt.value)
+    const { enabled, passwordSet } = crypt.value
+    const password = enabled ? crypt.value.password : ''
+    const r = await put<BackupResult>('/api/backup/crypt', { enabled, password })
     if (r.ok) {
-      // 回拉脱敏视图，避免把明文密码留在前端状态里。
-      const v = await getQuiet('/api/backup/crypt')
-      crypt.value = { ...crypt.value, ...(v || {}), password: '' }
+      crypt.value = { enabled, passwordSet: passwordSet || !!password, password: '' }
+      cryptState.value = 'ready'
       message.success(t('settings.backup.crypt.savedToast'))
     } else {
       message.error(r.error || t('errors.saveFailed'))
+    }
+  } catch (err) {
+    // 保存结果不确定时先重新读取；输入校验失败则保留当前表单供修正。
+    if (!isAxiosError(err) || err.response?.status !== 400) {
+      crypt.value.password = ''
+      cryptState.value = 'unavailable'
     }
   } finally { cryptSaving.value = false }
 }
@@ -934,7 +993,7 @@ const saveSchedule = async () => {
   }
   schedSaving.value = true
   try {
-    const r = await put('/api/backup/schedule', schedule.value)
+    const r = await put<BackupResult & { schedule?: Record<string, unknown> }>('/api/backup/schedule', schedule.value)
     if (r.ok) {
       schedule.value = { ...schedule.value, ...r.schedule }
       syncCronPreset()
@@ -972,7 +1031,7 @@ const restoreBefore = (file: File) => {
 }
 
 const testRemote = async () => {
-  const r = await post('/api/backup/remote/test', remote.value)
+  const r = await post<BackupResult>('/api/backup/remote/test', remote.value)
   if (r.ok) message.success(t('settings.backup.remote.testSuccess'))
   else message.error(r.error || t('settings.backup.remote.testFailed'))
 }
@@ -986,7 +1045,7 @@ const saveRemote = async () => {
     }
     remote.value.remoteKeep = Math.min(999, k)
   }
-  const r = await put('/api/backup/remote', remote.value)
+  const r = await put<BackupResult>('/api/backup/remote', remote.value)
   if (r.ok) { message.success(t('settings.backup.remote.savedToast')); await loadBackup() }
   return !!r.ok
 }
@@ -1017,7 +1076,7 @@ const startOAuth = async () => {
     return
   }
   if (!(await saveRemote())) return
-  const r = await post('/api/backup/oauth/start', {
+  const r = await post<{ url?: string; error?: string }>('/api/backup/oauth/start', {
     kind: remote.value.kind,
     return: '/settings?tab=backup',
     redirectUri: oauthRedirect.value,
@@ -1043,7 +1102,7 @@ const startOAuth = async () => {
       authorizing.value = false
       return
     }
-    const cur = await getQuiet('/api/backup/remote')
+    const cur = await getQuiet<{ authorized: boolean; kind: string; account: string }>('/api/backup/remote')
     if (cur?.authorized && cur?.kind === remote.value.kind) {
       window.clearInterval(oauthTimer)
       authorizing.value = false
@@ -1054,7 +1113,7 @@ const startOAuth = async () => {
 }
 
 const clearOAuth = async () => {
-  const r = await post('/api/backup/oauth/clear', {})
+  const r = await post<BackupResult>('/api/backup/oauth/clear', {})
   if (r.ok) {
     message.success(t('settings.backup.remote.disconnectedToast'))
     await loadBackup()
@@ -1075,7 +1134,7 @@ const checkSaving = ref(false)
 const saveCheckSettings = async () => {
   checkSaving.value = true
   try {
-    const r = await put('/api/sites/check-settings', checkSettings.value)
+    const r = await put<typeof checkSettings.value>('/api/sites/check-settings', checkSettings.value)
     checkSettings.value = r
     message.success(t('settings.sitecheck.saved'))
   } catch { /* 全局拦截器已提示 */ } finally {
@@ -1110,9 +1169,11 @@ const load = async () => {
     if (tzR.status === 'fulfilled') applyTimezoneState(tzR.value)
     if (checkR.status === 'fulfilled' && checkR.value) checkSettings.value = checkR.value
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
-    loadBackup()
-    loadEntry()
-    loadUpdateState()
+    if (!pageVisible.value) { needsSettingsLoad = true; return }
+    void loadBackup()
+    void fetchJob(true)
+    void loadEntry()
+    void loadUpdateState()
   } finally { loading.value = false }
 }
 
@@ -1238,17 +1299,22 @@ const changeUn = async () => {
   await auth.refresh()
 }
 
-// 首次加载交给 onActivated（设置页在 keep-alive 白名单内），避免 mounted+activated 双请求
-onActivated(load)
-// 离开设置页停掉备份任务监听（回来 onActivated 会自动恢复），OAuth 轮询一并清理。
+// 重新进入页面加载一次全部资料。仅切换浏览器标签时不覆盖正在编辑的表单。
+let needsSettingsLoad = true
+watch(pageVisible, visible => {
+  if (!visible) return
+  if (needsSettingsLoad) {
+    needsSettingsLoad = false
+    if (!loading.value) void load()
+  } else if (backupRunning() || pendingJobSync) {
+    void fetchJob(!backupRunning())
+  }
+}, { immediate: true })
 onDeactivated(() => {
-  stopJobWatch()
+  needsSettingsLoad = true
   window.clearInterval(oauthTimer)
 })
-onUnmounted(() => {
-  stopJobWatch()
-  window.clearInterval(oauthTimer)
-})
+onUnmounted(() => window.clearInterval(oauthTimer))
 </script>
 
 <style scoped>

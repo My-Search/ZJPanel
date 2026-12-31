@@ -12,7 +12,7 @@
         "admin": "Admin admin"
       },
       "generate": "Generate new Key",
-      "scopeHint": "Key scope: read can only query; write can perform normal changes; admin can perform dangerous actions. External MCP follows the same disposition policy as the built-in ops agent's Auto mode: normal changes run directly; dangerous actions (delete/restore/firewall apply, etc.) are controlled by the AI setting \"Allow automatic destructive actions\" (off by default; rejected when off). Fully audited. Legacy keys without a scope are treated as admin.",
+      "scopeHint": "External MCP is authorized separately: read is read-only, write permits normal changes, and destructive operations require admin and the destructive-action switch. Host commands require the command switch. Calls are audited. Legacy keys with no scope default to admin.",
       "newKey": "New Key (shown only once, save it now): {key}"
     },
     "keys": {

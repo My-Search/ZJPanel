@@ -52,6 +52,7 @@
             </div>
           </div>
           <div class="host-right">
+            <a-tag v-if="h.online && ['stale', 'degraded'].includes(h.defenseStatus)" color="warning" class="mini-tag">{{ t('defense.healthAlert') }}</a-tag>
             <a-tag v-if="h.outdated" color="orange" class="mini-tag">{{ t('hosts.list.upgradable') }}</a-tag>
             <span v-else-if="h.agentVersion && !h.local" class="ver">{{ fmtVer(h.agentVersion) }}</span>
           </div>
@@ -102,14 +103,13 @@
                 v-if="current.local" type="info" show-icon
                 :message="t('hosts.list.localHint')"
               />
-              <a-row :gutter="12" v-if="!current.local">
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">CPU</div><div class="stat-value">{{ m.cpu ? m.cpu.toFixed(1) : '-' }}<span class="unit">%</span></div><div class="stat-sub">{{ t('hosts.overview.load', { l1: fmtLoad(m.load1), l5: fmtLoad(m.load5), l15: fmtLoad(m.load15) }) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.memory') }}</div><div class="stat-value">{{ pct(m.memAvailable, m.memTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ fmtBytes((m.memTotal || 0) - (m.memAvailable || 0)) }} / {{ fmtBytes(m.memTotal) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.disk') }}</div><div class="stat-value">{{ pct((m.diskTotal || 0) - (m.diskUsed || 0), m.diskTotal) }}<span class="unit">%</span></div><div class="stat-sub">{{ t('hosts.overview.diskUsed', { used: fmtBytes(m.diskUsed), total: fmtBytes(m.diskTotal) }) }}</div></a-card></a-col>
-                <a-col :xs="12" :md="6"><a-card size="small" class="stat"><div class="stat-label">{{ t('hosts.overview.connections') }}</div><div class="stat-value">{{ m.conns ?? '-' }}<span class="unit">/ {{ m.sshSessions ?? '-' }}</span></div><div class="stat-sub">{{ t('hosts.overview.uptime', { uptime: uptimeText }) }}</div></a-card></a-col>
-              </a-row>
+              <div v-if="!current.local" class="metric-row">
+                <MetricCard v-for="metric in metrics" :key="metric.label" :metric="metric" :loading="metricPhase === 'loading'" />
+              </div>
               <div v-if="!current.local" class="overview-meta">
-                <span>{{ t('hosts.overview.meta', { time: m.t ? fmtDateTime(m.t) : t('hosts.overview.waitingReport') }) }}</span>
+                <DataState v-if="metricPhase !== 'loading'" :phase="metricPhase" retry
+                  :label="metricPhase === 'error' ? t('uiState.metricsError') : undefined" @retry="loadMetrics()" />
+                <span>{{ t('hosts.overview.meta', { time: sample?.t ? fmtDateTime(sample.t) : t('hosts.overview.waitingReport') }) }}</span>
                 <a-button type="link" size="small" class="trend-btn" @click="trendOpen = true">
                   <LineChartOutlined /> {{ t('hosts.overview.trend') }}
                 </a-button>
@@ -184,156 +184,12 @@
                 </template>
               </a-alert>
 
-              <div class="def-panel">
-                <div class="defense-head">
-                  <div>
-                    <div class="defense-title"><SafetyCertificateOutlined class="defense-title-icon" /> {{ t('hosts.defense.title') }}</div>
-                    <div class="hint">{{ t('hosts.defense.intro') }}</div>
-                  </div>
-                  <a-space wrap>
-                    <a-button class="pill-btn" :disabled="!canCheck" :loading="runningAll" @click="runAllChecks">{{ t('hosts.defense.runAll') }}</a-button>
-                    <a-button class="pill-btn" type="primary" :disabled="!canCheck" :loading="fwLoading" @click="refreshFirewall"><ReloadOutlined /> {{ t('hosts.defense.refreshFirewall') }}</a-button>
-                  </a-space>
-                </div>
-
-                <a-row :gutter="[12, 12]" class="def-grid">
-                  <a-col v-for="d in checkDefs" :key="d.kind" :xs="24" :sm="12" :lg="8">
-                    <div class="def-card" :class="['tone-' + d.tone, 'risk-' + (riskOf(d.kind) || 'none')]">
-                      <div class="def-row">
-                        <div class="def-icon"><component :is="d.icon" /></div>
-                        <div class="def-body">
-                          <div class="def-card-top">
-                            <span class="def-name">{{ d.title }}</span>
-                            <span
-                              class="risk-pill"
-                              :class="checks[d.kind].error ? 'rp-critical' : (checks[d.kind].at ? 'rp-' + (riskOf(d.kind) || 'none') : 'rp-none')"
-                            >{{ checks[d.kind].error ? t('hosts.defense.checkFailed') : (checks[d.kind].at ? riskText(riskOf(d.kind)) : t('hosts.defense.notChecked')) }}</span>
-                          </div>
-                          <div class="def-desc">{{ d.desc }}</div>
-                        </div>
-                      </div>
-                      <div class="def-foot">
-                        <span class="hint def-time" :title="checks[d.kind].error">
-                          <ClockCircleOutlined />
-                          {{ checks[d.kind].error || (checks[d.kind].at ? fmtDateTime(checks[d.kind].at) : t('hosts.defense.notRun')) }}
-                        </span>
-                        <a-button
-                          class="def-link" size="small" type="link" :disabled="!canCheck" :loading="checks[d.kind].loading"
-                          @click="runCheck(d.kind)"
-                        >{{ t('hosts.defense.check') }} <ArrowRightOutlined /></a-button>
-                      </div>
-                    </div>
-                  </a-col>
-                </a-row>
-              </div>
-
-<a-card size="small" class="def-fw" :title="t('hosts.defense.sshBruteForce')">
-                <template #extra>
-                  <a-space>
-                    <span class="status-pill" :class="pol.enabled ? 'sp-ok' : 'sp-off'">{{ pol.enabled ? t('common.enabled') : t('hosts.common.stopped') }}</span>
-                    <a-button class="pill-btn" type="primary" :loading="polSaving" @click="savePolicy"><SendOutlined /> {{ t('hosts.defense.saveAndPush') }}</a-button>
-                  </a-space>
-                </template>
-                <div class="pol-grid">
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.detectEnabled') }}</span>
-                    <a-switch v-model:checked="pol.enabled" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
-                  </div>
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.autoBan') }}</span>
-                    <a-switch v-model:checked="pol.ssh.autoBan" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
-                  </div>
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.banPrivate') }}</span>
-                    <a-switch v-model:checked="pol.banPrivate" :checked-children="t('hosts.common.on')" :un-checked-children="t('hosts.common.off')" />
-                  </div>
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.window') }}</span>
-                    <a-input-number v-model:value="polWindow" :min="1" :max="1440" :addon-after="t('hosts.defense.minutes')" style="width: 132px" />
-                  </div>
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.failThreshold') }}</span>
-                    <a-input-number v-model:value="pol.ssh.maxFails" :min="3" :max="1000" :addon-after="t('hosts.defense.times')" style="width: 132px" />
-                  </div>
-                  <div class="pol-item">
-                    <span class="pol-label">{{ t('hosts.defense.banDuration') }}</span>
-                    <a-select v-model:value="pol.ssh.banSeconds" :options="ttlOptions" style="width: 132px" />
-                  </div>
-                </div>
-                <div class="pol-item" style="margin-top: 8px">
-                  <span class="pol-label">{{ t('hosts.defense.whitelist') }}</span>
-                  <a-select
-                    v-model:value="pol.whitelist" mode="tags" :placeholder="t('hosts.defense.whitelistPlaceholder')"
-                    style="flex: 1; min-width: 200px" :max-tag-count="6" allow-clear
-                  />
-                </div>
-                <div class="hint" style="margin-top: 8px">
-                  {{ t('hosts.defense.policyHint') }}
-                </div>
-              </a-card>
-
-              <a-card size="small" class="def-fw" :title="t('hosts.defense.hostBan')">
-                <template #extra>
-                  <a-tag :color="fw?.active ? 'green' : 'orange'">
-                    {{ fwText }}
-                  </a-tag>
-                </template>
-                <div class="fw-bar">
-                  <span class="fw-dot" :class="fw?.active ? 'on' : 'off'" />
-                  <span class="fw-meta">{{ fwMeta }}</span>
-                  <span class="hint">{{ t('hosts.defense.bannedCount', { n: bans.length }) }}</span>
-                </div>
-
-                <div class="ban-form">
-                  <a-input v-model:value="banIp" :placeholder="t('hosts.defense.banPlaceholder')" class="ban-input" allow-clear />
-                  <a-select v-model:value="banTtl" :options="ttlOptions" class="ban-ttl" />
-                  <a-button danger :disabled="!canCheck || !banIp" :loading="banning" @click="doBan">{{ t('hosts.defense.ban') }}</a-button>
-                </div>
-
-                <a-table
-                  v-if="bans.length" :data-source="bans" :columns="banCols" row-key="ip" size="small"
-                  :pagination="false" class="ban-table" :scroll="{ x: 320 }" style="margin-top: 4px"
-                >
-                  <template #bodyCell="{ column, record }">
-                    <template v-if="column.key === 'ip'"><span class="mono">{{ record.ip }}</span></template>
-                    <template v-else-if="column.key === 'expires'">{{ fmtTtl(record.expires) || t('hosts.defense.expiresUnknown') }}</template>
-                    <template v-else-if="column.key === 'act'">
-                      <a-button size="small" type="link" danger @click="doUnban(record.ip)">{{ t('hosts.defense.unban') }}</a-button>
-                    </template>
-                  </template>
-                </a-table>
-                <div v-else class="hint" style="margin-top: 8px">{{ t('hosts.defense.noBans') }}</div>
-
-                <div class="hint" style="margin-top: 8px">
-                  {{ t('hosts.defense.banHint') }}
-                </div>
-              </a-card>
-
-              <a-card size="small" class="def-result" :title="t('hosts.defense.results')">
-                <template #extra>
-                  <a-radio-group v-model:value="findFilter" size="small" button-style="solid" class="def-filter">
-                    <a-radio-button value="">{{ t('common.all') }}</a-radio-button>
-                    <a-radio-button v-for="d in checkDefs" :key="d.kind" :value="d.kind">{{ d.short }}</a-radio-button>
-                  </a-radio-group>
-                </template>
-                <a-table
-                  v-if="visibleFindings.length" :data-source="visibleFindings" :columns="defCols"
-                  row-key="_key" size="small" :pagination="{ pageSize: 8, size: 'small' }" :scroll="{ x: 640 }"
-                >
-                  <template #bodyCell="{ column, record }">
-                    <template v-if="column.key === 'kind'">
-                      <span class="hint">{{ record._title }}</span>
-                    </template>
-                    <template v-else-if="column.key === 'risk'">
-                      <a-tag :color="riskColor(record.risk)">{{ riskText(record.risk) }}</a-tag>
-                    </template>
-                    <template v-else-if="column.key === 'value'">
-                      <span class="mono">{{ record.value || '-' }}</span>
-                    </template>
-                  </template>
-                </a-table>
-                <a-empty v-else :image="simpleImage" :description="t('hosts.defense.noResults')" />
-              </a-card>
+              <DefensePanel
+                v-if="tab === 'defense' && !current.local" :key="`${current.id}:${current.group || ''}`"
+                :host-id="current.id" :group="current.group || ''" :online="!!current.online && defenseSupported"
+                :v2="capsOf(current).includes('defense_v2')" :supported="defenseSupported"
+                @firewall="tab = 'firewall'"
+              />
             </div>
           </a-tab-pane>
 
@@ -556,16 +412,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Empty, message } from 'ant-design-vue'
 import {
   PlusOutlined, LinkOutlined, ReloadOutlined, SyncOutlined, SearchOutlined,
   DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
-  CodeOutlined, SettingOutlined, ClockCircleOutlined, ArrowRightOutlined, SendOutlined,
-  LoginOutlined, TeamOutlined, HddOutlined, GlobalOutlined, BugOutlined, ApartmentOutlined,
+  CodeOutlined, SettingOutlined,
+  ApartmentOutlined,
   ProfileOutlined, LineChartOutlined,
 } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
+import DefensePanel from '../features/defense/DefensePanel.vue'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
@@ -573,8 +430,13 @@ import InstallCommandBox from '../components/InstallCommandBox.vue'
 import ProcessTable from '../components/ProcessTable.vue'
 import HostTrendModal from '../components/HostTrendModal.vue'
 import MeshPanel from './MeshPage.vue'
-import { get, getQuiet, post, put, del, wsTopic } from '../api'
-import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtVer } from '../utils/format'
+import { usePolling } from '../composables/usePolling'
+import { getQuiet, post, del, wsTopic } from '../api'
+import { hostApi, type Host } from '../api/resources'
+import { useHostMetrics } from '../features/hosts/useHostMetrics'
+import DataState from '../shared/ui/DataState.vue'
+import MetricCard from '../shared/ui/MetricCard.vue'
+import { fmtDateTime, fmtVer } from '../utils/format'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -601,7 +463,7 @@ const useSshTerminal = (h: any) => {
   return h.authType === 'password' || h.authType === 'key'
 }
 
-const hosts = ref<any[]>([])
+const hosts = ref<Host[]>([])
 const current = ref<any>(null)
 const kw = ref('')
 const tab = ref('overview')
@@ -610,8 +472,7 @@ const trendOpen = ref(false)
 const HOST_KEY = 'zj.hosts.current'
 const TAB_KEY = 'zj.hosts.tab'
 const TABS = ['overview', 'defense', 'firewall', 'portforward', 'events', 'terminal', 'settings']
-const m = ref<any>({})
-const ports = ref<any[]>([])
+const { sample, phase: metricPhase, metrics, ports, loadMetrics } = useHostMetrics(() => current.value)
 const events = ref<any[]>([])
 const installing = ref(false)
 const upgrading = ref(false)
@@ -645,26 +506,6 @@ watch(() => current.value?.id, () => {
   if (skipNextHostWatch) { skipNextHostWatch = false; return }
   setHostView('host')
 })
-
-// 防御：五类只读基线 + 主机层封禁
-const CHECK_KINDS = ['ssh', 'accounts', 'persistence', 'exposure', 'webshell'] as const
-// 卡片标题/简称/描述随语言切换，但 kind 与图标是固定的
-const checkDefs = computed(() => [
-  { kind: 'ssh', title: t('hosts.defense.checkSsh'), short: t('hosts.defense.checkSshShort'), desc: t('hosts.defense.checkSshDesc'), icon: markRaw(LoginOutlined), tone: 'blue' },
-  { kind: 'accounts', title: t('hosts.defense.checkAccounts'), short: t('hosts.defense.checkAccountsShort'), desc: t('hosts.defense.checkAccountsDesc'), icon: markRaw(TeamOutlined), tone: 'red' },
-  { kind: 'persistence', title: t('hosts.defense.checkPersistence'), short: t('hosts.defense.checkPersistenceShort'), desc: t('hosts.defense.checkPersistenceDesc'), icon: markRaw(HddOutlined), tone: 'violet' },
-  { kind: 'exposure', title: t('hosts.defense.checkExposure'), short: t('hosts.defense.checkExposureShort'), desc: t('hosts.defense.checkExposureDesc'), icon: markRaw(GlobalOutlined), tone: 'green' },
-  { kind: 'webshell', title: t('hosts.defense.checkWebshell'), short: t('hosts.defense.checkWebshellShort'), desc: t('hosts.defense.checkWebshellDesc'), icon: markRaw(BugOutlined), tone: 'teal' },
-])
-const checks = reactive<any>(Object.fromEntries(CHECK_KINDS.map(kind => [kind, { loading: false, findings: [] as any[], at: '', error: '' }])))
-const findFilter = ref('')
-const runningAll = ref(false)
-const fwLoading = ref(false)
-const fw = ref<any>(null)
-const banIp = ref('')
-const banTtl = ref(3600)
-const banning = ref(false)
-const ttlOptions = computed(() => [3600, 6 * 3600, 24 * 3600, 7 * 24 * 3600].map(v => ({ label: fmtDuration(v), value: v })))
 
 const addOpen = ref(false)
 const addSaving = ref(false)
@@ -725,7 +566,6 @@ const missingCaps = computed(() => {
   if (!caps.includes('shell')) out.push(t('hosts.list.capShell'))
   return out
 })
-const canCheck = computed(() => !!(current.value && current.value.online && !current.value.local && defenseSupported.value))
 const osText = computed(() => {
   const h = current.value
   if (!h) return '-'
@@ -735,76 +575,6 @@ const osText = computed(() => {
   if (h.osArch) parts.push(h.osArch)
   return parts.join(' · ') || '-'
 })
-
-const allFindings = computed(() => checkDefs.value.flatMap(d =>
-  (checks[d.kind].findings || []).map((f: any, i: number) => ({ ...f, _kind: d.kind, _title: d.short, _key: `${d.kind}-${i}-${f.key}` })),
-))
-const visibleFindings = computed(() => findFilter.value ? allFindings.value.filter((f: any) => f._kind === findFilter.value) : allFindings.value)
-
-const riskOf = (kind: string) => {
-  const c = checks[kind]
-  if (!c?.at || c.error) return ''
-  const fs = c.findings || []
-  if (fs.some((f: any) => f.risk === 'critical')) return 'critical'
-  if (fs.some((f: any) => f.risk === 'warn')) return 'warn'
-  // 检查成功且没有发现项 = 正常；不能因为 findings 为空就退回「未检查」
-  return 'ok'
-}
-const riskText = (r: string) => r === 'critical' ? t('hosts.defense.riskCritical') : r === 'warn' ? t('hosts.defense.riskWarn') : r === 'ok' ? t('hosts.defense.riskOk') : t('hosts.defense.notChecked')
-const riskColor = (r: string) => r === 'critical' ? 'red' : r === 'warn' ? 'orange' : r === 'ok' ? 'green' : 'default'
-// nft 输出形如 3599s，转成人类可读的剩余时间
-const fmtTtl = (v: any) => {
-  const m = /^(\d+)s$/.exec(String(v || ''))
-  if (!m) return String(v || '')
-  return fmtDuration(Number(m[1]))
-}
-const fwText = computed(() => {
-  if (!fw.value) return t('hosts.defense.fwUnknown')
-  if (!fw.value.active) return t('hosts.defense.fwDisabled')
-  return fw.value.backend === 'none' ? t('hosts.defense.fwNotDetected') : t('hosts.defense.fwActive')
-})
-const fwMeta = computed(() => {
-  if (!fw.value) return current.value?.online ? t('hosts.defense.fwFetching') : t('hosts.defense.fwOffline')
-  if (fw.value.backend === 'none') return t('hosts.defense.fwNoRules')
-  return t('hosts.defense.fwMeta', {
-    backend: fw.value.backend,
-    rules: fw.value.rules || 0,
-    state: fw.value.active ? t('hosts.defense.stateActive') : t('hosts.defense.stateInactive'),
-  })
-})
-const bans = computed(() => fw.value?.bans || [])
-
-// 主动防御：全局策略（面板保存并下发，Agent 本机检测 + 自动封禁）
-const polSaving = ref(false)
-const pol = reactive<any>({
-  enabled: true,
-  ssh: { windowSecs: 600, maxFails: 10, banSeconds: 3600, autoBan: true },
-  whitelist: [] as string[],
-  banPrivate: false,
-})
-const polWindow = ref(10)
-let polLoaded = false
-const loadPolicy = async () => {
-  try {
-    const r = await getQuiet<any>('/api/hosts/defense-policy')
-    Object.assign(pol, {
-      enabled: !!r.enabled, banPrivate: !!r.banPrivate, whitelist: r.whitelist || [],
-      ssh: { ...pol.ssh, ...(r.ssh || {}) },
-    })
-    polWindow.value = Math.max(1, Math.round((pol.ssh.windowSecs || 600) / 60))
-    polLoaded = true
-  } catch { /* 全局策略加载失败不阻塞防御页 */ }
-}
-const savePolicy = async () => {
-  polSaving.value = true
-  try {
-    pol.ssh.windowSecs = Math.max(60, (polWindow.value || 10) * 60)
-    const r = await put<any>('/api/hosts/defense-policy', JSON.parse(JSON.stringify(pol)))
-    message.success(t('hosts.defense.policySaved', { n: r.pushed || 0 }))
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('errors.saveFailed'))
-  } finally { polSaving.value = false }
-}
 
 const statusClass = (h: any) => h.local ? 'dot-local' : h.online ? 'dot-on' : h.agentStatus === 'pending' ? 'dot-pending' : h.agentStatus === 'uninstalled' ? 'dot-off' : 'dot-off'
 const statusText = (h: any) => h.local || h.agentStatus === 'local'
@@ -857,50 +627,25 @@ const eventCols = computed(() => [
   { title: t('common.type'), dataIndex: 'kind', key: 'kind', width: 160 },
   { title: t('common.details'), dataIndex: 'detail', key: 'detail', ellipsis: true },
 ])
-const defCols = computed(() => [
-  { title: t('common.type'), key: 'kind', width: 76 },
-  { title: t('hosts.defense.colItem'), dataIndex: 'key', key: 'key', width: 170 },
-  { title: t('hosts.defense.colValue'), dataIndex: 'value', key: 'value', width: 220, ellipsis: true },
-  { title: t('hosts.defense.colVerdict'), key: 'risk', width: 76 },
-  { title: t('hosts.defense.colAdvice'), dataIndex: 'advice', key: 'advice', ellipsis: true },
-])
-const banCols = computed(() => [
-  { title: 'IP', dataIndex: 'ip', key: 'ip', width: 132 },
-  { title: t('hosts.defense.colExpires'), dataIndex: 'expires', key: 'expires', width: 118 },
-  { title: t('common.actions'), key: 'act', width: 64 },
-])
-
-const pct = (used: any, total: any) => {
-  const tot = Number(total) || 0
-  if (!tot) return '-'
-  return ((1 - (Number(used) || 0) / tot) * 100).toFixed(0)
-}
-// Agent 上报的是原始 float（Windows 上常见 0.0000748654215418 这类长尾小数），
-// 直接渲染会把卡片撑成多行并压到下方的刷新说明上；负载两位小数已足够表达趋势。
-const fmtLoad = (v: any) => {
-  const n = Number(v)
-  return Number.isFinite(n) ? fmtNumber(n, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'
-}
-const uptimeText = computed(() => {
-  const s = Number(m.value.uptime) || 0
-  return s ? fmtDuration(s) : '-'
-})
-
 // quiet=true：5s 轮询 / host-event 自动刷新 / 后台回补用，失败静默（getQuiet）；
 // 用户操作触发的刷新保持默认请求，失败有全局提示。
 const load = async (quiet = false) => {
-  const raw = quiet ? await getQuiet<any[]>('/api/hosts') : await get<any[]>('/api/hosts')
+  if (quiet && !pageVisible.value) return
+  const raw = await hostApi.list(quiet)
+  // 列表请求返回时页面可能已缓存，不能再通过默认选中主机触发整套详情请求。
+  if (!pageVisible.value) return
   // 后端内置的「本机」伪主机不在主机列表展示：面板容器内的 Shell 走「终端 → 本地终端」，
   // 本机端口转发/防火墙随该条目一并从主机页隐藏，记录本身保留（插件/AI 仍可用）。
-  const list = (raw || []).filter((h: any) => !h.local)
+  const list = raw.filter(h => !h.local)
   hosts.value = list
   if (!current.value || current.value.local) {
     const savedId = Number(localStorage.getItem(HOST_KEY))
-    const saved = list.find((x: any) => x.id === savedId)
+    const saved = list.find(x => x.id === savedId)
     if (saved || list.length) {
-      select(saved || list[0])
+      const detail = select(saved || list[0])
       const savedTab = localStorage.getItem(TAB_KEY) || ''
       if (saved && TABS.includes(savedTab)) tab.value = savedTab
+      await detail // 详情慢于 5 秒时，轮询也要等待本次初始化完成
     } else {
       current.value = null
       localStorage.removeItem(HOST_KEY)
@@ -926,31 +671,6 @@ const refreshAgentStatus = async () => {
   }
 }
 
-const resetDefense = () => {
-  CHECK_KINDS.forEach(kind => {
-    checks[kind].findings = []; checks[kind].at = ''; checks[kind].error = ''; checks[kind].loading = false
-  })
-  findFilter.value = ''
-  fw.value = null
-  banIp.value = ''
-}
-
-// 读取后端落库的最近检查结果：刷新页面/切换主机后仍显示上次状态。
-const loadChecks = async (hostId = current.value?.id) => {
-  if (!hostId || current.value?.local) return
-  try {
-    const r = await getQuiet<any>(`/api/hosts/${hostId}/checks`)
-    if (current.value?.id !== hostId) return
-    checkDefs.value.forEach(d => {
-      const c = r?.[d.kind]
-      checks[d.kind].at = c?.checkedAt || ''
-      checks[d.kind].error = c?.error || ''
-      checks[d.kind].findings = c?.result?.findings || []
-    })
-  } catch {
-    // 读取失败不阻塞页面；保留当前内存态，下一轮切换/刷新再试。
-  }
-}
 const select = async (h: any, userClick = false) => {
   current.value = h
   localStorage.setItem(HOST_KEY, String(h.id))
@@ -958,54 +678,48 @@ const select = async (h: any, userClick = false) => {
   trendOpen.value = false
   edit.name = h.name
   edit.group = h.group || ''
-  resetDefense()
   await loadDetail()
-  if (!h.local) loadChecks(h.id)
   // 移动端：详情在主机胶囊下方，用户点选后自动滚到详情；首次进页面不滚，避免跳过主机列表
   if (narrow.value && userClick) {
     nextTick(() => document.querySelector('.detail-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 }
 
-// 概览轮询：只刷新指标/端口/在线态，不清空已有数据，避免每次刷新闪一下
-const loadMetrics = async () => {
-  const c = current.value
-  if (!c || c.local) return
-  const hostId = c.id
-  try {
-    const r = await getQuiet<any>(`/api/hosts/${hostId}/metrics`)
-    if (current.value?.id !== hostId) return
-    m.value = r.metrics || {}
-    ports.value = (r.metrics?.ports || []).map((p: any) => ({ ...p, key: `${p.proto}-${p.port}` }))
-  } catch { /* 离线/瞬时失败正常 */ }
-}
-
 const loadEvents = async () => {
-  const c = current.value
-  if (!c) return
-  try { events.value = await getQuiet(`/api/hosts/${c.id}/events?limit=50`) } catch { /* ignore */ }
+  const hostId = current.value?.id
+  if (!hostId) return
+  try {
+    const result = await getQuiet<any[]>(`/api/hosts/${hostId}/events?limit=50`)
+    if (current.value?.id === hostId) events.value = result
+  } catch { /* ignore */ }
 }
 
 const loadDetail = async () => {
   if (!current.value) return
-  m.value = {}
-  ports.value = []
   events.value = []
-  await Promise.all([loadMetrics(), loadEvents()])
+  await Promise.all([loadMetrics(true), loadEvents()])
 }
 
-// 主机页停留期间定时刷新：Agent 15s 一次心跳，5s 轮询能及时反映状态与指标
-let pollTimer: any = null
-let pollBusy = false
-const pollNow = async () => {
-  if (document.hidden || pollBusy) return
-  pollBusy = true
+// 首次选中由 select 加载详情。轮询和事件共用一轮刷新，事件撞上在途轮询时
+// 只补一次，避免丢掉这段时间内新发生的上下线变化。
+let refreshing = false
+let eventPending = false
+const refresh = async (withEvents = false, quiet = true) => {
+  if (refreshing) { eventPending ||= withEvents; return }
+  refreshing = true
+  const id = current.value?.id
   try {
-    try { await load(true) } catch { /* 网络抖动不影响下一轮 */ }
-    await loadMetrics()
-    // 防御页跟随轮询拉取最近检查：后台定时检查出结果后无需手动刷新页面
-    if (tab.value === 'defense') await loadChecks()
-  } finally { pollBusy = false }
+    try { await load(quiet) } catch { /* 首次错误由拦截器提示，后续静默重试 */ }
+    if (!pageVisible.value || !id || current.value?.id !== id) return
+    await Promise.all([
+      loadMetrics(),
+      withEvents && loadEvents(),
+    ])
+  } finally {
+    refreshing = false
+    if (eventPending && pageVisible.value) scheduleHostRefresh()
+    eventPending = false
+  }
 }
 
 // host-event 合并刷新：一次动作（装 Agent/同步端口转发）会连发多条事件，
@@ -1015,7 +729,7 @@ const scheduleHostRefresh = () => {
   if (hostEventTimer) return
   hostEventTimer = setTimeout(() => {
     hostEventTimer = null
-    load(true); loadMetrics(); loadEvents()
+    if (pageVisible.value) void refresh(true)
   }, 600)
 }
 
@@ -1110,7 +824,7 @@ const reinstallAgent = async () => {
 
 const uninstallAgent = async () => {
   try {
-    const r = await post(`/api/hosts/${current.value.id}/agent/uninstall`)
+    const r = await post<{ warning?: string }>(`/api/hosts/${current.value.id}/agent/uninstall`)
     if (r.warning) message.warning(r.warning, 6)
     else message.success(t('hosts.list.uninstalled'))
     await load()
@@ -1159,83 +873,6 @@ const saveHost = async () => {
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('errors.saveFailed'))
   } finally { saving.value = false }
-}
-
-const runCheck = async (kind: string, silent = false, hostId = current.value?.id) => {
-  if (!canCheck.value || !hostId) return false
-  const def = checkDefs.value.find(d => d.kind === kind)
-  checks[kind].loading = true
-  try {
-    const r = await post<any>(`/api/hosts/${hostId}/check/${kind}`)
-    // 检查期间切了主机：结果丢弃，避免写到新主机名下
-    if (current.value?.id !== hostId) return false
-    checks[kind].findings = r.result?.findings || []
-    checks[kind].at = new Date().toISOString()
-    checks[kind].error = ''
-    if (!silent) message.success(t('hosts.defense.checkDone', { name: def?.title || kind }))
-    return true
-  } catch (e: any) {
-    const msg = e?.response?.data?.error || t('hosts.defense.checkFailedWith', { name: def?.title || kind })
-    if (current.value?.id === hostId) {
-      checks[kind].at = new Date().toISOString()
-      checks[kind].error = msg
-      checks[kind].findings = []
-    }
-    message.error(msg)
-    return false
-  } finally { if (current.value?.id === hostId) checks[kind].loading = false }
-}
-
-const runAllChecks = async () => {
-  if (!canCheck.value || !current.value) return
-  const hostId = current.value.id
-  runningAll.value = true
-  let okCount = 0
-  try {
-    for (const d of checkDefs.value) {
-      if (current.value?.id !== hostId) break
-      if (await runCheck(d.kind, true, hostId)) okCount++
-    }
-    if (current.value?.id === hostId) {
-      message[okCount === checkDefs.value.length ? 'success' : 'warning'](t('hosts.defense.allDone', { ok: okCount, total: checkDefs.value.length }))
-    }
-  } finally { runningAll.value = false }
-}
-
-const refreshFirewall = async () => {
-  if (!current.value) return
-  const hostId = current.value.id
-  fwLoading.value = true
-  try {
-    const r = await getQuiet<any>(`/api/hosts/${hostId}/firewall`)
-    if (current.value?.id === hostId) fw.value = r
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('hosts.defense.loadFailed'))
-  } finally { fwLoading.value = false }
-}
-
-const doBan = async () => {
-  const ip = banIp.value.trim()
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { message.warning(t('hosts.defense.invalidIp')); return }
-  banning.value = true
-  try {
-    const r = await post<any>(`/api/hosts/${current.value.id}/bans`, { ip, seconds: banTtl.value })
-    message.success(r.output || t('hosts.defense.banned', { ip }))
-    banIp.value = ''
-    await refreshFirewall()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('hosts.defense.banFailed'))
-  } finally { banning.value = false }
-}
-
-const doUnban = async (ip: string) => {
-  try {
-    const r = await del<any>(`/api/hosts/${current.value.id}/bans/${ip}`)
-    message.success(r.output || t('hosts.defense.unbanned', { ip }))
-    await refreshFirewall()
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('hosts.defense.unbanFailed'))
-  }
 }
 
 // 终端只从「终端」Tab 内开启（Tab 默认不建立会话，避免浏览主机就悄悄建常驻 SSH）；
@@ -1318,7 +955,7 @@ const genRebind = async () => {
   } finally { rebindLoading.value = false }
 }
 
-let unsub: (() => void) | null = null
+const pageVisible = usePolling(() => refresh(), 5000, { immediate: false })
 // 移动端（<768）与桌面共用一套模板：只把弹窗宽度、列表形态和留白降级。
 const narrow = ref(false)
 const mq = window.matchMedia('(max-width: 767px)')
@@ -1326,30 +963,31 @@ const syncNarrow = () => { narrow.value = mq.matches }
 // 移动端列表卡内边距收紧，把纵向空间让给主机胶囊与详情
 const listBodyStyle = computed(() => narrow.value ? { padding: '10px 10px 8px' } : { padding: '14px 12px' })
 
-onMounted(async () => {
-  // 从端口转发 Tab 的「在组网中管理」跳进来时带 #mesh，直接展示组网视图。
-  if (route.hash === '#mesh') hostView.value = 'mesh'
+onMounted(() => {
   syncNarrow()
   mq.addEventListener('change', syncNarrow)
-  await load()
-  // 主机列表与详情数据不会自己推送（只有事件会），页面停留时靠轮询保持更新
-  pollTimer = setInterval(pollNow, 5000)
-  unsub = wsTopic('host-event', () => { scheduleHostRefresh() })
 })
-onUnmounted(() => {
-  unsub?.()
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  if (hostEventTimer) { clearTimeout(hostEventTimer); hostEventTimer = null }
-  mq.removeEventListener('change', syncNarrow)
-})
-watch(() => current.value?.id, () => loadDetail())
+onUnmounted(() => mq.removeEventListener('change', syncNarrow))
+
+// 首次进入只由 select 初始化详情；恢复时轮询已更新列表和指标，只补回事件。
+let initialized = false
+watch(pageVisible, (visible, _, cleanup) => {
+  if (!visible) return
+  if (!initialized) {
+    initialized = true
+    void refresh(false, false)
+  } else {
+    void loadEvents()
+  }
+  const unsubscribe = wsTopic('host-event', scheduleHostRefresh)
+  cleanup(() => {
+    unsubscribe()
+    clearTimeout(hostEventTimer)
+    hostEventTimer = null
+  })
+}, { immediate: true })
 watch(tab, (v) => {
   localStorage.setItem(TAB_KEY, v)
-  if (v === 'defense') {
-    loadChecks()
-    if (!polLoaded) loadPolicy()
-    if (canCheck.value) refreshFirewall()
-  }
 })
 </script>
 
@@ -1440,85 +1078,16 @@ watch(tab, (v) => {
   display: flex; padding: 2px 2px 12px;
 }
 .term-pane > * { flex: 1; min-height: 0; min-width: 0; }
-.stat { min-height: 86px; }
-.stat-label { font-size: 12px; color: var(--color-slate); }
-.stat-value { font-size: 24px; font-weight: 600; line-height: 1.25; color: var(--color-ink); }
-.unit { font-size: 12px; font-weight: 400; color: var(--color-slate); margin-left: 3px; }
-.stat-sub { font-size: 12px; color: var(--color-slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .overview-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--color-slate); }
 .overview-meta .trend-btn { padding: 0 2px; height: auto; font-size: 12px; }
 .hint { font-size: 12px; color: var(--color-slate); margin-top: 2px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.def-panel {
-  padding: 16px 16px 14px; margin-top: 2px;
-  border: 1px solid var(--border-card); border-radius: 14px;
-  background: var(--surface-card); box-shadow: var(--shadow-rest);
-}
-.defense-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
-.defense-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--color-ink); }
-.defense-title-icon { color: var(--color-corporate-blue); font-size: 17px; }
-.def-grid { margin-bottom: 4px; }
-.def-card {
-  height: 100%; box-sizing: border-box;
-  display: flex; flex-direction: column; gap: 12px;
-  padding: 14px; border-radius: 12px;
-  border: 1px solid #e8edf3;
-  background: var(--surface-card);
-  transition: box-shadow .18s ease-out, border-color .18s ease-out;
-}
-.def-card:hover { border-color: #dbe3ef; box-shadow: 0 6px 18px rgba(15, 23, 42, .06); }
-.def-row { display: flex; align-items: flex-start; gap: 12px; }
-.def-icon {
-  width: 46px; height: 46px; border-radius: 12px; flex: none;
-  display: flex; align-items: center; justify-content: center; font-size: 20px;
-}
-.tone-blue .def-icon { color: #2563eb; background: linear-gradient(135deg, #eef4ff, #dbeafe); }
-.tone-red .def-icon { color: #ef4444; background: linear-gradient(135deg, #fff1f0, #fee2e2); }
-.tone-violet .def-icon { color: #7c3aed; background: linear-gradient(135deg, #f3efff, #ede9fe); }
-.tone-green .def-icon { color: #10b981; background: linear-gradient(135deg, #ecfdf5, #d1fae5); }
-.tone-teal .def-icon { color: #0d9488; background: linear-gradient(135deg, #effcf9, #ccfbf1); }
-.def-body { flex: 1; min-width: 0; }
-.def-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.def-name { font-size: 13.5px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.def-desc { font-size: 12px; line-height: 1.55; color: var(--color-slate); min-height: 36px; margin-top: 4px; }
-.risk-pill { display: inline-flex; align-items: center; height: 21px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 600; flex: none; white-space: nowrap; }
-.rp-critical { color: #b91c1c; background: #fee2e2; }
-.rp-warn { color: #b45309; background: #fef3c7; }
-.rp-ok { color: #047857; background: #d1fae5; }
-.rp-none { color: #64748b; background: #f1f5f9; }
-.def-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 10px; border-top: 1px dashed #eef2f7; }
-.def-time { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; }
-.def-foot .hint { margin-top: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.def-link { padding: 0 2px; height: 22px; font-size: 12px; }
-.def-result { margin-top: 12px; }
-.def-fw { margin-top: 12px; }
-.pol-grid { display: flex; gap: 16px 24px; flex-wrap: wrap; }
-.pol-item { display: flex; align-items: center; gap: 8px; }
-.pol-label { font-size: 12px; color: var(--color-slate); flex: none; }
-.fw-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--color-ink); }
-.fw-dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .14); }
-.fw-dot.on { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, .14); }
-.fw-meta { font-size: 12px; }
-.ban-form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.ban-input { width: min(260px, 100%); }
-.ban-ttl { width: 120px; }
-.ban-table { max-width: 560px; }
 .out-box { max-height: 60vh; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(15,23,42,.06); font-size: 12px; white-space: pre-wrap; }
 .rebind-tips { margin: 0; padding-left: 16px; line-height: 1.7; }
-/* 深色模式：图标色块转半透明底色，状态胶囊文字提亮，保持与浅色同一套语义色 */
-html[data-theme='dark'] .def-card { border-color: #303030; }
-html[data-theme='dark'] .def-card:hover { border-color: #3f3f3f; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
-html[data-theme='dark'] .def-foot { border-top-color: #303030; }
-html[data-theme='dark'] .tone-blue .def-icon { color: #93c5fd; background: rgba(59, 130, 246, .16); }
-html[data-theme='dark'] .tone-red .def-icon { color: #fca5a5; background: rgba(239, 68, 68, .16); }
-html[data-theme='dark'] .tone-violet .def-icon { color: #c4b5fd; background: rgba(139, 92, 246, .16); }
-html[data-theme='dark'] .tone-green .def-icon { color: #6ee7b7; background: rgba(16, 185, 129, .16); }
-html[data-theme='dark'] .tone-teal .def-icon { color: #5eead4; background: rgba(13, 148, 136, .18); }
-html[data-theme='dark'] .sp-ok, html[data-theme='dark'] .rp-ok { color: #6ee7b7; background: rgba(16, 185, 129, .16); }
+html[data-theme='dark'] .sp-ok { color: #6ee7b7; background: rgba(16, 185, 129, .16); }
 html[data-theme='dark'] .sp-info { color: #93c5fd; background: rgba(59, 130, 246, .16); }
-html[data-theme='dark'] .sp-warn, html[data-theme='dark'] .rp-warn { color: #fcd34d; background: rgba(245, 158, 11, .16); }
-html[data-theme='dark'] .rp-critical { color: #fca5a5; background: rgba(239, 68, 68, .16); }
-html[data-theme='dark'] .sp-off, html[data-theme='dark'] .rp-none { color: #94a3b8; background: rgba(148, 163, 184, .14); }
+html[data-theme='dark'] .sp-warn { color: #fcd34d; background: rgba(245, 158, 11, .16); }
+html[data-theme='dark'] .sp-off { color: #94a3b8; background: rgba(148, 163, 184, .14); }
 html[data-theme='dark'] .sep { color: #475569; }
 @media (max-width: 900px) {
   .hosts-page { flex-direction: column; height: auto; gap: 10px; }
@@ -1567,42 +1136,14 @@ html[data-theme='dark'] .sep { color: #475569; }
   .detail-tabs :deep(.ant-tabs-tab-btn .anticon) { margin: 0 !important; }
   .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; margin-left: 0; }
   .term-pane { height: clamp(340px, 56vh, 580px); min-height: 0; }
-  .defense-head { flex-direction: column; align-items: stretch; }
-  .defense-head :deep(.ant-space) { width: 100%; }
-  .defense-head :deep(.ant-space-item) { flex: 1 1 auto; }
-  .defense-head .pill-btn { width: 100%; }
-  .def-panel { padding: 12px; }
-  .def-desc { min-height: 36px; }
-  /* 防御结果筛选：横向滑动，避免换行成两三排 */
-  .def-filter { display: flex; overflow-x: auto; scrollbar-width: none; margin-top: 4px; }
-  .def-filter::-webkit-scrollbar { display: none; }
-  .def-filter :deep(.ant-radio-button-wrapper) { flex: none; }
   .pane { padding: 4px 0 12px; }
-  /* 主动防御策略：窄屏逐项一行，开关/输入框贴右，避免多列挤压 */
-  .pol-grid { display: block; }
-  .pol-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 0; }
-  .pol-item + .pol-item { border-top: 1px dashed var(--border-card); }
-  .pol-label { white-space: nowrap; }
-  /* 封禁表单：IP 独占一行，时长与按钮各半 */
-  .ban-form { flex-wrap: wrap; gap: 8px; }
-  .ban-form .ban-input { flex: 1 1 100%; width: 100%; }
-  .ban-form .ban-ttl { flex: 1 1 calc(50% - 4px); width: auto; }
-  .ban-form > .ant-btn { flex: 1 1 calc(50% - 4px); }
-  .ban-table { max-width: none; }
 }
 @media (max-width: 767px) {
-  .stat { height: auto; min-height: 72px; }
-  .stat-value { font-size: 20px; }
   .out-box { font-size: 11px; }
   .detail-head { padding-top: 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin: 2px 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav-list) { flex-wrap: nowrap; }
   .detail-tabs :deep(.ant-tabs-tab) { padding: 5px 0 7px; font-size: 13px; }
-  /* 防御卡单列显示：图标缩小、描述不再预留固定高度 */
-  .def-card { padding: 12px; gap: 10px; }
-  .def-icon { width: 38px; height: 38px; border-radius: 10px; font-size: 17px; }
-  .def-name { white-space: normal; overflow: visible; text-overflow: clip; }
-  .def-desc { min-height: 0; }
 }
 /* 340px 以下的超窄屏：三颗动作按钮同排会超出 1fr 轨道，
    退回「添加主机独占一行、下面两个动作并排」的两列布局。 */

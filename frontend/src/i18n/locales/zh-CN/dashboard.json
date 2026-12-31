@@ -60,5 +60,21 @@
       "map": "查看请求地图流向 →"
     },
     "uptime": "{d}天 {h}时 {m}分"
+  },
+  "uiState": {
+    "empty": "暂无数据",
+    "stale": "数据已过期",
+    "error": "加载失败",
+    "offline": "离线",
+    "metricsError": "指标采集失败",
+    "warn": "警告",
+    "critical": "严重"
+  },
+  "overview": {
+    "attention": "需要关注",
+    "sites": "异常站点",
+    "hosts": "离线主机",
+    "certs": "站点证书 ≤ 30 天",
+    "security": "严重安全事件 · 1 分钟"
   }
 }

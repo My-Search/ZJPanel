@@ -24,12 +24,10 @@ type InjectedLocale = { mode?: string; locale?: string; initialized?: boolean }
 
 type Catalog = Record<string, any>
 
-// 按文件自动合并：新增领域目录不需要改这里，避免多人改同一个 import 列表冲突。
-const zhModules = import.meta.glob<Catalog>('./locales/zh-CN/*.json', { eager: true, import: 'default' })
-const enModules = import.meta.glob<Catalog>('./locales/en-US/*.json', { eager: true, import: 'default' })
-
-function mergeCatalogs(modules: Record<string, Catalog>): Catalog {
-  return Object.assign({}, ...Object.values(modules))
+// 每种语言只产生一个异步包，包内按领域自动合并。切换前先等完整目录就绪。
+const catalogs: Record<LocaleCode, () => Promise<{ default: Catalog }>> = {
+  'zh-CN': () => import('./zh-CN'),
+  'en-US': () => import('./en-US'),
 }
 
 /** 按浏览器语言偏好顺序协商；首个命中的受支持语言即结果，未命中回落英文。 */
@@ -94,10 +92,7 @@ export const i18n = createI18n({
   legacy: false,
   locale: LOCALE,
   fallbackLocale: FALLBACK_LOCALE,
-  messages: {
-    'zh-CN': mergeCatalogs(zhModules),
-    'en-US': mergeCatalogs(enModules),
-  },
+  messages: { [LOCALE]: (await catalogs[LOCALE]()).default },
   // 字段缺失由 i18n:check 兜住，运行时不再刷警告
   missingWarn: false,
   fallbackWarn: false,
@@ -114,7 +109,14 @@ export function currentLocale(): LocaleCode {
 }
 
 /** 运行期切换语言：vue-i18n、AntD 语言包（调用方需用 computed）与 html lang 一起更新。 */
-export function setLocale(loc: LocaleCode): void {
+let localeRequest = 0
+export async function setLocale(loc: LocaleCode): Promise<void> {
+  const request = ++localeRequest
+  if (!i18n.global.availableLocales.includes(loc)) {
+    const { default: messages } = await catalogs[loc]()
+    if (request !== localeRequest) return
+    i18n.global.setLocaleMessage(loc, messages)
+  }
   ;(i18n.global.locale as any).value = loc
   document.documentElement.lang = loc
 }

@@ -1,49 +1,13 @@
 <template>
-  <a-card :title="t('apps.sitesPage.title')" size="small">
+  <PanelSection :title="t('apps.sitesPage.title')">
     <template #extra>
-      <a-space>
-        <a-button @click="goCheckSettings">{{ t('apps.check.globalSettings') }}</a-button>
+      <a-space wrap>
+        <a-button @click="router.push('/settings?tab=sitecheck')">{{ t('apps.check.globalSettings') }}</a-button>
         <a-button type="primary" @click="openCreate">{{ t('apps.sitesPage.create') }}</a-button>
       </a-space>
     </template>
-    <a-table :data-source="sortedSites" :columns="cols" size="small" row-key="id" :pagination="false" :scroll="{ x: 1200 }">
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'status'">
-          <a-tag v-if="record.disabled" color="default" :title="t('apps.sitesPage.disabledTip')">{{ t('apps.status.appDisabled') }}</a-tag>
-          <a-tag v-else-if="record.maintenance" color="orange">{{ t('apps.status.maintenance') }}</a-tag>
-          <a-tag v-else-if="record.enabled === false" color="default">{{ t('common.disabled') }}</a-tag>
-          <a-tag v-else color="blue">{{ t('apps.status.running') }}</a-tag>
-        </template>
-        <template v-else-if="column.key === 'check'">
-          <span v-if="record.maintenance" class="dim">{{ t('apps.status.maintenance') }}</span>
-          <span v-else-if="record.enabled === false" class="dim">-</span>
-          <span v-else-if="record.checkEnabled === false" class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.disabled') }}</span>
-          <a-tooltip v-else-if="record.check" :title="checkTip(record.check)">
-            <span class="check-cell" @click="openCheck(record)">
-              <a-tag v-if="record.disabled && record.check.status !== 'online'" color="default">{{ t('apps.status.noAlert') }}</a-tag>
-              <a-tag v-else :color="statusColor(record.check.status)">{{ statusLabel(record.check.status) }}</a-tag>
-              <span v-if="record.check.latencyMs != null" class="dim">{{ record.check.latencyMs }}ms</span>
-              <span v-if="record.check.certDaysLeft >= 0" class="dim cert" :class="certClass(record.check.certDaysLeft)">
-                SSL {{ record.check.certDaysLeft }}d
-              </span>
-            </span>
-          </a-tooltip>
-          <a-tooltip v-else-if="record.checkEnabled !== false" :title="t('apps.check.pendingTip')">
-            <span class="dim check-cell" @click="openCheck(record)">{{ t('apps.check.pending') }}</span>
-          </a-tooltip>
-          <span v-else class="dim">-</span>
-        </template>
-        <template v-else-if="column.key === 'ssl'">
-          <a-tag v-if="record.ssl" color="green">HTTPS</a-tag><a-tag v-else>HTTP</a-tag>
-        </template>
-        <template v-else-if="column.key === 'compose'">
-          <span v-if="record.composeProjectId">Compose #{{ record.composeProjectId }}</span><span v-else class="dim">-</span>
-        </template>
-        <template v-else-if="column.key === 'action'">
-          <SiteActions :site="record" :delete-title="t('apps.sitesPage.deleteTitle')" @changed="load" />
-        </template>
-      </template>
-    </a-table>
+    <DataState v-if="sites.phase !== 'empty'" :phase="sites.phase" retry @retry="sites.refresh" />
+    <SiteTable v-if="sites.data" :rows="sortedSites" :active="active" @changed="sites.reload" />
 
     <!-- 新建站点（编辑/配置等行内操作见 SiteActions 组件） -->
     <a-modal v-model:open="editOpen" :title="t('apps.sitesPage.create')" @ok="saveSite" :width="560">
@@ -71,61 +35,43 @@
         <a-form-item :label="t('apps.fields.remark')"><a-input v-model:value="form.remark" /></a-form-item>
       </a-form>
     </a-modal>
-
-    <SiteCheckModal v-model:open="checkOpen" :site="checkSite" @saved="load" />
-  </a-card>
+  </PanelSection>
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, onUnmounted, computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { get, post, wsTopic } from '../api'
+import { post, wsTopic } from '../api'
+import { siteApi, type Site } from '../api/resources'
+import { usePageVisible } from '../composables/usePolling'
+import { useResource } from '../composables/useResource'
 import { sortSites } from '../utils/siteOrder'
 import { buildSiteSavePayload } from '../utils/siteSSL'
-import SiteActions from '../components/SiteActions.vue'
 import SiteSSLSource from '../components/SiteSSLSource.vue'
-import SiteCheckModal from '../components/SiteCheckModal.vue'
-import { certClass as certTone, checkStatusColor, checkStatusLabel, checkTip as checkTooltip } from '../utils/siteCheck'
+import SiteTable from '../features/apps/SiteTable.vue'
+import DataState from '../shared/ui/DataState.vue'
+import PanelSection from '../shared/ui/PanelSection.vue'
 
+const props = defineProps<{ active: boolean }>()
 const { t } = useI18n()
 const router = useRouter()
-const sites = ref<any[]>([])
+const sites = useResource(() => siteApi.list(true))
+// sitecheck 推送的是完整探测快照，可能早于列表返回。按采样时间合并，避免互相覆盖。
+type Checks = Record<string, Site['check']>
+const live = shallowRef<Checks>({})
+const sortedSites = computed(() => sortSites((sites.data ?? []).map(site => {
+  const check = live.value[site.domain]
+  if (!check || (site.check?.checkedAt && check.checkedAt && Date.parse(site.check.checkedAt) > Date.parse(check.checkedAt))) return site
+  return { ...site, check }
+})))
 const editOpen = ref(false)
-const form = ref<any>({})
-const checkOpen = ref(false)
-const checkSite = ref<any>(null)
-let stopCheckWs: (() => void) | undefined
-
-const cols = computed(() => [
-  { title: t('apps.fields.domain'), dataIndex: 'domain', key: 'domain' },
-  { title: t('common.type'), dataIndex: 'type', key: 'type', width: 80 },
-  { title: t('apps.fields.target'), dataIndex: 'upstream', key: 'upstream', width: 160 },
-  { title: 'SSL', key: 'ssl', width: 90 },
-  { title: t('common.status'), key: 'status', width: 90 },
-  { title: t('apps.fields.check'), key: 'check', width: 190 },
-  { title: t('apps.sitesPage.source'), key: 'compose', width: 110 },
-  { title: t('common.actions'), key: 'action', width: 280 },
-])
-
-const load = async () => { sites.value = await get('/api/sites') }
-// 与仪表盘「站点状态」同款排序（共享 utils/siteOrder）
-const sortedSites = computed(() => sortSites(sites.value))
-
-const statusLabel = (s?: string) => checkStatusLabel(t, s)
-const statusColor = (s?: string) => checkStatusColor(s)
-const certClass = (days?: number | null) => certTone(days)
-const checkTip = (c: any) => checkTooltip(t, c)
-
-const openCheck = (record: any) => {
-  checkSite.value = record
-  checkOpen.value = true
-}
-const goCheckSettings = () => router.push('/settings?tab=sitecheck')
+const newSite = () => ({ domain: '', type: 'proxy', upstream: '', root: '', ssl: false, sslCertPath: '', sslKeyPath: '', sslCertInfoId: null, remark: '' })
+const form = ref(newSite())
 
 const openCreate = () => {
-  form.value = { domain: '', type: 'proxy', upstream: '', root: '', ssl: false, sslCertPath: '', sslKeyPath: '', sslCertInfoId: null, remark: '' }
+  form.value = newSite()
   editOpen.value = true
 }
 const saveSite = async () => {
@@ -135,30 +81,23 @@ const saveSite = async () => {
     await post('/api/sites', built.payload)
     message.success(t('apps.sitesPage.saved'))
     editOpen.value = false
-    load()
-  } catch { /* 失败提示已由 axios 拦截器输出 */
-  }
+    void sites.reload()
+  } catch { /* 失败提示已由 axios 拦截器输出 */ }
 }
 
-const mergeCheck = (msg: any) => {
-  if (msg?.type !== 'update' || !msg.sites) return
-  const byDomain = msg.sites as Record<string, any>
-  for (const site of sites.value) {
-    if (byDomain[site.domain]) site.check = byDomain[site.domain]
-  }
-}
-
-onMounted(() => {
-  load()
-  stopCheckWs = wsTopic('sitecheck', mergeCheck)
-})
-onActivated(load)
-onUnmounted(() => stopCheckWs?.())
+// Tabs 隐藏不会卸载组件。只在「全部网站」可见时订阅，恢复时用列表补齐漏掉的变化。
+const visible = usePageVisible()
+type CheckUpdate = { type: string; sites?: Checks }
+watch(() => visible.value && props.active, (active, _, cleanup) => {
+  if (!active) return
+  live.value = {}
+  void sites.refresh()
+  cleanup(wsTopic<CheckUpdate>('sitecheck', ({ type, sites: checks }) => {
+    if (type === 'update' && checks) live.value = checks
+  }))
+}, { immediate: true })
 </script>
 
 <style scoped>
 .dim { color: var(--color-slate); font-size: 12px; }
-.check-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.cert.warn { color: #faad14; }
-.cert.crit { color: #ff4d4f; font-weight: 600; }
 </style>

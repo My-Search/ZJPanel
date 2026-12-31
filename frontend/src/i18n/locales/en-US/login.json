@@ -34,7 +34,8 @@
       "init": "First use — create an admin account"
     },
     "alert": {
-      "minPassword": "Password must be at least 8 characters. You can sign in right after creation."
+      "minPassword": "Use at least 8 characters and at most 72 UTF-8 bytes. Create the first admin on a trusted network.",
+      "statusUnavailable": "Unable to check whether an admin account exists. Check the panel connection and retry."
     },
     "form": {
       "username": "Username",
