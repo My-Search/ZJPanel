@@ -9,7 +9,7 @@
       "preset5m": "every 5 minutes",
       "presetDaily3": "daily at 3:00 AM",
       "presetHourly": "hourly on the hour",
-      "target": "The execution target can be the panel host or a host on the Hosts page (SSH password/key must be configured); once bound, commands run on that host in a login shell environment (same as opening a terminal manually).",
+      "target": "The execution target can be the panel host or a host on the Hosts page (SSH credentials configured, or Agent online); once bound, commands run on that host in a login shell environment (same as opening a terminal manually). When the Agent is online it is preferred, so changing the host password or SSH key does not affect jobs.",
       "live": "Watch output live while a job runs; history is recorded automatically when it finishes."
     },
     "empty": "No jobs yet. Click New Job in the top right to create your first one.",
@@ -50,16 +50,17 @@
     },
     "host": {
       "label": "{name} ({user}@{host})",
+      "agentLabel": "{name} (Agent)",
       "fallback": "Host #{id}",
       "deleted": "Host #{id} (deleted)",
       "builtin": "Panel host (built-in)",
-      "noCreds": "{name} (no SSH credentials)",
+      "noCreds": "{name} (no SSH credentials and Agent unavailable)",
       "unavailable": "Linked host unavailable ({reason})",
       "rebind": "Re-link",
       "reason": {
         "deleted": "host deleted",
         "local": "for the built-in host, select Panel host directly",
-        "noCreds": "this host has no SSH credentials"
+        "noCreds": "this host has no SSH credentials and its Agent is offline or does not support remote execution"
       }
     },
     "editor": {
@@ -128,7 +129,7 @@
       "runFailed": "Run failed: {error}",
       "stopFailed": "Stop request failed",
       "runEnded": "Execution already ended",
-      "hostInvalid": "The linked host was deleted or has no SSH credentials; please choose another execution host"
+      "hostInvalid": "The linked host was deleted or is unavailable (SSH credentials required, or Agent online); please choose another execution host"
     },
     "confirm": {
       "delete": "Delete job {id}?"

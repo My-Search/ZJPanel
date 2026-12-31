@@ -64,6 +64,7 @@ type Manager struct {
 	rmCron  func(id any)
 	notify  *notify.Service // 统一通知（SetNotify 注入；nil 时插件 Notify 为空操作）
 	hub     *ws.Hub         // 菜单角标实时推送（SetHub 注入；nil 时只靠下次 /menu 拉取）
+	agent   agentExec       // 主机 Agent 执行通道（SetAgent 注入；nil 或主机离线时回退 SSH）
 
 	mu       sync.RWMutex
 	running  map[string]*runtime

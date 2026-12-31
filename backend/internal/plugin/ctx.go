@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -201,12 +202,19 @@ func (c *ctxImpl) Notify(nType, level, title, body string) {
 	c.mgr.notify.Send(c.id, notify.Input{Type: nType, Level: level, Title: title, Body: body})
 }
 
-// SSHExec 复用终端已保存的 SSH 主机凭证执行命令（非交互 exec 通道）。
+// SSHExec 在主机页中的主机执行命令（非交互 exec 通道）。
+// 选路与终端/文件管理一致：目标主机 Agent 在线且支持 exec 时优先走 Agent 通道
+// （不依赖 SSH 凭据，改密码/换密钥不影响），否则回退 SSH 已保存的凭证。
 // 命令用登录 shell 包裹（bash 优先，缺失回退 sh），保证 PATH 与手动开终端一致；
-// 超时后关闭连接强制中断远端命令并回收部分输出。
+// 超时即中断远端命令并回收部分输出（Agent 通道会回收整棵进程树）。
 func (c *ctxImpl) SSHExec(hostID uint, command string, timeoutSec int) (string, int, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = 3600
+	}
+	if host, ok := c.agentTarget(hostID); ok {
+		var buf bytes.Buffer
+		code, err := c.agentExecRun(context.Background(), host, command, timeoutSec, func(b []byte) { _, _ = buf.Write(b) })
+		return buf.String(), code, err
 	}
 	client, err := terminal.DialHostByID(c.mgr.db, c.mgr.box, hostID)
 	if err != nil {
@@ -364,6 +372,9 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func([]byte)) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if host, ok := c.agentTarget(hostID); ok {
+		return c.agentExecRun(ctx, host, command, timeoutSec, sink)
 	}
 	client, err := terminal.DialHostByID(c.mgr.db, c.mgr.box, hostID)
 	if err != nil {

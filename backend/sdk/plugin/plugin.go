@@ -201,7 +201,8 @@ type Context interface {
 	// Notify 发送统一通知：站内信必发；邮件按面板「通知设置」的类型订阅发给收件人。
 	// nType 建议用带前缀的消息类型（如 cron.failed、<pluginId>.something），level 取 info|warn|error。
 	Notify(nType, level, title, body string)
-	// SSHExec 用主机页中已保存的 SSH 主机执行命令（非交互；登录 shell 包裹，PATH 与手动开终端一致）。
+	// SSHExec 在主机页中已保存的主机上执行命令（非交互；登录 shell 包裹，PATH 与手动开终端一致）。
+	// 目标主机 Agent 在线且支持 exec 时优先走 Agent 通道（不依赖 SSH 密码/密钥），否则回退 SSH。
 	// hostID 为主机管理中的 ID；timeoutSec<=0 按 3600 处理。
 	// 返回 stdout+stderr 合并输出与远端退出码；连接失败/超时 exitCode=-1，
 	// 超时错误可用 errors.Is(err, ErrExecTimeout) 判定。
@@ -217,6 +218,7 @@ type Context interface {
 	// SSHExecStreamCtx 与 SSHExecStream 相同，但额外接受 ctx：ctx 取消时会真正结束远端命令
 	// （按 pid 文件回收整棵进程树，先 TERM 让脚本清理、超时再 KILL，确认退出后才返回），
 	// 而不是只断开连接留下还在跑的部署。错误可用 errors.Is(err, ErrExecStopped) 判定（用于面板「停止执行」）。
+	// 通道选路同 SSHExec：Agent 在线且支持 exec 优先走 Agent，否则回退 SSH。
 	// ctx 为 nil 时等价于 SSHExecStream。
 	SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func(chunk []byte)) (exitCode int, err error)
 

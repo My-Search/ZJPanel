@@ -7,7 +7,7 @@
       "githubBefore": "在 GitHub 仓库 → Settings → Webhooks 中添加",
       "githubAfter": "POST 到下方接收 URL，Secret 填各 Hook 的密钥；",
       "verify": "推送事件将自动校验 X-Hub-Signature 后执行部署命令。旧 /opt/webhook 服务（9000 端口）可迁移至此。",
-      "target": "执行位置可选面板本机或「主机」页里的主机（需已配置 SSH 密码/私钥）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致）。",
+      "target": "执行位置可选面板本机或「主机」页里的主机（配置了 SSH 凭据，或 Agent 在线即可）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致），Agent 在线时优先走 Agent 通道，不受主机改密码/换密钥影响。",
       "live": "执行中可实时查看输出，完成后自动落历史记录。"
     },
     "empty": "还没有 Hook，点右上角「新建 Hook」创建第一个",
@@ -40,16 +40,17 @@
       "host": "主机 · {name}"
     },
     "host": {
+      "agentLabel": "{name}（Agent）",
       "fallback": "主机#{id}",
       "deleted": "主机#{id}（已删除）",
       "builtin": "本机（内置主机）",
-      "noCreds": "{name}（未配置 SSH 凭据）",
+      "noCreds": "{name}（未配置 SSH 凭据且 Agent 不可用）",
       "unavailable": "关联主机不可用（{reason}）",
       "rebind": "重新关联",
       "reason": {
         "deleted": "主机已删除",
         "local": "内置本机请直接选「本机」",
-        "noCreds": "该主机未配置 SSH 凭据"
+        "noCreds": "该主机未配置 SSH 凭据且 Agent 不在线或不支持远程执行"
       }
     },
     "status": {
@@ -127,7 +128,7 @@
       "runFailed": "执行失败: {error}",
       "saved": "已保存",
       "deleted": "已删除",
-      "hostInvalid": "关联主机已删除或未配置 SSH 凭据，请重新选择执行主机",
+      "hostInvalid": "关联主机已删除或当前不可用（需配置 SSH 凭据或 Agent 在线），请重新选择执行主机",
       "skipped": "已有执行在进行中，本次触发已跳过",
       "interrupted": "已打断正在执行的部署，新的执行已启动",
       "queued": "已加入排队，等待前面的执行结束",

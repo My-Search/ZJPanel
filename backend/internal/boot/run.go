@@ -352,6 +352,8 @@ func Run() error {
 	)
 	pluginMgr.SetNotify(notifySvc)
 	pluginMgr.SetHub(hub)
+	// 插件的主机命令执行（SSHExec*）与终端/文件管理一致：Agent 在线优先走 Agent，否则回退 SSH。
+	pluginMgr.SetAgent(agentSvc)
 	pluginMgr.RegisterBuiltin(notifywebhook.New())
 	pluginMgr.RegisterBuiltin(webhooks.New())
 	pluginMgr.RegisterBuiltin(dbadmin.New())

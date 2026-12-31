@@ -192,7 +192,12 @@ function targetLabel(target) {
 }
 function hostLabel(id) {
   const h = hosts.find(x => x.id === id);
-  if (h) return t('cron.host.label', { name: h.name || h.host, user: h.username || 'root', host: h.host });
+  if (h) {
+    if (!((h.authType === 'password' || h.authType === 'key') && h.host)) {
+      return t('cron.host.agentLabel', { name: h.name || h.host || t('cron.host.fallback', { id: id }) });
+    }
+    return t('cron.host.label', { name: h.name || h.host, user: h.username || 'root', host: h.host });
+  }
   const raw = allHosts.find(x => x.id === id);
   if (!raw) return t('cron.host.deleted', { id: id });
   if (raw.local) return t('cron.host.builtin');
@@ -214,8 +219,10 @@ async function loadAll() {
   ]);
   tasks = ts || [];
   allHosts = Array.isArray(hs) ? hs : [];
-  // 只有配置了 SSH 密码/私钥的非内置主机才能作为执行目标；内置本机由 value=0 单独表示
-  hosts = allHosts.filter(h => !h.local && h.host && h.authType && h.authType !== 'none' && h.authType !== 'local');
+  // 可作为执行目标的主机：配置了 SSH 凭据，或 Agent 在线且支持远程执行（无需 SSH 凭据）；内置本机由 value=0 单独表示
+  const canAgentExec = h => !!h.online && String(h.caps || '').split(',').includes('exec');
+  hosts = allHosts.filter(h => !h.local && h.authType !== 'local' &&
+    (((h.authType === 'password' || h.authType === 'key') && h.host) || canAgentExec(h)));
   render();
 }
 function render() {
