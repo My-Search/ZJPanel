@@ -143,6 +143,9 @@ type Provider struct {
 	clients        map[string]rpcClient
 	runtime        map[string]*runtimeState
 	cachePersistMu sync.Mutex // 串行化快照写入，避免多 Server 并发同步抢同一 .tmp
+	startupMu      sync.Mutex
+	startupCancel  context.CancelFunc
+	startupWG      sync.WaitGroup
 }
 
 // New 创建 Provider（尚未加载配置；boot 装配后调用 Start 预热）。
@@ -659,6 +662,14 @@ func (p *Provider) Delete(id string) error {
 
 // CloseAll 面板退出时尽力释放远端会话。
 func (p *Provider) CloseAll() {
+	// 工具已在内存可见时，启动同步可能仍在写快照；不能在后台任务退出前拆除客户端。
+	p.startupMu.Lock()
+	if p.startupCancel != nil {
+		p.startupCancel()
+		p.startupWG.Wait()
+		p.startupCancel = nil
+	}
+	p.startupMu.Unlock()
 	p.mu.Lock()
 	clients := p.clients
 	p.clients = map[string]rpcClient{}
@@ -811,10 +822,10 @@ func (p *Provider) syncEnabledIDs() []string {
 	return ids
 }
 
-func (p *Provider) syncOne(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+func (p *Provider) syncOne(parent context.Context, id string) {
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
-	if _, err := p.Sync(ctx, id); err != nil {
+	if _, err := p.Sync(ctx, id); err != nil && parent.Err() == nil {
 		slog.Warn("外部 MCP 同步失败", "server", id, "err", err)
 	}
 }
@@ -826,7 +837,7 @@ func (p *Provider) syncEnabled() {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			p.syncOne(id)
+			p.syncOne(context.Background(), id)
 		}(id)
 	}
 	wg.Wait()
@@ -834,8 +845,15 @@ func (p *Provider) syncEnabled() {
 
 // syncEnabledAsync 面板启动后在后台刷新已启用 Server 的工具快照，不阻塞启动。
 func (p *Provider) syncEnabledAsync() {
+	p.startupMu.Lock()
+	defer p.startupMu.Unlock()
+	if p.startupCancel != nil {
+		p.startupCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.startupCancel = cancel
 	for _, id := range p.syncEnabledIDs() {
-		go p.syncOne(id)
+		p.startupWG.Go(func() { p.syncOne(ctx, id) })
 	}
 }
 

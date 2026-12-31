@@ -51,9 +51,10 @@ type Config struct {
 
 // Server 一个第三方 MCP Server。
 type Server struct {
-	ID      string `json:"id"` // 稳定短标识（工具前缀 + 密钥 AAD 绑定），创建后不可改
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
+	CheckURL func(*url.URL) error `json:"-"`  // 仅由继承插件的宿主策略注入，不接受配置输入
+	ID       string               `json:"id"` // 稳定短标识（工具前缀 + 密钥 AAD 绑定），创建后不可改
+	Name     string               `json:"name"`
+	Enabled  bool                 `json:"enabled"`
 
 	Transport string `json:"transport"` // http | sse | stdio
 	URL       string `json:"url"`       // http/sse 端点；stdio 为空

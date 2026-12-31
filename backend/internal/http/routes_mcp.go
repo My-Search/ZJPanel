@@ -34,8 +34,6 @@ import (
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
-const pluginPasswordMask = "********"
-
 // ===================== MCP（聚合端点 + API Key 管理） =====================
 
 func (s *Server) registerMCPRoutes() {
@@ -279,6 +277,7 @@ func compactUpdateCheck(res map[string]any) map[string]any {
 
 func (s *Server) registerPluginRoutes() {
 	g := s.r.Group("/api/plugins", s.auth.Require())
+	s.registerPluginPlatform(g)
 	g.GET("", func(c *gin.Context) {
 		c.JSON(http.StatusOK, s.Plugins.ListLocalized(localeOf(c)))
 	})
@@ -300,7 +299,7 @@ func (s *Server) registerPluginRoutes() {
 			fail(c, http.StatusBadRequest, "plugin.admin.error.install_zip_read", nil)
 			return
 		}
-		id, err := s.Plugins.InstallZip(data)
+		id, err := s.Plugins.InstallReviewed(data, "zip", c.Query("digest"))
 		if err != nil {
 			s.audit(c, "plugin.install", i18n.L("audit.plugin_install_failed", map[string]any{
 				"file": fh.Filename, "error": i18n.Detail(i18n.LastSeen(), err.Error()),
@@ -330,7 +329,7 @@ func (s *Server) registerPluginRoutes() {
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
 			return
 		}
-		id, err := s.Plugins.InstallZip(data)
+		id, err := s.Plugins.InstallReviewed(data, "github", c.Query("digest"))
 		if err != nil {
 			s.audit(c, "plugin.install.github", auditFailed(err))
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.install_failed", err)
@@ -341,6 +340,10 @@ func (s *Server) registerPluginRoutes() {
 	})
 	g.POST("/:id/enable", func(c *gin.Context) {
 		if err := s.Plugins.Enable(c.Param("id")); err != nil {
+			if e, ok := i18n.Coded(err); ok {
+				fail(c, 400, e.Code, gin.H(e.Params))
+				return
+			}
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.enable_failed", err)
 			return
 		}
@@ -382,6 +385,10 @@ func (s *Server) registerPluginRoutes() {
 			return
 		}
 		if err := s.savePluginSettingsValues(id, req); err != nil {
+			if e, ok := i18n.Coded(err); ok {
+				fail(c, 400, e.Code, gin.H(e.Params))
+				return
+			}
 			failErr(c, http.StatusBadRequest, "plugin.admin.error.settings_save_failed", err)
 			return
 		}
@@ -448,13 +455,8 @@ func (s *Server) pluginSettingsView(id string, loc i18n.Locale) ([]sdk.SettingDe
 		found = true
 		for _, sd := range p.Settings {
 			defs = append(defs, sd)
-			var rec model.PluginSetting
-			if err := s.db.Where("plugin_id = ? AND key = ?", id, sd.Key).First(&rec).Error; err == nil {
-				if sd.Type == "password" && rec.Value != "" {
-					values[sd.Key] = pluginPasswordMask
-				} else {
-					values[sd.Key] = rec.Value
-				}
+			if value, err := s.Plugins.SettingView(id, sd); err == nil {
+				values[sd.Key] = value
 			} else if sd.Default != "" {
 				values[sd.Key] = sd.Default
 			}
@@ -466,48 +468,10 @@ func (s *Server) pluginSettingsView(id string, loc i18n.Locale) ([]sdk.SettingDe
 	return defs, values, nil
 }
 
-// savePluginSettingsValues 保存插件设置并重启插件使其生效。
+// savePluginSettingsValues 保存插件设置，仅对运行中的实例重载。
 // password 字段收到掩码占位时保留既有密文；空字符串表示清空。
 func (s *Server) savePluginSettingsValues(id string, req map[string]string) error {
-	if !plugin.ValidID(id) {
-		return fmt.Errorf("非法插件 ID")
-	}
-	pwdKeys := map[string]bool{}
-	found := false
-	for _, p := range s.Plugins.List() {
-		if p.ID != id {
-			continue
-		}
-		found = true
-		for _, sd := range p.Settings {
-			if sd.Type == "password" {
-				pwdKeys[sd.Key] = true
-			}
-		}
-	}
-	if !found {
-		return fmt.Errorf("插件不存在: %s", id)
-	}
-	for k, v := range req {
-		if pwdKeys[k] {
-			if v == pluginPasswordMask {
-				continue // 未修改密码：保留既有密文
-			}
-			if v != "" && s.box != nil {
-				v = s.box.SealCtx(pkg.CtxPluginSetting(id, k), v)
-			}
-		}
-		var rec model.PluginSetting
-		if err := s.db.Where("plugin_id = ? AND key = ?", id, k).First(&rec).Error; err != nil {
-			s.db.Create(&model.PluginSetting{PluginID: id, Key: k, Value: v})
-		} else {
-			s.db.Model(&rec).Update("value", v)
-		}
-	}
-	// 设置变更：重启插件以生效
-	_ = s.Plugins.Disable(id)
-	_ = s.Plugins.Enable(id)
-	return nil
+	return s.Plugins.SaveSettings(id, req)
 }
 
 // registerMCPTools 注册核心 MCP 工具（与插件工具聚合在同一注册表，经唯一 /mcp 对外暴露）。
@@ -1239,10 +1203,10 @@ func (s *Server) registerMCPTools() {
 			Actions: map[string]mcp.ActionSpec{
 				"list":           {Desc: "列出全部插件、运行状态与继承 MCP 同步状态"},
 				"get_config":     {Desc: "读取插件设置定义与当前值（password 掩码）"},
-				"set_config":     {Mutating: true, Scope: "write", Desc: "保存插件配置并重启插件"},
+				"set_config":     {Mutating: true, Scope: "write", Desc: "保存插件配置，仅重载正在运行的插件"},
 				"enable":         {Mutating: true, Scope: "write", Desc: "启用插件"},
 				"disable":        {Mutating: true, Scope: "write", Desc: "停用插件"},
-				"install_github": {Mutating: true, Destructive: true, LongRunning: true, Scope: "admin", Desc: "从 GitHub 安装插件（会执行插件代码）"},
+				"install_github": {Mutating: true, Destructive: true, LongRunning: true, Scope: "admin", Desc: "从 GitHub 安装插件（仅安装，需管理员授权后才能启用）"},
 				"uninstall":      {Mutating: true, Destructive: true, Scope: "admin", Desc: "卸载外部插件（内置插件不可卸载）"},
 			},
 			Handler: func(args map[string]any) (string, error) {
@@ -1333,12 +1297,12 @@ func (s *Server) registerMCPTools() {
 					if err != nil {
 						return "", err
 					}
-					newID, err := s.Plugins.InstallZip(data)
+					newID, err := s.Plugins.InstallGitHub(data)
 					if err != nil {
 						return "", err
 					}
 					s.auditMCP("plugin.install", newID+" <- "+source+" (via MCP)")
-					return jstr(map[string]any{"ok": true, "id": newID, "source": source, "hint": "已安装但未启用；用 action=enable 启用"}), nil
+					return jstr(map[string]any{"ok": true, "id": newID, "source": source, "hint": i18n.L("plugin.admin.error.approval_hint", nil)}), nil
 				case "uninstall":
 					if err := needID(); err != nil {
 						return "", err

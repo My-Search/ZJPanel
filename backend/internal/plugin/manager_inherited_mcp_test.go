@@ -96,11 +96,13 @@ func TestManagerInheritedMCPLifecycle(t *testing.T) {
 	m := New(cfg, db, pkg.NewSecretBox([]byte("0123456789abcdef0123456789abcdef")), bus.New(), reg,
 		certdns.NewDNSRegistry(), targets.NewTargetRegistry(),
 		func(string, func()) any { return nil }, func(any) {})
-	m.RegisterBuiltin(&imcpTestPlugin{def: sdk.InheritedMCP{
-		ID: "official", Name: "Official MCP", Transport: "http", URL: ts.URL,
-		AuthMode: "bearer", Token: "tok", AllowPrivate: true,
-		ReadOnlyTools: []string{"search"}, MaxTools: 100,
-	}})
+	m.RegisterBuiltin(func() sdk.Plugin {
+		return &imcpTestPlugin{def: sdk.InheritedMCP{
+			ID: "official", Name: "Official MCP", Transport: "http", URL: ts.URL,
+			AuthMode: "bearer", Token: "tok", AllowPrivate: true,
+			ReadOnlyTools: []string{"search"}, MaxTools: 100,
+		}}
+	})
 	if err := m.Enable("imcptest"); err != nil {
 		t.Fatalf("Enable 失败: %v", err)
 	}

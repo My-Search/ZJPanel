@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ var errClosed = errors.New("继承 MCP 运行时已停止")
 
 // Def 继承 MCP 的运行时配置（由 sdk.InheritedMCP 转换而来）。
 type Def struct {
+	CheckURL  func(*url.URL) error
 	ID        string
 	Name      string
 	Transport string
@@ -163,6 +165,7 @@ func normalizeDef(in Def) (extmcp.Server, Def, error) {
 		in.MaxTools = hardMaxTools
 	}
 	srv := extmcp.Server{
+		CheckURL:     in.CheckURL,
 		ID:           in.ID,
 		Name:         in.Name,
 		Enabled:      true,

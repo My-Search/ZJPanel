@@ -9,13 +9,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-acme/lego/v5/challenge"
+	"github.com/robfig/cron/v3"
 	"golang.org/x/crypto/ssh"
 
 	"zjpanel/backend/internal/cert/dns"
@@ -23,10 +27,8 @@ import (
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/inheritedmcp"
 	"zjpanel/backend/internal/mcp"
-	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/panelself"
-	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/terminal"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -34,13 +36,20 @@ import (
 // ---- Context 实现（传给插件的运行时上下文）----
 
 type ctxImpl struct {
-	mgr *Manager
-	id  string
-	rt  *runtime
+	mgr             *Manager
+	id              string
+	rt              *runtime
+	settingsMu      sync.Mutex
+	pending         settingValues
+	replaceSettings bool
 }
 
 func (c *ctxImpl) Logf(format string, args ...any) {
-	slog.Info("[plugin:" + c.id + "] " + fmt.Sprintf(format, args...))
+	msg := fmt.Sprintf(format, args...)
+	if c.rt != nil {
+		c.rt.logs.add(msg)
+	}
+	slog.Info("[plugin:" + c.id + "] " + msg)
 }
 
 func (c *ctxImpl) DataDir() string {
@@ -61,35 +70,14 @@ func (c *ctxImpl) Locale(r *http.Request) string {
 	return string(i18n.Negotiate(explicit, r.Header.Get("Accept-Language")))
 }
 
-func (c *ctxImpl) SettingGet(key string) (string, error) {
-	var rec model.PluginSetting
-	if err := c.mgr.db.Where("plugin_id = ? AND key = ?", c.id, key).First(&rec).Error; err != nil {
-		return "", fmt.Errorf("设置不存在: %s", key)
-	}
-	if strings.HasPrefix(rec.Value, "v2:") && c.mgr.box != nil {
-		plain, err := c.mgr.box.OpenCtx(pkg.CtxPluginSetting(c.id, key), rec.Value)
-		if err != nil {
-			return "", fmt.Errorf("设置解密失败: %s", key)
-		}
-		return plain, nil
-	}
-	return rec.Value, nil
-}
-
-func (c *ctxImpl) SettingSet(key, value string) error {
-	var rec model.PluginSetting
-	err := c.mgr.db.Where("plugin_id = ? AND key = ?", c.id, key).First(&rec).Error
-	if err != nil {
-		return c.mgr.db.Create(&model.PluginSetting{PluginID: c.id, Key: key, Value: value}).Error
-	}
-	return c.mgr.db.Model(&rec).Update("value", value).Error
-}
-
 func (c *ctxImpl) RegisterRoute(method, path string, h http.HandlerFunc) {
 	if method == "" {
 		method = "*"
 	}
-	c.rt.routes = append(c.rt.routes, routeEntry{Method: method, Path: path, Handler: h})
+	c.rt.declare(func() error {
+		c.rt.routes = append(c.rt.routes, routeEntry{Method: method, Path: path, Handler: h})
+		return nil
+	})
 	c.Logf("注册路由 %s %s", method, path)
 }
 
@@ -98,13 +86,26 @@ func (c *ctxImpl) RegisterPublicRoute(method, path string, h http.HandlerFunc) {
 	if method == "" {
 		method = "*"
 	}
-	c.rt.publicRoutes = append(c.rt.publicRoutes, routeEntry{Method: method, Path: path, Handler: h})
+	c.rt.declare(func() error {
+		c.rt.publicRoutes = append(c.rt.publicRoutes, routeEntry{Method: method, Path: path, Handler: h})
+		return nil
+	})
 	c.Logf("注册公开路由 %s %s", method, path)
 }
 
 func (c *ctxImpl) RegisterCron(spec string, fn func()) {
-	id := c.mgr.addCron(spec, fn)
-	c.rt.cronIDs = append(c.rt.cronIDs, id)
+	c.rt.declare(func() error {
+		if _, err := cron.ParseStandard(spec); err != nil {
+			return err
+		}
+		id := c.mgr.addCron(spec, func() {
+			if c.rt.active.Load() {
+				fn()
+			}
+		})
+		c.rt.remove = append(c.rt.remove, func() { c.mgr.rmCron(id) })
+		return nil
+	})
 	c.Logf("注册定时任务 %s", spec)
 }
 
@@ -145,20 +146,25 @@ func (c *ctxImpl) RegisterMCPToolWithOptions(name, description string, inputSche
 			}
 		}
 	}
-	if err := c.mgr.mcp.Register(&mcp.Tool{
-		Name: full, Description: description, InputSchema: inputSchema, Handler: handler, Owner: c.id,
-		Mutating: opts.Mutating, Category: opts.Category, Actions: actions,
-		Group: group, GroupLabel: groupLabel, GroupSummary: groupSummary,
-	}); err != nil {
-		c.Logf("MCP 工具注册失败: %v", err)
-		return
-	}
-	// 兼容改名：插件里若自带前缀（旧行为是直接拼接，得到 cronjobs_cronjobs_list），
-	// 用旧名直调的外接客户端仍能命中同一个工具。
-	if trimmed := strings.TrimPrefix(name, c.id+"_"); trimmed != name {
-		c.mgr.mcp.RegisterAlias(c.id+"_"+name, mcp.AliasSpec{Target: full})
-	}
-	c.rt.mcpNames = append(c.rt.mcpNames, full)
+	c.rt.declare(func() error {
+		if err := c.mgr.mcp.Register(&mcp.Tool{
+			Name: full, Description: description, InputSchema: inputSchema, Owner: c.id,
+			Handler: func(args map[string]any) (string, error) {
+				if !c.rt.active.Load() {
+					return "", errors.New("plugin stopped")
+				}
+				return handler(args)
+			},
+			Mutating: opts.Mutating, Category: opts.Category, Actions: actions,
+			Group: group, GroupLabel: groupLabel, GroupSummary: groupSummary,
+		}); err != nil {
+			return err
+		}
+		if trimmed := strings.TrimPrefix(name, c.id+"_"); trimmed != name {
+			c.mgr.mcp.RegisterAlias(c.id+"_"+name, mcp.AliasSpec{Target: full})
+		}
+		return nil
+	})
 	c.Logf("注册 MCP 工具 %s", full)
 }
 
@@ -167,7 +173,17 @@ func (c *ctxImpl) RegisterMCPToolAlias(oldName, newName string, defaults map[str
 	if oldName == "" || newName == "" {
 		return
 	}
-	c.mgr.mcp.RegisterAlias(oldName, mcp.AliasSpec{Target: newName, Defaults: defaults})
+	c.rt.declare(func() error {
+		target := c.mgr.mcp.Get(newName)
+		if target == nil || target.Owner != c.id {
+			return fmt.Errorf("MCP alias: %s", newName)
+		}
+		if existing := c.mgr.mcp.Get(oldName); existing != nil && existing != target {
+			return fmt.Errorf("MCP alias: %s", oldName)
+		}
+		c.mgr.mcp.RegisterAlias(oldName, mcp.AliasSpec{Target: newName, Defaults: defaults})
+		return nil
+	})
 	c.Logf("注册 MCP 工具别名 %s → %s", oldName, newName)
 }
 
@@ -177,7 +193,21 @@ func (c *ctxImpl) RegisterInheritedMCP(def sdk.InheritedMCP) error {
 	if c.rt == nil || c.rt.imcp == nil {
 		return fmt.Errorf("继承 MCP 运行时未就绪")
 	}
+	var checkURL func(*url.URL) error
+	if c.rt.bundle != nil {
+		checkURL = func(u *url.URL) error {
+			if !c.rt.active.Load() {
+				return errors.New("plugin stopped")
+			}
+			return c.rt.scope.checkURL(u)
+		}
+		u, err := url.Parse(def.URL)
+		if err != nil || c.rt.scope.checkURL(u) != nil {
+			return errors.New("permissions: MCP domain")
+		}
+	}
 	return c.rt.imcp.Add(inheritedmcp.Def{
+		CheckURL:      checkURL,
 		ID:            def.ID,
 		Name:          def.Name,
 		Transport:     def.Transport,
@@ -208,6 +238,9 @@ func (c *ctxImpl) Notify(nType, level, title, body string) {
 // 命令用登录 shell 包裹（bash 优先，缺失回退 sh），保证 PATH 与手动开终端一致；
 // 超时即中断远端命令并回收部分输出（Agent 通道会回收整棵进程树）。
 func (c *ctxImpl) SSHExec(hostID uint, command string, timeoutSec int) (string, int, error) {
+	if !c.allowHost(hostID) {
+		return "", -1, errors.New("permissions: host")
+	}
 	if timeoutSec <= 0 {
 		timeoutSec = 3600
 	}
@@ -370,6 +403,9 @@ func (c *ctxImpl) SSHExecStream(hostID uint, command string, timeoutSec int, sin
 // 6 秒内没退再 KILL，确认收尾后才关闭会话并返回包装 ErrExecStopped 的错误。
 // 这样调用方（如 webhooks 的「打断」）不会被还在跑的旧部署撞锁。
 func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command string, timeoutSec int, sink func([]byte)) (int, error) {
+	if !c.allowHost(hostID) {
+		return -1, errors.New("permissions: host")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -437,8 +473,20 @@ func (c *ctxImpl) SSHExecStreamCtx(ctx context.Context, hostID uint, command str
 }
 
 func (c *ctxImpl) SubscribeEvent(topic string, fn func(payload map[string]any)) {
-	c.mgr.bus.Subscribe(topic, fn)
-	c.Logf("订阅事件 %s", topic)
+	c.rt.declare(func() error {
+		if allowed := c.rt.scope.Events; allowed != nil && !slices.Contains(allowed, topic) {
+			c.rt.logs.add("permissions: event denied")
+			return nil
+		}
+		unsub := c.mgr.bus.Subscribe(topic, func(data map[string]any) {
+			if c.rt.active.Load() {
+				fn(data)
+			}
+		})
+		c.rt.remove = append(c.rt.remove, unsub)
+		c.Logf("订阅事件 %s", topic)
+		return nil
+	})
 }
 
 // HostPath 把容器内路径换算成宿主机路径（详见 sdk.Context.HostPath 注释）。
@@ -446,36 +494,54 @@ func (c *ctxImpl) HostPath(p string) string { return panelself.HostPath(p) }
 
 // SetMenuBadge 更新侧栏菜单角标（纯运行时状态；插件停用后随 runtime 一起消失）。
 func (c *ctxImpl) SetMenuBadge(count int) {
-	c.mgr.SetMenuBadge(c.id, count)
+	c.mgr.setMenuBadge(c.rt, count)
 }
 
 // RegisterDNSProvider 插件 DNS 提供商 → cert 注册表（Present/CleanUp 与 lego challenge.Provider 同签名）。
 func (c *ctxImpl) RegisterDNSProvider(name, title string, fields []sdk.FieldDef, factory func(cfg map[string]string) (sdk.DNSProvider, error)) {
-	c.mgr.dns.Register(&certdns.ProviderDef{
-		Name: name, Title: title, Fields: convertFields(fields), Owner: c.id,
-		Factory: func(cfg map[string]string) (challenge.Provider, error) {
-			p, err := factory(cfg)
-			if err != nil {
-				return nil, err
-			}
-			return p, nil // sdk.DNSProvider 与 challenge.Provider 方法集一致
-		},
+	c.rt.declare(func() error {
+		if _, err := c.mgr.dns.Get(name); err == nil {
+			return fmt.Errorf("dns: %s", name)
+		}
+		c.mgr.dns.Register(&certdns.ProviderDef{
+			Name: name, Title: title, Fields: convertFields(fields), Owner: c.id,
+			Factory: func(cfg map[string]string) (challenge.Provider, error) {
+				if !c.rt.active.Load() {
+					return nil, errors.New("plugin stopped")
+				}
+				p, err := factory(cfg)
+				if err != nil {
+					return nil, err
+				}
+				return p, nil // sdk.DNSProvider 与 challenge.Provider 方法集一致
+			},
+		})
+		return nil
 	})
 	c.Logf("注册 DNS 提供商 %s", name)
 }
 
 // RegisterDeployTarget 插件部署目标 → cert 注册表。
 func (c *ctxImpl) RegisterDeployTarget(typ, title string, fields []sdk.FieldDef, runner func(args sdk.DeployArgs) (string, error)) {
-	c.mgr.tgt.Register(&targets.TargetDef{
-		Type: typ, Title: title, Fields: convertFields(fields), Owner: c.id,
-		Runner: func(args targets.DeployArgs) (string, error) {
-			return runner(sdk.DeployArgs{
-				TaskID: args.TaskID, Domains: args.Domains,
-				CertPEM: args.CertPEM, KeyPEM: args.KeyPEM,
-				NotAfter: args.NotAfter.Format("2006-01-02"),
-				Config:   args.Config,
-			})
-		},
+	c.rt.declare(func() error {
+		if _, err := c.mgr.tgt.Get(typ); err == nil {
+			return fmt.Errorf("tgt: %s", typ)
+		}
+		c.mgr.tgt.Register(&targets.TargetDef{
+			Type: typ, Title: title, Fields: convertFields(fields), Owner: c.id,
+			Runner: func(args targets.DeployArgs) (string, error) {
+				if !c.rt.active.Load() {
+					return "", errors.New("plugin stopped")
+				}
+				return runner(sdk.DeployArgs{
+					TaskID: args.TaskID, Domains: args.Domains,
+					CertPEM: args.CertPEM, KeyPEM: args.KeyPEM,
+					NotAfter: args.NotAfter.Format("2006-01-02"),
+					Config:   args.Config,
+				})
+			},
+		})
+		return nil
 	})
 	c.Logf("注册部署目标 %s", typ)
 }

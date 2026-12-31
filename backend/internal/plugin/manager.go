@@ -4,17 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/traefik/yaegi/interp"
-	"github.com/traefik/yaegi/stdlib"
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
@@ -26,6 +24,7 @@ import (
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/notify"
 	"zjpanel/backend/internal/pkg"
+	"zjpanel/backend/internal/plugin/worker"
 	"zjpanel/backend/internal/ws"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -45,11 +44,19 @@ type runtime struct {
 	ctx          *ctxImpl
 	routes       []routeEntry
 	publicRoutes []routeEntry // 免鉴权公开路由（/api/pub/plugin/<id>/）
-	cronIDs      []any
-	mcpNames     []string
-	manifest     *Manifest
-	badge        int                   // 侧栏菜单角标（运行时状态，不落库）
-	imcp         *inheritedmcp.Runtime // 插件继承的远程 MCP（官方 MCP 等）
+	contributions
+	scope    ResourceScope
+	health   callbackTracker
+	active   atomic.Bool
+	started  time.Time
+	stop     context.CancelFunc
+	lifetime context.Context
+	bundle   *bundle
+	instance string // 外部页面与其获批时的运行实例绑定，不是鉴权凭证
+	logs     *logBuffer
+	manifest *Manifest
+	badge    int                   // 侧栏菜单角标（运行时状态，不落库）
+	imcp     *inheritedmcp.Runtime // 插件继承的远程 MCP（官方 MCP 等）
 }
 
 type Manager struct {
@@ -66,9 +73,16 @@ type Manager struct {
 	hub     *ws.Hub         // 菜单角标实时推送（SetHub 注入；nil 时只靠下次 /menu 拉取）
 	agent   agentExec       // 主机 Agent 执行通道（SetAgent 注入；nil 或主机离线时回退 SSH）
 
-	mu       sync.RWMutex
-	running  map[string]*runtime
-	builtins map[string]func() sdk.Plugin
+	ops          sync.Mutex // 写操作串行化；严禁在持有 mu 时运行插件代码
+	stopped      bool
+	recoveries   map[string]*recovery
+	restartDelay time.Duration
+	status       map[string]RuntimeStatus
+	logs         map[string]*logBuffer
+	mu           sync.RWMutex
+	draining     map[string]<-chan struct{}
+	running      map[string]*runtime
+	builtins     map[string]func() sdk.Plugin
 }
 
 // SetNotify 注入统一通知服务（须在 StartAll 之前调用）。
@@ -83,169 +97,14 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, b *bus.Bus, mcpReg *m
 	return &Manager{
 		cfg: cfg, db: db, box: box, bus: b, mcp: mcpReg, dns: dnsReg, tgt: tgtReg,
 		addCron: addCron, rmCron: rmCron,
-		running: map[string]*runtime{}, builtins: map[string]func() sdk.Plugin{},
+		status: map[string]RuntimeStatus{}, recoveries: map[string]*recovery{}, restartDelay: time.Second,
+		draining: map[string]<-chan struct{}{}, logs: map[string]*logBuffer{}, running: map[string]*runtime{}, builtins: map[string]func() sdk.Plugin{},
 	}
 }
 
-// RegisterBuiltin 注册编译内置插件（与外部插件同一接口）。
-func (m *Manager) RegisterBuiltin(p sdk.Plugin) {
-	meta := p.Meta()
-	m.builtins[meta.ID] = func() sdk.Plugin { return p }
-}
-
-// ---- Manifest ----
-
-func loadManifest(dir string) (*Manifest, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "plugin.yaml"))
-	if err != nil {
-		return nil, fmt.Errorf("缺少 plugin.yaml")
-	}
-	return parseManifestBytes(b)
-}
-
-// ---- 生命周期 ----
-
-// StartAll 启动时恢复已启用插件。
-func (m *Manager) StartAll() {
-	// 内置插件开箱即用：无 DB 记录时自动创建并启用（用户手动停用过则尊重其选择）
-	for id := range m.builtins {
-		var cnt int64
-		m.db.Model(&model.PluginRecord{}).Where("plugin_id = ?", id).Count(&cnt)
-		if cnt == 0 {
-			if err := m.Enable(id); err != nil {
-				slog.Error("内置插件启用失败", "id", id, "err", err)
-			}
-		}
-	}
-	var recs []model.PluginRecord
-	m.db.Where("enabled = ?", true).Find(&recs)
-	for _, r := range recs {
-		m.mu.RLock()
-		_, alreadyRunning := m.running[r.PluginID]
-		m.mu.RUnlock()
-		if alreadyRunning {
-			continue // 自动启用环节已拉起，避免重复 Enable 误标停用
-		}
-		if err := m.Enable(r.PluginID); err != nil {
-			slog.Error("插件启动失败", "id", r.PluginID, "err", err)
-			m.db.Model(&r).Update("enabled", false)
-		}
-	}
-	slog.Info("插件管理器就绪", "内置", len(m.builtins))
-}
-
-// Enable 启用插件：内置直接构造；外部从 DataDir/plugins/<id>/main.go 经 Yaegi 加载。
-func (m *Manager) Enable(id string) error {
-	if !ValidID(id) {
-		return fmt.Errorf("非法插件 ID: %q", id)
-	}
-	m.mu.Lock()
-	if _, ok := m.running[id]; ok {
-		m.mu.Unlock()
-		return fmt.Errorf("插件已在运行")
-	}
-	m.mu.Unlock()
-
-	var (
-		p   sdk.Plugin
-		mf  *Manifest
-		err error
-	)
-	if ctor, ok := m.builtins[id]; ok {
-		p = ctor()
-		meta := p.Meta()
-		mf = &Manifest{
-			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
-			MCPToolsSummary: meta.MCPToolsSummary, Permissions: meta.Permissions, I18n: meta.I18n,
-		}
-		// 内置插件菜单贡献：sdk.Meta.Menu 转为 Manifest.Menu（外部插件由 plugin.yaml 提供）
-		for _, mn := range meta.Menu {
-			mf.Menu = append(mf.Menu, struct {
-				Title string `yaml:"title" json:"title"`
-				Icon  string `yaml:"icon" json:"icon"`
-				Path  string `yaml:"path" json:"path"`
-			}{Title: mn.Title, Icon: mn.Icon, Path: mn.Path})
-		}
-	} else {
-		dir := m.extDir(id)
-		if _, err := os.Stat(dir); err != nil {
-			return fmt.Errorf("插件目录不存在: %s", dir)
-		}
-		mf, err = loadManifestDir(dir)
-		if err != nil {
-			return err
-		}
-		p, err = m.loadExternal(id, dir)
-		if err != nil {
-			return fmt.Errorf("插件加载失败: %w", err)
-		}
-	}
-
-	rt := &runtime{id: id, p: p, manifest: mf, ctx: &ctxImpl{mgr: m, id: id, rt: nil}}
-	rt.ctx.rt = rt
-	rt.imcp = inheritedmcp.New(id, mf.Name, filepath.Join(m.cfg.DataDir, "plugins-data", id), m.mcp)
-	if err := safeInit(p, rt.ctx); err != nil {
-		rt.imcp.Stop()
-		return fmt.Errorf("OnInit 失败: %w", err)
-	}
-
-	m.mu.Lock()
-	m.running[id] = rt
-	m.mu.Unlock()
-	// 先用磁盘快照注册工具，再异步刷新；不阻塞面板启动。
-	rt.imcp.Start()
-
-	// DB 记录
-	var rec model.PluginRecord
-	err = m.db.Where("plugin_id = ?", id).First(&rec).Error
-	if err != nil {
-		rec = model.PluginRecord{PluginID: id, Name: mf.Name, Version: mf.Version, Enabled: true, Builtin: m.isBuiltin(id), Manifest: ""}
-		m.db.Create(&rec)
-	} else {
-		m.db.Model(&rec).Updates(map[string]any{"enabled": true, "name": mf.Name, "version": mf.Version})
-	}
-	slog.Info("插件已启用", "id", id, "version", mf.Version)
-	m.bus.Publish("plugin.enabled", map[string]any{"id": id})
-	return nil
-}
-
-func safeInit(p sdk.Plugin, ctx sdk.Context) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
-		}
-	}()
-	return p.OnInit(ctx)
-}
-
-// Disable 停用插件：OnShutdown + 回收全部扩展点。
-func (m *Manager) Disable(id string) error {
-	m.mu.Lock()
-	rt, ok := m.running[id]
-	if ok {
-		delete(m.running, id)
-	}
-	m.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("插件未运行")
-	}
-	func() {
-		defer func() { _ = recover() }()
-		rt.p.OnShutdown()
-	}()
-	for _, cid := range rt.cronIDs {
-		m.rmCron(cid)
-	}
-	if rt.imcp != nil {
-		rt.imcp.Stop()
-	}
-	m.mcp.UnregisterByOwner(id)
-	m.dns.UnregisterByOwner(id)
-	m.tgt.UnregisterByOwner(id)
-	m.db.Model(&model.PluginRecord{}).Where("plugin_id = ?", id).Update("enabled", false)
-	slog.Info("插件已停用", "id", id)
-	m.bus.Publish("plugin.disabled", map[string]any{"id": id})
-	return nil
+// RegisterBuiltin 注册工厂，重启不能复用旧实例的连接、任务和闭包。
+func (m *Manager) RegisterBuiltin(ctor func() sdk.Plugin) {
+	m.builtins[ctor().Meta().ID] = ctor
 }
 
 // SyncInheritedMCP 手动重新拉取某插件继承 MCP 的工具清单（插件须处于运行中）。
@@ -262,44 +121,6 @@ func (m *Manager) SyncInheritedMCP(ctx context.Context, id, serverID string) (in
 	return rt.imcp.Sync(ctx, serverID)
 }
 
-// StopAll 面板退出时回收全部运行中插件的运行时资源（OnShutdown + cron/MCP/证书注册项），
-// 但不改 DB 的 enabled 状态——下次启动仍按用户原有启用集恢复。
-func (m *Manager) StopAll() {
-	m.mu.Lock()
-	ids := make([]string, 0, len(m.running))
-	rts := make(map[string]*runtime, len(m.running))
-	for id, rt := range m.running {
-		ids = append(ids, id)
-		rts[id] = rt
-	}
-	m.running = map[string]*runtime{}
-	m.mu.Unlock()
-	for _, id := range ids {
-		rt := rts[id]
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer func() { _ = recover() }()
-			rt.p.OnShutdown()
-		}()
-		select {
-		case <-done:
-		case <-time.After(8 * time.Second):
-			slog.Warn("插件 OnShutdown 超时，跳过", "id", id)
-		}
-		for _, cid := range rt.cronIDs {
-			m.rmCron(cid)
-		}
-		if rt.imcp != nil {
-			rt.imcp.Stop()
-		}
-		m.mcp.UnregisterByOwner(id)
-		m.dns.UnregisterByOwner(id)
-		m.tgt.UnregisterByOwner(id)
-		slog.Info("插件运行时已回收", "id", id)
-	}
-}
-
 func (m *Manager) isBuiltin(id string) bool {
 	_, ok := m.builtins[id]
 	return ok
@@ -312,10 +133,30 @@ func (m *Manager) extDir(id string) string {
 // ---- 列表 / 安装 / 卸载 ----
 
 type PluginInfo struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description"`
+	RuntimeStatus
+	Health            string            `json:"health,omitempty"`
+	Callbacks         []CallbackHealth  `json:"callbacks,omitempty"`
+	Verified          bool              `json:"verified"`
+	PendingValidation bool              `json:"pendingValidation"`
+	AutoRestart       bool              `json:"autoRestart"`
+	Scope             ResourceScope     `json:"scope"`
+	Draining          bool              `json:"draining,omitempty"`
+	Permissions       []string          `json:"permissions,omitempty"`
+	Signed            bool              `json:"signed,omitempty"`
+	Approved          bool              `json:"approved"`
+	Digest            string            `json:"digest,omitempty"`
+	Source            string            `json:"source,omitempty"`
+	APIVersion        int               `json:"apiVersion,omitempty"`
+	Author            string            `json:"author,omitempty"`
+	Dependencies      map[string]string `json:"dependencies,omitempty"`
+	Started           *time.Time        `json:"started,omitempty"`
+	RSS               uint64            `json:"rss,omitempty"`
+	CPUMillis         uint64            `json:"cpuMillis,omitempty"`
+	Problem           string            `json:"problem,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Version           string            `json:"version"`
+	Description       string            `json:"description"`
 	// MCPToolsSummary 收纳组说明（只描述 MCP 工具面），与 Description 分开暴露。
 	MCPToolsSummary string           `json:"mcpToolsSummary,omitempty"`
 	Enabled         bool             `json:"enabled"`
@@ -337,99 +178,93 @@ func (m *Manager) list(loc i18n.Locale) []PluginInfo {
 	m.mu.RLock()
 	running := map[string]*runtime{}
 	for k, v := range m.running {
-		running[k] = v
+		if v.active.Load() {
+			running[k] = v
+		}
 	}
 	m.mu.RUnlock()
 
+	var records []model.PluginRecord
+	m.db.Find(&records)
+	byID := map[string]model.PluginRecord{}
+	for _, r := range records {
+		byID[r.PluginID] = r
+	}
 	out := []PluginInfo{}
-	seen := map[string]bool{}
-	add := func(meta sdk.Meta, builtin, enabled, isRunning bool) {
-		if seen[meta.ID] {
-			return
+	add := func(mf *Manifest, builtin bool, b *bundle, problem string) {
+		digest := ""
+		signed := false
+		if b != nil {
+			digest = b.digest
+			signed = b.signature != "" && verifySignature([]byte(digest), b.signature) == nil
 		}
-		seen[meta.ID] = true
+		meta := mf.Meta
 		if loc != "" {
 			meta = localizeMeta(meta, loc)
 		}
-		var imcpStatus []inheritedmcp.Status
-		if rt := running[meta.ID]; rt != nil && rt.imcp != nil {
-			imcpStatus = rt.imcp.Statuses()
+		rec := byID[meta.ID]
+		rt := running[meta.ID]
+		info := PluginInfo{ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description, MCPToolsSummary: meta.MCPToolsSummary,
+			Enabled: rec.Enabled, Draining: m.isDraining(meta.ID), Running: rt != nil, Builtin: builtin, Menu: meta.Menu, Settings: meta.Settings, Permissions: meta.Permissions,
+			APIVersion: mf.APIVersion, Author: mf.Author, Dependencies: mf.Dependencies, Approved: builtin || digest != "" && digest == rec.ApprovedDigest,
+			Digest: digest, Signed: signed, Source: rec.Source, Problem: problem}
+		if problem == "invalid_package" {
+			info.Digest = rec.PackageDigest
+		} // 历史回退核对已提交的摘要，不能用损坏文件重新授权。
+		info.Verified, info.PendingValidation = rec.Verified, rec.FallbackID != 0
+		info.AutoRestart = !builtin && !rec.ManualRestart
+		info.RuntimeStatus = m.runtimeStatus(meta.ID)
+		if scope, err := parseScope(rec.ResourceScope); err == nil {
+			info.Scope = scope
+		} else {
+			info.Problem = "invalid_scope"
 		}
-		out = append(out, PluginInfo{
-			ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description,
-			MCPToolsSummary: meta.MCPToolsSummary,
-			Enabled:         enabled, Builtin: builtin, Running: isRunning,
-			Menu: meta.Menu, Settings: meta.Settings,
-			InheritedMCP: imcpStatus,
-		})
+		if info.State == "" {
+			info.State = "disabled"
+			if rec.Enabled {
+				info.State = "failed"
+			}
+		}
+		if info.Draining {
+			info.State = "draining"
+		}
+		if rt != nil {
+			info.State = "running"
+			info.Health, info.Callbacks = rt.health.snapshot()
+			info.InheritedMCP = rt.imcp.Statuses()
+			info.Started = &rt.started
+			if p, ok := rt.p.(*worker.Proxy); ok {
+				info.RSS, info.CPUMillis = p.Stats()
+			}
+		}
+		out = append(out, info)
 	}
-	// 内置（含未启用的）
-	for id, ctor := range m.builtins {
-		var enabled bool
-		m.db.Model(&model.PluginRecord{}).Select("enabled").Where("plugin_id = ?", id).Scan(&enabled)
-		meta := ctor().Meta()
-		_, isRunning := running[id]
-		add(meta, true, enabled, isRunning)
+	for _, ctor := range m.builtins {
+		add(&Manifest{Meta: ctor().Meta(), APIVersion: 1}, true, nil, "")
 	}
-	// 外部目录
 	entries, _ := os.ReadDir(m.extRoot())
 	for _, e := range entries {
-		if !e.IsDir() {
+		id := e.Name()
+		if !e.IsDir() || !ValidID(id) || m.isBuiltin(id) {
 			continue
 		}
-		if seen[e.Name()] {
+		if rt := running[id]; rt != nil && rt.bundle != nil {
+			add(rt.manifest, false, rt.bundle, "")
 			continue
 		}
-		mf, err := loadManifest(m.extDir(e.Name()))
-		if err != nil {
+		b, err := readBundle(m.extDir(id))
+		if err != nil || b.mf.ID != id || byID[id].PackageDigest != "" && byID[id].PackageDigest != b.digest {
+			add(&Manifest{Meta: sdk.Meta{ID: id, Name: id, Version: byID[id].Version}}, false, nil, "invalid_package")
 			continue
 		}
-		var enabled bool
-		m.db.Model(&model.PluginRecord{}).Select("enabled").Where("plugin_id = ?", e.Name()).Scan(&enabled)
-		_, isRunning := running[e.Name()]
-		add(sdk.Meta{ID: mf.ID, Name: mf.Name, Version: mf.Version, Description: mf.Description, I18n: mf.I18n}, false, enabled, isRunning)
+		add(b.mf, false, b, "")
 	}
+	slices.SortFunc(out, func(a, b PluginInfo) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
 func (m *Manager) extRoot() string {
 	return filepath.Join(m.cfg.DataDir, "plugins")
-}
-
-// InstallZip 安装外部插件 zip（plugin.yaml + main.go + 可选 dist/）。
-func (m *Manager) InstallZip(data []byte) (string, error) {
-	dir, id, err := unzipPlugin(data, m.extRoot())
-	if err != nil {
-		return "", err
-	}
-	if _, err := loadManifest(dir); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	if _, err := os.Stat(filepath.Join(dir, "main.go")); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("缺少 main.go")
-	}
-	var rec model.PluginRecord
-	if err := m.db.Where("plugin_id = ?", id).First(&rec).Error; err == nil {
-		return id, fmt.Errorf("插件 %s 已存在（版本 %s），请先卸载或直接启用", id, rec.Version)
-	}
-	m.db.Create(&model.PluginRecord{PluginID: id, Name: id, Version: "", Enabled: false, Builtin: false})
-	return id, nil
-}
-
-// Uninstall 卸载外部插件（先停用再删目录与记录）。
-func (m *Manager) Uninstall(id string) error {
-	if !ValidID(id) {
-		return fmt.Errorf("非法插件 ID: %q", id)
-	}
-	if m.isBuiltin(id) {
-		return fmt.Errorf("内置插件不可卸载")
-	}
-	_ = m.Disable(id)
-	m.db.Where("plugin_id = ?", id).Delete(&model.PluginRecord{})
-	m.db.Where("plugin_id = ?", id).Delete(&model.PluginSetting{})
-	return os.RemoveAll(m.extDir(id))
 }
 
 // ---- 运行时接线：路由 / 菜单 / 资产 ----
@@ -450,8 +285,11 @@ func (m *Manager) dispatch(w http.ResponseWriter, r *http.Request, id, path stri
 	m.mu.RLock()
 	rt, ok := m.running[id]
 	m.mu.RUnlock()
-	if !ok {
-		http.Error(w, "插件未启用: "+id, http.StatusNotFound)
+	if !ok || !rt.active.Load() {
+		http.Error(w, i18n.L("plugin.admin.error.stopped", nil)+": "+id, http.StatusNotFound)
+		return
+	}
+	if !public && rt.bundle != nil && !rt.acceptsPage(w, r.Header.Get("X-ZJPanel-Plugin-Instance")) {
 		return
 	}
 	if !strings.HasPrefix(path, "/") {
@@ -468,11 +306,15 @@ func (m *Manager) dispatch(w http.ResponseWriter, r *http.Request, id, path stri
 			continue
 		}
 		if matchRoute(re.Path, path) {
-			re.Handler(w, r)
+			ctx, cancel := context.WithCancel(r.Context())
+			stop := context.AfterFunc(rt.lifetime, cancel)
+			defer stop()
+			defer cancel()
+			re.Handler(w, r.WithContext(ctx))
 			return
 		}
 	}
-	http.Error(w, "路由不存在", http.StatusNotFound)
+	http.Error(w, i18n.L("plugin.admin.error.route", nil), http.StatusNotFound)
 }
 
 func matchRoute(pattern, path string) bool {
@@ -500,39 +342,40 @@ func matchRoute(pattern, path string) bool {
 }
 
 // ServeAsset 插件静态资产（前端页面，iframe 承载）：/plugin-assets/<id>/<path>。
-// 内置插件优先读源码树 assets/<id>/dist（随镜像分发，编译期内嵌目录），缺失再回退数据目录。
+// 内置插件只读随镜像分发的页面；外部插件只能访问已授权、运行中的包快照。
 func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, id, path string) {
 	if !ValidID(id) {
-		http.Error(w, "非法插件 ID", http.StatusBadRequest)
+		http.Error(w, i18n.L("plugin.admin.error.id", nil), http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	// 协商缓存：禁用浏览器启发式缓存（无 Cache-Control 时浏览器会按 Last-Modified 推算保鲜期，
 	// 面板升级后 iframe 仍可能吃到旧 HTML）；每次带 If-Modified-Since 协商，未变更走 304。
 	w.Header().Set("Cache-Control", "no-cache")
-	roots := []string{filepath.Join(m.cfg.AppDir, "plugin-assets", id, "dist"), filepath.Join(m.extDir(id), "dist")}
-	// 未启用也允许加载资产页面（页面内可提示）
-	for _, root := range roots {
-		cleanRoot := filepath.Clean(root)
-		full := filepath.Clean(filepath.Join(cleanRoot, filepath.Clean("/"+path)))
-		if strings.HasPrefix(full, cleanRoot+string(os.PathSeparator)) {
-			if fi, err := os.Stat(full); err == nil && !fi.IsDir() {
-				http.ServeFile(w, r, full)
-				return
-			}
-		}
-		index := filepath.Join(cleanRoot, "index.html")
-		if _, err := os.Stat(index); err == nil {
-			http.ServeFile(w, r, index)
+	if !m.isBuiltin(id) {
+		m.serveExternal(w, r, id, path)
+		return
+	}
+	cleanRoot := filepath.Join(m.cfg.AppDir, "plugin-assets", id, "dist")
+	full := filepath.Clean(filepath.Join(cleanRoot, filepath.Clean("/"+path)))
+	if strings.HasPrefix(full, cleanRoot+string(os.PathSeparator)) {
+		if fi, err := os.Stat(full); err == nil && !fi.IsDir() {
+			http.ServeFile(w, r, full)
 			return
 		}
 	}
-	http.Error(w, "插件页面不存在（dist/index.html 缺失）", http.StatusNotFound)
+	index := filepath.Join(cleanRoot, "index.html")
+	if _, err := os.Stat(index); err == nil {
+		http.ServeFile(w, r, index)
+		return
+	}
+	http.Error(w, i18n.L("plugin.admin.error.asset", nil), http.StatusNotFound)
 }
 
 // SetMenuBadge 更新插件菜单角标（由插件经 ctx.SetMenuBadge 调用）。
 // 只在运行中的插件上生效，同一数值不重复推送；count<=0 清除。
-func (m *Manager) SetMenuBadge(id string, count int) {
+func (m *Manager) setMenuBadge(instance *runtime, count int) {
+	id := instance.id
 	switch {
 	case count < 0:
 		count = 0
@@ -541,7 +384,13 @@ func (m *Manager) SetMenuBadge(id string, count int) {
 	}
 	m.mu.Lock()
 	rt := m.running[id]
-	if rt == nil || rt.badge == count {
+	// OnInit 可以预置初始角标，只有事务成功并发布实例后菜单才会看到它。
+	if rt == nil && instance.lifetime.Err() == nil {
+		instance.badge = count
+		m.mu.Unlock()
+		return
+	}
+	if rt != instance || rt.badge == count {
 		m.mu.Unlock()
 		return
 	}
@@ -580,68 +429,16 @@ func (m *Manager) MenuItems(loc i18n.Locale) []map[string]any {
 	sortStrings(ids)
 	for _, id := range ids {
 		rt := rts[id]
-		if rt.manifest == nil {
+		if rt.manifest == nil || !rt.active.Load() {
 			continue
 		}
 		for _, mi := range rt.manifest.Menu {
 			out = append(out, map[string]any{
 				"pluginId": id, "title": localizeMenuTitle(id, mi.Title, mi.Path, rt.manifest.I18n, loc),
 				"icon": mi.Icon, "path": mi.Path, "badge": badges[id],
+				"external": rt.bundle != nil, "permissions": rt.manifest.Permissions, "instance": rt.instance, "hostIds": rt.scope.Hosts,
 			})
 		}
 	}
 	return out
 }
-
-// ---- Yaegi 加载 ----
-
-func (m *Manager) loadExternal(id, dir string) (sdk.Plugin, error) {
-	src, err := os.ReadFile(filepath.Join(dir, "main.go"))
-	if err != nil {
-		return nil, err
-	}
-	i := interp.New(interp.Options{})
-	if err := i.Use(stdlib.Symbols); err != nil {
-		return nil, err
-	}
-	if err := i.Use(sdkExports()); err != nil {
-		return nil, err
-	}
-	if _, err := i.Eval(string(src)); err != nil {
-		return nil, fmt.Errorf("main.go 解析失败: %w", err)
-	}
-	v, err := i.Eval("main.New")
-	if err != nil {
-		return nil, fmt.Errorf("找不到 main.New(): %w", err)
-	}
-	p, ok := v.Interface().(sdk.Plugin)
-	if !ok {
-		return nil, fmt.Errorf("main.New() 未返回 plugin.Plugin 实现")
-	}
-	return p, nil
-}
-
-// sdkExports 把 SDK 类型导出给解释器（Yaegi Exports 惯例：类型用 (*T)(nil) 标记）。
-func sdkExports() interp.Exports {
-	return interp.Exports{
-		"zjpanel/backend/sdk/plugin": map[string]reflect.Value{
-			"Plugin":       reflect.ValueOf((*sdk.Plugin)(nil)),
-			"Meta":         reflect.ValueOf((*sdk.Meta)(nil)),
-			"MetaI18n":     reflect.ValueOf((*sdk.MetaI18n)(nil)),
-			"SettingI18n":  reflect.ValueOf((*sdk.SettingI18n)(nil)),
-			"Menu":         reflect.ValueOf((*sdk.Menu)(nil)),
-			"SettingDef":   reflect.ValueOf((*sdk.SettingDef)(nil)),
-			"FieldDef":     reflect.ValueOf((*sdk.FieldDef)(nil)),
-			"InheritedMCP": reflect.ValueOf((*sdk.InheritedMCP)(nil)),
-			"Context":      reflect.ValueOf((*sdk.Context)(nil)),
-			"DNSProvider":  reflect.ValueOf((*sdk.DNSProvider)(nil)),
-			"DeployArgs":   reflect.ValueOf((*sdk.DeployArgs)(nil)),
-			// 哨兵错误变量：Yaegi 惯例用可寻址的 Elem 值导出
-			"ErrExecTimeout": reflect.ValueOf(&sdk.ErrExecTimeout).Elem(),
-			"ErrExecStopped": reflect.ValueOf(&sdk.ErrExecStopped).Elem(),
-		},
-	}
-}
-
-var _ = json.Marshal
-var _ = fmt.Sprintf

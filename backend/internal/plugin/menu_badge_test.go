@@ -32,7 +32,13 @@ func newBadgeTestManager(t *testing.T) (*Manager, *badgeTestPlugin) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.PluginRecord{}, &model.PluginSetting{}); err != nil {
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&model.PluginRecord{}, &model.PluginSetting{}, &model.PluginRevision{}, &model.PluginDiagnostic{}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &pkg.Config{DataDir: t.TempDir(), AppDir: t.TempDir()}
@@ -40,7 +46,7 @@ func newBadgeTestManager(t *testing.T) (*Manager, *badgeTestPlugin) {
 		certdns.NewDNSRegistry(), targets.NewTargetRegistry(),
 		func(string, func()) any { return nil }, func(any) {})
 	p := &badgeTestPlugin{}
-	m.RegisterBuiltin(p)
+	m.RegisterBuiltin(func() sdk.Plugin { return p })
 	if err := m.Enable("badgetest"); err != nil {
 		t.Fatalf("Enable 失败: %v", err)
 	}

@@ -112,18 +112,20 @@ type liveRun struct {
 }
 
 type Plugin struct {
-	ctx       sdk.Context
-	mu        sync.Mutex
-	hooks     map[string]*Hook
-	logs      map[string][]RunLog   // 每 hook 环形保留最近 10 次（已结束）
-	runs      map[string]*liveRun   // runId → 执行（含刚结束，供断线重连/历史查看）
-	queues    map[string][]*liveRun // hookId → 等待执行（status=queued，同一 Hook 串行）
-	runOrder  []string              // run 插入顺序，用于淘汰旧记录
-	badgeMu   sync.Mutex            // 串行化菜单角标下发
-	badgeSeq  int64                 // 每次状态变化递增（由 p.mu 保护）
-	badgeDone int64                 // 已下发到的序号（由 badgeMu 保护）
-	smtp      struct{ server, user, pass, from string }
-	executeFn func(context.Context, context.CancelFunc, Hook, *liveRun) // 真正执行命令（单测可注入）
+	draining   bool // 与执行准入共用 mu，关闭后不可重新打开
+	activeRuns sync.WaitGroup
+	ctx        sdk.Context
+	mu         sync.Mutex
+	hooks      map[string]*Hook
+	logs       map[string][]RunLog   // 每 hook 环形保留最近 10 次（已结束）
+	runs       map[string]*liveRun   // runId → 执行（含刚结束，供断线重连/历史查看）
+	queues     map[string][]*liveRun // hookId → 等待执行（status=queued，同一 Hook 串行）
+	runOrder   []string              // run 插入顺序，用于淘汰旧记录
+	badgeMu    sync.Mutex            // 串行化菜单角标下发
+	badgeSeq   int64                 // 每次状态变化递增（由 p.mu 保护）
+	badgeDone  int64                 // 已下发到的序号（由 badgeMu 保护）
+	smtp       struct{ server, user, pass, from string }
+	executeFn  func(context.Context, context.CancelFunc, Hook, *liveRun) // 真正执行命令（单测可注入）
 }
 
 func New() sdk.Plugin {
@@ -195,6 +197,26 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 	ctx.RegisterMCPToolAlias("webhooks_list_webhooks", "webhooks_list", nil)
 	ctx.RegisterMCPToolAlias("webhooks_trigger_webhook", "webhooks_trigger", nil)
 	return nil
+}
+
+// BeginDrain 与启动命令在同一把锁下交接。修改配置时若仍有任务，保持原实例继续服务。
+func (p *Plugin) BeginDrain(allowRunning bool) (<-chan struct{}, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !allowRunning {
+		for _, run := range p.runs {
+			if !run.closed {
+				return nil, false
+			}
+		}
+	}
+	p.draining = true
+	for id := range p.queues {
+		p.discardQueuedLocked(id, "plugin.admin.error.draining")
+	}
+	done := make(chan struct{})
+	go func() { p.activeRuns.Wait(); close(done) }()
+	return done, true
 }
 
 func (p *Plugin) OnShutdown() {}
@@ -690,6 +712,10 @@ func (r *liveRun) snapshot() RunLog {
 // replace 打断当前（默认）、skip 跳过本次、queue 排队等待。新建的 run 初始为 queued，由 pumpHook 在空闲时启动。
 func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.mu.Lock()
+	if p.draining {
+		p.mu.Unlock()
+		return nil, i18n.E("plugin.admin.error.draining", nil)
+	}
 	h, ok := p.hooks[id]
 	if !ok {
 		p.mu.Unlock()
@@ -744,7 +770,7 @@ func (p *Plugin) state(run *liveRun) string {
 // pumpHook 在该 Hook 没有执行在跑时启动队首的执行（同一 Hook 串行）。调用方不得持 p.mu。
 func (p *Plugin) pumpHook(id string) {
 	p.mu.Lock()
-	if len(p.queues[id]) == 0 {
+	if p.draining || len(p.queues[id]) == 0 {
 		p.mu.Unlock()
 		return
 	}
@@ -780,8 +806,9 @@ func (p *Plugin) pumpHook(id string) {
 		default:
 		}
 	}
+	p.activeRuns.Add(1)
 	p.mu.Unlock()
-	go p.executeFn(ctx, cancel, hc, run)
+	go func() { defer p.activeRuns.Done(); p.executeFn(ctx, cancel, hc, run) }()
 	p.syncMenuBadge()
 }
 

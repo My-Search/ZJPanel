@@ -302,6 +302,7 @@ func TestProviderRestartPreloadAndImmutableID(t *testing.T) {
 	}
 	// 重启：只加载配置与磁盘快照，不做网络请求也能恢复工具表（confirm 挂起单可找回）
 	p2 := New(db, box, dir)
+	defer p2.CloseAll()
 	p2.Start()
 	if len(p2.AllTools()) == 0 {
 		t.Fatal("重启预热失败：工具表为空")

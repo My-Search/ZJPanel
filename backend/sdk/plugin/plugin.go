@@ -1,5 +1,5 @@
 // Package plugin 是 ZJPanel 的插件 SDK（稳定接口）。
-// 外部插件以 Go 源码形态安装（plugin.yaml + main.go），由面板内嵌解释器加载；
+// 外部插件以 Go 源码形态安装（plugin.yaml + main.go），由独立子进程解释运行；
 // 插件通过 Context 声明能力：HTTP 路由、菜单、设置、cron、MCP 工具、事件订阅、
 // 证书 DNS 提供商与部署目标。所有 MCP 工具聚合到面板唯一 /mcp 端点对外提供。
 package plugin
@@ -33,8 +33,8 @@ type Meta struct {
 	// MCPToolsSummary 只描述 MCP 工具面，作为收纳组说明下发给模型与 MCP 页。
 	// 必须与实际注册的工具一致：Description 里写着但没注册成工具的能力不要写进来，
 	// 否则模型会照着描述去调用不存在的工具。留空表示不展示组说明。
-	MCPToolsSummary string       `json:"mcpToolsSummary,omitempty"`
-	Permissions     []string     `json:"permissions,omitempty"` // 预留：http/fs/exec/docker/nginx
+	MCPToolsSummary string       `json:"mcpToolsSummary,omitempty" yaml:"mcpToolsSummary"`
+	Permissions     []string     `json:"permissions,omitempty"` // 外部插件必须在清单中声明权限，管理员按包授权
 	Menu            []Menu       `json:"menu,omitempty"`
 	Settings        []SettingDef `json:"settings,omitempty"`
 
@@ -62,21 +62,21 @@ type SettingI18n struct {
 
 // Menu 菜单贡献：前端侧边栏项，页面为 /plugin-assets/<id>/（iframe 承载）。
 type Menu struct {
-	Title string `json:"title"`
-	Icon  string `json:"icon,omitempty"`
-	Path  string `json:"path"` // 相对插件页内路由，如 / 或 /config
+	Title string `json:"title" yaml:"title"`
+	Icon  string `json:"icon,omitempty" yaml:"icon"`
+	Path  string `json:"path" yaml:"path"` // 相对插件页内路由，如 / 或 /config
 }
 
 // SettingDef 声明式设置项（前端自动渲染表单，值存面板 DB）。
 type SettingDef struct {
-	Key     string   `json:"key"`
-	Title   string   `json:"title"`
-	Type    string   `json:"type"` // text | textarea | password | select | switch
-	Default string   `json:"default,omitempty"`
-	Help    string   `json:"help,omitempty"`
-	Options []string `json:"options,omitempty"` // select 用：存储值
+	Key     string   `json:"key" yaml:"key"`
+	Title   string   `json:"title" yaml:"title"`
+	Type    string   `json:"type" yaml:"type"` // text | textarea | password | select | switch
+	Default string   `json:"default,omitempty" yaml:"default"`
+	Help    string   `json:"help,omitempty" yaml:"help"`
+	Options []string `json:"options,omitempty" yaml:"options"` // select 用：存储值
 	// OptionLabels select 的显示标签（value -> label），缺省用 Options 原值显示。
-	OptionLabels map[string]string `json:"optionLabels,omitempty"`
+	OptionLabels map[string]string `json:"optionLabels,omitempty" yaml:"optionLabels"`
 }
 
 // FieldDef 表单字段（DNS 提供商凭证 / 部署目标参数共用）。
@@ -152,10 +152,10 @@ type InheritedMCP struct {
 	MaxTools int `json:"maxTools"`
 }
 
-// Context 插件运行时上下文：全部扩展点从这里声明。
+// Context 插件运行时上下文。注册类方法仅在 OnInit 内使用，实例停止后由宿主统一回收。
 type Context interface {
 	Logf(format string, args ...any)
-	DataDir() string // 插件私有数据目录（面板创建）
+	DataDir() string // 原生插件数据目录；外部插件使用 sdk.ReadFile/WriteFile
 
 	// Locale 返回插件 HTTP 请求的协商语言（"zh-CN" / "en-US"）：
 	// 优先级 X-ZJPanel-Locale > ?locale= > Accept-Language > en-US。
