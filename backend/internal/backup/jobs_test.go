@@ -110,7 +110,7 @@ func TestStartBuildProducesList(t *testing.T) {
 	i18n.SetLastSeen(i18n.ZH)
 	t.Cleanup(func() { i18n.SetLastSeen(i18n.EN) })
 	data := t.TempDir()
-	s := New(testConfig(data), nil, nil, nil, nil)
+	s := newArchiveService(t, data)
 	if err := os.MkdirAll(filepath.Join(data, "certs/1"), 0o755); err != nil {
 		t.Fatal(err)
 	}

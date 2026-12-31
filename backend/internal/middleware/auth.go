@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ type session struct {
 	Username string
 	PwFP     string // 签发时用户密码哈希的指纹
 	Expires  time.Time
+	lifetime context.Context
+	cancel   context.CancelFunc
 }
 
 type Auth struct {
@@ -47,89 +50,100 @@ func isHTTPS(c *gin.Context) bool {
 	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 }
 
-// Login 签发会话：记录当前密码哈希指纹。
+func (a *Auth) revokeLocked(token string) {
+	if s := a.sessions[token]; s != nil {
+		delete(a.sessions, token)
+		s.cancel()
+	}
+}
+
+// Login 轮换当前浏览器的会话。服务端与 Cookie 使用相同的绝对有效期。
 func (a *Auth) Login(c *gin.Context, uid uint, username, pwHash string) {
+	const ttl = 24 * time.Hour
 	token := pkg.RandomHex(32)
-	now := time.Now()
+	expires := time.Now().Add(ttl)
+	lifetime, cancel := context.WithDeadline(context.Background(), expires)
 	a.mu.Lock()
+	if ck, err := c.Request.Cookie(CookieName); err == nil {
+		a.revokeLocked(ck.Value)
+	}
 	if len(a.sessions) >= maxSessions {
 		var oldestKey string
 		var oldestExp time.Time
 		for k, s := range a.sessions {
-			if now.After(s.Expires) {
-				delete(a.sessions, k)
+			if s.lifetime.Err() != nil {
+				a.revokeLocked(k)
 				continue
 			}
 			if oldestKey == "" || s.Expires.Before(oldestExp) {
 				oldestKey, oldestExp = k, s.Expires
 			}
 		}
-		if len(a.sessions) >= maxSessions && oldestKey != "" {
-			delete(a.sessions, oldestKey)
+		if len(a.sessions) >= maxSessions {
+			a.revokeLocked(oldestKey)
 		}
 	}
-	a.sessions[token] = &session{UserID: uid, Username: username,
-		PwFP: pkg.PwFingerprint(pwHash), Expires: now.Add(24 * time.Hour)}
+	a.sessions[token] = &session{UserID: uid, Username: username, PwFP: pkg.PwFingerprint(pwHash),
+		Expires: expires, lifetime: lifetime, cancel: cancel}
 	a.mu.Unlock()
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: CookieName, Value: token, Path: "/", HttpOnly: true,
-		Secure: isHTTPS(c), SameSite: http.SameSiteLaxMode,
-		MaxAge: 86400,
+		Secure: isHTTPS(c), SameSite: http.SameSiteLaxMode, MaxAge: int(ttl.Seconds()),
 	})
 }
 
 func (a *Auth) Logout(c *gin.Context) {
 	if ck, err := c.Request.Cookie(CookieName); err == nil {
 		a.mu.Lock()
-		delete(a.sessions, ck.Value)
+		a.revokeLocked(ck.Value)
 		a.mu.Unlock()
 	}
-	http.SetCookie(c.Writer, &http.Cookie{Name: CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(c.Writer, &http.Cookie{Name: CookieName, Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: isHTTPS(c), SameSite: http.SameSiteLaxMode})
 }
 
-func (a *Auth) current(c *gin.Context) *session {
+func (a *Auth) Current(c *gin.Context) *session {
 	ck, err := c.Request.Cookie(CookieName)
 	if err != nil {
 		return nil
 	}
 	a.mu.Lock()
 	s := a.sessions[ck.Value]
-	if s == nil {
-		a.mu.Unlock()
-		return nil
-	}
-	if time.Now().After(s.Expires) {
-		delete(a.sessions, ck.Value)
+	if s == nil || s.lifetime.Err() != nil {
+		a.revokeLocked(ck.Value)
 		a.mu.Unlock()
 		return nil
 	}
 	uid, fp := s.UserID, s.PwFP
 	a.mu.Unlock()
-	// 回查当前密码指纹：哈希已变（改密码/带外篡改）或用户已删除即吊销。
+
+	// 数据库查询不持锁；期间可能发生注销、改密或会话淘汰。
 	cur, ok := a.pwFP(uid)
-	if !ok || cur != fp {
-		a.mu.Lock()
-		// 双检：期间可能恰好被重新登录刷新，避免误杀并发会话
-		if cur2, ok2 := a.sessions[ck.Value]; ok2 && cur2.PwFP == fp {
-			delete(a.sessions, ck.Value)
-		}
-		a.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessions[ck.Value] != s {
 		return nil
 	}
-	a.mu.Lock()
-	s.Expires = time.Now().Add(24 * time.Hour) // 滑动续期
-	a.mu.Unlock()
-	return s
+	if !ok || cur != fp || !time.Now().Before(s.Expires) {
+		a.revokeLocked(ck.Value)
+		return nil
+	}
+	snapshot := *s
+	return &snapshot
 }
 
-func (a *Auth) Current(c *gin.Context) *session { return a.current(c) }
+// SessionLifetime 仅供 Require 保护下的长连接使用，注销、改密、到期均取消。
+func SessionLifetime(c *gin.Context) context.Context {
+	return c.MustGet("session").(*session).lifetime
+}
 
-// UpdateUsername 更新当前会话缓存的用户名（改用户名后无需重新登录）。
-func (a *Auth) UpdateUsername(c *gin.Context, username string) {
-	if s := a.current(c); s != nil {
-		a.mu.Lock()
-		s.Username = username
-		a.mu.Unlock()
+func (a *Auth) UpdateUsername(uid uint, username string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.sessions {
+		if s.UserID == uid {
+			s.Username = username
+		}
 	}
 }
 
@@ -139,7 +153,7 @@ func (a *Auth) RevokeAllForUser(uid uint) {
 	defer a.mu.Unlock()
 	for t, s := range a.sessions {
 		if s.UserID == uid {
-			delete(a.sessions, t)
+			a.revokeLocked(t)
 		}
 	}
 }
@@ -147,7 +161,7 @@ func (a *Auth) RevokeAllForUser(uid uint) {
 // Require 登录中间件；命中后注入 session 供 handler 使用。
 func (a *Auth) Require() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		s := a.current(c)
+		s := a.Current(c)
 		if s == nil {
 			loc := i18n.Negotiate(c.GetHeader("X-ZJPanel-Locale"), c.GetHeader("Accept-Language"))
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{

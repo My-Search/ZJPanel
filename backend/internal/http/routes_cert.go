@@ -12,6 +12,7 @@ import (
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/logmap"
 	"zjpanel/backend/internal/mcp"
+	"zjpanel/backend/internal/middleware"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/procstat"
 )
@@ -84,8 +85,11 @@ func (s *Server) registerLogmapRoutes() {
 		summary := time.NewTicker(10 * time.Second)
 		defer heartbeat.Stop()
 		defer summary.Stop()
+		sessionDone := middleware.SessionLifetime(c).Done()
 		for {
 			select {
+			case <-sessionDone:
+				return
 			case <-c.Request.Context().Done():
 				return
 			case e, ok := <-entries:

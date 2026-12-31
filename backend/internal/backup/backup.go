@@ -240,5 +240,5 @@ func writeManifest(dir, name string, m *Manifest) error {
 		return err
 	}
 	meta := backupBaseName(name) + ".json"
-	return os.WriteFile(filepath.Join(dir, meta), b, 0o644)
+	return os.WriteFile(filepath.Join(dir, meta), b, 0o600)
 }

@@ -33,9 +33,9 @@ func PwFingerprint(hash string) string {
 	return SHA256Hex("zjpanel-pwfp:" + hash)[:16]
 }
 
-func BcryptHash(s string) string {
-	b, _ := bcrypt.GenerateFromPassword([]byte(s), bcrypt.DefaultCost)
-	return string(b)
+func BcryptHash(s string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(s), bcrypt.DefaultCost)
+	return string(b), err
 }
 
 func BcryptVerify(hash, plain string) bool {
@@ -169,20 +169,40 @@ func EnsureSecretKey(dataDir string) ([]byte, error) {
 		return b, nil
 	}
 	p := filepath.Join(dataDir, "secret.key")
-	if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-		trimmed := strings.TrimSpace(string(b))
-		if k, err := hex.DecodeString(trimmed); err == nil && len(k) == 32 {
-			return k, nil
+	b, err := os.ReadFile(p)
+	if err == nil {
+		k, err := hex.DecodeString(strings.TrimSpace(string(b)))
+		if err != nil || len(k) != 32 {
+			return nil, fmt.Errorf("密钥文件 %s 为空或格式无效，请恢复原主密钥，已拒绝自动重建", p)
 		}
-		return nil, fmt.Errorf("密钥文件 %s 内容无效（应为 64 位 hex），已拒绝启动以免静默重建导致既有密文全部不可解", p)
+		return k, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取主密钥失败: %w", err)
+	}
+	// 启动顺序是先加载密钥，再应用待恢复数据库、打开 SQLite。只有新实例能生成密钥。
+	for _, name := range []string{"zjpanel.db", "zjpanel.db-wal", "zjpanel.db-shm", "zjpanel.db-journal", "restore-pending.json"} {
+		_, err := os.Lstat(filepath.Join(dataDir, name))
+		if err == nil {
+			return nil, fmt.Errorf("检测到 %s 但缺少主密钥，请恢复原 secret.key 或原 ZJPANEL_SECRET_KEY，已拒绝自动重建", name)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查已有数据库失败: %w", err)
+		}
+	}
+	// 排他创建：即使有并发启动或失效的符号链接，也不覆盖任何已有文件。
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("创建主密钥失败: %w", err)
 	}
 	k := make([]byte, 32)
-	if _, err := rand.Read(k); err != nil {
-		return nil, err
+	rand.Read(k)
+	_, err = f.WriteString(hex.EncodeToString(k))
+	if err == nil {
+		err = f.Sync()
 	}
-	h := hex.EncodeToString(k)
-	if err := os.WriteFile(p, []byte(h), 0o600); err != nil {
-		return nil, fmt.Errorf("写入 secret.key 失败: %w", err)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, fmt.Errorf("保存主密钥失败: %w", err)
 	}
 	return k, nil
 }

@@ -127,7 +127,7 @@ func writeTestCerts(t *testing.T, data string) {
 // TestBuildAbortsOnLowDisk 打包中磁盘剩余跌破 500MB 水位：立即失败且不留半截包。
 func TestBuildAbortsOnLowDisk(t *testing.T) {
 	data := t.TempDir()
-	s := New(testConfig(data), nil, nil, nil, nil)
+	s := newArchiveService(t, data)
 	writeTestCerts(t, data)
 	stubFree(t, minFreeBytes-1)
 
@@ -141,13 +141,33 @@ func TestBuildAbortsOnLowDisk(t *testing.T) {
 	}
 }
 
+func TestBuildCleansTemporaryFileWhenJobPanics(t *testing.T) {
+	s := newArchiveService(t, t.TempDir())
+	job, err := s.startJob(JobCreate, ItemCerts, TriggerManual, func(*BackupJob) error {
+		_, err := s.Build([]string{ItemCerts}, func(string) {
+			// 进度回调异常中断，模拟任务在发布归档前提前退出。
+			if paths, _ := filepath.Glob(filepath.Join(s.backupsDir, ".archive-*")); len(paths) > 0 {
+				panic("test progress interrupted")
+			}
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, job)
+	if files, err := os.ReadDir(s.backupsDir); err != nil || len(files) != 0 || job.View(0).Status != "error" {
+		t.Fatal("interrupted job should fail and leave no partial archive")
+	}
+}
+
 // TestBuildReportsFreeSpace 打包日志展示磁盘剩余空间（起始行与进度行都带）。
 func TestBuildReportsFreeSpace(t *testing.T) {
 	// 任务日志按最近浏览器语言生成；本用例断言中文进度行。
 	i18n.SetLastSeen(i18n.ZH)
 	t.Cleanup(func() { i18n.SetLastSeen(i18n.EN) })
 	data := t.TempDir()
-	s := New(testConfig(data), nil, nil, nil, nil)
+	s := newArchiveService(t, data)
 	writeTestCerts(t, data)
 
 	var lines []string

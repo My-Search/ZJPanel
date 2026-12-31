@@ -204,6 +204,10 @@ func emitStep(step func(string), key string, params map[string]any) {
 // Build 按所选项目生成备份包，返回包信息（文件名、大小、清单、SHA256）。
 // step 可为 nil：收集/打包/哈希各阶段会带进度说明，供任务日志实时展示。
 func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, retErr error) {
+	cc, err := s.loadCrypt()
+	if err != nil {
+		return nil, err
+	}
 	items = NormalizeItems(items)
 	files, err := s.collect(items)
 	if err != nil {
@@ -215,31 +219,40 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 	emitStep(step, "job.backup.collect", map[string]any{"files": len(files), "free": humanFreeBytes(diskFreeBytes(s.backupsDir))})
 
 	now := time.Now()
-	name := backupName(now)
-	path := filepath.Join(s.backupsDir, name)
-	out, err := os.Create(path)
+	finalName := backupName(now)
+	// 临时文件不进入备份列表。加密时 tar → gzip → age → 文件，不产生明文归档。
+	out, err := os.CreateTemp(s.backupsDir, ".archive-*")
 	if err != nil {
 		return nil, err
 	}
-	// 失败不留半截包：List() 会把备份目录里的 *.tar.gz 当记录展示，
-	// 残包既占空间又会显示成「0 项」的坏记录。
+	// 上层任务会捕获 panic；未成功发布就清理临时文件，不能只检查返回的 error。
 	defer func() {
-		out.Close()
-		if retErr != nil {
-			_ = os.Remove(path)
+		if rec == nil {
+			_ = out.Close()
+			_ = os.Remove(out.Name())
 		}
 	}()
-
-	gw := gzip.NewWriter(out)
+	hash := sha256.New()
+	dest := io.MultiWriter(out, hash)
+	var encrypted io.WriteCloser
+	if cc.Enabled {
+		finalName += ".enc"
+		emitStep(step, "job.backup.encrypt", nil)
+		encrypted, err = encryptionWriter(dest, cc.Password)
+		if err != nil {
+			return nil, err
+		}
+		dest = encrypted
+	}
+	gw := gzip.NewWriter(dest)
 	tw := tar.NewWriter(gw)
 
 	var manifestFiles []ManifestFile
 	var changedFiles []string // 打包期间发生大小变化的活文件
-	hash := sha256.New()
 	total := int64(0)
 
 	for i, f := range files {
-		// 磁盘水位检查：剩余空间跌破最低水位立即失败，半截包由 retErr 清理删除，
+		// 磁盘水位检查：剩余空间跌破最低水位立即失败，半截包由 defer 清理，
 		// 避免打包把宿主机磁盘占满（查询失败按未知处理，不阻断打包）。
 		free := diskFreeBytes(s.backupsDir)
 		if free >= 0 && free < minFreeBytes {
@@ -321,12 +334,19 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 		PanelVer:  buildinfo.Version,
 		Items:     items,
 		Files:     manifestFiles,
+		Encrypted: cc.Enabled,
 	}
-	mb, _ := json.Marshal(manifest)
+	mb, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
 	if err := tw.WriteHeader(&tar.Header{
-		Name: "_manifest.json", Mode: 0o644, Size: int64(len(mb)), ModTime: now,
-	}); err == nil {
-		_, _ = tw.Write(mb)
+		Name: "_manifest.json", Mode: 0o600, Size: int64(len(mb)), ModTime: now,
+	}); err != nil {
+		return nil, err
+	}
+	if _, err := tw.Write(mb); err != nil {
+		return nil, err
 	}
 
 	// Close 负责 flush gzip 尾部与 tar 填充，出错说明包损坏，交由失败清理删除。
@@ -336,64 +356,33 @@ func (s *Service) Build(items []string, step func(string)) (rec *BackupRecord, r
 	if err := gw.Close(); err != nil {
 		return nil, fmt.Errorf("收尾 gzip 流失败: %w", err)
 	}
+	if encrypted != nil {
+		if err := encrypted.Close(); err != nil {
+			return nil, err
+		}
+	}
 	if err := out.Close(); err != nil {
 		return nil, fmt.Errorf("关闭备份包失败: %w", err)
 	}
-
-	// 启用加密：整包流式加密为 .enc（age 格式）并删除明文，云端只落加密包。
-	cc := s.loadCrypt()
-	finalName := name
-	if cc.Enabled {
-		if cc.Password == "" {
-			_ = os.Remove(path)
-			return nil, errors.New("已启用备份包加密但未配置密码：请到备份设置填写加密密码")
-		}
-		// 加密要再写一份约等大的 .enc：空间不够提前失败，避免加密中途 ENOSPC 留下满盘。
-		if pst, err := os.Stat(path); err == nil {
-			if free := diskFreeBytes(s.backupsDir); free >= 0 && free-pst.Size() < minFreeBytes {
-				return nil, fmt.Errorf("磁盘剩余空间不足以生成加密包（需约 %s，仅剩 %s）", humanBytes(pst.Size()), humanFreeBytes(free))
-			}
-		}
-		emitStep(step, "job.backup.encrypt", nil)
-		if err := func() error {
-			src, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			defer src.Close()
-			return encryptTo(path+".enc", src, cc.Password)
-		}(); err != nil {
-			_ = os.Remove(path)
-			_ = os.Remove(path + ".enc")
-			return nil, err
-		}
-		_ = os.Remove(path)
-		finalName = name + ".enc"
-	}
-	manifest.Encrypted = cc.Enabled
-	finalPath := filepath.Join(s.backupsDir, finalName)
-
-	// 计算整包 SHA256 与最终大小（加密包按最终产物计算）。
 	emitStep(step, "job.backup.hash", nil)
-	if hf, err := os.Open(finalPath); err == nil {
-		if _, err := io.Copy(hash, hf); err == nil {
-			_ = hf.Close()
-		}
+	st, err := os.Stat(out.Name())
+	if err != nil {
+		return nil, err
 	}
-	finalStat, _ := os.Stat(finalPath)
+	finalPath := filepath.Join(s.backupsDir, finalName)
+	if err := os.Rename(out.Name(), finalPath); err != nil {
+		return nil, err
+	}
 	rec = &BackupRecord{
 		Name:         finalName,
 		Path:         finalPath,
-		Size:         0,
+		Size:         st.Size(),
 		CreatedAt:    now,
 		Items:        items,
 		FileCount:    len(manifestFiles),
 		Uncompressed: total,
 		SHA256:       hex.EncodeToString(hash.Sum(nil)),
 		Encrypted:    cc.Enabled,
-	}
-	if finalStat != nil {
-		rec.Size = finalStat.Size()
 	}
 	// 旁落清单 json，便于列表不拆包展示。
 	_ = writeManifest(s.backupsDir, finalName, manifest)

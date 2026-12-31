@@ -174,7 +174,11 @@ func (s *Server) regBackupAdmin() {
 			}
 			return mcpJSON(map[string]any{"ok": true, "jobId": job.ID})
 		case "crypt_get":
-			return mcpJSON(s.Backup.CryptView())
+			view, err := s.Backup.CryptView()
+			if err != nil {
+				return "", err
+			}
+			return mcpJSON(view)
 		case "crypt_save":
 			var req backup.CryptConfig
 			if err := mcpDecode(args, &req); err != nil {
@@ -182,9 +186,6 @@ func (s *Server) regBackupAdmin() {
 			}
 			if pwd := mcpStr(args, "cryptPassword"); pwd != "" {
 				req.Password = pwd
-			}
-			if req.Enabled && req.Password == "" && !s.Backup.CryptView().PasswordSet {
-				return "", fmt.Errorf("启用加密必须提供 cryptPassword（或此前已设置过密码）")
 			}
 			if err := s.Backup.SaveCrypt(req); err != nil {
 				return "", err
