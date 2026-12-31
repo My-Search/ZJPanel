@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/shirou/gopsutil/v4/disk"
 	"golang.org/x/sys/windows"
 )
@@ -18,3 +20,5 @@ func diskUsageOS(path string) (total, used uint64) {
 func isRoot() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }
+
+func fileOwnerGroup(os.FileInfo) (string, string) { return "", "" }

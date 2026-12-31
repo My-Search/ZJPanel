@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -94,5 +95,31 @@ func TestAuditPayloadShape(t *testing.T) {
 	}
 	if !strings.Contains(out, "checkedAt") {
 		t.Fatalf("缺少 checkedAt: %s", out)
+	}
+}
+
+func TestShadowPermOK(t *testing.T) {
+	cases := []struct {
+		name         string
+		perm         os.FileMode
+		owner, group string
+		want         bool
+	}{
+		{"标准 640 root:shadow", 0o640, "root", "shadow", true},
+		{"更严格 600 root:shadow", 0o600, "root", "shadow", true},
+		{"RHEL 600 root:root", 0o600, "root", "root", true},
+		{"640 root:root", 0o640, "root", "root", true},
+		{"更严格 400 root:shadow", 0o400, "root", "shadow", true},
+		{"组非 shadow/root", 0o640, "root", "users", false},
+		{"其他用户可读 644", 0o644, "root", "shadow", false},
+		{"组可写 660", 0o660, "root", "shadow", false},
+		{"其他用户可读 604", 0o604, "root", "shadow", false},
+		{"组可执行 641", 0o641, "root", "shadow", false},
+		{"属主非 root", 0o640, "zhuangjie", "shadow", false},
+	}
+	for _, tc := range cases {
+		if got := shadowPermOK(tc.perm, tc.owner, tc.group); got != tc.want {
+			t.Errorf("%s: shadowPermOK(%04o, %s:%s) = %v, 期望 %v", tc.name, tc.perm, tc.owner, tc.group, got, tc.want)
+		}
 	}
 }

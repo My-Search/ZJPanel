@@ -75,12 +75,15 @@ func accountsAudit() (bool, string) {
 	}
 	addFinding(&findings, "可登录账号", fmt.Sprintf("%d 个：%s", len(loginUsers), strings.Join(loginUsers, ", ")), "ok", "离职/临时账号应及时删除或锁定")
 
-	// /etc/shadow：权限与空密码
+	// /etc/shadow：归属/权限与空密码
 	if st, err := os.Stat("/etc/shadow"); err == nil {
-		if st.Mode().Perm()&0o077 != 0 {
-			addFinding(&findings, "/etc/shadow 权限", st.Mode().Perm().String(), "critical", "chmod 640 /etc/shadow（root:shadow）")
+		perm := st.Mode().Perm()
+		owner, group := fileOwnerGroup(st)
+		value := fmt.Sprintf("%04o %s:%s", perm, owner, group)
+		if shadowPermOK(perm, owner, group) {
+			addFinding(&findings, "/etc/shadow 权限", value, "ok", "")
 		} else {
-			addFinding(&findings, "/etc/shadow 权限", st.Mode().Perm().String(), "ok", "")
+			addFinding(&findings, "/etc/shadow 权限", value, "critical", "chown root:shadow /etc/shadow && chmod 640 /etc/shadow")
 		}
 	}
 	empty := []string{}
@@ -157,6 +160,16 @@ func accountsAudit() (bool, string) {
 	}
 
 	return auditPayload(findings)
+}
+
+// shadowPermOK 判定 /etc/shadow 的归属与权限是否合规：
+// 属主必须为 root，属组必须为 shadow（部分发行版为 root），
+// 且权限不得超出 0640（允许 0640/0600 等更严格组合，不允许组写/组执行/其他用户任何权限）。
+func shadowPermOK(perm os.FileMode, owner, group string) bool {
+	if owner != "root" || (group != "shadow" && group != "root") {
+		return false
+	}
+	return perm&^0o640 == 0
 }
 
 // ---- 持久化基线 ----
