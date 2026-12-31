@@ -5,6 +5,13 @@
 
 ---
 
+## Coraza 与 OWASP Core Rule Set（WAF）
+
+- [Coraza v3.9.0](https://github.com/corazawaf/coraza) — Copyright 2021 Juan Pablo Tosso。判定引擎，Apache License 2.0。
+- [coraza-coreruleset v4.25.0](https://github.com/corazawaf/coraza-coreruleset) 与 [OWASP CRS](https://coreruleset.org/) — Copyright 2025 OWASP CRS project。内嵌规则与推荐配置，Apache License 2.0。
+- 发行镜像 `/app/licenses/waf/` 携带以上三个组件的原始许可文本。管理员另行安装的规则包以对应发行方许可为准。
+- Alpine `nginx-mod-http-lua` 使用 [lua-nginx-module](https://github.com/openresty/lua-nginx-module)（BSD-2-Clause），由发行版包管理器安装。
+
 ## Wintun（Windows TUN 驱动）
 
 - 用途：Windows 平台的组网三层隧道需要 TUN 网卡，Wintun 是该平台唯一的开源方案。

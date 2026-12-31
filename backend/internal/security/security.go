@@ -102,6 +102,7 @@ type bucket struct {
 	s2, s3, s4, s5 int64
 	bytes          uint64
 	ips            map[string]int64
+	okIPs          map[string]int64
 	countries      map[string]int64
 	okCountries    map[string]int64
 	countryIPs     map[string]int64 // 国家 -> 桶内独立 IP 数（dry-run 估算用）
@@ -119,7 +120,7 @@ type bucket struct {
 func newBucket(t time.Time) *bucket {
 	return &bucket{
 		t:   t,
-		ips: map[string]int64{}, countries: map[string]int64{}, okCountries: map[string]int64{}, countryIPs: map[string]int64{},
+		ips: map[string]int64{}, okIPs: map[string]int64{}, countries: map[string]int64{}, okCountries: map[string]int64{}, countryIPs: map[string]int64{},
 		paths: map[string]int64{}, uas: map[string]int64{}, sites: map[string]*siteTick{},
 		sensitive: map[string]int64{}, loginFail: map[string]int64{},
 		ipCountry: map[string]string{}, ipSite: map[string]string{},
@@ -159,6 +160,7 @@ type Service struct {
 	cidrMu        sync.Mutex
 	cidrCache     map[string]cidrEntry
 	applyMu       sync.Mutex
+	migrated      bool      // 仅在首次成功下发前扫描存量站点，新站点由 site 写入 include
 	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 polMu 保护）
 
 	// 请求地图「地区屏蔽」真实拦截：由 logmap.SetMaskEnforcer 注入。
@@ -182,8 +184,9 @@ type Service struct {
 	lastNotify map[string]time.Time
 	notifyFn   func(title, body string)
 
-	stop chan struct{}
-	once sync.Once
+	stop    chan struct{}
+	once    sync.Once
+	workers sync.WaitGroup
 }
 
 func New(cfg *pkg.Config, lm *logmap.Service, ng *nginx.Service, hub *ws.Hub, eventBus *bus.Bus) *Service {
@@ -221,12 +224,11 @@ func (s *Service) Start() {
 	if err := s.loadPolicy(); err != nil {
 		slog.Warn("安全策略读取失败，使用默认", "err", err)
 	}
-	s.ensureIncludes()
 	if _, err := s.applyPolicy(); err != nil {
 		slog.Warn("安全策略首次下发失败（不影响面板启动）", "err", err)
 	}
-	ch, unreg := s.logmap.SubscribeFast(true)
-	go func() {
+	ch, unreg := s.logmap.SubscribeSecurity()
+	s.workers.Go(func() {
 		defer unreg()
 		for {
 			select {
@@ -239,13 +241,14 @@ func (s *Service) Start() {
 				return
 			}
 		}
-	}()
-	go s.loop()
+	})
+	s.workers.Go(s.loop)
 }
 
 func (s *Service) Close() {
 	s.once.Do(func() {
 		close(s.stop)
+		s.workers.Wait()
 		s.mu.Lock()
 		if s.liveFile != nil {
 			_ = s.liveFile.Close()
@@ -290,13 +293,24 @@ func (s *Service) ingest(e logmap.Entry) {
 		} else if last.t.Before(sec) {
 			b = newBucket(sec)
 			s.buckets = append(s.buckets, b)
+		} else if last.t.Sub(sec) <= bucketKeep*time.Second {
+			// 多站点按文件而非时间遍历；后读文件中的同窗口请求不能丢弃。
+			i := sort.Search(n, func(i int) bool { return !s.buckets[i].t.Before(sec) })
+			if s.buckets[i].t.Equal(sec) {
+				b = s.buckets[i]
+			} else {
+				b = newBucket(sec)
+				s.buckets = append(s.buckets, nil)
+				copy(s.buckets[i+1:], s.buckets[i:n])
+				s.buckets[i] = b
+			}
 		}
 	} else {
 		b = newBucket(sec)
 		s.buckets = append(s.buckets, b)
 	}
 	if b == nil {
-		return // 乱序/历史补读：丢弃，不进实时统计
+		return // 只忽略已经滚出统计窗口的补读记录
 	}
 
 	if ip == "" {
@@ -310,7 +324,8 @@ func (s *Service) ingest(e logmap.Entry) {
 	if site == "" {
 		site = "-"
 	}
-	path := e.Path
+	// 安全态势、告警与 live.jsonl 只需要路径；保留原始查询串的工作由内存检测完成。
+	path, _, _ := strings.Cut(e.Path, "?")
 	if path == "" {
 		path = "-"
 	}
@@ -329,7 +344,8 @@ func (s *Service) ingest(e logmap.Entry) {
 	}
 	b.ips[ip]++
 	b.countries[country]++
-	if e.Status < 300 {
+	if e.Status >= 200 && e.Status < 300 {
+		b.okIPs[ip]++
 		b.okCountries[country]++
 	}
 	b.paths[path]++
@@ -435,10 +451,8 @@ func (s *Service) tick(now time.Time) {
 	if err := s.BlockBatch(bans); err != nil {
 		slog.Warn("自动封禁下发失败", "err", err)
 	}
-	if s.expireBlocks(now) > 0 {
-		if _, err := s.applyPolicy(); err != nil {
-			slog.Warn("到期策略回收后下发失败", "err", err)
-		}
+	if err := s.expireBlocks(now); err != nil {
+		slog.Warn("到期策略回收失败，将重试", "err", err)
 	}
 }
 

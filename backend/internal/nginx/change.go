@@ -90,12 +90,25 @@ func (f configFile) restore() error {
 	return os.WriteFile(f.path, f.data, f.mode)
 }
 
+// ErrRollback 表示旧文件或旧运行配置未能恢复。调用方必须保留恢复依据。
+var ErrRollback = errors.New("nginx rollback failed")
+
 // ApplyConfigChange 序列化落盘、测试、重载与回滚，避免并发 reload 读到半套配置。
 // commit 只在重载成功后执行，避免在等待 nginx 时长期占用 SQLite 写锁。
 // commit 自身须为原子操作；提交失败时除恢复磁盘外，还要让 nginx 重新加载原配置。
 func (s *Service) ApplyConfigChange(paths []string, write, commit func() error) (string, error) {
+	return s.ApplyProbedConfigChange(paths, write, commit, "", 0)
+}
+
+// ApplyProbedConfigChange 在同一把配置锁内核验切换和回滚。nginx -s reload 成功只表示信号已送达，
+// 不能据此删除旧 worker 仍在使用的候选版本。没有探针的普通站点沿用原来的事务语义。
+func (s *Service) ApplyProbedConfigChange(paths []string, write, commit func() error, probe Probe, version uint64) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var previous uint64
+	if probe != "" {
+		previous = probe.Current()
+	}
 	files, err := snapshotConfig(paths)
 	if err != nil {
 		return "", err
@@ -106,7 +119,10 @@ func (s *Service) ApplyConfigChange(paths []string, write, commit func() error) 
 		out, err = s.reloadLocked()
 	}
 	reloaded := err == nil
-	if reloaded && commit != nil {
+	if reloaded && probe != "" {
+		err = probe.Wait(version)
+	}
+	if err == nil && commit != nil {
 		err = commit()
 	}
 	if err == nil {
@@ -119,9 +135,12 @@ func (s *Service) ApplyConfigChange(paths []string, write, commit func() error) 
 	}
 	if reloaded && rollbackErr == nil {
 		_, rollbackErr = s.reloadLocked()
+		if rollbackErr == nil && probe != "" {
+			rollbackErr = probe.Wait(previous)
+		}
 	}
 	if rollbackErr != nil {
-		return out, errors.Join(err, fmt.Errorf("rollback: %w", rollbackErr))
+		return out, errors.Join(err, fmt.Errorf("%w: %w", ErrRollback, rollbackErr))
 	}
 	return out, err
 }

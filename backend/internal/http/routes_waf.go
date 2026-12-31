@@ -15,6 +15,7 @@ func (s *Server) registerWafRoutes() {
 		return
 	}
 	g := s.r.Group("/api/waf", s.auth.Require())
+	s.registerEdgeRoutes(g.Group("/edge"))
 
 	g.GET("/view", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"config": localizeWafView(s.WAF.View(), localeOf(c)), "stats": localizeWafStats(s.WAF.Stat(), localeOf(c))})

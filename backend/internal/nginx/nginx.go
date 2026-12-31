@@ -78,6 +78,9 @@ func (s *Service) nginxAvailable() bool {
 	return err == nil
 }
 
+// Available 表示本机可执行配置测试和重载，写入文件本身不代表已执行。
+func (s *Service) Available() bool { return s != nil && s.nginxAvailable() }
+
 // RealIPSupported 当前 nginx 是否编译了 http_realip_module。
 // 只读一次 nginx -V 并缓存；nginx 未安装（本地开发）时返回 false。
 func (s *Service) RealIPSupported() bool {

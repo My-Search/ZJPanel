@@ -2,10 +2,10 @@
   "waf": {
     "banner": {
       "highRisk": "This site is at high risk: health score {health}/100, {active} critical events in the last 60 seconds",
-      "highRiskDesc": "Start with Security Posture to locate the sources, then decide whether to block IPs or regions. Run a dry run before blocking.",
+      "highRiskDesc": "Start with Overview to locate the sources, then decide whether to block IPs or regions. Run a dry run before blocking.",
       "warn": "Abnormal traffic detected: health score {health}/100",
-      "blockReason": "Protection is not fully active: {reason}",
-      "blockReasonDesc": "Matched rules are still logged, but bans are not pushed to nginx. Check the detection and enforcement switches under Policy & Rules.",
+      "blockReason": "Log-based auto-bans are not active: {reason}",
+      "blockReasonDesc": "This concerns follow-up bans triggered by logs. Inline inspection and Nginx rate limiting are configured independently.",
       "adjustPolicy": "Adjust policy"
     },
     "stat": {
@@ -14,7 +14,7 @@
       "baseline": "Baseline {rps} req/s",
       "httpErrors": "4xx / 5xx (60s)",
       "errRate": "Error rate {rate}%",
-      "hits": "WAF hits (1 hour)",
+      "hits": "Access log matches (1 hour)",
       "hitsUnit": "hits",
       "rulesMeta": "Rules {enabled}/{total} · Mode {mode}"
     },
@@ -24,9 +24,9 @@
       "normal": "Normal"
     },
     "tab": {
-      "overview": "Security posture",
+      "overview": "Overview",
       "policy": "Policy & rules",
-      "hits": "Attack log ({n})"
+      "hits": "Access log matches ({n})"
     },
     "overview": {
       "rpsChart": "Live request rate (last 2 minutes)",
@@ -42,7 +42,7 @@
     "manual": {
       "title": "Manual action",
       "ipPlaceholder": "IP or CIDR, e.g. 1.2.3.4 / 1.2.3.0/24",
-      "hint": "A 5-minute dry run runs before blocking to show this source's share of normal requests and avoid collateral damage."
+      "hint": "Preview the last five minutes before banning. A 2xx status does not necessarily mean legitimate traffic."
     },
     "duration": {
       "minutes": "{n} minutes",
@@ -58,7 +58,7 @@
     },
     "pipeline": {
       "title": "Active chain",
-      "hint": "If any stage is in Observe / Off, hits are only logged and not blocked.",
+      "hint": "Only applies to follow-up bans from access logs. It does not indicate a denied request.",
       "detect": "Rule detection",
       "autoBan": "Auto ban",
       "enforce": "nginx enforcement",
@@ -72,8 +72,8 @@
       "detecting": "Detecting"
     },
     "settings": {
-      "title": "Detection policy (WAF rule engine)",
-      "enabled": "WAF master switch",
+      "title": "Log analysis and escalating bans",
+      "enabled": "Log-based detection",
       "hitMode": "Hit handling",
       "observeHint": "Observe only logs, never bans",
       "banResetHours": "Offence counter reset (hours)",
@@ -87,13 +87,13 @@
     "enforce": {
       "title": "Ban enforcement (Security Center)",
       "enable": "Enable ban enforcement",
-      "enableHint": "When off, only observe without changing nginx",
-      "observe": "Observe mode",
-      "observeHint": "Decisions as usual; enforcement only logs",
-      "autoBan": "Auto ban (WAF / scanners)",
-      "autoBanHint": "Master switch; when off all detection only logs",
-      "cc": "CC rate limit",
-      "ccHint": "nginx limit_req",
+      "enableHint": "Applies to source and region bans only, not rate limiting or inline protection",
+      "observe": "Observe bans",
+      "observeHint": "Keep ban records without enforcing source or region blocks",
+      "autoBan": "Auto-ban from access logs",
+      "autoBanHint": "When off, log signals do not create bans. Existing bans are not removed.",
+      "cc": "Global rate limit",
+      "ccHint": "Independent of ban observation mode",
       "ccRate": "Rate r/s",
       "ccBurst": "Burst",
       "whitelist": "Trusted source whitelist (one IP / CIDR per line)",
@@ -115,7 +115,7 @@
       "cidrsHint": "Cloudflare ranges are built in by default; these ranges are also protected, so auto bans will never write into them"
     },
     "rules": {
-      "title": "Rule list ({n})",
+      "title": "Access log rules ({n})",
       "test": "Rule test",
       "add": "Add custom rule",
       "builtin": "Built-in"
@@ -169,7 +169,7 @@
       "categoryAll": "All categories",
       "ipFilter": "Filter by IP",
       "query": "Search",
-      "hint": "Hit evidence contains decoded attack payload snippets and can be used for tracing; logs are written to data/waf/hits.jsonl",
+      "hint": "Log analysis happens after the request. Bans only affect subsequent traffic. New records omit query values, raw payload snippets and user agents.",
       "capHint": "{total} hit records in total; the table shows the latest {limit} in reverse chronological order. Use category / IP filters to see earlier records",
       "empty": "No hits. All clear."
     },
@@ -200,11 +200,11 @@
     "toast": {
       "ipRequired": "Enter an IP or CIDR first",
       "dryrunFailed": "Dry run failed",
-      "blocked": "Blocked and enforced",
+      "blocked": "Ban record saved",
       "blockedAppliedNginx": "Blocked and enforced to nginx",
-      "blockedCountry": "Blocked {code}; automatically unblocked after 60 minutes",
+      "blockedCountry": "Saved the {code} region ban for 60 minutes",
       "unblocked": "Unblocked",
-      "policyApplied": "Ban policy pushed to nginx",
+      "policyApplied": "Ban policy saved",
       "applyFailed": "Failed to enforce",
       "settingsSaved": "Detection policy saved and hot-reloaded",
       "ruleAdded": "Rule added and active",
@@ -218,10 +218,10 @@
       "blockCountryTitle": "Block region {code}?",
       "confirmBlock": "Confirm block",
       "dryrunWarning": "{warning}.",
-      "blockIpContent": "Duration {duration}. You can unblock it from Current bans on the Security posture tab.",
-      "blockCountryContent": "{requests} requests in the last 5 minutes with {okPct}% normal requests, matching {cidrs} CIDR entries. {warning}",
+      "blockIpContent": "Duration {duration}. You can unblock it from Current bans on the Overview tab.",
+      "blockCountryContent": "{requests} requests in the last 5 minutes, {okPct}% returned 2xx, matching {cidrs} CIDR entries. {warning}",
       "deleteRuleTitle": "Delete rule \"{name}\"?",
-      "block24h": "Blocked for 24 hours. You can unblock it from Current bans on the Security posture tab (managed centrally by the Security Center)."
+      "block24h": "Blocked for 24 hours. You can unblock it from Current bans on the Overview tab (managed centrally by the Security Center)."
     },
     "blockReason": {
       "enforceOff": "Ban enforcement is off in the Security Center",
