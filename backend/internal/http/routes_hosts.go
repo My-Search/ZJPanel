@@ -13,6 +13,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/agentbin"
+	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
@@ -141,6 +142,7 @@ func (s *Server) registerHostRoutes() {
 
 	// 防火墙托管（策略/规则/应用/确认/回滚）单独一个文件，避免本文件继续膨胀。
 	s.registerHostFirewallRoutes(g)
+	s.registerDefenseRoutes(g)
 	// 主机端口转发（TCP/UDP L4 用户态转发）。
 	s.registerPortForwardRoutes(g)
 
@@ -164,7 +166,7 @@ func (s *Server) registerHostRoutes() {
 				"id": h.ID, "name": name, "host": h.Host, "port": h.Port,
 				"username": h.Username, "authType": h.AuthType, "local": h.Local,
 				"group": h.Group, "tags": h.Tags, "claimed": h.Claimed,
-				"online":      online,
+				"online": online, "defenseStatus": s.Agent.DefenseReport(h.ID).Status,
 				"agentStatus": status, "agentVersion": h.AgentVersion, "agentProto": h.AgentProto,
 				"osArch": h.OSArch, "remoteIp": h.RemoteIP, "lastSeen": h.AgentLastSeen,
 				"os": h.OS, "osName": h.OSName, "osVersion": h.OSVersion, "kernel": h.Kernel,
@@ -260,6 +262,7 @@ func (s *Server) registerHostRoutes() {
 				return
 			}
 		}
+		previousGroup := h.Group
 		reqHost := strings.TrimSpace(req.Host)
 		// 存量记录没有 SSH 地址（命令安装 / 只跑 Agent）：这类主机允许只改元信息。
 		// 但如果本次请求带了 host，说明用户就是要给它补 SSH 凭据，走正常分支。
@@ -287,6 +290,9 @@ func (s *Server) registerHostRoutes() {
 				return
 			}
 			_ = panelself.MarkHost(s.db, panelself.Current(), h.ID)
+			if previousGroup != h.Group && s.Agent.Online(h.ID) {
+				go s.Agent.PushDefensePolicy(h.ID)
+			}
 			s.audit(c, "host.save", h.Name)
 			c.JSON(http.StatusOK, gin.H{"ok": true, "id": h.ID})
 			return
@@ -313,6 +319,9 @@ func (s *Server) registerHostRoutes() {
 		// Agent 首次连上时由 welcome 下发自动建隧道；不需要的主机在组网视图里关掉即可。
 		if req.ID == 0 && !h.Local {
 			s.meshJoinByDefault(h.ID)
+		}
+		if previousGroup != h.Group && s.Agent.Online(h.ID) {
+			go s.Agent.PushDefensePolicy(h.ID)
 		}
 		s.audit(c, "host.save", fmt.Sprintf("%s(%s)", h.Name, h.Host))
 
@@ -364,6 +373,7 @@ func (s *Server) registerHostRoutes() {
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
 		_ = s.db.Where("host_id = ?", id).Delete(&model.AgentBootstrap{}).Error
 		_ = s.db.Where("host_id = ?", id).Delete(&model.HostMetricSample{}).Error
+		s.Agent.CleanupDefense(id, false)
 		// 删掉的主机把组网地址腾出来给新主机时，隧道地址索引必须立刻失效，
 		// 否则包会继续按旧映射往已删除的主机 ID 转发（只会被丢弃）。
 		if s.Mesh != nil {
@@ -467,6 +477,7 @@ func (s *Server) registerHostRoutes() {
 		// 1) 作废旧机器凭据并断开它（如果还在线）；隧道连接也要立刻关掉，
 		//    否则新机器回连前面板还会把组网流量发给旧机器。
 		s.Agent.ResetBinding(id)
+		s.Agent.CleanupDefense(id, true)
 		if s.MeshTunnel != nil {
 			s.MeshTunnel.CloseHost(id)
 		}
@@ -631,7 +642,12 @@ func (s *Server) registerHostRoutes() {
 	// ssh=SSH 基线 accounts=账号 persistence=持久化 exposure=暴露面 webshell=后门特征
 	// 结果落库：页面刷新后面板仍展示上一次检查，而不是退回「未检查」。
 	g.GET("/:id/checks", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Agent.LatestChecks(idParam(c)))
+		checks := s.Agent.LatestChecks(idParam(c))
+		if checks == nil {
+			fail(c, http.StatusInternalServerError, "hosts.check_failed", nil)
+			return
+		}
+		c.JSON(http.StatusOK, localizedChecks(localeOf(c), checks))
 	})
 
 	g.POST("/:id/check/:kind", func(c *gin.Context) {
@@ -642,6 +658,9 @@ func (s *Server) registerHostRoutes() {
 			return
 		}
 		s.audit(c, "host.check."+kind, c.Param("id"))
+		if r, ok := payload.(agentproto.AuditResult); ok {
+			payload = localizedAudit(localeOf(c), r)
+		}
 		c.JSON(http.StatusOK, gin.H{"kind": kind, "result": payload})
 	})
 

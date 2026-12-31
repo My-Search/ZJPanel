@@ -30,10 +30,12 @@ func captureEmit() (func(map[string]any), func() []map[string]any) {
 // freshPolicy 让用例之间互不污染：写空策略文件并重置全局缓存。
 func freshPolicy(t *testing.T, pol defensePolicy) {
 	t.Helper()
-	polLoaded = false
+	oldPath, oldError, oldPanel := defensePath, polError, panelAddrFn
+	defensePath = t.TempDir() + "/defense.json"
+	panelAddrFn = func() string { return "" }
 	polCur = pol
 	polLoaded = true
-	t.Cleanup(func() { polLoaded = false })
+	t.Cleanup(func() { polLoaded = false; defensePath = oldPath; polError = oldError; panelAddrFn = oldPanel })
 }
 
 func TestSSHLineParse(t *testing.T) {
@@ -54,6 +56,7 @@ func TestSSHLineParse(t *testing.T) {
 		{"systemd-logind[512]: New session 42 of user root.", false, "", ""},
 	}
 	tr := newAttackTracker()
+	tr.ban = func(map[string]any) (bool, string) { return true, "test" }
 	seen := map[string]bool{}
 	emit, list := captureEmit()
 	for _, l := range lines {
@@ -74,6 +77,7 @@ func TestSSHLineParse(t *testing.T) {
 func TestBruteforceThreshold(t *testing.T) {
 	freshPolicy(t, defaultDefensePolicy())
 	tr := newAttackTracker()
+	tr.ban = func(map[string]any) (bool, string) { return true, "test" }
 	emit, list := captureEmit()
 	for i := 0; i < 9; i++ {
 		tr.sshLine("Failed password for root from 203.0.113.9 port 1 ssh2", emit)
@@ -103,6 +107,7 @@ func TestBruteforceThreshold(t *testing.T) {
 func TestBruteforceCritical(t *testing.T) {
 	freshPolicy(t, defaultDefensePolicy())
 	tr := newAttackTracker()
+	tr.ban = func(map[string]any) (bool, string) { return true, "test" }
 	emit, list := captureEmit()
 	for i := 0; i < 21; i++ {
 		tr.sshLine("Invalid user u from 198.51.100.7", emit)
@@ -123,6 +128,7 @@ func TestBruteforceCritical(t *testing.T) {
 func TestBreakinCorrelation(t *testing.T) {
 	freshPolicy(t, defaultDefensePolicy())
 	tr := newAttackTracker()
+	tr.ban = func(map[string]any) (bool, string) { return true, "test" }
 	emit, list := captureEmit()
 	for i := 0; i < 10; i++ {
 		tr.sshLine("Failed password for root from 203.0.113.9 port 1 ssh2", emit)
@@ -220,39 +226,36 @@ func TestDefensePolicyCmd(t *testing.T) {
 	}
 }
 
-// TestTrimSpool spool 超限裁掉最旧一半（与 flushSpool ≤200 条补传语义一致）。
-func TestTrimSpool(t *testing.T) {
-	dir := t.TempDir()
+// 队列达到容量时优先淘汰普通记录，不动在途事件；错误 ACK 不得删除事件。
+func TestBoundedSpool(t *testing.T) {
 	old := spoolPath
-	spoolPath = dir + "/events.jsonl"
+	spoolPath = t.TempDir() + "/events.jsonl"
 	t.Cleanup(func() { spoolPath = old })
-
-	write := func(n int) {
-		var b strings.Builder
-		for i := 0; i < n; i++ {
-			_ = json.NewEncoder(&b).Encode(map[string]any{"i": i})
-		}
-		_ = os.WriteFile(spoolPath, []byte(b.String()), 0o600)
+	var buf strings.Builder
+	for i := 0; i < spoolMax; i++ {
+		_ = json.NewEncoder(&buf).Encode(map[string]any{"kind": "ssh_failed", "severity": "info", "uid": eventID()})
 	}
-	write(250)
-	trimSpool()
-	b, err := os.ReadFile(spoolPath)
-	if err != nil {
+	if err := os.WriteFile(spoolPath, []byte(buf.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != spoolMax/2 {
-		t.Fatalf("裁剪后应剩 %d 行，实际 %d", spoolMax/2, len(lines))
+	c := &client{}
+	c.outbox.open(true)
+	c.flushSpool()
+	batch := c.outbox.batch
+	n := c.outbox.n
+	c.emitEvent(map[string]any{"kind": "ssh_breakin", "severity": "critical"})
+	c.ackEvents("stale")
+	if size, lost := c.outbox.stats(); size != spoolMax || lost != 1 {
+		t.Fatalf("未确认队列: %d/%d", size, lost)
 	}
-	var last map[string]any
-	if json.Unmarshal([]byte(lines[len(lines)-1]), &last) != nil || last["i"].(float64) != 249 {
-		t.Fatalf("应保留最新的行: %v", last)
+	c.ackEvents(batch)
+	restarted := &client{}
+	if size, _ := restarted.outbox.stats(); size != spoolMax-n {
+		t.Fatalf("确认后剩余: %d", size)
 	}
-	// 未超限不动
-	write(10)
-	trimSpool()
-	if b, _ := os.ReadFile(spoolPath); len(strings.Split(strings.TrimSpace(string(b)), "\n")) != 10 {
-		t.Fatal("未超限不应裁剪")
+	b, err := os.ReadFile(spoolPath)
+	if err != nil || !strings.Contains(string(b), "ssh_breakin") {
+		t.Fatal("新事件被错误清理")
 	}
 }
 
@@ -282,6 +285,7 @@ func TestEventToSpoolWhenOffline(t *testing.T) {
 func TestAttackTrackerGC(t *testing.T) {
 	freshPolicy(t, defaultDefensePolicy())
 	tr := newAttackTracker()
+	tr.ban = func(map[string]any) (bool, string) { return true, "test" }
 	tr.fails["1.2.3.4"] = []time.Time{time.Now().Add(-2 * time.Hour)}
 	tr.armed["5.6.7.8"] = time.Now().Add(-time.Hour)
 	tr.report["9.10.11.12"] = time.Now().Add(-2 * time.Hour)

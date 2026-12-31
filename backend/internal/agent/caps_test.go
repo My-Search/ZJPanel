@@ -32,6 +32,9 @@ func TestSupportsCaps(t *testing.T) {
 	if supportsCaps("linux", nil, "firewall_v2") || supportsCaps("linux", linuxNew, "firewall_v2") || !supportsCaps("linux", append(linuxNew, "firewall_v2"), "firewall_v2") {
 		t.Fatal("按协议匹配必须由 Agent 明确声明，不能沿用旧版能力")
 	}
+	if supportsCaps("linux", nil, "firewall_v3") || supportsCaps("linux", linuxNew, "firewall_v3") || !supportsCaps("linux", append(linuxNew, "firewall_v3"), "firewall_v3") {
+		t.Fatal("管理来源策略必须显式支持")
+	}
 	if supportsCaps("windows", nil, "defense") {
 		t.Fatal("旧版 Windows Agent 不应被当成 Linux")
 	}

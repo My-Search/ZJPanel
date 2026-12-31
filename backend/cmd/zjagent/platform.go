@@ -113,7 +113,7 @@ func agentCaps() []string {
 	// 不再要求目标机开放 SSH 或配置凭据；旧 Agent 没有该能力位，面板会提示升级。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "defense", "audit", "firewall", "firewall_v2", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "defense", "defense_v2", "audit", "firewall", "firewall_v2", "firewall_v3", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
 		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
@@ -133,6 +133,8 @@ func hasCap(cap string) bool {
 // linuxOnlyKinds 需要 Linux 内核/系统工具支撑的指令。非 Linux 平台显式返回
 // unsupported，而不是伪装成「未知指令」，方便面板区分版本与平台差异。
 var linuxOnlyKinds = map[string]bool{
+	"defense_sessions": true,
+	"system_audit":     true, "software_audit": true, "docker_audit": true, "defense_action": true,
 	"ssh_audit": true, "accounts_audit": true, "persistence_audit": true,
 	"exposure_audit": true, "webshell_audit": true,
 	"firewall_status": true, "fw.status": true,

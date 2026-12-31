@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"errors"
 	"testing"
+	"zjpanel/backend/internal/agentproto"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -17,12 +19,19 @@ func TestHostCheckPersistAndReload(t *testing.T) {
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&model.HostCheck{}); err != nil {
+	if err := db.AutoMigrate(&model.SshHost{}, &model.HostCheck{}, &model.DefenseCheck{}); err != nil {
 		t.Fatal(err)
 	}
 
 	s := &Service{db: db}
-	s.saveCheck(7, "ssh", true, `{"findings":[{"key":"PermitRootLogin","risk":"warn"}]}`, "")
+	host := model.SshHost{ID: 7}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := agentproto.AuditResult{State: "legacy", Findings: []agentproto.Finding{{Key: "PermitRootLogin", Risk: "warn"}}}
+	if err := s.saveCheck(host, "ssh", payload, nil); err != nil {
+		t.Fatal(err)
+	}
 	got := s.LatestChecks(7)["ssh"]
 	if !got.OK || got.Kind != "ssh" || got.CheckedAt.IsZero() {
 		t.Fatalf("首次保存结果不对: %+v", got)
@@ -33,7 +42,9 @@ func TestHostCheckPersistAndReload(t *testing.T) {
 	}
 
 	// 同一主机 + 同一类型再次保存应覆盖，而不是新增一条。
-	s.saveCheck(7, "ssh", false, "", "connection refused")
+	if err := s.saveCheck(host, "ssh", agentproto.AuditResult{}, errors.New("connection refused")); err != nil {
+		t.Fatal(err)
+	}
 	var count int64
 	db.Model(&model.HostCheck{}).Where("host_id = ? AND kind = ?", 7, "ssh").Count(&count)
 	if count != 1 {

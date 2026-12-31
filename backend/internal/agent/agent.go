@@ -66,13 +66,19 @@ var securityEventKinds = map[string]bool{
 // 内部握手而非管理动作；落库/广播会让一次网页加载产生几十条 agent_commands 和
 // host-event，组网页面因此不断自激刷新，必须静默。
 var quietKinds = map[string]bool{
-	"fs_list":        true,
-	"fs_read":        true, // 文件内容不进 agent_commands（体积大且可能含敏感数据）
-	"fs_manage":      true, // 文件面板操作（含文本内容）不落指令表，避免膨胀与敏感内容落库
-	"fs_stream":      true, // 流式传输参数只含路径/ticket，且数据面走 HTTP 异步完成
-	"processes":      true, // 进程页按秒轮询，落库/广播会造成自激刷新与指令历史膨胀
-	"portfwd_status": true,
-	"relay_accept":   true,
+	// 防御检查使用专用历史表；避免整份 JSON 证据进入通用事件环、命令队列和广播。
+	"ssh_audit": true, "accounts_audit": true, "persistence_audit": true, "webshell_audit": true,
+	"exposure_audit": true, "software_audit": true, "docker_audit": true, "system_audit": true,
+	"defense_sessions": true,
+	"defense_action":   true, // 交互式处置不得离线排队重放，独立记录操作历史
+	"defense_policy":   true, // 仅当前期望有效，新连接重新解析策略
+	"fs_list":          true,
+	"fs_read":          true, // 文件内容不进 agent_commands（体积大且可能含敏感数据）
+	"fs_manage":        true, // 文件面板操作（含文本内容）不落指令表，避免膨胀与敏感内容落库
+	"fs_stream":        true, // 流式传输参数只含路径/ticket，且数据面走 HTTP 异步完成
+	"processes":        true, // 进程页按秒轮询，落库/广播会造成自激刷新与指令历史膨胀
+	"portfwd_status":   true,
+	"relay_accept":     true,
 }
 
 type conn struct {
@@ -111,11 +117,17 @@ type result struct {
 
 // Service 控制面。所有对 DB 的写入都在这里，HTTP 层只做参数校验与审计。
 type Service struct {
-	cfg *pkg.Config
-	db  *gorm.DB
-	box *pkg.SecretBox
-	hub *ws.Hub
-	bus *bus.Bus // 事件总线：安全类事件转发给 AI 运维（opsagent）
+	defenseLocks    sync.Map // 按主机串行推送策略
+	defenseNotified sync.Map // 主机告警按类别限频
+	defenseReports  sync.Map // 仅缓存当前连接上报的、带接收时间的防御健康
+	defenseTasks    sync.Map // 主机/类型 → 进行中的后台检查
+	defenseGeo      func(string) string
+	defenseNotify   func(uint, string)
+	cfg             *pkg.Config
+	db              *gorm.DB
+	box             *pkg.SecretBox
+	hub             *ws.Hub
+	bus             *bus.Bus // 事件总线：安全类事件转发给 AI 运维（opsagent）
 
 	mu      sync.Mutex
 	conns   map[uint]*conn
@@ -134,6 +146,7 @@ type Service struct {
 	// 本机（容器内）防火墙执行器：单容器部署时直接操作宿主内核的 inet zjpanel。
 	fwLocalOnce sync.Once
 	fwLocal     *runner.Runner
+	fwCheck     FirewallSiteChecker
 	fwLocks     sync.Map // hostID → *sync.Mutex，串行化同主机的下发、确认和状态对账
 
 	// portFwdSync 主机上线回调：由 boot 注入端口转发服务，触发全量 revision 对账。
@@ -386,6 +399,7 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 		_ = old.c.Close(websocket.StatusGoingAway, "replaced by new connection")
 		old.mu.Unlock()
 	}
+	s.defenseReports.Delete(hostID)
 	s.conns[hostID] = ac
 	s.mu.Unlock()
 
@@ -477,6 +491,12 @@ func (s *Service) serve(hostID uint, c *websocket.Conn, bootstrap bool, first ma
 			s.onHeartbeat(hostID, msg)
 		case "event":
 			s.onEvent(hostID, msg)
+		case "defense_batch":
+			if err := s.acceptDefenseBatch(hostID, msg); err == nil {
+				_ = ac.send(map[string]any{"type": "defense_ack", "batch": str(msg["batch"])})
+			} else {
+				slog.Warn("主机防御事件入库失败", "host", hostID, "err", err)
+			}
 		case "cmdResult":
 			s.onResult(hostID, msg)
 		case "transfer":
@@ -650,7 +670,8 @@ func (s *Service) onHello(hostID uint, ac *conn, msg map[string]any, newToken, c
 
 	welcome := map[string]any{
 		"type": "welcome", "hostId": hostID, "proto": Proto,
-		"token": newToken, "version": version,
+		"defenseAck": supportsCaps(goos, caps, "defense_v2"),
+		"token":      newToken, "version": version,
 	}
 	// 隧道期望状态随 welcome 下发：面板重启或 Agent 掉线重连后，
 	// Agent 能自行恢复隧道，不必等用户再点一次开关。
@@ -712,7 +733,7 @@ func supportsCaps(goos string, caps []string, cap string) bool {
 	// 旧 Agent 必须由面板明确拒绝并提示升级。
 	return (goos == "linux" || goos == "") && cap != "transfer" && cap != "shell" && cap != "browse" &&
 		cap != "fsresolve" && cap != "fsread" && cap != "fsreadwin" && cap != "fswrite" && cap != "processes" &&
-		cap != "exec" && cap != "firewall_v2"
+		cap != "exec" && cap != "defense_v2" && cap != "firewall_v2" && cap != "firewall_v3"
 }
 
 // Supports 主机当前是否具备某能力（读 DB，供面板路由/定时任务预检）。
@@ -740,6 +761,9 @@ func (s *Service) onHeartbeat(hostID uint, msg map[string]any) {
 	_ = s.db.Model(&model.SshHost{}).Where("id = ?", hostID).
 		Updates(map[string]any{"agent_status": "online", "agent_last_seen": &now})
 
+	if health, ok := msg["defense"]; ok {
+		s.receiveDefenseHealth(hostID, health)
+	}
 	raw, _ := json.Marshal(msg["metrics"])
 	var m Metrics
 	if len(raw) > 0 && json.Unmarshal(raw, &m) == nil {
@@ -760,6 +784,12 @@ func (s *Service) onEvent(hostID uint, msg map[string]any) {
 	// 老 Agent 用 warning 表示 warn；统一成前端识别的事件级别。
 	if e.Severity == "warning" {
 		e.Severity = "warn"
+	}
+	if securityEventKinds[e.Kind] && s.db != nil {
+		if err := s.ingestDefenseEvents(hostID, []Event{e}); err != nil {
+			slog.Warn("旧版防御事件保存失败", "host", hostID, "err", err)
+		}
+		return
 	}
 	s.EmitEvent(hostID, e)
 }
@@ -799,7 +829,8 @@ func (s *Service) EmitEvent(hostID uint, e Event) {
 			"detail":       e.Detail,
 			"detailCode":   e.DetailCode,
 			"detailParams": e.DetailParams,
-			"time":         e.Time.Format(time.RFC3339),
+			"evidence":     e.Evidence, "path": e.Path, "process": e.Process, "method": e.Method,
+			"time": e.Time.Format(time.RFC3339),
 		})
 	}
 	// 端口转发运行期事件（目标不可达、会话超限等）同样进入总线，供 AI/Webhook 订阅。
@@ -807,6 +838,7 @@ func (s *Service) EmitEvent(hostID uint, e Event) {
 		s.bus.Publish(e.Kind, map[string]any{
 			"hostId": e.HostID, "kind": e.Kind, "detail": e.Detail,
 			"detailCode": e.DetailCode, "detailParams": e.DetailParams,
+			"evidence": e.Evidence, "path": e.Path, "process": e.Process, "method": e.Method,
 			"mappingId": e.MappingID,
 			"severity":  e.Severity, "time": e.Time.Format(time.RFC3339),
 		})
@@ -984,6 +1016,7 @@ func (s *Service) ResetBinding(hostID uint) {
 	delete(s.conns, hostID)
 	delete(s.alive, hostID)
 	delete(s.metrics, hostID)
+	s.defenseReports.Delete(hostID)
 	s.mu.Unlock()
 	if old != nil {
 		old.mu.Lock()

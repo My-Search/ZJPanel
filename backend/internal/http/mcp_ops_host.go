@@ -37,7 +37,8 @@ func (s *Server) regHostAdmin() {
 		"kind":        map[string]any{"type": "string", "enum": agent.AuditKinds, "description": "check 类型，默认 ssh"},
 		"limit":       map[string]any{"type": "integer", "description": "events 条数，默认 20"},
 		"policy":      map[string]any{"type": "object", "description": "defense_policy_save 的 HostDefensePolicy"},
-		"checkKind":   map[string]any{"type": "string", "description": "兼容字段，等同 kind"},
+		"eventId": map[string]any{"type":"integer","description":"防御事件 ID"},
+        "checkKind":   map[string]any{"type": "string", "description": "兼容字段，等同 kind"},
 		"description": map[string]any{"type": "string", "description": "备注"},
 		"srcHostId":   map[string]any{"type": "integer", "description": "文件传输源主机 ID"},
 		"dstHostId":   map[string]any{"type": "integer", "description": "文件传输目标主机 ID"},
@@ -62,7 +63,9 @@ func (s *Server) regHostAdmin() {
 		{Name: "commands", Desc: "读取最近 Agent 命令记录"},
 		{Name: "checks", Desc: "读取最近防御基线检查结果"},
 		{Name: "check", Desc: "执行一次防御基线检查（只读审计）"},
-		{Name: "defense_policy_get", Desc: "读取主机主动防御策略"},
+		{Name:"defense_status",Desc:"读取主机防御健康与策略核验状态"},
+        {Name:"defense_events",Desc:"按主机读取持久化安全事件，eventId 查看关联证据与处置轨迹"},
+        {Name: "defense_policy_get", Desc: "读取主机主动防御策略"},
 		{Name: "defense_policy_save", Desc: "保存并下发主动防御策略", Mut: true},
 		{Name: "transfer_start", Desc: "在 A/B 主机间传输文件或目录（面板中转）", Mut: true, Long: true},
 		{Name: "transfer_status", Desc: "查看文件传输任务进度"},
@@ -196,6 +199,7 @@ func (s *Server) regHostAdmin() {
 				return "", err
 			}
 			_ = s.db.Where("host_id = ?", id).Delete(&model.HostCheck{}).Error
+            s.Agent.CleanupDefense(id,false)
 			return mcpJSON(map[string]any{"ok": true})
 		case "test":
 			client, err := terminal.DialHostByID(s.db, s.box, mcpUint(args, "hostId"))
@@ -291,7 +295,13 @@ func (s *Server) regHostAdmin() {
 				return "", err
 			}
 			return mcpJSON(map[string]any{"kind": kind, "result": payload})
-		case "defense_policy_get":
+		case "defense_status":
+            id:=mcpUint(args,"hostId"); v,err:=s.Agent.DefensePolicy(id,"host",false);if err!=nil{return "",err};return mcpJSON(map[string]any{"health":s.Agent.DefenseReport(id),"expectedHash":v.Hash,"source":v.Source})
+        case "defense_events":
+            id:=mcpUint(args,"hostId");if id==0{return "",fmt.Errorf("hostId required")}
+            if key:=mcpUint(args,"eventId");key>0 {d,err:=s.Agent.DefenseDetail(id,key);if err!=nil{return "",err};return mcpJSON(d)}
+            limit:=mcpInt(args,"limit");if limit<=0{limit=20};page,err:=s.Agent.DefenseEvents(id,agent.DefenseFilter{Limit:limit});if err!=nil{return "",err};return mcpJSON(page)
+        case "defense_policy_get":
 			return mcpJSON(s.Agent.GetDefensePolicy())
 		case "defense_policy_save":
 			var pol agent.HostDefensePolicy
