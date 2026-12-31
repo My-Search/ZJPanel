@@ -145,5 +145,5 @@ func (k *streamSink) register(calls []llm.ToolCall) ([]registeredCall, error) {
 }
 
 func unknownToolOutcome(err error) toolOutcome {
-	return toolOutcome{Text: i18n.L("opsagent.tool_wait_unknown", map[string]any{"detail": fmt.Sprint(err)})}
+	return toolOutcome{Unknown: true, Text: i18n.L("opsagent.tool_wait_unknown", map[string]any{"detail": fmt.Sprint(err)})}
 }

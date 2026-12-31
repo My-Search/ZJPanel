@@ -64,7 +64,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
+import { useElapsedClock } from '../../composables/usePolling'
 import { useI18n } from 'vue-i18n'
 import { CheckOutlined, CloseOutlined, RightOutlined } from '@ant-design/icons-vue'
 import type { OpsMessage, OpsSubAgentInfo } from '../../store/opsagent'
@@ -76,24 +77,11 @@ interface RecentAgent { msg: OpsMessage; info: OpsSubAgentInfo }
 const { t } = useI18n()
 const props = defineProps<{ running: RecentAgent[]; completed: RecentAgent[] }>()
 
-const now = ref(Date.now())
+const now = useElapsedClock(() => props.running.length > 0)
+// 正在查看的子代理从运行列表消失（完成）时，弹窗保持打开，由弹窗自身轮询到终态。
 const active = ref<RecentAgent | null>(null)
 const detailOpen = ref(false)
 const doneOpen = ref(false)
-let timer: number | undefined
-
-function syncTimer() {
-  if (props.running.length && timer === undefined) {
-    now.value = Date.now()
-    timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  } else if (!props.running.length && timer !== undefined) {
-    clearInterval(timer)
-    timer = undefined
-  }
-}
-watch(() => props.running.length, syncTimer, { immediate: true })
-// 正在查看的子代理从运行列表消失（完成）时，弹窗保持打开，由弹窗自身轮询到终态
-onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
 
 function elapsed(a: RecentAgent) {
   const start = new Date(a.msg.createdAt).getTime()

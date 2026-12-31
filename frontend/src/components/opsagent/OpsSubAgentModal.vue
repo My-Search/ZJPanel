@@ -62,7 +62,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useElapsedClock, usePageVisible, usePolling } from '../../composables/usePolling'
 import { useI18n } from 'vue-i18n'
 import {
   ReloadOutlined, CloseOutlined, ThunderboltOutlined, LoadingOutlined,
@@ -96,7 +97,8 @@ const messages = ref<OpsMessage[]>([])
 const childStatus = ref('')
 const loading = ref(false)
 const loadError = ref('')
-let pollTimer: number | undefined
+const visible = usePageVisible(() => props.open && !!props.sessionId)
+let loadSeq = 0
 
 const displayStatus = computed(() => {
   const terminal = ['completed', 'failed', 'interrupted']
@@ -126,16 +128,8 @@ const transcript = computed(() => {
 const timeline = computed(() => buildTimeline(transcript.value, isRunning.value ? 'running' : (childStatus.value || 'idle')))
 
 // 运行中每秒更新耗时（头部 chip）
-const now = ref(Date.now())
-let ticker: number | undefined
-function syncTicker() {
-  if (isRunning.value && open.value && ticker === undefined) {
-    ticker = window.setInterval(() => { now.value = Date.now() }, 1000)
-  } else if ((!isRunning.value || !open.value) && ticker !== undefined) {
-    clearInterval(ticker)
-    ticker = undefined
-  }
-}
+const polling = { visible, enabled: () => isRunning.value }
+const now = useElapsedClock(polling.enabled, visible)
 const elapsedText = computed(() => {
   const start = new Date(messages.value[0]?.createdAt || '').getTime()
   if (isNaN(start)) return t('opsagentui.status.running')
@@ -144,44 +138,34 @@ const elapsedText = computed(() => {
 })
 
 async function load() {
-  if (!props.sessionId) return
+  if (!visible.value || loading.value) return
+  const seq = ++loadSeq
+  const base = `/api/opsagent/sessions/${props.sessionId}`
   loading.value = true
   loadError.value = ''
   try {
     const [rows, detail] = await Promise.all([
-      getQuiet<OpsMessage[]>(`/api/opsagent/sessions/${props.sessionId}/messages?limit=200`),
-      getQuiet<any>(`/api/opsagent/sessions/${props.sessionId}`).catch(() => null),
+      getQuiet<OpsMessage[]>(`${base}/messages?limit=200`),
+      getQuiet<{ status: string }>(base).catch(() => null),
     ])
+    if (seq !== loadSeq) return
     messages.value = Array.isArray(rows) ? rows : []
     if (detail?.status) childStatus.value = detail.status
   } catch (e: any) {
-    loadError.value = e?.response?.data?.error || t('opsagentui.subAgent.modal.loadFailed')
+    if (seq === loadSeq) loadError.value = e?.response?.data?.error || t('opsagentui.subAgent.modal.loadFailed')
   } finally {
-    loading.value = false
-    syncTicker()
+    if (seq === loadSeq) loading.value = false
   }
 }
-function stopPoll() {
-  if (pollTimer !== undefined) {
-    clearInterval(pollTimer)
-    pollTimer = undefined
-  }
-}
-function syncPoll() {
-  stopPoll()
-  if (props.open && isRunning.value) pollTimer = window.setInterval(load, 1500)
-  syncTicker()
-}
-watch(() => props.open, v => {
-  if (v) { messages.value = []; childStatus.value = ''; void load(); syncPoll() }
-  else { stopPoll(); syncTicker() }
+
+// 打开、切换会话或父任务通知终态时主动同步；详情自身读到终态不再触发第二轮。
+watch([visible, () => props.sessionId, () => props.status], ([show, id], [, previous]) => {
+  ++loadSeq
+  loading.value = false
+  if (id !== previous) { messages.value = []; childStatus.value = '' }
+  if (show) void load()
 }, { immediate: true })
-watch(() => props.sessionId, () => { if (props.open) { void load(); syncPoll() } })
-watch(displayStatus, () => {
-  syncPoll()
-  if (props.open && !isRunning.value) void load()
-})
-onUnmounted(() => { stopPoll(); if (ticker !== undefined) clearInterval(ticker) })
+usePolling(load, 1500, { ...polling, immediate: false, resume: false })
 
 function fmtTokens(n: number) {
   return n >= 10000 ? `${(n / 1000).toFixed(1)}k tokens` : `${n} tokens`

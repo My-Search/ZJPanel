@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/llm"
 	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
@@ -38,8 +39,8 @@ const observeBlocked = "（「仅观察」模式已阻止该处置操作。请�
 const backgroundBlocked = "（后台任务（巡检/事件）默认禁止外部 MCP 的处置类工具。如需允许，请在设置「外部 MCP」中为该 Server 勾选「允许后台自动执行」。）"
 
 // buildToolset 组装当前会话可用的工具表：
-// MCP 注册表全量工具按防御模式过滤 + 内建工具（host_exec 需设置显式开启）+ 外部 MCP 工具。
-// background=true（巡检/事件会话）时，外部处置类工具默认剔除（Server 显式开启才保留）。
+// MCP 注册表全量工具按防御模式过滤 + 内建工具（确认模式下 host_exec 需设置显式开启）+ 外部 MCP 工具。
+// background=true（巡检/事件会话）时，外部处置类工具默认剔除（auto 已授权或 Server 显式开启才保留）。
 func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
@@ -66,7 +67,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		})
 	}
 	if s.ext != nil {
-		for _, t := range s.ext.Tools(mode, background) {
+		for _, t := range s.ext.Tools(mode, background && mode != ModeAuto) {
 			out = append(out, agentTool{
 				Name: t.Name, Desc: t.Desc, Schema: t.Schema,
 				Mutating: t.Mutating, Source: "ext", Server: t.ServerID,
@@ -75,6 +76,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		out = append(out, s.extManageTools(mode, background)...)
 	}
 	out = append(out, memoryKBTools()...)
+	out = append(out, operationsTool())
 	out = append(out,
 		todoTool(),
 		subagentTool(),
@@ -86,7 +88,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 	if !background {
 		out = append(out, askTool())
 	}
-	if allowSSH && mode != ModeObserve {
+	if mode == ModeAuto || (mode == ModeConfirm && allowSSH) {
 		out = append(out, hostExecTool())
 	}
 	// 部分模型网关对单次请求 tools 数组有 128/96 硬上限：超限时留痕，提示用户在设置里精简
@@ -104,6 +106,8 @@ func memoryKBTools() []agentTool {
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"key":     map[string]any{"type": "string", "description": "记忆标识（简短，如 web-01.nginx.path）"},
 				"content": map[string]any{"type": "string", "description": "记忆内容"},
+				"kind":    map[string]any{"type": "string", "enum": []string{"fact", "preference", "dependency", "procedure", "success", "failure"}},
+				"ttlDays": map[string]any{"type": "integer", "minimum": 0, "maximum": 365, "description": "有效期天数。偏好默认长期，其他新记忆默认 90 天"},
 				"scope":   map[string]any{"type": "string", "enum": []string{"global", "host"}, "description": "作用域：global 全局 / host 绑定某台主机，默认 global"},
 				"hostId":  map[string]any{"type": "integer", "description": "scope=host 时的主机 ID"},
 			}, "required": []string{"key", "content"}},
@@ -204,6 +208,8 @@ func toLLMTools(tools []agentTool) []llm.Tool {
 
 // toolOutcome 一次工具执行的文本结果 + 需要落库/回传模型的图片附件。
 type toolOutcome struct {
+	Failed      bool
+	Unknown     bool
 	Text        string
 	Attachments []model.OpsAgentAttachmentRef
 }
@@ -223,6 +229,8 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 	}
 	switch call.Name {
+	case "ops_context":
+		return s.operationsContext(ctx, sess, args)
 	case "memory_save":
 		return toolOutcome{Text: s.toolMemorySave(sess, args)}
 	case "memory_search":
@@ -240,18 +248,18 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		if sess.DefenseMode == ModeObserve {
 			return toolOutcome{Text: observeBlocked}
 		}
-		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
+		return toolOutcome{Failed: true, Text: "错误: 该工具只能由会话执行器处理"}
 	case "await", "subagent_wait":
 		// await 需要会话级等待与工具行回写，execCall 已在分发前截获；
 		// 走到这里说明调用来源异常。
-		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
+		return toolOutcome{Failed: true, Text: "错误: 该工具只能由会话执行器处理"}
 	case "cancel":
 		return toolOutcome{Text: s.toolCancel(sess, args)}
 	case "extmcp_list":
 		return s.toolExtMCPList(sess)
 	case "ask_user", "subagent":
 		// 需要会话级的等待/子运行循环，execCall 已在分发前截获；走到这里说明调用来源异常。
-		return toolOutcome{Text: "错误: 该工具只能由会话执行器处理"}
+		return toolOutcome{Failed: true, Text: "错误: 该工具只能由会话执行器处理"}
 	case "subagent_list":
 		return toolOutcome{Text: s.toolSubAgentList(sess)}
 	}
@@ -260,7 +268,7 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 			return toolOutcome{Text: observeBlocked}
 		}
 		if isBackgroundSession(sess) {
-			return toolOutcome{Text: backgroundBlocked}
+			return toolOutcome{Failed: true, Text: backgroundBlocked}
 		}
 		switch call.Name {
 		case "extmcp_import":
@@ -277,15 +285,15 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 			if et.Mutating && sess.DefenseMode == ModeObserve {
 				return toolOutcome{Text: observeBlocked}
 			}
-			if et.Mutating && isBackgroundSession(sess) && !et.AllowBackgroundAuto {
-				return toolOutcome{Text: backgroundBlocked}
+			if et.Mutating && sess.DefenseMode != ModeAuto && isBackgroundSession(sess) && !et.AllowBackgroundAuto {
+				return toolOutcome{Failed: true, Text: backgroundBlocked}
 			}
 			start := time.Now()
 			res, err := s.ext.Call(ctx, call.Name, args)
 			if err != nil {
 				s.audit("extmcp.call", fmt.Sprintf("server=%s tool=%s session=%d ms=%d error=%s",
 					et.ServerID, et.Remote, sess.ID, time.Since(start).Milliseconds(), trunc(err.Error(), 200)))
-				return toolOutcome{Text: "错误: " + err.Error()}
+				return toolOutcome{Failed: true, Text: "错误: " + err.Error()}
 			}
 			s.audit("extmcp.call", fmt.Sprintf("server=%s tool=%s session=%d ms=%d isError=%t",
 				et.ServerID, et.Remote, sess.ID, time.Since(start).Milliseconds(), res.IsError))
@@ -311,7 +319,7 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if tool.AgentBuiltin {
 		// 内建能力的对外 MCP 注册项：内置 Agent 的会话级实现应已在上方拦截/分派；
 		// 走到这里说明当前环境缺少对应能力（如外部 MCP 未初始化）。
-		return toolOutcome{Text: "错误: 工具 " + call.Name + " 当前不可用"}
+		return toolOutcome{Failed: true, Text: "错误: 工具 " + call.Name + " 当前不可用"}
 	}
 	if tool.Legacy {
 		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
@@ -328,12 +336,12 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 func (s *Service) dispatchNestedPanelTool(ctx context.Context, sess *model.OpsAgentSession, args map[string]any) toolOutcome {
 	target, innerArgs, err := mcp.ResolveNested(s.reg, args)
 	if err != nil {
-		return toolOutcome{Text: "错误: " + err.Error()}
+		return toolOutcome{Failed: true, Text: "错误: " + err.Error()}
 	}
 	if target.AgentBuiltin {
 		// 这些工具在外部 /mcp 走无会话实现；内置 Agent 必须用会话级执行路径
 		// （否则 host_exec/subagent 等会绕过会话防御模式与审批）。
-		return toolOutcome{Text: "错误: 工具 " + target.Name + " 不能经 call_tool 中转（内置 Agent 请直接调用）"}
+		return toolOutcome{Failed: true, Text: "错误: 工具 " + target.Name + " 不能经 call_tool 中转（内置 Agent 请直接调用）"}
 	}
 	return s.executePanelTool(ctx, sess, target, innerArgs, mcp.CallToolName)
 }
@@ -347,15 +355,10 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 	}
 	spec, ok := mcp.ResolveActionSpec(tool.Actions, tool.Mutating, action)
 	if !ok {
-		return toolOutcome{Text: "错误: 未知 action " + action + "；可用动作见工具描述"}
+		return toolOutcome{Failed: true, Text: "错误: 未知 action " + action + "；可用动作见工具描述"}
 	}
 	if (spec.Mutating || spec.Destructive) && sess.DefenseMode == ModeObserve {
 		return toolOutcome{Text: observeBlocked}
-	}
-	// 自动处置模式默认不放行 destructive：删除/恢复/防火墙 apply 等失败代价高，
-	// 必须在「执行前确认」模式由人工确认（或管理员显式开启 allowDestructive）。
-	if spec.Destructive && sess.DefenseMode == ModeAuto && !s.AgentConfig().AllowDestructive {
-		return toolOutcome{Text: "（「自动处置」模式默认禁止危险动作（删除/恢复/防火墙应用等）。请切换到「执行前确认」模式由人工确认，或在 AI 设置中显式开启「允许自动执行危险动作」。）"}
 	}
 	// 会话已绑定主机时，文件工具默认操作这台机器（显式传 hostId:0 可强制读面板本机）。
 	if (tool.Name == "read_file" || tool.Name == "write_file" || tool.Name == "edit_file") && sess.HostID != nil {
@@ -380,7 +383,7 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 		return unknownToolOutcome(err)
 	}
 	if err != nil {
-		return toolOutcome{Text: "错误: " + err.Error()}
+		return toolOutcome{Failed: true, Text: "错误: " + err.Error()}
 	}
 	// expand_tools 的返回值是整组工具的完整 schema，按普通工具 8000 字截断会让模型
 	// 拿到残缺定义；read_file 按自己的字符预算收缩内容，同样需要放宽。
@@ -465,7 +468,7 @@ func (s *Service) outcomeFromResultLimit(sess *model.OpsAgentSession, callName s
 	if res.IsError && !strings.HasPrefix(text, "错误:") {
 		text = "错误: " + text
 	}
-	return toolOutcome{Text: text, Attachments: refs}
+	return toolOutcome{Text: text, Attachments: refs, Failed: res.IsError}
 }
 
 // isBackgroundSession 巡检/事件等自动会话：外部处置工具默认不注入、调用时二次拦截。
@@ -542,6 +545,7 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 	}
 	cfg := s.AgentConfig()
 	out = append(out,
+		operationsTool(),
 		agentTool{Name: "memory_save", Builtin: true},
 		agentTool{Name: "memory_search", Builtin: true},
 		agentTool{Name: "memory_forget", Builtin: true},
@@ -610,12 +614,15 @@ func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
 // ---- 内建工具实现 ----
 
 func (s *Service) toolMemorySave(sess *model.OpsAgentSession, args map[string]any) string {
-	return s.memorySave(sess.HostID, args)
+	return s.saveMemoryFrom(sess.HostID, args, fmt.Sprintf("session:%d", sess.ID))
 }
 
 // memorySave 保存/更新一条长期记忆。sessionHostID 为会话绑定主机：nil 表示无会话调用
 // （外部 MCP 入口），scope=host 时只认 hostId 参数。
 func (s *Service) memorySave(sessionHostID *uint, args map[string]any) string {
+	return s.saveMemoryFrom(sessionHostID, args, "mcp")
+}
+func (s *Service) saveMemoryFrom(sessionHostID *uint, args map[string]any, source string) string {
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
 	key, _ := args["key"].(string)
@@ -638,15 +645,34 @@ func (s *Service) memorySave(sessionHostID *uint, args map[string]any) string {
 		}
 	}
 	var rec model.OpsAgentMemory
-	err := s.db.Where("scope = ? AND ref_id = ? AND key = ?", scope, ref, key).First(&rec).Error
-	if err != nil {
-		rec = model.OpsAgentMemory{Scope: scope, RefID: ref, Key: key, Content: content}
-		err = s.db.Create(&rec).Error
-	} else {
-		rec.Content = content
-		err = s.db.Save(&rec).Error
+	kind := strArg(args, "kind")
+	switch kind {
+	case "":
+		kind = "fact"
+	case "fact", "preference", "dependency", "procedure", "success", "failure":
+	default:
+		return i18n.L("opsagent.ops.invalid", nil)
 	}
-	if err != nil {
+	days := numOf(args["ttlDays"])
+	if raw, ok := args["ttlDays"]; ok && resourceID(raw) == 0 && fmt.Sprint(raw) != "0" {
+		return i18n.L("opsagent.ops.invalid", nil)
+	}
+	if days < 0 || days > 365 {
+		return i18n.L("opsagent.ops.invalid", nil)
+	}
+	if days == 0 && kind != "preference" {
+		days = 90
+	}
+	if err := s.db.Where("scope = ? AND ref_id = ? AND key = ?", scope, ref, key).Limit(1).Find(&rec).Error; err != nil {
+		return "错误: " + err.Error()
+	}
+	rec.Scope, rec.RefID, rec.Key, rec.Content = scope, ref, key, content
+	rec.Kind, rec.Source, rec.ExpiresAt = kind, source, nil
+	if days > 0 {
+		end := time.Now().AddDate(0, 0, int(days))
+		rec.ExpiresAt = &end
+	}
+	if err := s.db.Save(&rec).Error; err != nil {
 		return "错误: " + err.Error()
 	}
 	return "已保存记忆: [" + key + "] " + trunc(content, 200)
@@ -659,7 +685,7 @@ func (s *Service) toolMemorySearch(args map[string]any) string {
 		limit = 10
 	}
 	q = strings.TrimSpace(q)
-	tx := s.db.Model(&model.OpsAgentMemory{})
+	tx := s.db.Model(&model.OpsAgentMemory{}).Where("expires_at IS NULL OR expires_at > ?", time.Now())
 	if q != "" {
 		like := "%" + q + "%"
 		tx = tx.Where("key LIKE ? OR content LIKE ?", like, like)
@@ -673,7 +699,7 @@ func (s *Service) toolMemorySearch(args map[string]any) string {
 	}
 	out := make([]string, 0, len(list))
 	for _, m := range list {
-		out = append(out, fmt.Sprintf("#%d [%s] %s", m.ID, m.Key, m.Content))
+		out = append(out, fmt.Sprintf("#%d [%s] %s (%s)", m.ID, m.Key, trunc(m.Content, 1000), memoryProvenance(m)))
 	}
 	return strings.Join(out, "\n")
 }

@@ -539,33 +539,9 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 	if isBinary(data) {
 		return nil, fmt.Errorf("这是二进制文件，edit_file 只能编辑文本；请改用 host_exec 配合对应工具处理")
 	}
-	content := string(data)
-	pattern, replacement := oldString, newString
-	count := strings.Count(content, pattern)
-	if count == 0 {
-		// read_file 展示时会把 CRLF 归一为 LF；这里做一次换行风格对齐，避免模型按展示内容复述的片段匹配不上。
-		switch {
-		case strings.Contains(content, "\r\n") && !strings.Contains(pattern, "\r") && strings.Contains(pattern, "\n"):
-			pattern = strings.ReplaceAll(pattern, "\n", "\r\n")
-			replacement = strings.ReplaceAll(replacement, "\n", "\r\n")
-		case !strings.Contains(content, "\r\n") && strings.Contains(pattern, "\r\n"):
-			pattern = strings.ReplaceAll(pattern, "\r\n", "\n")
-			replacement = strings.ReplaceAll(replacement, "\r\n", "\n")
-		}
-		count = strings.Count(content, pattern)
-	}
-	if count == 0 {
-		return nil, editNotFoundError(content, oldString)
-	}
-	if count > 1 && !replaceAll {
-		return nil, editMultipleMatchesError(content, pattern, count)
-	}
-	if !replaceAll {
-		count = 1
-	}
-	updated := strings.ReplaceAll(content, pattern, replacement)
-	if len(updated) > maxEditBytes {
-		return nil, fmt.Errorf("编辑后内容超过 %dKB 上限，请拆分后再改", maxEditBytes/1024)
+	updated, count, err := editedContent(string(data), oldString, newString, replaceAll)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.writeFilePath(hostID, filePath, updated, false, 0); err != nil {
 		return nil, err
@@ -583,6 +559,41 @@ func (s *Service) ToolEditFile(args map[string]any) (*mcp.ToolResult, error) {
 		FirstLine:    digest.FirstLine,
 		LastLine:     digest.LastLine,
 	}), nil
+}
+
+// 预览与实际写入共用替换规则（包括换行风格和多处匹配校验）。
+func editedContent(content, oldString, newString string, replaceAll bool) (string, int, error) {
+	if oldString == "" {
+		return "", 0, fmt.Errorf("old_string 不能为空")
+	}
+	pattern, replacement := oldString, newString
+	count := strings.Count(content, pattern)
+	if count == 0 {
+		// read_file 展示时会把 CRLF 归一为 LF；这里做一次换行风格对齐，避免模型按展示内容复述的片段匹配不上。
+		switch {
+		case strings.Contains(content, "\r\n") && !strings.Contains(pattern, "\r") && strings.Contains(pattern, "\n"):
+			pattern = strings.ReplaceAll(pattern, "\n", "\r\n")
+			replacement = strings.ReplaceAll(replacement, "\n", "\r\n")
+		case !strings.Contains(content, "\r\n") && strings.Contains(pattern, "\r\n"):
+			pattern = strings.ReplaceAll(pattern, "\r\n", "\n")
+			replacement = strings.ReplaceAll(replacement, "\r\n", "\n")
+		}
+		count = strings.Count(content, pattern)
+	}
+	if count == 0 {
+		return "", 0, editNotFoundError(content, oldString)
+	}
+	if count > 1 && !replaceAll {
+		return "", 0, editMultipleMatchesError(content, pattern, count)
+	}
+	if !replaceAll {
+		count = 1
+	}
+	updated := strings.ReplaceAll(content, pattern, replacement)
+	if len(updated) > maxEditBytes {
+		return "", 0, fmt.Errorf("编辑后内容超过 %dKB 上限，请拆分后再改", maxEditBytes/1024)
+	}
+	return updated, count, nil
 }
 
 // ---- 读取实现 ----

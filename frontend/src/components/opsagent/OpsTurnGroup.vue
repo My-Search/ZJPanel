@@ -142,7 +142,8 @@ export default { name: 'OpsTurnGroup' }
 </script>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { useElapsedClock } from '../../composables/usePolling'
 import { useI18n } from 'vue-i18n'
 import { CaretRightFilled, ThunderboltOutlined, CopyOutlined, BranchesOutlined, RollbackOutlined, EditOutlined, FileOutlined, AppstoreOutlined, GlobalOutlined, CloudServerOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
@@ -152,12 +153,14 @@ import type { OpsTurn } from '../../composables/useConversationTurns'
 import { turnWorkDefaultOpen } from '../../composables/useConversationTurns'
 import { askOf, isBackgroundNotice, isCommandNotice, isErrText, isPending, isStreaming, subAgentOf } from './meta'
 import { fmtDuration } from '../../utils/format'
-import StreamMarkdown from '../StreamMarkdown.vue'
 import OpsReasoningCard from './OpsReasoningCard.vue'
 import OpsToolCallCard from './OpsToolCallCard.vue'
 import OpsBackgroundNotice from './OpsBackgroundNotice.vue'
 import OpsSubAgentCard from './OpsSubAgentCard.vue'
 import OpsAskSummary from './OpsAskSummary.vue'
+
+// 顶栏保持角标订阅；实际出现 Markdown 时才加载解析和高亮依赖。
+const StreamMarkdown = defineAsyncComponent(() => import('../StreamMarkdown.vue'))
 
 const { t } = useI18n()
 const props = defineProps<{ turn: OpsTurn; busy?: boolean; lastId?: number; defaultOpen?: boolean; readonly?: boolean }>()
@@ -225,18 +228,7 @@ const ts = (m: OpsMessage) => {
 }
 
 // 运行中的实时计时（1s tick；停止即销毁）
-const now = ref(Date.now())
-let timer: number | undefined
-watch(() => props.turn.running, r => {
-  if (r && timer === undefined) {
-    now.value = Date.now()
-    timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  } else if (!r && timer !== undefined) {
-    clearInterval(timer)
-    timer = undefined
-  }
-}, { immediate: true })
-onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
+const now = useElapsedClock(() => props.turn.running)
 
 const elapsedText = computed(() => {
   const start = props.turn.work.length

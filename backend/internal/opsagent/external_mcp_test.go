@@ -83,7 +83,7 @@ func TestExternalMCPRegistryAndBuiltinToolsetNoDuplicates(t *testing.T) {
 			}
 		}
 	}
-	// 未开启 SSH 总开关时，内置 Agent 工具表里不应出现 host_exec（外部注册项也不能漏进去）。
+	// 确认模式遵守命令开关；内置自动模式独立授权，外部注册项不能重复注入。
 	setOpsAgentSetting(t, s, map[string]any{"defenseMode": "observe", "allowSSHExec": false})
 	seenHost := 0
 	for _, tool := range s.buildToolset(ModeAuto, false, false) {
@@ -91,8 +91,8 @@ func TestExternalMCPRegistryAndBuiltinToolsetNoDuplicates(t *testing.T) {
 			seenHost++
 		}
 	}
-	if seenHost != 0 {
-		t.Errorf("未开启 SSH 总开关时内置工具表不应注入 host_exec，实际 %d 次", seenHost)
+	if seenHost != 1 {
+		t.Errorf("自动模式 host_exec 应恰有一项，实际 %d 次", seenHost)
 	}
 	for _, tool := range s.buildToolsetUnfiltered() {
 		if tool.Name == "host_exec" {
