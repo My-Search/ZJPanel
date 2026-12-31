@@ -124,6 +124,8 @@ test('权限范围区分不限制和全部禁止，关闭自动恢复后保留�
   await page.goto('/plugins')
   await page.getByRole('button', { name: '权限与恢复' }).click()
   const dialog = page.getByRole('dialog')
+  await expect(dialog).not.toContainText('example.org')
+  await dialog.getByText('高级范围设置').click()
   await expect(dialog).toContainText('example.org')
   await dialog.getByRole('switch').click()
   await dialog.getByText('仅允许下列资源').first().click()

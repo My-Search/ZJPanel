@@ -119,16 +119,23 @@
         </a-card>
       </template>
 
-      <!-- 版本与设置 -->
+      <!-- 版本与设置：保留天数、运行明细属于低频项，默认折叠 -->
       <template v-if="section === 'settings'">
-        <a-card size="small" :title="t('edge.retention')">
-          <div class="tools">
-            <label>{{ t('edge.days') }}</label>
-            <a-input-number v-model:value="draft.days" :min="1" :max="365" />
-            <HelpTip :text="t('edge.updateHint')" />
-          </div>
+        <a-card size="small" :title="t('edge.history')">
+          <a-list size="small" :data-source="view.history">
+            <template #renderItem="{item}"><a-list-item>
+              <span class="mono">#{{ item.id }} · {{ fmtDateTime(item.createdAt) }}</span>
+              <a-button size="small" @click="restore(item.id)">{{ t('edge.restore') }}</a-button>
+            </a-list-item></template>
+          </a-list>
           <a-collapse ghost class="sub-collapse">
-            <a-collapse-panel key="runtime" :header="t('edge.runtime')">
+            <a-collapse-panel key="advanced" :header="t('edge.advancedPolicy')">
+              <div class="tools">
+                <label>{{ t('edge.days') }}</label>
+                <a-input-number v-model:value="draft.days" :min="1" :max="365" />
+                <HelpTip :text="t('edge.updateHint')" />
+              </div>
+              <div class="history-title">{{ t('edge.runtime') }}</div>
               <a-descriptions :column="{ xs: 1, sm: 2, lg: 3 }" size="small" bordered>
                 <a-descriptions-item :label="t('edge.queue')">{{ health.worker.queue }}</a-descriptions-item>
                 <a-descriptions-item :label="t('edge.errors')">{{ health.worker.errors }}</a-descriptions-item>
@@ -136,13 +143,6 @@
               </a-descriptions>
             </a-collapse-panel>
           </a-collapse>
-          <div class="history-title">{{ t('edge.history') }}</div>
-          <a-list size="small" :data-source="view.history">
-            <template #renderItem="{item}"><a-list-item>
-              <span class="mono">#{{ item.id }} · {{ fmtDateTime(item.createdAt) }}</span>
-              <a-button size="small" @click="restore(item.id)">{{ t('edge.restore') }}</a-button>
-            </a-list-item></template>
-          </a-list>
         </a-card>
       </template>
     </section>

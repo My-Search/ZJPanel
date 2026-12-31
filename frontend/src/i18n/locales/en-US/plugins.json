@@ -81,6 +81,7 @@
     "autoRestart": "Restart after an unexpected exit",
     "autoRestartHint": "Up to 3 retries after 1, 2 and 4 seconds. Failed jobs are not replayed.",
     "scopeHint": "Limits apply only to declared permissions. Press Enter after each exact domain or event name. Scope changes reload running plugins.",
+    "advancedScope": "Advanced scope",
     "scope": {
       "hosts": "Remote hosts",
       "domains": "HTTPS domains (no scheme, port or path)",

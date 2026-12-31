@@ -50,7 +50,12 @@
         :message="t('hosts.firewall.conflict', { detail: agent.conflictDetail || t('hosts.firewall.conflictDefault') })"
       >
         <template #action>
-          <a-checkbox v-model:checked="allowConflict" class="conflict-check">{{ t('hosts.firewall.allowConflict') }}</a-checkbox>
+          <a-popover trigger="click" placement="bottomRight">
+            <template #content>
+              <a-checkbox v-model:checked="allowConflict" class="conflict-check">{{ t('hosts.firewall.allowConflict') }}</a-checkbox>
+            </template>
+            <a-button size="small" type="link">{{ t('common.more') }}</a-button>
+          </a-popover>
         </template>
       </a-alert>
 

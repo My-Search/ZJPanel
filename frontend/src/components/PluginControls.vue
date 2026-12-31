@@ -8,7 +8,7 @@
       </a-form-item>
       <template v-if="fields.length">
         <a-alert type="info" show-icon :message="t('plugins.scopeHint')" style="margin-bottom:16px" />
-        <a-form-item v-for="field in fields" :key="field" :label="t(`plugins.scope.${field}`)">
+        <a-form-item v-for="field in basicFields" :key="field" :label="t(`plugins.scope.${field}`)">
           <a-radio-group v-model:value="limited[field]" class="modes">
             <a-radio :value="false">{{ t('plugins.allResources') }}</a-radio>
             <a-radio :value="true">{{ t('plugins.onlyListed') }}</a-radio>
@@ -20,6 +20,20 @@
               :placeholder="t('plugins.denyAll')" :open="false" />
           </template>
         </a-form-item>
+        <a-collapse v-if="advancedFields.length" ghost class="scope-more">
+          <a-collapse-panel key="advanced" :header="t('plugins.advancedScope')">
+            <a-form-item v-for="field in advancedFields" :key="field" :label="t(`plugins.scope.${field}`)">
+              <a-radio-group v-model:value="limited[field]" class="modes">
+                <a-radio :value="false">{{ t('plugins.allResources') }}</a-radio>
+                <a-radio :value="true">{{ t('plugins.onlyListed') }}</a-radio>
+              </a-radio-group>
+              <template v-if="limited[field]">
+                <a-select v-model:value="tags[field]" mode="tags" :token-separators="[',', ' ', '，']"
+                  :placeholder="t('plugins.denyAll')" :open="false" />
+              </template>
+            </a-form-item>
+          </a-collapse-panel>
+        </a-collapse>
       </template>
     </a-form>
   </a-modal>
@@ -76,6 +90,8 @@ const tags = reactive<{domains: string[]; events: string[]}>({ domains: [], even
 const capabilities = { hosts: ['host.exec', 'host.select'], domains: ['network.http', 'mcp.inherit'], events: ['events'] }
 const fields = computed(() => (Object.keys(capabilities) as (keyof Scope)[]).filter(field =>
   capabilities[field].some(perm => target.value?.permissions?.includes(perm))))
+const basicFields = computed(() => fields.value.filter(field => field === 'hosts'))
+const advancedFields = computed(() => fields.value.filter(field => field !== 'hosts'))
 
 async function openPolicy(p: Plugin) {
   target.value = p
@@ -143,6 +159,9 @@ defineExpose({ openPolicy, openHistory })
 
 <style scoped>
 .modes { margin-bottom: 6px; }
+.scope-more { margin-bottom: 6px; }
+.scope-more :deep(.ant-collapse-header) { padding-inline: 0 !important; color: var(--color-slate); font-size: 13px; }
+.scope-more :deep(.ant-collapse-content-box) { padding-inline: 0 !important; }
 .revision { overflow-wrap: anywhere; line-height: 1.8; }
 .revision strong { margin-right: 8px; }
 .revision code { font-size: 12px; color: var(--color-slate); }

@@ -49,7 +49,6 @@
               <label>{{ t('defense.ladder') }}<a-input v-model:value="ladder" :disabled="locked" placeholder="21600, 86400, 604800" /></label>
               <label>{{ t('hosts.defense.whitelist') }}<a-select v-model:value="policy.whitelist" v-bind="tags" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" /></label>
               <label>{{ t('defense.trusted') }}<a-select v-model:value="policy.ssh.trusted" v-bind="tags" :disabled="locked" /></label>
-              <label>{{ t('defense.hours') }}<a-select v-model:value="policy.ssh.hours" mode="multiple" :disabled="locked" :options="hours" /></label>
               <label>{{ t('defense.watch') }}<a-select v-model:value="policy.watch" v-bind="paths" :disabled="locked" /></label>
               <label>{{ t('defense.webRoots') }}<a-select v-model:value="policy.webRoots" v-bind="paths" :disabled="locked" /></label>
             </div>
@@ -114,7 +113,6 @@ const locked = computed(() => busy.value || inherit.value)
 const switches = ['enabled', 'loginAudit', 'files', 'processes', 'banPrivate'] as const
 const paths = { mode: 'tags', tokenSeparators: ['\n'], open: false } as const
 const tags = { ...paths, tokenSeparators: [' ', ',', '\n'] }
-const hours = Array.from({ length: 24 }, (_, value) => ({ value, label: `${String(value).padStart(2, '0')}:00` }))
 async function load() {
   loading.value = true
   view.value = undefined

@@ -81,6 +81,7 @@
     "autoRestart": "异常退出后自动恢复",
     "autoRestartHint": "按 1、2、4 秒退避，最多重试 3 次。不会重放失败任务。",
     "scopeHint": "仅在已声明的能力内生效。域名和事件名逐项输入，回车确认，精确匹配。修改范围会重载运行中的插件。",
+    "advancedScope": "高级范围设置",
     "scope": {
       "hosts": "远程主机",
       "domains": "HTTPS 域名（不含协议、端口及路径）",

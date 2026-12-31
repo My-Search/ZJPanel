@@ -67,6 +67,11 @@ for (const width of [1366, 390]) {
     await expect(page.getByText('运行中 · 版本 #2')).toBeVisible()
     await open('站点防护')
     await expect(page.getByText(site, { exact: true }).first()).toBeVisible()
+    await open('版本与设置')
+    await expect(page.getByText('保留天数')).not.toBeVisible()
+    await page.getByText('高级设置').click()
+    await expect(page.getByText('保留天数')).toBeVisible()
+    await open('站点防护')
     await open('防护策略')
     // 只改常用项即可看到草稿标记，不再需要复制/管理多个模板
     const threshold = page.locator('.ant-input-number-input').first()

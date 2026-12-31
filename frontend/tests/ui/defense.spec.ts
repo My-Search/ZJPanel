@@ -89,6 +89,8 @@ test('覆盖不足与高危证据分开，历史不可操作，确认绑定原�
 
 test('策略继承和版本保护，不用下发成功数冒充生效', async ({ page }) => {
   await open(page); await section(page, 'settings')
+  await page.getByText('高级规则').click()
+  await expect(page.getByText('允许时段')).toHaveCount(0)
   await page.getByText('继承上级', { exact: true }).first().click()
   await page.getByText('保存并下发').click(); await confirm(page)
   await expect.poll(() => writes.get(page)?.length).toBe(1)
