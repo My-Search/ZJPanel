@@ -334,26 +334,44 @@ v1.0.29 起 defense 后续能力落地，仍坚持「检查只读、动作带 TT
 
 ### 主机防火墙托管
 
-面板是规则事实源，Agent 把完整规则集声明式落到独立表 `inet zjpanel`，不修改 ufw/firewalld 既有规则。当前形态为**单一 `Enabled` 总开关 + 端口白名单**（已不再有 overlay/managed 模式或 per-rule `Direction/Action`）。
+“前置”指在 Linux 主机上过滤公网入站，转发链先于 Docker 默认过滤链执行，不是云厂商的上游安全组。面板保存期望配置，执行器把整套规则写入独立表 `inet zjpanel`。普通应用不改 ufw/firewalld。**管理入口与核验**可修改默认管理保护、确认方式、站点和超时；规则增删改和版本恢复都先预览，取消不下发。
 
 | 能力 | 实现 | 代码位置 |
 |---|---|---|
-| 规则模型 | `Policy{Enabled,ConfirmTimeoutSec}` + `Rule{Proto,PortSpec,SourceCIDR,Comment,Enabled,Order}`；协议取 `tcp/udp/both`，`PortSpec` 支持单端口/端口段，`SourceCIDR` 支持一行粘贴多个 IPv4/IPv6 地址或 CIDR（同族合并为 nft 集合）；空端口表示「限定来源的全部端口」，必须是来源规则 | `backend/internal/firewall/firewall.go` |
-| nft 生成 | 先 `nft -c` 校验再单事务替换；`input` 与 `forward`（`priority -5`）都 `policy drop`；不可变放行（lo、established/related、invalid drop、ICMP/ICMPv6、DHCP、**22 + 探测到的 SSH 端口** + 仅本机模式的面板端口）；内网来源（RFC1918/CGNAT/Docker/链路本地/IPv6 ULA/LL）结构性天然放行无开关 | 同上 |
+| 规则模型 | `Policy{Enabled,ConfirmTimeoutSec,Settings}` + `Rule{Proto,PortSpec,SourceCIDR,Comment,Enabled,Order}`；协议为 `tcp/udp/both`。单端口或端口段，可粘贴多个 IPv4/IPv6 地址或 CIDR；空端口必须限定来源。每个协议仅合并不限来源且重叠的端口区间，保留原规则供逐条计数 | `backend/internal/firewall/firewall.go` |
+| nft 生成 | 先 `nft -c` 校验再单事务替换。启用时 `input` 与 `forward`（`priority -5`）都 `policy drop`；保留回环、已有连接、基础 ICMP/ICMPv6、DHCP、内部接口与私网基线 | 同上 |
+| 管理入口 | 默认保护 TCP 22、探测到的 SSH 端口，以及 `local` 或 `onPanelHost` 主机上的面板配置端口（不含代理或其他重映射端口）。只有 `local` 在面板进程执行；同机 Agent 仍走 RPC。SSH 和面板各支持默认放行、`sources`、`internal`；共用端口时策略必须一致。普通白名单不能扩大受限管理端口的来源，独立转发不受此限制 | `internal/firewall/management.go`、`internal/agent/firewall_changes.go` |
 | 协议约束 | `inet_service` 集合只存端口数字，**必须显式 `meta l4proto tcp|udp`**；端口白名单与容器映射（`meta l4proto <proto> ct status dnat ct original proto-dst @allow_<proto>`）都带协议条件，来源全端口规则同样按协议生成 | 同上 `dnatMatch` / `sourceRuleLines` |
 | 容器映射 | 按 conntrack DNAT **前原始目标端口**匹配，覆盖 Docker 发布端口；独立 `pf_allow` 子链只放行真实监听的端口转发端口，由 portforward 模块局部刷新，不参与整表重建 | `internal/firewall/runner/nft.go`、`internal/portforward` |
 | 应用与确认 | 应用后进 `pending_confirm`，只有面板持锁核验「版本 + 规则哈希 + 启用状态 + `protocolScoped` + `nftAvailable` + 内核 dump 无漂移 + 未超时」才转 `active`；`AppliedRevision` 与期望 `Revision` 分离，回滚后不清除真实生效版本 | `internal/firewall/runner/runner.go`、`internal/agent/firewall.go` |
-| deadman | 应用后启动倒计时（默认 180s，前端 1.5s 后核验并自动确认）；超时/Agent 重启发现 pending → 回滚到上一份**已确认**快照并标记 `rolled_back`，恢复动态封禁；本机/远程回滚后重刷 `pf_allow`；本地 CLI `zjagent firewall panic` 应急清空 | `backend/cmd/zjagent/firewall.go` |
+| 确认方式 | 启用时默认由发起操作的页面约 1.5 秒后开始自动核验，成功即结束倒计时。可勾选手动确认；自定义管理入口、变更管理策略或恢复启用中的版本都必须手动确认，请先用新连接验证 SSH、面板与实际业务。停用直接确认，动态封禁保留 | `internal/agent/firewall_changes.go`、`HostFirewall.vue` |
+| 业务核验 | 可选已启用探测且显式配置非回环目标 URL 的站点 ID，不接受临时 URL。面板用独立连接池按站点配置检查，失败保留待确认状态，可重试或回滚；结果、HTTP 状态码和时间写入版本。成功只代表从面板经该路径的检查通过 | `internal/sitecheck/fresh.go` |
+| deadman | 确认窗口默认 180 秒，可设 60–1800 秒。超时或重启发现 pending 时恢复上一份**已确认**快照并标记 `rolled_back`；没有已确认版本则只保留动态封禁。回滚后重刷 `pf_allow`，本地 CLI `zjagent firewall panic` 应急停用 | `internal/firewall/runner/runner.go`、`backend/cmd/zjagent/firewall.go` |
 | 开机自恢复 | Agent 启动先于连接面板恢复已确认规则；未确认变更先回滚，避免重启后裸奔或带半套规则 | 同上 |
 | 旧快照迁移 | 升级后恢复已确认快照时，只对旧生成器的两条通用 FORWARD 规则做协议收紧（`UpgradeProtocolMatches`），不按当前环境重新探测 SSH/网卡，保留当时的端口、接口与来源；`PreviousHash` 衔接数据库旧哈希与执行器新哈希 | `internal/firewall/firewall.go`、`runner.go` |
-| 能力位 | 新增 Agent 能力 `firewall_v2`（仅 Linux）：启用/确认前缀要求，旧 Agent 仍可停用或回滚但不能下发启用中的白名单；旧 Agent 超时/重启只变更 active/disabled 的回报在面板侧折算为 `rolled_back` | `cmd/zjagent/platform.go`、`internal/agent/firewall.go` |
+| 能力位 | Linux Agent 启用、确认需 `firewall_v2`；更旧的版本可停用或回滚。自定义管理策略要求明确上报 `firewall_v3`，不能按 OS 猜测。升级后读取旧快照不补造命中数，重新应用后开始计数 | `cmd/zjagent/platform.go`、`internal/agent/firewall.go` |
+| 实际策略 | 以与内核结构一致的 pending / active 快照为准，回滚后显示 `AppliedRevision`。另读 `pf_allow` 和本机 TCP/UDP 套接字。普通白名单计数合并 INPUT 和 FORWARD，重叠规则可重复计数；数值变化不算漂移，重建表后归零。绑定、匹配包数都不代表公网可达 | `internal/firewall/runner/effective.go` |
+| 历史恢复 | 列表显示最近 100 个版本，可与当前期望或其他历史版本比较。只接受本机记录下已确认版本的 `restoreRevision`；在主机锁内核对 `baseRevision`，从数据库读取快照，按当前环境重新生成新版本，记录 `restoredFrom` 和审计，不覆盖原记录 | `internal/agent/firewall_changes.go` |
 | 接管 | 显式动作停用并禁用 ufw/firewalld，原状态备份到 `/var/lib/zjagent/firewall.*.bak`；检测到 nftables/iptables 默认拒绝时要求「知晓风险继续」 | `cmd/zjagent/firewall.go` |
-| 接口 | `GET /api/hosts/:id/firewall/state\|config\|revisions`、`PUT .../policy`、`POST .../apply\|confirm\|rollback\|takeover\|panic` | `backend/internal/http/routes_host_firewall.go` |
-| 前端 | 主机详情「防火墙」Tab：总开关、端口规则表、受保护端口与端口转发放行提示、系统防火墙只读摘要、冲突/漂移/未核验/需升级提示、pending 倒计时确认/回滚、应用历史 | `frontend/src/components/HostFirewall.vue` |
+| 接口 | `GET /api/hosts/:id/firewall/state\|config\|check-sites\|revisions\|revisions/:revision`、`POST .../apply\|confirm\|rollback\|takeover\|panic`。恢复走 `apply`，手动确认传 `{revision, manual:true}` | `backend/internal/http/routes_host_firewall.go` |
+| 前端 | 主机详情「防火墙」Tab：实际策略与期望配置分开；预览影响及管理入口，设置核验，显示冲突、漂移、待确认与回滚倒计时，查看历史和恢复 | `frontend/src/components/HostFirewall.vue`、`frontend/src/components/firewall/` |
 
-验证：`go test ./...`；`nft -c -f` 在 nftables 容器中通过；`TestFirewallManagedLifecycle` 等真实内核集成测试，以及 `internal/firewall` / `internal/agent` 下的协议匹配、快照迁移、超时/重启回滚对账单测，覆盖 apply → confirm → rollback → 封禁保留 → 重启 `rolled_back` → panic 语义（真实内核用例默认跳过，`ZJ_TEST_NFT=1` 开启）。
+已知边界：只管主机入站和 DNAT 发布端口，不管云安全组、上游 NAT 或出站。回环直通；其余流量依次处理动态封禁、独立转发 `pf_allow`（仅 INPUT）、连接状态和基础通信、公网口防伪造、内网与容器基线、管理限制、普通白名单、默认拒绝。管理端口要收紧来源应修改管理策略，而非只增加一条普通来源规则。实际管理入口若经过反代或端口重映射，还需单独核对对外端口。
 
-已知边界：控制面与执行器均按 IPv4/IPv6 双栈来源生成规则；FORWARD 只按 DNAT 连接与原始目标端口放行，非 DNAT 的公网直连转发不在白名单语义内；云安全组/上游 NAT 不在控制范围。规则优先级固定为：动态封禁 > 端口转发 `pf_allow` > 已建立连接/ICMP/DHCP > 私网与容器内部天然放行 > 静态白名单 > 默认拒绝。SSH 22、探测到的 SSH 端口、仅本机模式的面板端口、独立端口转发与基础网络例外是有意保留的管理通道；对这些端口添加来源规则不会缩小自动放行范围。
+**隔离验证**：默认单测不写内核。以下从仓库根目录运行，需带 nftables、iproute2、util-linux 和 IPv6 的 Linux，以及允许创建用户与网络命名空间的环境。不要在生产网络空间直接打开测试开关。`TestFirewallIsolatedNetwork` 还会另建网关、客户端、应用三个网络空间，用真实 TCP/UDP、IPv4/IPv6 和 DNAT 验证收发、计数及手动/超时回滚，不依赖 Docker 服务。
+
+```sh
+set -eu
+out=$(mktemp -d)
+go -C backend test -c -o "$out/runner.test" ./internal/firewall/runner
+go -C backend test -c -o "$out/agent.test" ./cmd/zjagent
+unshare --user --map-root-user --net -- env ZJ_TEST_NFT=1 ZJ_TEST_FW_NETNS=1 \
+  "$out/runner.test" -test.v -test.run 'IsolatedNetwork|RealNft'
+unshare --user --map-root-user --net -- env ZJ_TEST_NFT=1 \
+  "$out/agent.test" -test.v -test.run '^(TestFirewallManagedLifecycle|TestMultiSourceDrift|TestBanAndUnban|TestLegacyBanTableUpgrade)$'
+```
+
+前端：`node --test frontend/tests/unit/firewall.test.ts` 验证策略计算，`npm --prefix frontend run test:ui -- firewall.spec.ts` 在本地生产构建上用模拟接口验证变更与确认流程。
 
 
 

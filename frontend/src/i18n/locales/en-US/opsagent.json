@@ -62,7 +62,7 @@
     "confirm": {
       "pending": "Approve this action?",
       "identity": "Call {callId} · Message #{messageId}",
-      "argsHint": "Sensitive values are hidden. Long or unreadable arguments are abbreviated.",
+      "argsHint": "Credential fields are hidden. Commands and configuration may contain secrets. Review all arguments before approving.",
       "submitFailed": "Could not submit your decision. Check the current approval before trying again.",
       "decline": "Decline",
       "approve": "Approve and run"
@@ -86,7 +86,6 @@
       "sendNow": "Send now",
       "sendNowConfirm": "Send this queued message now? This interrupts the running task (effective after the current tool call finishes)",
       "sendNowTitle": "Send this queued message now",
-      "edit": "Edit",
       "editTitle": "Take back to the input box for editing (removes it from the queue)",
       "editFailed": "Failed to recall the queued message",
       "cancel": "Cancel this queued item",
@@ -98,12 +97,10 @@
     "draft": {
       "count": "{n} stashed",
       "tip": "Stored on the server · visible on any device; click ↵ to continue editing",
-      "restore": "Back to input",
       "restoreTitle": "Restore to the input box (any text already there moves to stash)",
       "restoreFailed": "Failed to restore the stashed text",
       "deleteTitle": "Delete this stashed text",
       "deleteFailed": "Failed to delete the stashed text",
-      "save": "Stash",
       "saveTitle": "Stash the current input on the server to continue from any device",
       "saved": "Stashed. Restore it to the input box later",
       "saveFailed": "Failed to stash the input",
@@ -159,9 +156,9 @@
       "confirm": "Confirm before execution",
       "confirmHint": "Mutating actions need manual approval",
       "auto": "Auto-remediate",
-      "autoHint": "Execute directly (fully audited)",
+      "autoHint": "Full access, including commands and destructive actions without approval",
       "locked": "Defense mode can't be changed while the session is running; stop it first",
-      "newTip": "Defense mode for this session: Observe only analyzes and advises, Confirm before execution needs manual approval, Auto-remediate executes directly (fully audited)",
+      "newTip": "Observe: analysis only. Confirm: approve changes manually. Auto: full access, including commands and destructive actions without approval.",
       "switchTip": "Switch this session's defense mode (takes effect next turn)",
       "switched": "Defense mode switched to \"{name}\"",
       "switchFailed": "Failed to switch"
@@ -258,7 +255,7 @@
       "cutAll": "All messages, queued messages, and the task list in this session will be deleted and the session returns to its initial state.",
       "point": "Rewind point: {preview}",
       "imageMessage": "(image message)",
-      "filesNote": "Files written or edited after this point are not restored automatically; a list is generated below the rewind point that you can copy to the AI to restore them.",
+      "filesNote": "Rewinding chat does not restore servers. See operations records for available recovery points or inspect the change list manually.",
       "doneFiles": "Rewound; {n} file restore records generated",
       "noFiles": "Rewound; no file changes after this point",
       "failed": "Rewind failed"

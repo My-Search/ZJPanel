@@ -8,5 +8,21 @@
   "plugin.admin.error.uninstall_failed": "卸载插件失败",
   "plugin.admin.error.settings_read_failed": "读取插件设置失败",
   "plugin.admin.error.settings_save_failed": "保存插件设置失败",
-  "plugin.admin.error.inherited_mcp_sync_failed": "同步插件继承 MCP 失败"
+  "plugin.admin.error.inherited_mcp_sync_failed": "同步插件继承 MCP 失败",
+  "plugin.admin.error.catalog": "读取或验证插件目录失败",
+  "plugin.admin.error.inspect": "无法校验插件安装包",
+  "plugin.admin.error.approval": "插件授权变更失败，请刷新后核对包摘要",
+  "plugin.admin.error.diagnostics": "读取插件诊断失败",
+  "plugin.admin.error.history": "读取版本历史失败",
+  "plugin.admin.error.rollback": "版本回退失败，请刷新后检查摘要、依赖与诊断日志",
+  "plugin.admin.error.policy": "策略更新或重载失败，请刷新并核对当前权限范围",
+  "plugin.admin.error.upgrade": "插件升级失败，请检查运行状态和日志",
+  "plugin.admin.error.approval_required": "请先在插件管理页面审核权限并授权此版本",
+  "plugin.admin.error.draining": "插件正在停用，不再启动新任务，请等待在途任务结束",
+  "plugin.admin.error.busy": "请在插件任务执行完毕后再保存设置",
+  "plugin.admin.error.approval_hint": "已安装但未启用；先由管理员在插件页面授权此版本",
+  "plugin.admin.error.stopped": "插件未启用",
+  "plugin.admin.error.route": "路由不存在",
+  "plugin.admin.error.asset": "插件页面不存在",
+  "plugin.admin.error.id": "非法插件 ID"
 }

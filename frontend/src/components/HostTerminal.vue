@@ -60,6 +60,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePageVisible } from '../composables/usePolling'
 import { computed, markRaw, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -113,6 +114,7 @@ let boundKey = '' // 当前会话在 localStorage 中的键（按主机隔离）
 let dirty = false
 let pendingWrites = 0 // xterm 异步写队列未排空数：快照必须与已解析内容对齐
 let ro: ResizeObserver | null = null
+const pageVisible = usePageVisible()
 let statsTimer: any = null
 let snapshotTimer: any = null
 let reconnectTimer: any = null
@@ -374,7 +376,9 @@ const connect = (fresh: boolean) => {
   }
   // 与完整终端页一致：建立连接后每 5s 拉一次资源采样（Agent 终端无 SSH stats 通道，跳过）
   if (!isAgent.value) {
-    const pull = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stats' })) }
+    const pull = () => {
+      if (pageVisible.value && props.active && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'stats' }))
+    }
     setTimeout(pull, 800)
     statsTimer = setInterval(pull, 5000)
   }

@@ -101,7 +101,7 @@ const mergeTree = (fresh: any[], old: any[]): any[] => {
 // 页面激活刷新目录树与运行状态，保留当前打开的文件、未保存内容与展开的目录
 const loadPage = async () => {
   tree.value = mergeTree(await loadTree(), tree.value)
-  try { running.value = (await get<any>('/api/nginx/status')).running } catch { /* ignore */ }
+  try { running.value = (await get<{ running: boolean }>('/api/nginx/status')).running } catch { /* ignore */ }
 }
 
 /**
@@ -120,26 +120,27 @@ const onSelect = async (_keys: any[], e: any) => {
   if (!node?.isLeaf) return
   const path = node.dataRef?.path || node.path
   currentPath.value = path
-  const d = await get('/api/nginx/file', { root: root.value, path })
+  const d = await get<{ content: string }>('/api/nginx/file', { root: root.value, path })
   content.value = d.content || ''
   mode.value = editorMode(currentPath.value)
 }
 
+type NginxResult = { ok: boolean; output?: string; error?: string }
 const saveFile = async () => {
-  const res = await put('/api/nginx/file', { root: root.value, path: currentPath.value, content: content.value })
+  const res = await put<NginxResult>('/api/nginx/file', { root: root.value, path: currentPath.value, content: content.value })
   if (res.error) { message.error(res.error); outContent.value = res.output || ''; outOpen.value = true; return }
   message.success(res.output || t('apps.saved'))
 }
 
 const testNginx = async () => {
-  const r = await post('/api/nginx/test')
+  const r = await post<NginxResult>('/api/nginx/test')
   outContent.value = r.output || ''
   outOpen.value = true
   if (!r.ok) message.error(t('apps.nginx.testFailed'))
   else message.success(t('apps.nginx.testPassed'))
 }
 const reloadNginx = async () => {
-  const r = await post('/api/nginx/reload')
+  const r = await post<NginxResult>('/api/nginx/reload')
   if (!r.ok) { message.error(r.error || t('apps.nginx.reloadFailed')); outContent.value = r.output || ''; outOpen.value = true }
   else message.success(r.output || t('apps.nginx.reloaded'))
 }

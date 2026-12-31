@@ -2,26 +2,24 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"gorm.io/gorm"
+
+	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/model"
 )
 
-// AuditCommands 主机防御检查类型 → Agent 指令。
 var AuditCommands = map[string]string{
-	"ssh":         "ssh_audit",
-	"accounts":    "accounts_audit",
-	"persistence": "persistence_audit",
-	"exposure":    "exposure_audit",
-	"webshell":    "webshell_audit",
+	"ssh": "ssh_audit", "accounts": "accounts_audit", "persistence": "persistence_audit", "exposure": "exposure_audit", "webshell": "webshell_audit",
+	"system": "system_audit", "docker": "docker_audit", "software": "software_audit",
 }
+var AuditKinds = []string{"ssh", "accounts", "persistence", "exposure", "webshell", "system", "docker", "software"}
 
-// AuditKinds 稳定的检查顺序：定时任务和「全部检查」都按这个顺序串行，避免同时扫盘。
-var AuditKinds = []string{"ssh", "accounts", "persistence", "exposure", "webshell"}
-
-// CheckState 一次防御检查的持久化视图；Result 为 Agent 返回的 JSON。
 type CheckState struct {
 	Kind      string    `json:"kind"`
 	CheckedAt time.Time `json:"checkedAt"`
@@ -29,107 +27,271 @@ type CheckState struct {
 	Result    any       `json:"result,omitempty"`
 	Error     string    `json:"error,omitempty"`
 }
+type AuditProgress struct {
+	Kind  string `json:"kind"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+}
 
-// Audit 执行一次防御检查并落库。成功/失败都保存，页面刷新后仍能看到
-// 上一次检查的时间与失败原因，而不是退回「未检查」。
+func (s *Service) AuditProgress(id uint) *AuditProgress {
+	if v, ok := s.defenseTasks.Load(id); ok {
+		x := v.(AuditProgress)
+		return &x
+	}
+	return nil
+}
+
+// 页面关掉也继续。单机共享手动、定时、MCP 三个入口的互斥，避免多次并发扫盘。
+func (s *Service) StartDefenseAudit(id uint, kind string) error {
+	if !s.Online(id) || !s.Supports(id, "defense_v2") {
+		return errors.New("audit.offline")
+	}
+	kinds := AuditKinds
+	if kind != "all" {
+		if !slices.Contains(kinds, kind) {
+			return errors.New("audit.kind")
+		}
+		kinds = []string{kind}
+	}
+	if _, busy := s.defenseTasks.LoadOrStore(id, AuditProgress{Kind: kinds[0], Total: len(kinds)}); busy {
+		return errors.New("audit.busy")
+	}
+	go s.runAudits(id, kinds)
+	return nil
+}
+func (s *Service) runAudits(id uint, kinds []string) {
+	defer s.defenseTasks.Delete(id)
+	for i, kind := range kinds {
+		if !s.Online(id) {
+			break
+		}
+		s.defenseTasks.Store(id, AuditProgress{Kind: kind, Done: i, Total: len(kinds)})
+		if _, err := s.runAudit(id, kind); err != nil {
+			slog.Warn("主机巡检未完成", "host", id, "kind", kind, "err", err)
+		}
+	}
+}
 func (s *Service) Audit(hostID uint, kind string) (any, error) {
-	cmd, ok := AuditCommands[kind]
-	if !ok {
-		return nil, fmt.Errorf("未知检查类型: %s", kind)
+	if !s.Online(hostID) || !s.Supports(hostID, "defense_v2") || !slices.Contains(AuditKinds, kind) {
+		return nil, errors.New("audit.unavailable")
 	}
-	if !s.Supports(hostID, "audit") {
-		return nil, fmt.Errorf("当前系统暂不支持主机基线审计（仅 Linux Agent）")
+	if _, busy := s.defenseTasks.LoadOrStore(hostID, AuditProgress{Kind: kind, Total: 1}); busy {
+		return nil, errors.New("audit.busy")
 	}
-	res, err := s.Exec(hostID, cmd, nil, 45*time.Second)
-	if err != nil {
-		s.saveCheck(hostID, kind, false, "", err.Error())
+	defer s.defenseTasks.Delete(hostID)
+	return s.runAudit(hostID, kind)
+}
+func (s *Service) runAudit(id uint, kind string) (any, error) {
+	var binding model.SshHost
+	if err := s.db.Select("id", "agent_id").First(&binding, id).Error; err != nil {
 		return nil, err
 	}
-	if !res.OK {
-		msg := res.Error
-		if msg == "" {
-			msg = res.Output
-		}
-		if msg == "" {
-			msg = "Agent 返回失败"
-		}
-		s.saveCheck(hostID, kind, false, "", msg)
-		return nil, fmt.Errorf("%s", msg)
+	timeout := 45 * time.Second
+	if kind == "webshell" {
+		timeout = 150 * time.Second
 	}
-
-	var payload any
-	if err := json.Unmarshal([]byte(res.Output), &payload); err != nil {
-		// 审计输出理论上都是 JSON；极端情况下保留原始文本，避免结果丢失。
-		payload = map[string]any{"output": res.Output}
+	res, err := s.Exec(id, AuditCommands[kind], nil, timeout)
+	var payload agentproto.AuditResult
+	if err == nil {
+		switch {
+		case !res.OK:
+			err = errors.New(firstLine(res.Error + res.Output))
+		case json.Unmarshal([]byte(res.Output), &payload) != nil || payload.Findings == nil:
+			err = errors.New("audit.invalid")
+		}
 	}
-	s.saveCheck(hostID, kind, true, res.Output, "")
+	if err == nil {
+		payload.Assess()
+	}
+	if saveErr := s.saveCheck(binding, kind, payload, err); saveErr != nil || err != nil {
+		return nil, errors.Join(err, saveErr)
+	}
 	return payload, nil
 }
 
-func (s *Service) saveCheck(hostID uint, kind string, ok bool, result, errMsg string) {
-	rec := model.HostCheck{HostID: hostID, Kind: kind}
-	upd := map[string]any{
-		"checked_at": time.Now(), "ok": ok, "result": result, "error": errMsg,
+// 同一个事务内复核绑定，并写入检查历史与新增风险。若事件入库失败，
+// 不前移比较基准，否则下次巡检会把未记录的风险当成旧项跳过。
+func (s *Service) saveCheck(binding model.SshHost, kind string, payload agentproto.AuditResult, failure error) error {
+	check := model.DefenseCheck{HostID: binding.ID, Kind: kind, State: "failed", CreatedAt: time.Now()}
+	if failure != nil {
+		check.Error = failure.Error()
+	} else {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		check.Result = string(data)
+		check.State = payload.State
 	}
-	if err := s.db.Where("host_id = ? AND kind = ?", hostID, kind).
-		Assign(upd).FirstOrCreate(&rec).Error; err != nil {
-		slog.Warn("主机防御检查结果保存失败", "host", hostID, "kind", kind, "err", err)
+	var accepted []Event
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current model.SshHost
+		if err := tx.Select("id", "agent_id").First(&current, binding.ID).Error; err != nil {
+			return err
+		}
+		if current.AgentID != binding.AgentID {
+			return errors.New("audit.binding")
+		}
+		// 最近一次检查仍要如实显示失败；新增风险只和上一次有结果的巡检比较。
+		var prev model.DefenseCheck
+		if failure == nil {
+			if err := tx.Select("result").Where("host_id = ? AND kind = ? AND state <> ?", binding.ID, kind, "failed").
+				Order("id DESC").Limit(1).Find(&prev).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Create(&check).Error; err != nil {
+			return err
+		}
+		if failure != nil {
+			return nil
+		}
+		var old agentproto.AuditResult
+		if prev.Result != "" {
+			_ = json.Unmarshal([]byte(prev.Result), &old)
+		}
+		seen := map[agentproto.Finding]bool{}
+		for _, f := range old.Findings {
+			seen[f] = true
+		}
+		var changes []Event
+		for _, f := range payload.Findings {
+			if f.ID == "" || seen[f] || (f.Risk != "warn" && f.Risk != "critical") {
+				continue
+			}
+			seen[f] = true
+			changes = append(changes, Event{UID: randomHex(16), Kind: "baseline", Severity: f.Risk, Path: f.Source, Evidence: map[string]any{"rule": f.ID, "value": f.Value, "expected": f.Expected, "kind": kind, "access": f.Access, "digest": f.Digest}})
+		}
+		var err error
+		accepted, err = s.insertDefenseEvents(tx, current, changes, nil)
+		return err
+	})
+	if err == nil {
+		s.publishDefenseEvents(binding.ID, accepted)
 	}
+	return err
 }
-
-// LatestChecks 最近一次各类型检查结果，按 kind 索引。
 func (s *Service) LatestChecks(hostID uint) map[string]CheckState {
-	var rows []model.HostCheck
-	s.db.Where("host_id = ?", hostID).Find(&rows)
+	var rows []model.DefenseCheck
+	latest := s.db.Model(&model.DefenseCheck{}).Select("MAX(id)").Where("host_id = ?", hostID).Group("kind")
+	if err := s.db.Where("host_id = ? AND id IN (?)", hostID, latest).Order("id").Find(&rows).Error; err != nil {
+		slog.Warn("读取主机检查失败", "err", err)
+		return nil
+	}
 	out := make(map[string]CheckState, len(rows))
 	for _, r := range rows {
+		ok, errMsg := r.State != "failed", r.Error
 		var payload any
 		if r.Result != "" {
-			_ = json.Unmarshal([]byte(r.Result), &payload)
+			if err := json.Unmarshal([]byte(r.Result), &payload); err != nil {
+				ok, errMsg = false, "audit.invalid"
+			}
 		}
-		out[r.Kind] = CheckState{
-			Kind: r.Kind, CheckedAt: r.CheckedAt, OK: r.OK,
-			Result: payload, Error: r.Error,
-		}
+		out[r.Kind] = CheckState{Kind: r.Kind, CheckedAt: r.CreatedAt, OK: ok, Result: payload, Error: errMsg}
 	}
 	return out
 }
-
-// StartAuditScheduler 定时对所有在线主机跑五类只读检查。
-// 首次延迟 5 分钟，给面板重启后的 Agent 回连留时间；之后按 every 循环。
 func (s *Service) StartAuditScheduler(every time.Duration) {
 	if every <= 0 {
 		return
 	}
 	go func() {
-		timer := time.NewTimer(5 * time.Minute)
-		defer timer.Stop()
-		<-timer.C
+		time.Sleep(5 * time.Minute)
 		for {
 			s.auditAllOnline()
 			time.Sleep(every)
 		}
 	}()
 }
-
 func (s *Service) auditAllOnline() {
 	var hosts []model.SshHost
-	// local IS NULL 兼容旧库（加列前的历史主机），否则这些主机会被防御巡检漏掉
 	if err := s.db.Where("local = ? OR local IS NULL", false).Find(&hosts).Error; err != nil {
 		slog.Warn("定时主机防御检查读取主机失败", "err", err)
 		return
 	}
-	ran := 0
 	for _, h := range hosts {
-		if !s.Online(h.ID) || !s.Supports(h.ID, "audit") {
+		if !s.Online(h.ID) || !s.Supports(h.ID, "defense_v2") {
 			continue
 		}
-		ran++
-		for _, kind := range AuditKinds {
-			if _, err := s.Audit(h.ID, kind); err != nil {
-				slog.Warn("定时主机防御检查失败", "host", h.ID, "kind", kind, "err", err)
-			}
+		if _, busy := s.defenseTasks.LoadOrStore(h.ID, AuditProgress{Kind: AuditKinds[0], Total: len(AuditKinds)}); !busy {
+			s.runAudits(h.ID, AuditKinds)
 		}
 	}
-	slog.Info("定时主机防御检查完成", "hosts", ran)
+}
+
+type Remediation struct {
+	Action    string    `json:"action"`
+	Kind      string    `json:"kind"`
+	Index     int       `json:"index"`
+	CheckedAt time.Time `json:"checkedAt"`
+	ID        string    `json:"id"`
+	Confirm   bool      `json:"confirm"`
+}
+
+// 只允许按最新检查的序号选择处置对象，浏览器不能提供文件名、权限或脚本。
+func (s *Service) DefenseAction(id uint, r Remediation) (any, error) {
+	if !s.Supports(id, "defense_v2") || !s.Online(id) {
+		return nil, errors.New("action.offline")
+	}
+	params := map[string]any{"action": r.Action, "confirm": r.Confirm}
+	var source string
+	if r.Action != "list" && !r.Confirm {
+		return nil, errors.New("action.confirm")
+	}
+	if r.Action != "list" {
+		if _, busy := s.defenseTasks.LoadOrStore(id, AuditProgress{Kind: r.Kind, Total: 1}); busy {
+			return nil, errors.New("audit.busy")
+		}
+		defer s.defenseTasks.Delete(id)
+	}
+	switch r.Action {
+	case "list":
+	case "restore":
+		params["id"] = r.ID
+	case "permissions", "quarantine":
+		var rec model.DefenseCheck
+		if err := s.db.Where("host_id=? AND kind=? AND state <> ?", id, r.Kind, "failed").Order("id DESC").First(&rec).Error; err != nil {
+			return nil, err
+		}
+		var audit agentproto.AuditResult
+		if !r.CheckedAt.Equal(rec.CreatedAt) || json.Unmarshal([]byte(rec.Result), &audit) != nil || r.Index < 0 || r.Index >= len(audit.Findings) {
+			return nil, errors.New("action.stale")
+		}
+		f := audit.Findings[r.Index]
+		if f.Fix != r.Action {
+			return nil, errors.New("action.invalid")
+		}
+		source = f.Source
+		params["source"] = source
+		params["value"] = f.Value
+		params["digest"] = f.Digest
+	default:
+		return nil, errors.New("action.invalid")
+	}
+	res, err := s.Exec(id, "defense_action", params, 30*time.Second)
+	if err == nil && !res.OK {
+		err = fmt.Errorf("%s", res.Output)
+	}
+	if r.Action == "list" {
+		if err != nil {
+			return nil, err
+		}
+		var list []map[string]any
+		err = json.Unmarshal([]byte(res.Output), &list)
+		return list, err
+	}
+	ev := Event{UID: randomHex(16), Kind: "remediation", Severity: "info", Action: r.Action, Path: source, Evidence: map[string]any{"id": r.ID, "ok": err == nil}}
+	if err != nil {
+		ev.Severity = "warn"
+		ev.Evidence["error"] = err.Error()
+	} else {
+		ev.Evidence["id"] = res.Output
+	}
+	if e := s.storeDefenseEvents(id, []Event{ev}); e != nil {
+		return nil, errors.Join(e, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": res.Output, "ok": true}, nil
 }

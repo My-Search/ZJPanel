@@ -1,0 +1,57 @@
+package edgewaf
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"zjpanel/backend/internal/logmap"
+)
+
+type Preview struct {
+	Samples    int `json:"samples"`
+	Matches    int `json:"matches"`
+	WouldDeny  int `json:"wouldDeny"`
+	Successful int `json:"successful"`
+}
+
+// 只在隔离实例重放日志可见字段，不发送网络请求，不写封禁、事件或在线限流状态。
+func (m *Manager) Preview(c Config, entries []logmap.Entry) (Preview, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var result Preview
+	e, err := Compile(m.dir, c)
+	if err != nil {
+		return result, err
+	}
+	defer e.Close()
+	for _, v := range entries {
+		path, _, _ := strings.Cut(v.Path, "?")
+		if decoded, err := url.PathUnescape(path); err == nil {
+			path = decoded
+		}
+		q := Request{Site: strings.ToLower(v.Site), IP: v.IP, Method: v.Method, Path: path, URI: v.Path, Protocol: "HTTP/1.1", Headers: http.Header{"Host": {v.Site}}}
+		// 日志中的缺失字段不是空请求头；避免把合成的空头误报为协议异常。
+		if v.UA != "" && v.UA != "-" {
+			q.Headers.Set("User-Agent", v.UA)
+		}
+		if v.Referer != "" && v.Referer != "-" {
+			q.Headers.Set("Referer", v.Referer)
+		}
+		d := e.Evaluate(q, v.Time)
+		if d.Event.Outcome == "" {
+			continue
+		}
+		result.Samples++
+		if d.Event.Reason != "" {
+			result.Matches++
+		}
+		if d.Code != 0 {
+			result.WouldDeny++
+			if v.Status >= 200 && v.Status < 300 {
+				result.Successful++
+			}
+		}
+	}
+	return result, nil
+}

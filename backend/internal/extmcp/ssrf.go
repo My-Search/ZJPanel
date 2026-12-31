@@ -136,6 +136,28 @@ func redirectPolicy(allowPrivate bool) func(*http.Request, []*http.Request) erro
 	}
 }
 
+// PublicHTTPSClient 让第三方插件复用直连地址校验；不读代理环境变量，不允许重定向或降级。
+func PublicHTTPSClient() *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{DialContext: (&safeDialer{}).DialContext, DisableKeepAlives: true},
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// 在发出每个请求前检查宿主策略，覆盖重定向和 SSE 动态提供的 POST 端点。
+type scopedTransport struct {
+	*http.Transport
+	check func(*url.URL) error
+}
+
+func (t scopedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := t.check(r.URL); err != nil {
+		return nil, err
+	}
+	return t.Transport.RoundTrip(r)
+}
+
 // newHTTPClient 按 Server 配置构建出站客户端。
 // 未配置代理：自定义 DialContext 做原子解析校验；
 // 配置代理：目标解析交给代理由（规避境内 DNS 污染/超时），但仍校验目标 host 字面量与跳转。
@@ -160,8 +182,12 @@ func newHTTPClient(s Server, timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeoutSec * time.Second
 	}
+	var rt http.RoundTripper = transport
+	if s.CheckURL != nil {
+		rt = scopedTransport{transport, s.CheckURL}
+	}
 	return &http.Client{
-		Transport:     transport,
+		Transport:     rt,
 		Timeout:       timeout + 10*time.Second, // 兜底；正常由请求 ctx 控制
 		CheckRedirect: redirectPolicy(s.AllowPrivate),
 	}, nil

@@ -50,6 +50,13 @@ COPY backend/go.mod backend/go.sum ./
 ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 RUN go mod download
+# 根据 go.mod 解析实际构建版本，随二进制分发引擎、适配包及上游规则的许可。
+RUN set -eu; mkdir -p /out/licenses/waf; \
+    coraza=$(go list -m -f '{{.Dir}}' github.com/corazawaf/coraza/v3); \
+    crs=$(go list -m -f '{{.Dir}}' github.com/corazawaf/coraza-coreruleset/v4); \
+    cp "$coraza/LICENSE" /out/licenses/waf/Coraza.txt; \
+    cp "$crs/LICENSE" /out/licenses/waf/Coraza-CRS.txt; \
+    cp "$crs/rules/LICENSE" /out/licenses/waf/OWASP-CRS.txt
 COPY backend/ ./
 # 用前端产物覆盖占位 dist（跨阶段必须用 COPY --from，RUN 内看不到 fe 阶段文件）
 RUN rm -rf internal/http/dist
@@ -59,8 +66,19 @@ COPY --from=agents /src/internal/agentbin/bin ./internal/agentbin/bin
 ARG VERSION=dev
 RUN go build -ldflags "-s -w -X zjpanel/backend/internal/buildinfo.Version=${VERSION}" -o /out/zjpanel ./cmd/zjpanel
 
+# 联测与最终镜像共用同一份 Nginx、模块、挂载前默认配置及 Lua 接入代码。
+FROM alpine:3.20 AS waf-runtime
+RUN apk add --no-cache nginx nginx-mod-http-lua
+COPY deploy/waf/ /app/waf/
+COPY deploy/nginx-defaults/ /app/nginx-defaults/
+ENV ZJPANEL_NGINX_BIN=/app/waf/nginx ZJPANEL_WAF_SOCKET=/run/zjp-waf/worker.sock
+# 保留发行版样例，但不让它遮住入口脚本的首次初始化，或二次加载 modules/*.conf。
+RUN chmod +x /app/waf/nginx && cp /etc/nginx/mime.types /app/nginx-defaults/ && \
+    mv /etc/nginx/nginx.conf /app/nginx-defaults/alpine.conf && \
+    /app/waf/nginx -t -c /app/nginx-defaults/nginx.conf
+
 # ========= 阶段 3：运行层（nginx + 面板 + docker cli，单容器） =========
-FROM alpine:3.20
+FROM waf-runtime
 # git 供 Webhooks 插件在容器内执行 git pull 部署；nftables 供前置云防火墙（host 网络下操作宿主 netns）；
 # chromium 供内置「浏览器」插件拉起无头浏览器（运行在面板容器内，不依赖外部浏览器）；
 # font-noto-cjk 保证中文网页截图与渲染不出现豆腐块。
@@ -74,8 +92,8 @@ RUN nginx -V 2>&1 | grep -q 'with-http_realip_module' || \
     (echo "ERROR: 当前 nginx 包未编译 http_realip_module，CDN 后站点无法还原真实 IP" >&2; exit 1)
 ENV TZ=Asia/Shanghai
 COPY --from=be /out/zjpanel /app/zjpanel
+COPY --from=be /out/licenses/ /app/licenses/
 COPY deploy/entrypoint.sh /app/entrypoint.sh
-COPY deploy/nginx-defaults/ /app/nginx-defaults/
 COPY backend/plugins/notifywebhook/ /app/plugin-examples/notifywebhook/
 # 内置插件前端资产（/plugin-assets/<id>/ 从此读取）
 COPY plugin-assets/ /app/plugin-assets/

@@ -167,7 +167,7 @@ const load = async () => {
   } finally { loading.value = false }
 }
 const createKey = async () => {
-  const r = await post('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value })
+  const r = await post<{ key: string }>('/api/mcp/keys', { name: 'key-' + new Date().toISOString().slice(0, 10), scope: newScope.value })
   newKey.value = r.key
   message.success(t('mcp.keys.generated', { scope: newScope.value }))
   load()

@@ -8,5 +8,21 @@
   "plugin.admin.error.uninstall_failed": "Failed to uninstall the plugin",
   "plugin.admin.error.settings_read_failed": "Failed to load plugin settings",
   "plugin.admin.error.settings_save_failed": "Failed to save plugin settings",
-  "plugin.admin.error.inherited_mcp_sync_failed": "Failed to sync the plugin's inherited MCP"
+  "plugin.admin.error.inherited_mcp_sync_failed": "Failed to sync the plugin's inherited MCP",
+  "plugin.admin.error.catalog": "Failed to load or verify the plugin catalog",
+  "plugin.admin.error.inspect": "Could not validate plugin package",
+  "plugin.admin.error.approval": "Failed to change approval. Refresh and check the package digest.",
+  "plugin.admin.error.diagnostics": "Failed to load diagnostics",
+  "plugin.admin.error.history": "Failed to load version history",
+  "plugin.admin.error.rollback": "Rollback failed. Refresh and check digests, dependencies and logs.",
+  "plugin.admin.error.policy": "Policy update or reload failed. Refresh and check the current scope.",
+  "plugin.admin.error.upgrade": "Upgrade failed. Check plugin status and logs.",
+  "plugin.admin.error.approval_required": "Approve this version on the Plugins page before enabling it.",
+  "plugin.admin.error.draining": "Plugin stopping. New jobs are skipped until running jobs finish.",
+  "plugin.admin.error.busy": "Wait for running jobs to finish before saving settings.",
+  "plugin.admin.error.approval_hint": "Installed but not enabled. An administrator must approve this version on the Plugins page.",
+  "plugin.admin.error.stopped": "Plugin is not enabled",
+  "plugin.admin.error.route": "Route not found",
+  "plugin.admin.error.asset": "Plugin page not found",
+  "plugin.admin.error.id": "Invalid plugin ID"
 }

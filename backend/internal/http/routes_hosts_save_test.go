@@ -40,7 +40,7 @@ func newHostSaveServer(t *testing.T) *hostSaveServer {
 	if sqlDB, err := db.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(1)
 	}
-	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}, &model.AgentBootstrap{}, &model.HostCheck{}, &model.AgentCommand{}); err != nil {
+	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}, &model.AgentBootstrap{}, &model.AgentCommand{}, &model.DefenseCheck{}, &model.DefenseEvent{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	gin.SetMode(gin.TestMode)
@@ -190,7 +190,7 @@ func TestAgentRebindKeepsHostIdentity(t *testing.T) {
 	if err := h.db.Create(&host).Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if err := h.db.Create(&model.HostCheck{HostID: host.ID, Kind: "audit", OK: true}).Error; err != nil {
+	if err := h.db.Create(&model.DefenseCheck{HostID: host.ID, Kind: "ssh", State: "complete"}).Error; err != nil {
 		t.Fatalf("create check: %v", err)
 	}
 	if err := h.db.Create(&model.AgentCommand{ID: "cmd-old", HostID: host.ID, Kind: "fw.apply", Status: "queued"}).Error; err != nil {
@@ -265,7 +265,7 @@ func TestAgentRebindKeepsHostIdentity(t *testing.T) {
 	}
 	// 巡检结果属于旧机器
 	var checks int64
-	h.db.Model(&model.HostCheck{}).Where("host_id = ?", host.ID).Count(&checks)
+	h.db.Model(&model.DefenseCheck{}).Where("host_id = ?", host.ID).Count(&checks)
 	if checks != 0 {
 		t.Errorf("旧机器巡检结果应清除，剩余 %d 条", checks)
 	}

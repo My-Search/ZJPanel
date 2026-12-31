@@ -22,7 +22,6 @@
     "parentheses": "（{text}）",
     "status": {
       "running": "运行中",
-      "run": "运行",
       "maintenance": "维护中",
       "appDisabled": "应用停用",
       "noAlert": "不告警",

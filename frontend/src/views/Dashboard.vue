@@ -76,6 +76,15 @@
       </a-col>
     </a-row>
 
+    <a-alert
+      v-if="metricsError" type="error" show-icon class="metrics-error"
+      :message="t('uiState.metricsError')"
+    >
+      <template #action>
+        <a-button size="small" @click="retryMetrics">{{ t('common.retry') }}</a-button>
+      </template>
+    </a-alert>
+
     <a-row :gutter="24" class="map-row">
       <a-col :span="24">
         <a-card :title="t('dashboard.requestMap.title')" size="small" class="map-card">
@@ -114,7 +123,10 @@
             <a-alert v-if="sitesErr" type="error" :message="sitesErr" show-icon banner style="margin-bottom: 8px" />
             <a-table :data-source="sortedSites" :columns="siteCols" size="small" :pagination="false" row-key="domain" :scroll="{ x: 560 }">
               <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'status'">
+                <template v-if="column.key === 'domain'">
+                  <router-link to="/apps?tab=sites">{{ record.domain }}</router-link>
+                </template>
+                <template v-else-if="column.key === 'status'">
                   <a-tag v-if="record.disabled" color="default" :title="t('dashboard.sites.disabledTitle')">{{ t('dashboard.sites.disabled') }}</a-tag>
                   <a-tag v-else-if="record.enabled === false" color="default">{{ t('dashboard.sites.stopped') }}</a-tag>
                   <a-tag v-else-if="record.maintenance" color="orange">{{ t('dashboard.sites.maintenance') }}</a-tag>
@@ -151,7 +163,7 @@
           <a-descriptions v-else :column="1" size="small">
             <a-descriptions-item :label="t('dashboard.system.hostname')">{{ snap.hostname || '-' }}</a-descriptions-item>
             <a-descriptions-item :label="t('dashboard.system.os')">{{ snap.os || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="t('dashboard.system.load')">{{ snap.load1?.toFixed(2) }} / {{ snap.load5?.toFixed(2) }} / {{ snap.load15?.toFixed(2) }}</a-descriptions-item>
+            <a-descriptions-item :label="t('dashboard.system.load')">{{ loadText }}</a-descriptions-item>
             <a-descriptions-item :label="t('dashboard.system.disk')">{{ disksSummary || '-' }}</a-descriptions-item>
             <a-descriptions-item :label="t('dashboard.system.uptime')">{{ uptimeText }}</a-descriptions-item>
             <a-descriptions-item :label="t('dashboard.system.panelVersion')">{{ fmtVer(version) || '-' }}</a-descriptions-item>
@@ -170,19 +182,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getQuiet, wsTopic, fmtBytes, fmtVer } from '../api'
+import { getQuiet, fmtBytes, fmtVer } from '../api'
 import { sortSites } from '../utils/siteOrder'
 import { checkStatusColor, checkStatusLabel, checkTip as checkTooltip } from '../utils/siteCheck'
 import { usePolling } from '../composables/usePolling'
+import { usePanelMetrics } from '../features/dashboard/usePanelMetrics'
 import RequestMap from '../components/RequestMap.vue'
 import { ClusterOutlined, SafetyCertificateOutlined, GlobalOutlined } from '@ant-design/icons-vue'
 
 const { t } = useI18n()
 
-const snap = ref<any>({})
-const metricsLoaded = ref(false) // 首次指标未到前统计卡/系统信息显示骨架，避免闪误导性的 0
+const { snapshot, phase, disksSummary, retry: retryMetrics } = usePanelMetrics()
+const snap = computed<any>(() => snapshot.value ?? {})
+const metricsLoaded = computed(() => !!snapshot.value)
+const metricsError = computed(() => !snapshot.value && phase.value === 'error')
+
 const sites = ref<any[]>([])
 const sitesLoading = ref(true) // 站点列表首次加载前显示局部 loading，后续轮询静默刷新不再闪
 const sitesErr = ref('')
@@ -190,6 +206,11 @@ const nginxRunning = ref(false)
 const nginxKnown = ref(false) // nginx 状态未确认前 extra 显示「检测中」，避免闪「未运行」
 // 版本号由 MainLayout 加载后 provide（此前与布局各拉一次 /api/update/current，纯重复请求）
 const version = inject('panelVersion', ref(''))
+
+const loadText = computed(() => {
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '-')
+  return `${num(snap.value.load1)} / ${num(snap.value.load5)} / ${num(snap.value.load15)}`
+})
 
 const uptimeText = computed(() => {
   const s = snap.value?.uptime || 0
@@ -228,9 +249,6 @@ const mainDiskLabel = computed(() => {
   const mount = d.mount === '/' ? t('dashboard.disk.system') : d.mount
   return `${mount} ${fmtBytes(d.used)} / ${fmtBytes(d.total)}`
 })
-const disksSummary = computed(() =>
-  disks.value.map(d => `${d.mount} ${(d.usedPct ?? 0).toFixed(1)}%`).join(t('dashboard.disk.separator')) || ''
-)
 
 const siteCols = computed(() => [
   { title: t('dashboard.sites.col.domain'), dataIndex: 'domain', key: 'domain' },
@@ -255,7 +273,7 @@ const loadAll = async () => {
     getQuiet<any>('/api/nginx/status'),
   ])
   if (sitesRes.status === 'fulfilled') {
-    sites.value = sitesRes.value
+    sites.value = sitesRes.value as any[]
     sitesErr.value = ''
   } else {
     const e: any = sitesRes.reason
@@ -270,24 +288,9 @@ const loadAll = async () => {
 }
 
 // 轮询统一管理：keep-alive 切走暂停，切回/标签恢复时立即补一次加载。
-// 首次加载由 onActivated 触发（Dashboard 在 MainLayout 的 keep-alive 缓存内，
-// 挂载后必触发激活）——不再像旧版那样 mounted+activated 各拉一遍造成首屏双请求。
-usePolling(loadAll, 15000, { immediate: false })
+usePolling(loadAll, 15000)
 
-// 实时指标流：挂载/激活即连，切走断开（v1.0.6 语义）。
-// 不做「标签页隐藏断开」——可见性时序不可控（冻结/丢弃/恢复），影响实时数据可靠性。
-let stopWs: (() => void) | null = null
-onActivated(() => {
-  stopWs = wsTopic('metrics', (m) => { snap.value = m; metricsLoaded.value = true })
-  // 首帧兜底：WS 3s 一帧且无人订阅时不采集，统计卡最长空白 3s——先拉一次快照立即渲染
-  getQuiet('/api/metrics/current').then((m) => {
-    if (!m) return
-    if (!snap.value?.time) snap.value = m
-    metricsLoaded.value = true
-  }).catch(() => { metricsLoaded.value = true }) // 快照与 WS 都失败时撤掉骨架，回退 0 占位
-})
-onDeactivated(() => { stopWs?.(); stopWs = null })
-onUnmounted(() => { stopWs?.() })
+// 实时指标流由 usePanelMetrics 管理：WS 断流/失败时延迟标脏并 HTTP 兜底，首帧失败不伪造 0。
 </script>
 
 <style scoped>
@@ -295,6 +298,7 @@ onUnmounted(() => { stopWs?.() })
 /* 单屏布局：地图卡吃掉剩余空间，统计/底部行按内容取自然高。
    卡片一律不出内部滚动条（子滚动条多余）：空间不足时交给内容区整体滚动兜底。 */
 .dash { height: 100%; display: flex; flex-direction: column; gap: 24px; }
+.metrics-error { margin: 0; }
 .map-row { flex: 1 1 auto; min-height: min(420px, 55vh); }
 .map-row > :deep(.ant-col) { display: flex; flex-direction: column; min-height: 0; }
 .map-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }

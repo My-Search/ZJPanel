@@ -44,16 +44,18 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// 导致 /api/sites 等读取接口 500。
 	repairLegacyComposeIDs(db)
 	if err := db.AutoMigrate(
-		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostCheck{}, &model.HostTransfer{},
+		&model.User{}, &model.Setting{}, &model.ApiKey{}, &model.SshHost{}, &model.AgentCommand{}, &model.HostTransfer{},
 		&model.AgentBootstrap{},
+		&model.DefenseEvent{}, &model.DefenseAction{}, &model.DefenseRevision{}, &model.DefenseCheck{},
 		&model.Site{}, &model.ComposeProject{}, &model.SiteCheckConfig{}, &model.SiteCheckState{}, &model.SiteCheckSample{},
 		&model.AcmeAccount{}, &model.DnsCredential{}, &model.CertTask{}, &model.CertInfo{}, &model.CertRun{},
-		&model.PluginRecord{}, &model.PluginSetting{}, &model.MetricSample{}, &model.HostMetricSample{}, &model.AuditLog{},
+		&model.PluginRecord{}, &model.PluginSetting{}, &model.PluginRevision{}, &model.PluginDiagnostic{}, &model.MetricSample{}, &model.HostMetricSample{}, &model.AuditLog{},
 		&model.Notification{}, &model.QuickCmd{},
 		&model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
 		&model.PortForward{},
 		&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentDraft{}, &model.OpsAgentAttachment{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{},
 		&model.OpsAgentFileChange{}, &model.OpsAgentJob{},
+		&model.OpsRun{}, &model.OpsChange{}, &model.OpsIncident{}, &model.OpsSignal{},
 		&model.WafHit{},
 	); err != nil {
 		return nil, err
@@ -61,6 +63,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// v1.0.65 单模型迁移：废弃 overlay/managed 双模式与 allow_private 开关，
 	// 统一为 Enabled 总开关 + 公网入站白名单。
 	migrateHostFirewallV2(db)
+	dropLegacyHostChecks(db)
 	// AutoMigrate 可能把历史 TEXT 列重建为 integer（数据原样搬运），再兜底清洗一次；
 	// 同时覆盖旧库该列 NOT NULL 时前置清洗失败、迁移放宽约束后的情况。
 	repairLegacyComposeIDs(db)
@@ -76,6 +79,16 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	migrateQuickCmdColors(db)
 	slog.Info("数据库就绪", "path", cfg.DataDir+"/zjpanel.db")
 	return db, nil
+}
+
+// dropLegacyHostChecks 删除已被 DefenseCheck 取代的旧检查结果表。
+func dropLegacyHostChecks(db *gorm.DB) {
+	if !db.Migrator().HasTable("host_checks") {
+		return
+	}
+	if err := db.Migrator().DropTable("host_checks"); err != nil {
+		slog.Warn("删除旧 host_checks 表失败", "err", err)
+	}
 }
 
 // repairLegacyComposeIDs 清洗 compose 关联字段的历史脏值。

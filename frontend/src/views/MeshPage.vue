@@ -192,7 +192,9 @@
 </template>
 
 <script setup lang="ts">
+import type { Host } from '../api/resources'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usePageVisible } from '../composables/usePolling'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import {
@@ -207,7 +209,7 @@ const props = defineProps<{ active?: boolean; embedded?: boolean }>()
 const { t } = useI18n()
 
 const view = ref<any>({ nodes: [], rules: [], stats: {} })
-const hosts = ref<any[]>([])
+const hosts = ref<Host[]>([])
 const loading = ref(false)
 const syncing = ref(false)
 const modalOpen = ref(false)
@@ -291,10 +293,10 @@ const load = async () => {
   try {
     const [v, h] = await Promise.all([
       getQuiet('/api/mesh'),
-      getQuiet('/api/hosts'),
+      getQuiet<Host[] | { hosts: Host[] }>('/api/hosts'),
     ])
     if (v) view.value = v
-    if (h) hosts.value = h.hosts || h || []
+    if (h) hosts.value = Array.isArray(h) ? h : h.hosts || []
   } finally {
     loading.value = false
   }
@@ -374,11 +376,15 @@ const scheduleLoad = () => {
 // RTT 每 10s 由 Agent 的 tick/pong 更新一次，但不会发 host-event（否则会自激刷新）。
 // 组网页单独轻量拉一次总览，只更新数据，不显示整页 loading。
 let rttTimer: any = null
+let rttBusy = false
 const refreshRtt = async () => {
+  if (loading.value || rttBusy || !started) return
+  rttBusy = true
   try {
     const v = await getQuiet('/api/mesh')
-    if (v) view.value = v
+    if (started && v && !loading.value) view.value = v
   } catch { /* 静默失败，保留上一帧 */ }
+  finally { rttBusy = false }
 }
 
 const start = () => {
@@ -398,8 +404,9 @@ const stop = () => {
 }
 
 // 嵌入主机页时按 active 懒加载：未进入组网视图不请求、不订阅。
-watch(() => props.active, (v) => {
-  if (v !== false) start()
+const pageVisible = usePageVisible()
+watch(() => pageVisible.value && props.active !== false, active => {
+  if (active) start()
   else stop()
 }, { immediate: true })
 
@@ -407,7 +414,6 @@ onMounted(() => {
   measureNarrow()
   ro = new ResizeObserver(measureNarrow)
   if (pageRef.value) ro.observe(pageRef.value)
-  if (props.active !== false) start()
 })
 
 onBeforeUnmount(() => {

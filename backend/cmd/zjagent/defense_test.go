@@ -80,7 +80,7 @@ func TestExecDispatchDefense(t *testing.T) {
 }
 
 func TestAuditPayloadShape(t *testing.T) {
-	ok, out := auditPayload([]finding{{Key: "k", Value: "v", Risk: "ok"}})
+	ok, out := auditPayload([]finding{{ID: "k", Value: "v", Risk: "ok"}})
 	if !ok {
 		t.Fatal("auditPayload 应返回成功")
 	}
@@ -90,7 +90,7 @@ func TestAuditPayloadShape(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Findings) != 1 || payload.Findings[0].Key != "k" {
+	if len(payload.Findings) != 1 || payload.Findings[0].ID != "k" {
 		t.Fatalf("findings 结构异常: %s", out)
 	}
 	if !strings.Contains(out, "checkedAt") {

@@ -1,0 +1,191 @@
+package security
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"zjpanel/backend/internal/nginx"
+)
+
+func (s *Service) applyPolicy() (string, error) {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	p := s.PolicyCopy()
+	return s.publish(&p, false)
+}
+
+// 所有策略写操作先持 applyMu，再取副本。任何一步失败都不更新内存、信任网段和前端状态。
+// 不长期持 polMu，以免 nginx -t 期间阻塞检测或快照。
+func (s *Service) publish(p *Policy, persist bool) (string, error) {
+	conf, inc, warnings := s.render(p)
+	var probe nginx.Probe
+	version := uint64(time.Now().UnixNano())
+	if s.cfg.WAFSocket != "" && s.nginx.Available() {
+		probe = nginx.Probe(s.cfg.WAFSocket + ".policy")
+		marker, err := probe.Config(version)
+		if err != nil {
+			return "", err
+		}
+		conf += marker
+	}
+	for _, w := range warnings {
+		slog.Warn("安全策略下发告警", "warn", w)
+	}
+	base := s.cfg.NginxPrefix
+	main := filepath.Join(base, "conf.d", "zjp-security.conf")
+	server := filepath.Join(base, nginx.SecurityIncludeRel)
+	paths := []string{main, server}
+	// 迁移站点 include 同样纳入 Nginx 快照，失败不留下悬空引用。
+	var folders []string
+	if !s.migrated {
+		folders = []string{"sites-available", "sites-enabled"}
+	}
+	for _, folder := range folders {
+		dir := filepath.Join(base, folder)
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".conf") {
+				continue
+			}
+			path := filepath.Join(dir, e.Name())
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return "", err
+			}
+			if nginx.EnsureSecurityInclude(string(b), base) != string(b) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	out, err := s.nginx.ApplyProbedConfigChange(paths, func() error {
+		for path, content := range map[string]string{main: conf, server: inc} {
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				return err
+			}
+		}
+		for _, path := range paths[2:] {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err = os.WriteFile(path, []byte(nginx.EnsureSecurityInclude(string(b), base)), 0644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func() error {
+		if persist {
+			return s.savePolicy(p)
+		}
+		return nil
+	}, probe, version)
+	if err != nil {
+		return out, err
+	}
+	s.migrated = true
+	v := s.withRealIPSupport(policyViewOf(p))
+	v.RealIPWarning = strings.Join(warnings, "；")
+	if persist {
+		s.polMu.Lock()
+		s.pol = p
+		s.polMu.Unlock()
+		s.autoBanOn.Store(p.AutoBan)
+		s.setTrusted(p.Whitelist)
+		s.setProtected(p.RealIPFrom)
+	}
+	s.mu.Lock()
+	s.view = v
+	s.mu.Unlock()
+	return out, nil
+}
+
+func (s *Service) changeBlock(country, remove bool, value string, minutes int, reason string, auto bool) error {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	p := s.PolicyCopy()
+	value = strings.TrimSpace(value)
+	list := &p.BlockIPs
+	if country {
+		value = strings.ToUpper(value)
+		list = &p.BlockCountries
+		if len(value) != 2 {
+			return fmt.Errorf("国家码必须是两位 ISO 代码")
+		}
+		if !remove {
+			if _, err := s.cidrsFor(value); err != nil {
+				return err
+			}
+		}
+	} else if !remove {
+		if err := validIPOrCIDR(value); err != nil {
+			return fmt.Errorf("不是合法的 IP/CIDR")
+		}
+		if ipInList(value, p.Whitelist) {
+			return fmt.Errorf("该地址在白名单中，拒绝封禁")
+		}
+	}
+	now := time.Now()
+	p.UpdatedAt = now
+	idx := slices.IndexFunc(*list, func(b Block) bool { return b.Value == value })
+	if remove {
+		if idx < 0 {
+			return fmt.Errorf("未找到该封禁项")
+		}
+		*list = slices.DeleteFunc(*list, func(b Block) bool { return b.Value == value })
+	} else {
+		b := Block{Value: value, Reason: reason, CreatedAt: now, Auto: auto}
+		if minutes > 0 {
+			b.Until = now.Add(time.Duration(minutes) * time.Minute)
+		}
+		if idx < 0 {
+			*list = append(*list, b)
+		} else {
+			(*list)[idx] = b
+		}
+	}
+	_, err := s.publish(&p, true)
+	return err
+}
+func (s *Service) BlockIP(ip string, minutes int, reason string, auto bool) error {
+	return s.changeBlock(false, false, ip, minutes, reason, auto)
+}
+func (s *Service) UnblockIP(ip string) error { return s.changeBlock(false, true, ip, 0, "", false) }
+func (s *Service) BlockCountry(code string, minutes int, reason string, auto bool) error {
+	return s.changeBlock(true, false, code, minutes, reason, auto)
+}
+func (s *Service) UnblockCountry(code string) error {
+	return s.changeBlock(true, true, code, 0, "", false)
+}
+
+// 失败保留旧状态，下个 tick 重试；无到期项时不复制整份策略。
+func (s *Service) expireBlocks(now time.Time) error {
+	expired := func(b Block) bool { return !b.Until.IsZero() && !b.Until.After(now) }
+	s.polMu.Lock()
+	due := slices.ContainsFunc(s.pol.BlockIPs, expired) || slices.ContainsFunc(s.pol.BlockCountries, expired)
+	s.polMu.Unlock()
+	if !due {
+		return nil
+	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	p := s.PolicyCopy()
+	p.BlockIPs = slices.DeleteFunc(p.BlockIPs, expired)
+	p.BlockCountries = slices.DeleteFunc(p.BlockCountries, expired)
+	p.UpdatedAt = now
+	_, err := s.publish(&p, true)
+	return err
+}

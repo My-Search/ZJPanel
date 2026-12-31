@@ -33,6 +33,7 @@ type stashReq struct {
 // 会话的执行在后端 runner（页面刷新不中断）；前端经 WS 主题 opsagent 收消息与状态帧。
 func (s *Server) registerOpsAgentRoutes() {
 	g := s.r.Group("/api/opsagent", s.auth.Require())
+	s.registerOpsRecords(g)
 
 	// ---- 附件：图片上传即压缩，普通文件原样落盘；前端粘贴/选择后先上传，发送时只带 attachmentIds ----
 	g.POST("/attachments", func(c *gin.Context) {
@@ -183,6 +184,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			"createdAt": sess.CreatedAt, "updatedAt": sess.UpdatedAt, "viewedAt": sess.ViewedAt,
 			"contextTokens": tokens, "contextLimit": limit, "todos": opsagent.ParseTodos(sess.Todos),
 			"activeApproval": s.OpsAgent.ActiveApproval(sess.ID),
+			"latestRun":      s.OpsAgent.LatestRun(sess.ID),
 		})
 	})
 	// 标记已查看：前端打开会话 / 正查看的会话收到终态帧时调用，支撑「完成未查看」分组排序。
@@ -439,6 +441,7 @@ func (s *Server) registerOpsAgentRoutes() {
 			CallID    string `json:"callId"`
 			MessageID uint   `json:"messageId"`
 			Approve   *bool  `json:"approve"` // false 是明确拒绝，缺失/null 则不作决定。
+			Feedback  string `json:"feedback"`
 		}
 		sid, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
 		dec := json.NewDecoder(c.Request.Body)
@@ -446,7 +449,11 @@ func (s *Server) registerOpsAgentRoutes() {
 			fail(c, http.StatusBadRequest, "opsagent.approval_identity_required", nil)
 			return
 		}
-		if err := s.OpsAgent.Confirm(uint(sid), req.CallID, req.MessageID, *req.Approve); err != nil {
+		if req.Feedback != "" && (*req.Approve || strings.TrimSpace(req.Feedback) == "" || len([]rune(req.Feedback)) > 2000) {
+			fail(c, http.StatusBadRequest, "opsagent.ops.invalid", nil)
+			return
+		}
+		if err := s.OpsAgent.ConfirmWithFeedback(uint(sid), req.CallID, req.MessageID, *req.Approve, req.Feedback); err != nil {
 			fail(c, http.StatusConflict, "opsagent.approval_inactive", nil)
 			return
 		}

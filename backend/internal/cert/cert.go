@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -431,6 +432,14 @@ func (s *Service) execRun(runID, taskID uint, force bool) (uint, error) {
 		provider, err := s.buildDNSProvider(&task, lg)
 		if err != nil {
 			return finish("error", err)
+		}
+		// 一个订单共享一个提供商。注册、签发失败或未发起挑战也要释放句柄。
+		if closer, ok := provider.(io.Closer); ok {
+			defer func() {
+				if err := closer.Close(); err != nil {
+					slog.Warn("释放 DNS 提供商失败", "task", taskID, "err", err)
+				}
+			}()
 		}
 		if err := client.Challenge.SetDNS01Provider(provider); err != nil {
 			return finish("error", err)

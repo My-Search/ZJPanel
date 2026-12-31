@@ -95,14 +95,16 @@ func (r *liveRun) snapshot() RunLog {
 }
 
 type Plugin struct {
-	ctx      sdk.Context
-	cron     *cron.Cron
-	mu       sync.Mutex
-	tasks    map[string]*Task
-	entryIDs map[string]cron.EntryID
-	logs     map[string][]RunLog // 每 task 环形保留最近 20 次（已结束）
-	runs     map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
-	runOrder []string            // run 插入顺序，用于淘汰旧记录
+	draining   bool // 与执行准入共用 mu，关闭后不可重新打开
+	activeRuns sync.WaitGroup
+	ctx        sdk.Context
+	cron       *cron.Cron
+	mu         sync.Mutex
+	tasks      map[string]*Task
+	entryIDs   map[string]cron.EntryID
+	logs       map[string][]RunLog // 每 task 环形保留最近 20 次（已结束）
+	runs       map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
+	runOrder   []string            // run 插入顺序，用于淘汰旧记录
 	// entryMu 专管 entryIDs：schedule / 删除 / 加载会并发访问这张表，
 	// 裸 map 并发写会直接触发 Go runtime fatal（concurrent map writes，整进程被杀）。
 	// 与 p.mu 分开，避免「持 p.mu 时调 schedule」形成锁序依赖。
@@ -171,10 +173,24 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 			}
 			return out, nil
 		})
-	// 旧工具名兼容：cronjobs_list → cronjobs_list（旧名 cronjobs_cronjobs_list）
-	ctx.RegisterMCPToolAlias("cronjobs_cronjobs_list", "cronjobs_list", nil)
-	ctx.RegisterMCPToolAlias("cronjobs_cronjobs_run", "cronjobs_run", nil)
 	return nil
+}
+
+// BeginDrain 与启动命令在同一把锁下交接。修改配置时若仍有任务，保持原实例继续服务。
+func (p *Plugin) BeginDrain(allowRunning bool) (<-chan struct{}, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !allowRunning {
+		for _, run := range p.runs {
+			if !run.closed {
+				return nil, false
+			}
+		}
+	}
+	p.draining = true
+	done := make(chan struct{})
+	go func() { p.activeRuns.Wait(); close(done) }()
+	return done, true
 }
 
 func (p *Plugin) OnShutdown() {
@@ -199,6 +215,9 @@ func (p *Plugin) newCron(loc *time.Location) *cron.Cron {
 func (p *Plugin) applyTimezone(loc *time.Location) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.draining {
+		return
+	}
 	p.entryMu.Lock()
 	defer p.entryMu.Unlock()
 	old := p.cron
@@ -669,6 +688,10 @@ func genRunID() string {
 // 同一任务允许并发执行（cron 周期短于任务耗时时不会互相吞掉），历史逐条可见。
 func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.mu.Lock()
+	if p.draining {
+		p.mu.Unlock()
+		return nil, i18n.E("plugin.admin.error.draining", nil)
+	}
 	t, ok := p.tasks[id]
 	if !ok {
 		p.mu.Unlock()
@@ -688,8 +711,9 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.runs[run.RunID] = run
 	p.runOrder = append(p.runOrder, run.RunID)
 	p.trimRunsLocked()
+	p.activeRuns.Add(1)
 	p.mu.Unlock()
-	go p.execute(ctx, cancel, hc, run)
+	go func() { defer p.activeRuns.Done(); p.execute(ctx, cancel, hc, run) }()
 	p.syncMenuBadge()
 	return run, nil
 }

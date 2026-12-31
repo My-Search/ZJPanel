@@ -8,7 +8,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,7 +20,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,12 +49,18 @@ type cmdMsg struct {
 	Params map[string]any `json:"params"`
 }
 
+type commandOutcome struct {
+	ok     bool
+	output string
+}
+
 type client struct {
+	outbox  defenseOutbox
 	cfg     config
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 	seenMu  sync.Mutex
-	seen    map[string]string // cmdID -> 上次结果（去重）
+	seen    map[string]commandOutcome // cmdID -> 上次结果（去重）
 	host    string
 	agentID string
 	rootCtx context.Context
@@ -134,7 +138,7 @@ func usage() {
 	fmt.Println("用法: zjagent <run|install|uninstall|version|doctor|audit|firewall|upgrade-helper>")
 	fmt.Println("  run            [--config 文件] [--state-dir 目录] [--log 文件] [--service] 运行（systemd/launchd/Windows 服务调用）")
 	fmt.Println("  uninstall      [--purge] [--config 文件] 卸载（--purge 同时清理状态目录）")
-	fmt.Println("  audit          <ssh|accounts|persistence|exposure|webshell|firewall> 本地只读检查，输出 JSON（仅 Linux）")
+	fmt.Println("  audit          <ssh|accounts|persistence|exposure|webshell|system|docker|software|firewall> 本地只读检查，输出 JSON（仅 Linux）")
 	fmt.Println("  firewall       <status|panic> 查看/应急清空面板托管防火墙（仅 Linux）")
 	fmt.Println("  upgrade-helper 内部使用：Windows 升级时完成停服与二进制替换")
 }
@@ -142,11 +146,12 @@ func usage() {
 // auditCLI 让运维可在目标机直接跑只读检查（与面板下发同一套实现）。
 func auditCLI() {
 	if len(os.Args) < 3 {
-		fmt.Println("用法: zjagent audit <ssh|accounts|persistence|exposure|webshell|firewall>")
+		fmt.Println("用法: zjagent audit <ssh|accounts|persistence|exposure|webshell|system|docker|software|firewall>")
 		return
 	}
 	cmds := map[string]string{
 		"ssh": "ssh_audit", "accounts": "accounts_audit", "persistence": "persistence_audit",
+		"system": "system_audit", "docker": "docker_audit", "software": "software_audit",
 		"exposure": "exposure_audit", "webshell": "webshell_audit", "firewall": "firewall_status",
 	}
 	cmd, ok := cmds[os.Args[2]]
@@ -230,7 +235,7 @@ func runAgent(args []string) {
 		portForwardManager().SetDialer(relayDialer{})
 	}
 
-	c := &client{cfg: cfg, seen: map[string]string{}}
+	c := &client{cfg: cfg, seen: map[string]commandOutcome{}}
 	c.host, _ = os.Hostname()
 	c.agentID = readOrCreateID()
 	setActiveClient(c)
@@ -313,13 +318,9 @@ func (c *client) connect(ctx context.Context) error {
 	}
 	// fs_read 的文件内容走控制 WS 回传，默认 32KB 读取上限会把正文截断/拒绝。
 	conn.SetReadLimit(16 << 20)
-	if c.conn != nil {
-		_ = c.conn.Close(websocket.StatusNormalClosure, "")
-	}
 	// 单条连接的生命周期：Read 退出后必须取消心跳 goroutine，否则 connect 会
 	// 卡在 <-done 上永不返回，断线后 Agent 也就永远不会重连。
 	connCtx, cancel := context.WithCancel(ctx)
-	c.conn = conn
 	defer func() {
 		cancel()
 		// 连接断开后 shell 已无人消费输出：立即结束本地进程，避免留下孤儿终端。
@@ -327,7 +328,10 @@ func (c *client) connect(ctx context.Context) error {
 		// 命令同理：输出无人接收，继续跑只会在主机上留下管不到的进程。
 		c.closeAllExecs()
 		_ = conn.Close(websocket.StatusNormalClosure, "")
+		c.writeMu.Lock()
 		c.conn = nil
+		c.writeMu.Unlock()
+		c.outbox.close()
 	}()
 
 	skew := int64(0)
@@ -352,7 +356,17 @@ func (c *client) connect(ctx context.Context) error {
 	if ur := takeUpgradeResult(); ur != nil {
 		hello["upgradeResult"] = ur
 	}
-	c.send(hello)
+	// 先发 hello 再把连接提供给并发的事件/命令发送者。
+	b, err := json.Marshal(hello)
+	if err != nil {
+		return err
+	}
+	if err = conn.Write(dialCtx, websocket.MessageText, b); err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	c.conn = conn
+	c.writeMu.Unlock()
 	logf("已连接 %s", url)
 
 	// 心跳与指标：15s 一次
@@ -367,14 +381,20 @@ func (c *client) connect(ctx context.Context) error {
 				return
 			case <-tk.C:
 				m := collect()
-				c.send(map[string]any{"type": "heartbeat", "metrics": m})
+				beat := map[string]any{"type": "heartbeat", "metrics": m}
+				if hasCap("defense_v2") {
+					beat["defense"] = c.defenseHealth()
+				}
+				c.send(beat)
 			}
 		}
 	}()
 	defer func() { cancel(); <-done }()
 
-	// 补传断网期间的事件
-	c.flushSpool()
+	// 只在 welcome 协商完持久化回执后发送队列。
+	if hasCap("defense_v2") {
+		go c.deliverEvents(connCtx)
+	}
 
 	for {
 		// 服务端每 10s 下发 tick；30s 没收到任何数据说明连接已死，快速重连。
@@ -397,7 +417,12 @@ func (c *client) connect(ctx context.Context) error {
 			if seq, ok := msg["seq"]; ok {
 				_ = c.send(map[string]any{"type": "pong", "seq": seq})
 			}
+		case "defense_ack":
+			c.ackEvents(s(msg["batch"]))
 		case "welcome":
+			if hasCap("defense_v2") {
+				c.outbox.open(msg["defenseAck"] == true)
+			}
 			if tok := s(msg["token"]); tok != "" && tok != c.cfg.Token {
 				c.cfg.Token = tok
 				saveConfig(c.cfg)
@@ -456,7 +481,7 @@ func (c *client) handleCmd(cm cmdMsg) {
 	c.seenMu.Lock()
 	if prev, ok := c.seen[cm.ID]; ok {
 		c.seenMu.Unlock()
-		_ = c.send(map[string]any{"type": "cmdResult", "id": cm.ID, "kind": cm.Kind, "ok": true, "output": prev})
+		_ = c.send(map[string]any{"type": "cmdResult", "id": cm.ID, "kind": cm.Kind, "ok": prev.ok, "output": prev.output})
 		return
 	}
 	c.seenMu.Unlock()
@@ -468,9 +493,9 @@ func (c *client) handleCmd(cm cmdMsg) {
 	c.seenMu.Lock()
 	if len(out) <= 64<<10 {
 		if len(c.seen) > 500 { // 防无限增长：清空重建即可，重复指令会重新执行一次
-			c.seen = map[string]string{}
+			c.seen = map[string]commandOutcome{}
 		}
-		c.seen[cm.ID] = out
+		c.seen[cm.ID] = commandOutcome{ok, out}
 	}
 	c.seenMu.Unlock()
 
@@ -492,6 +517,12 @@ func (c *client) exec(kind string, p map[string]any) (bool, string) {
 	case "list_ports":
 		b, _ := json.Marshal(collectPorts())
 		return true, string(b)
+	case "system_audit", "software_audit", "docker_audit":
+		return extendedAudit(kind)
+	case "defense_sessions":
+		return loginSessionsCmd()
+	case "defense_action":
+		return defenseActionCmd(p)
 	case "ssh_audit":
 		return sshAudit()
 	case "accounts_audit":
@@ -690,103 +721,6 @@ func fileSum(p string) string {
 	h := sha256.New()
 	_, _ = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// ---- SSH 基线审计（只读） ----
-
-type finding struct {
-	Key    string `json:"key"`
-	Value  string `json:"value"`
-	Risk   string `json:"risk"` // ok | warn | critical
-	Advice string `json:"advice"`
-}
-
-func sshAudit() (bool, string) {
-	findings := []finding{}
-	path := "/etc/ssh/sshd_config"
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false, "读取 sshd_config 失败: " + err.Error()
-	}
-	kv := map[string]string{}
-	sc := bufio.NewScanner(strings.NewReader(string(b)))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		f := strings.Fields(line)
-		if len(f) >= 2 {
-			kv[strings.ToLower(f[0])] = strings.ToLower(f[1])
-		}
-	}
-	get := func(k, def string) string {
-		if v, ok := kv[k]; ok {
-			return v
-		}
-		return def
-	}
-	add := func(k, v, risk, advice string) {
-		findings = append(findings, finding{Key: k, Value: v, Risk: risk, Advice: advice})
-	}
-
-	permitRoot := get("permitrootlogin", "prohibit-password")
-	if permitRoot == "yes" {
-		add("PermitRootLogin", permitRoot, "critical", "禁止 root 直接登录：PermitRootLogin no")
-	} else {
-		add("PermitRootLogin", permitRoot, "ok", "")
-	}
-	pwd := get("passwordauthentication", "yes")
-	if pwd == "yes" {
-		add("PasswordAuthentication", pwd, "warn", "建议改为密钥登录，关闭密码登录")
-	} else {
-		add("PasswordAuthentication", pwd, "ok", "")
-	}
-	maxAuth := get("maxauthtries", "6")
-	if n, _ := strconv.Atoi(maxAuth); n > 4 {
-		add("MaxAuthTries", maxAuth, "warn", "建议不超过 4")
-	} else {
-		add("MaxAuthTries", maxAuth, "ok", "")
-	}
-	port := get("port", "22")
-	add("Port", port, "ok", "非默认端口可减少扫描噪音（可选）")
-	empty := get("permitemptypasswords", "no")
-	if empty == "yes" {
-		add("PermitEmptyPasswords", empty, "critical", "立即关闭空密码登录")
-	} else {
-		add("PermitEmptyPasswords", empty, "ok", "")
-	}
-	proto := get("protocol", "2")
-	if proto != "2" {
-		add("Protocol", proto, "critical", "只允许 SSH 协议 2")
-	} else {
-		add("Protocol", proto, "ok", "")
-	}
-
-	pb, _ := json.Marshal(map[string]any{"findings": findings, "checkedAt": time.Now()})
-	return true, string(pb)
-}
-
-// ---- spool ----
-
-func (c *client) flushSpool() {
-	f, err := os.Open(spoolPath)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	n := 0
-	for sc.Scan() && n < 200 {
-		var e map[string]any
-		if json.Unmarshal(sc.Bytes(), &e) != nil {
-			continue
-		}
-		if c.send(map[string]any{"type": "event", "event": e}) == nil {
-			n++
-		}
-	}
-	_ = os.Remove(spoolPath)
 }
 
 func doctor() {

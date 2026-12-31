@@ -16,7 +16,7 @@ import (
 // testScheduleDB 内存库：只迁移 Setting 表。
 func testScheduleDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:backup_schedule?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试库失败: %v", err)
 	}

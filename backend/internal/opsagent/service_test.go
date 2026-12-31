@@ -41,7 +41,7 @@ func testDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 			_ = sqlDB.Close() // Windows 下先关闭文件句柄，t.TempDir 清理才不会报占用
 		}
 	})
-	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentDraft{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.OpsAgentJob{}, &model.Setting{}, &model.Site{}, &model.ComposeProject{}, &model.SshHost{}, &model.AuditLog{}); err != nil {
+	if err := db.AutoMigrate(&model.OpsAgentSession{}, &model.OpsAgentMessage{}, &model.OpsAgentQueueItem{}, &model.OpsAgentDraft{}, &model.OpsAgentAttachment{}, &model.OpsAgentFileChange{}, &model.OpsRun{}, &model.OpsChange{}, &model.OpsIncident{}, &model.OpsSignal{}, &model.PortForward{}, &model.CertTask{}, &model.OpsAgentMemory{}, &model.OpsAgentKnowledge{}, &model.OpsAgentJob{}, &model.Setting{}, &model.Site{}, &model.ComposeProject{}, &model.SshHost{}, &model.AuditLog{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	return db
@@ -80,7 +80,7 @@ func TestMessagesFullFetchReturnsLatest(t *testing.T) {
 }
 
 func TestBuildToolsetFiltering(t *testing.T) {
-	// observe 模式必须剔除处置工具；auto 模式 + AllowSSHExec 才有 host_exec；内建记忆工具始终在场。
+	// observe 模式必须剔除处置工具；auto 模式始终提供 host_exec；内建记忆工具始终在场。
 	reg := mcp.NewRegistry()
 	_ = reg.Register(&mcp.Tool{Name: "list_sites", Owner: "core"})
 	_ = reg.Register(&mcp.Tool{Name: "host_ban_ip", Owner: "core", Mutating: true})

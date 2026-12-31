@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/docker"
+	"zjpanel/backend/internal/middleware"
 	"zjpanel/backend/internal/terminal"
 )
 
@@ -29,6 +30,11 @@ func wsAccept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 	return websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 }
 
+// 只绑定管理员 Cookie 会话；Agent、组网连接使用自己的身份周期。
+func watchPanelSession(c *gin.Context, conn *websocket.Conn) func() bool {
+	return context.AfterFunc(middleware.SessionLifetime(c), func() { _ = conn.CloseNow() })
+}
+
 // ===================== Hub 主题订阅（metrics/sitecheck/logmap/cert-run/docker-pull） =====================
 
 func (s *Server) registerWSRoutes() {
@@ -39,6 +45,7 @@ func (s *Server) registerWSRoutes() {
 			return
 		}
 		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer watchPanelSession(c, conn)()
 		unreg := s.hub.Register(topic, conn)
 		defer unreg()
 		// 只读保活（客户端不发送数据；读到关闭即退出）
@@ -123,6 +130,7 @@ func (s *Server) wsTerminal(c *gin.Context) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer watchPanelSession(c, conn)()
 	tc := &termConn{conn: conn, warm: true}
 	var sess *terminal.Session
 
@@ -261,15 +269,17 @@ func (s *Server) wsDockerLogs(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	defer r.Close()
+	closeLogs := sync.OnceFunc(func() { _ = r.Close() })
+	defer closeLogs()
 	conn, err := wsAccept(c.Writer, c.Request)
 	if err != nil {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	done := make(chan struct{})
+	defer watchPanelSession(c, conn)()
 	go func() {
-		defer close(done)
+		// 连接关闭后同时释放日志读取端，避免空闲容器的日志流一直阻塞。
+		defer closeLogs()
 		for {
 			if _, _, err := conn.Read(context.Background()); err != nil {
 				return
@@ -282,7 +292,6 @@ func (s *Server) wsDockerLogs(c *gin.Context) {
 	} else {
 		_, _ = stdcopy.StdCopy(wc, wc, r)
 	}
-	_ = done
 }
 
 type wsWriter struct {
@@ -325,6 +334,7 @@ func (s *Server) wsDockerExec(c *gin.Context) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer watchPanelSession(c, conn)()
 	wc := &wsWriter{conn: conn}
 	done := make(chan struct{})
 	go func() {
@@ -395,6 +405,7 @@ func (s *Server) wsDockerPull(c *gin.Context) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer watchPanelSession(c, conn)()
 	// 等待首帧 {"ref": "..."}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	mt, data, err := conn.Read(ctx)

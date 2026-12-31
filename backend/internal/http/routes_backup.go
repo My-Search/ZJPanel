@@ -194,7 +194,17 @@ func (s *Server) registerBackupRoutes() {
 
 	// 备份包加密配置（age；密码 SecretBox 加密落库，回显仅 passwordSet）
 	g.GET("/crypt", func(c *gin.Context) {
-		c.JSON(http.StatusOK, s.Backup.CryptView())
+		c.Header("Cache-Control", "no-store")
+		view, err := s.Backup.CryptView()
+		if err != nil {
+			if e, ok := i18n.Coded(err); ok && e.Code == "backup.crypt_unavailable" {
+				fail(c, http.StatusServiceUnavailable, e.Code, nil)
+			} else {
+				fail(c, http.StatusInternalServerError, "backup.crypt_invalid", nil)
+			}
+			return
+		}
+		c.JSON(http.StatusOK, view)
 	})
 
 	g.PUT("/crypt", func(c *gin.Context) {
@@ -203,13 +213,19 @@ func (s *Server) registerBackupRoutes() {
 			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
 			return
 		}
-		// 启用加密必须具备可用密码：本次未填则要求此前已设置过。
-		if req.Enabled && strings.TrimSpace(req.Password) == "" && !s.Backup.CryptView().PasswordSet {
-			fail(c, http.StatusBadRequest, "backup.encryption_password_required", nil)
-			return
-		}
 		if err := s.Backup.SaveCrypt(req); err != nil {
-			failErr(c, http.StatusInternalServerError, "backup.save_crypt_failed", err)
+			if e, ok := i18n.Coded(err); ok {
+				status := http.StatusInternalServerError
+				switch e.Code {
+				case "backup.encryption_password_required":
+					status = http.StatusBadRequest
+				case "backup.crypt_unavailable":
+					status = http.StatusServiceUnavailable
+				}
+				fail(c, status, e.Code, nil)
+				return
+			}
+			fail(c, http.StatusInternalServerError, "backup.save_crypt_failed", nil)
 			return
 		}
 		s.audit(c, "backup.crypt", fmt.Sprintf("enabled=%v", req.Enabled))

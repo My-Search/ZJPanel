@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
@@ -213,12 +214,18 @@ func (s *Service) saveLastRun(name string, jobErr error) {
 	if s.db == nil {
 		return
 	}
-	sc := s.loadSchedule()
-	sc.LastRun = &ScheduleLastRun{Time: time.Now(), OK: jobErr == nil, Name: name}
+	last := ScheduleLastRun{Time: time.Now(), OK: jobErr == nil, Name: name}
 	if jobErr != nil {
-		sc.LastRun.Error = jobErr.Error()
+		last.Error = jobErr.Error()
 	}
-	if err := s.persistSchedule(sc); err != nil {
+	// 只更新已有策略的运行结果。读取设置失败时不能把默认策略写回数据库，
+	// 也不能用打包前的旧值覆盖管理员刚保存的保留份数或调度时间。
+	b, err := json.Marshal(last)
+	if err == nil {
+		err = s.db.Model(&model.Setting{}).Where("key = ?", settingScheduleKey).
+			UpdateColumn("value", gorm.Expr("json_set(value, '$.lastRun', json(?))", string(b))).Error
+	}
+	if err != nil {
 		slog.Warn("定时备份结果记录失败", "err", err)
 	}
 }

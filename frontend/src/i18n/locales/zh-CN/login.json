@@ -34,7 +34,8 @@
       "init": "首次使用，请创建管理员账号"
     },
     "alert": {
-      "minPassword": "密码至少 8 位，创建后即可登录"
+      "minPassword": "密码至少 8 位，最多 72 个 UTF-8 字节。请在可信网络内创建首个管理员。",
+      "statusUnavailable": "暂时无法确认管理员是否已创建，请检查面板连接后重试。"
     },
     "form": {
       "username": "用户名",

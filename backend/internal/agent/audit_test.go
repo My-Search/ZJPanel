@@ -1,28 +1,38 @@
 package agent
 
 import (
+	"errors"
 	"testing"
+	"zjpanel/backend/internal/agentproto"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/ws"
 )
 
-func TestHostCheckPersistAndReload(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:hostcheck?mode=memory&cache=shared"), &gorm.Config{})
+func TestDefenseCheckPersistAndReload(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:defensecheck?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&model.HostCheck{}); err != nil {
+	if err := db.AutoMigrate(&model.SshHost{}, &model.DefenseCheck{}, &model.DefenseEvent{}); err != nil {
 		t.Fatal(err)
 	}
 
-	s := &Service{db: db}
-	s.saveCheck(7, "ssh", true, `{"findings":[{"key":"PermitRootLogin","risk":"warn"}]}`, "")
+	s := &Service{db: db, events: map[uint][]Event{}, hub: ws.NewHub()}
+	host := model.SshHost{ID: 7}
+	if err := db.Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := agentproto.AuditResult{State: "complete", Findings: []agentproto.Finding{{ID: "ssh.root", Risk: "warn"}}}
+	if err := s.saveCheck(host, "ssh", payload, nil); err != nil {
+		t.Fatal(err)
+	}
 	got := s.LatestChecks(7)["ssh"]
 	if !got.OK || got.Kind != "ssh" || got.CheckedAt.IsZero() {
 		t.Fatalf("首次保存结果不对: %+v", got)
@@ -32,12 +42,14 @@ func TestHostCheckPersistAndReload(t *testing.T) {
 		t.Fatalf("结果 JSON 未还原: %#v", got.Result)
 	}
 
-	// 同一主机 + 同一类型再次保存应覆盖，而不是新增一条。
-	s.saveCheck(7, "ssh", false, "", "connection refused")
+	// 历史只追加，最新结果取最近一次。
+	if err := s.saveCheck(host, "ssh", agentproto.AuditResult{}, errors.New("connection refused")); err != nil {
+		t.Fatal(err)
+	}
 	var count int64
-	db.Model(&model.HostCheck{}).Where("host_id = ? AND kind = ?", 7, "ssh").Count(&count)
-	if count != 1 {
-		t.Fatalf("同类型检查记录数=%d，期望 1", count)
+	db.Model(&model.DefenseCheck{}).Where("host_id = ? AND kind = ?", 7, "ssh").Count(&count)
+	if count != 2 {
+		t.Fatalf("检查历史记录数=%d，期望 2", count)
 	}
 	got = s.LatestChecks(7)["ssh"]
 	if got.OK || got.Error != "connection refused" {

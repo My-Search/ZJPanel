@@ -3,11 +3,11 @@ package security
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +16,6 @@ import (
 
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/logmap"
-	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
 )
@@ -52,21 +51,21 @@ type Policy struct {
 
 // PolicyView 快照里的策略摘要（不把完整 CIDR 列表每秒推给前端）。
 type PolicyView struct {
-	Enabled          bool      `json:"enabled"`
-	Observe          bool      `json:"observe"`
-	AutoBan          bool      `json:"autoBan"`
-	BlockedIPs       int       `json:"blockedIps"`
-	BlockedCountries int       `json:"blockedCountries"`
-	Whitelist        int       `json:"whitelist"`
-	CCEnabled        bool      `json:"ccEnabled"`
-	CCRate           int       `json:"ccRate"`
-	CCBurst          int       `json:"ccBurst"`
-	Status           int       `json:"status"`
-	RealIPEnabled    bool      `json:"realIpEnabled"`
-	RealIPHeader     string    `json:"realIpHeader"`
-	RealIPFrom       int       `json:"realIpFrom"`
-	RealIPSupported  bool      `json:"realIpSupported"` // nginx 是否编译了 http_realip_module
-	RealIPWarning    string    `json:"realIpWarning,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	Observe          bool   `json:"observe"`
+	AutoBan          bool   `json:"autoBan"`
+	BlockedIPs       int    `json:"blockedIps"`
+	BlockedCountries int    `json:"blockedCountries"`
+	Whitelist        int    `json:"whitelist"`
+	CCEnabled        bool   `json:"ccEnabled"`
+	CCRate           int    `json:"ccRate"`
+	CCBurst          int    `json:"ccBurst"`
+	Status           int    `json:"status"`
+	RealIPEnabled    bool   `json:"realIpEnabled"`
+	RealIPHeader     string `json:"realIpHeader"`
+	RealIPFrom       int    `json:"realIpFrom"`
+	RealIPSupported  bool   `json:"realIpSupported"` // nginx 是否编译了 http_realip_module
+	RealIPWarning    string `json:"realIpWarning,omitempty"`
 	// 请求地图地区屏蔽的真实拦截叠加状态（不改变用户手动封禁列表）。
 	MaskMode      string `json:"maskMode,omitempty"` // off | block | allow
 	MaskCountries int    `json:"maskCountries"`
@@ -175,6 +174,8 @@ func (s *Service) SetMaskEnforcement(cfg logmap.MaskConfig) error {
 		}
 	}
 
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
 	s.maskMu.Lock()
 	oldMode := s.maskMode
 	oldCountries := append([]string(nil), s.maskCountries...)
@@ -190,7 +191,8 @@ func (s *Service) SetMaskEnforcement(cfg logmap.MaskConfig) error {
 	if oldMode == newMode && equalStrings(oldCountries, newCountries) {
 		return nil
 	}
-	if _, err := s.applyPolicy(); err != nil {
+	p := s.PolicyCopy()
+	if _, err := s.publish(&p, false); err != nil {
 		// 下发失败：回滚内存状态，避免 UI 显示「拦截中」而 nginx 实际未生效。
 		s.maskMu.Lock()
 		s.maskMode, s.maskCountries, s.maskWarning = oldMode, oldCountries, oldWarning
@@ -260,29 +262,39 @@ func (s *Service) savePolicy(p *Policy) error {
 func (s *Service) PolicyCopy() Policy {
 	s.polMu.Lock()
 	defer s.polMu.Unlock()
-	b, _ := json.Marshal(s.pol)
-	var p Policy
-	_ = json.Unmarshal(b, &p)
+	if s.pol == nil {
+		return Policy{}
+	}
+	p := *s.pol
+	p.Whitelist = slices.Clone(p.Whitelist)
+	p.RealIPFrom = slices.Clone(p.RealIPFrom)
+	p.BlockIPs = slices.Clone(p.BlockIPs)
+	p.BlockCountries = slices.Clone(p.BlockCountries)
 	return p
 }
 
 // SetPolicy 保存并立即下发（含观察模式/CC 开关/白名单变更）。
 func (s *Service) SetPolicy(p Policy) error {
+	// 必须在规范化前区分「字段缺省」和显式清空；后者代表管理员取消全部封禁。
+	keepIPs, keepCountries := p.BlockIPs == nil, p.BlockCountries == nil
 	normalizePolicy(&p)
 	if err := s.validatePolicy(&p); err != nil {
 		return err
 	}
 	p.UpdatedAt = time.Now()
-	s.polMu.Lock()
-	s.pol = &p
-	s.polMu.Unlock()
-	s.autoBanOn.Store(p.AutoBan)
-	s.setTrusted(p.Whitelist)
-	s.setProtected(p.RealIPFrom)
-	if err := s.savePolicy(&p); err != nil {
-		return err
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	if keepIPs || keepCountries {
+		// 设置页不回写可能已经过期的列表，取锁后合并最新的自动封禁。
+		old := s.PolicyCopy()
+		if keepIPs {
+			p.BlockIPs = old.BlockIPs
+		}
+		if keepCountries {
+			p.BlockCountries = old.BlockCountries
+		}
 	}
-	_, err := s.applyPolicy()
+	_, err := s.publish(&p, true)
 	return err
 }
 
@@ -313,7 +325,7 @@ func normalizePolicy(p *Policy) {
 		p.RealIPEnabled = true
 	}
 	seenRealIP := map[string]bool{}
-	var realIPFrom []string
+	realIPFrom := make([]string, 0, len(p.RealIPFrom))
 	for _, v := range p.RealIPFrom {
 		v = strings.TrimSpace(v)
 		if v == "" || seenRealIP[v] {
@@ -407,13 +419,6 @@ func validIPOrCIDR(v string) error {
 	return fmt.Errorf("invalid ip/cidr")
 }
 
-func (s *Service) inWhitelist(ip string) bool {
-	s.polMu.Lock()
-	wl := append([]string(nil), s.pol.Whitelist...)
-	s.polMu.Unlock()
-	return ipInList(ip, wl)
-}
-
 // ccThreshold 读取当前策略的 CC 速率阈值（r/s）；策略缺失或未配置时回落到默认值。
 func (s *Service) ccThreshold() int {
 	s.polMu.Lock()
@@ -439,223 +444,6 @@ func ipInList(ip string, wl []string) bool {
 		}
 	}
 	return false
-}
-
-// BlockBatch 规则引擎批量自动封禁：合并成一次写入 + 一次 reload。
-// 逐个封禁会让一轮命中触发 N 次 nginx reload，攻击期间 reload 本身就会变成负担。
-func (s *Service) BlockBatch(bans []autoBan) error {
-	if len(bans) == 0 {
-		return nil
-	}
-	now := time.Now()
-	s.polMu.Lock()
-	if s.pol == nil || !s.pol.AutoBan {
-		s.polMu.Unlock()
-		return nil
-	}
-	wl := append([]string(nil), s.pol.Whitelist...)
-	exists := map[string]bool{}
-	for _, b := range s.pol.BlockIPs {
-		exists[b.Value] = true
-	}
-	added := 0
-	skippedProtected := 0
-	for _, b := range bans {
-		if exists[b.IP] || ipInList(b.IP, wl) {
-			continue
-		}
-		if s.isProtectedProxy(b.IP) {
-			skippedProtected++
-			continue
-		}
-		s.pol.BlockIPs = append(s.pol.BlockIPs, Block{
-			Value: b.IP, Until: now.Add(60 * time.Minute),
-			Reason: b.Reason, CreatedAt: now, Auto: true,
-		})
-		exists[b.IP] = true
-		added++
-	}
-	warnProtected := false
-	if skippedProtected > 0 && now.Sub(s.protectWarnAt) > 10*time.Minute {
-		s.protectWarnAt = now
-		warnProtected = true
-	}
-	if added == 0 {
-		s.polMu.Unlock()
-		if warnProtected {
-			slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
-				"count", skippedProtected)
-		}
-		return nil
-	}
-	p := *s.pol
-	p.UpdatedAt = now
-	s.polMu.Unlock()
-	if warnProtected {
-		slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
-			"count", skippedProtected)
-	}
-	if err := s.savePolicy(&p); err != nil {
-		return err
-	}
-	_, err := s.applyPolicy()
-	return err
-}
-
-// BlockIP 封禁 IP/CIDR；minutes<=0 表示永久。auto=true 由规则引擎调用（默认 60 分钟）。
-func (s *Service) BlockIP(ip string, minutes int, reason string, auto bool) error {
-	ip = strings.TrimSpace(ip)
-	if err := validIPOrCIDR(ip); err != nil {
-		return fmt.Errorf("不是合法的 IP/CIDR")
-	}
-	if s.inWhitelist(strings.TrimSuffix(ip, "/32")) {
-		return fmt.Errorf("该地址在白名单中，拒绝封禁")
-	}
-	now := time.Now()
-	b := Block{Value: ip, Reason: reason, CreatedAt: now, Auto: auto}
-	if minutes > 0 {
-		b.Until = now.Add(time.Duration(minutes) * time.Minute)
-	}
-	s.polMu.Lock()
-	replaced := false
-	for i, old := range s.pol.BlockIPs {
-		if old.Value == ip {
-			s.pol.BlockIPs[i] = b
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		s.pol.BlockIPs = append(s.pol.BlockIPs, b)
-	}
-	p := *s.pol
-	p.UpdatedAt = now
-	s.polMu.Unlock()
-	if err := s.savePolicy(&p); err != nil {
-		return err
-	}
-	_, err := s.applyPolicy()
-	return err
-}
-
-func (s *Service) UnblockIP(ip string) error {
-	ip = strings.TrimSpace(ip)
-	s.polMu.Lock()
-	removed := false
-	var keep []Block
-	for _, b := range s.pol.BlockIPs {
-		if b.Value == ip {
-			removed = true
-			continue
-		}
-		keep = append(keep, b)
-	}
-	s.pol.BlockIPs = keep
-	p := *s.pol
-	p.UpdatedAt = time.Now()
-	s.polMu.Unlock()
-	if !removed {
-		return fmt.Errorf("未找到该封禁项")
-	}
-	if err := s.savePolicy(&p); err != nil {
-		return err
-	}
-	_, err := s.applyPolicy()
-	return err
-}
-
-// BlockCountry 按 ISO 国家码封禁：渲染时枚举 GeoIP 库中该国的全部 CIDR 段。
-func (s *Service) BlockCountry(code string, minutes int, reason string, auto bool) error {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	if len(code) != 2 {
-		return fmt.Errorf("国家码必须是两位 ISO 代码（如 RU/US/SG）")
-	}
-	if _, err := s.cidrsFor(code); err != nil {
-		return err
-	}
-	now := time.Now()
-	b := Block{Value: code, Reason: reason, CreatedAt: now, Auto: auto}
-	if minutes > 0 {
-		b.Until = now.Add(time.Duration(minutes) * time.Minute)
-	}
-	s.polMu.Lock()
-	replaced := false
-	for i, old := range s.pol.BlockCountries {
-		if old.Value == code {
-			s.pol.BlockCountries[i] = b
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		s.pol.BlockCountries = append(s.pol.BlockCountries, b)
-	}
-	p := *s.pol
-	p.UpdatedAt = now
-	s.polMu.Unlock()
-	if err := s.savePolicy(&p); err != nil {
-		return err
-	}
-	_, err := s.applyPolicy()
-	return err
-}
-
-func (s *Service) UnblockCountry(code string) error {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	s.polMu.Lock()
-	removed := false
-	var keep []Block
-	for _, b := range s.pol.BlockCountries {
-		if b.Value == code {
-			removed = true
-			continue
-		}
-		keep = append(keep, b)
-	}
-	s.pol.BlockCountries = keep
-	p := *s.pol
-	p.UpdatedAt = time.Now()
-	s.polMu.Unlock()
-	if !removed {
-		return fmt.Errorf("未找到该封禁项")
-	}
-	if err := s.savePolicy(&p); err != nil {
-		return err
-	}
-	_, err := s.applyPolicy()
-	return err
-}
-
-// expireBlocks 回收到期封禁，返回移除条数（由 tick 调用，随后重新下发）。
-func (s *Service) expireBlocks(now time.Time) int {
-	s.polMu.Lock()
-	n := 0
-	var ips []Block
-	for _, b := range s.pol.BlockIPs {
-		if !b.Until.IsZero() && b.Until.Before(now) {
-			n++
-			continue
-		}
-		ips = append(ips, b)
-	}
-	var cs []Block
-	for _, b := range s.pol.BlockCountries {
-		if !b.Until.IsZero() && b.Until.Before(now) {
-			n++
-			continue
-		}
-		cs = append(cs, b)
-	}
-	if n == 0 {
-		s.polMu.Unlock()
-		return 0
-	}
-	s.pol.BlockIPs, s.pol.BlockCountries = ips, cs
-	p := *s.pol
-	p.UpdatedAt = now
-	s.polMu.Unlock()
-	_ = s.savePolicy(&p)
-	return n
 }
 
 type cidrEntry struct {
@@ -819,7 +607,15 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 		c.WriteString("# 观察/停用模式：仅记录不拦截\n")
 	}
 	if p.CCEnabled {
-		fmt.Fprintf(&c, "limit_req zone=zjp_cc burst=%d nodelay;\n", p.CCBurst)
+		if p.CCBurst == 0 {
+			c.WriteString("limit_req zone=zjp_cc;\n")
+		} else {
+			fmt.Fprintf(&c, "limit_req zone=zjp_cc burst=%d nodelay;\n", p.CCBurst)
+		}
+	}
+	if s.cfg != nil && s.cfg.WAFSocket != "" {
+		// 首次发布前没有匹配的文件，原站点行为不变。
+		fmt.Fprintf(&c, "include %s;\n", filepath.ToSlash(filepath.Join(s.cfg.NginxPrefix, "zjp-security", "edge-*.inc")))
 	}
 	return b.String(), c.String(), warnings
 }
@@ -835,94 +631,6 @@ func geoEntry(v string) string {
 	return v + "/32"
 }
 
-// applyPolicy 渲染 → 原子写入两个文件 → nginx -t → reload（失败全部回滚）。
-func (s *Service) applyPolicy() (string, error) {
-	s.applyMu.Lock()
-	defer s.applyMu.Unlock()
-
-	s.polMu.Lock()
-	p := *s.pol
-	s.polMu.Unlock()
-
-	conf, inc, warnings := s.render(&p)
-	for _, w := range warnings {
-		slog.Warn("安全策略下发告警", "warn", w)
-	}
-	// 兜底把 include 注入所有已存在站点 conf：外部手工新增/迁移的站点也能被策略覆盖，
-	// 否则会出现「安全中心显示已封禁，但某个站点 conf 没 include，仍可访问」。
-	s.ensureIncludes()
-	incPath := filepath.Join(s.cfg.NginxPrefix, nginx.SecurityIncludeRel)
-	_, statErr := os.Stat(incPath)
-	hadPrevPolicy := statErr == nil
-	out, err := s.nginx.SaveFilesAndReload(map[string]string{
-		"conf.d/zjp-security.conf": conf,
-		nginx.SecurityIncludeRel:   inc,
-	})
-	if err != nil {
-		// 关键：失败时绝不能把 server.inc 改写成空策略。
-		//  - 若之前存在：SaveFilesAndReload 已把旧文件回滚回来，无需再动（再写就等于
-		//    把旧封禁清除，而下一次任意 reload 就会全量放行）。
-		//  - 若这是首次下发（文件不存在）：站点 conf 已被 ensureIncludes 注入 include，
-		//    必须留一个语法合法的占位，否则以后任何 reload 都因缺文件失败。
-		//    此时的占位只影响「尚未成功下发过策略」的实例，不会抹掉已有封禁。
-		if !hadPrevPolicy {
-			dir := filepath.Join(s.cfg.NginxPrefix, "zjp-security")
-			_ = os.MkdirAll(dir, 0o755)
-			ph := "# ZJPanel 安全策略尚未成功下发（占位，避免 nginx reload 因缺文件失败）\n" +
-				"geo $zjp_blocked { default 0; }\n"
-			if werr := os.WriteFile(incPath, []byte(ph), 0o644); werr != nil {
-				slog.Error("安全策略占位文件写入失败，后续 nginx reload 可能因缺文件报错", "err", werr)
-			}
-		} else {
-			slog.Error("安全策略下发失败，已保留上一份策略（当前封禁/限速仍然生效）", "err", err)
-		}
-		return out, err
-	}
-	v := s.withRealIPSupport(policyViewOf(&p))
-	if len(warnings) > 0 {
-		v.RealIPWarning = strings.Join(warnings, "；")
-	}
-	s.mu.Lock()
-	s.view = v
-	s.mu.Unlock()
-	return out, nil
-}
-
-// ensureIncludes 把安全 include 迁移进已存在的站点 conf（含高级模式手写 conf）。
-// 幂等；只在缺少 include 时插入一行，不改动其他内容。
-func (s *Service) ensureIncludes() {
-	dirs := []string{
-		filepath.Join(s.cfg.NginxPrefix, "sites-available"),
-		filepath.Join(s.cfg.NginxPrefix, "sites-enabled"),
-	}
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			// sites-enabled 里的软链指向 sites-available，跟随后会重复处理；
-			// 只处理“直接放在 enabled 目录里的真实文件”（常见于手工迁移的外部站点 conf）。
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") || e.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			p := filepath.Join(dir, e.Name())
-			b, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			content := string(b)
-			// 不在整份文件层面跳过：一个 conf 可能有 80/443 两个 server 块，
-			// 只保护了其中一个也要把另一个补上（EnsureSecurityInclude 按块幂等）。
-			upd := nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
-			if upd == content {
-				continue
-			}
-			_ = os.WriteFile(p, []byte(upd), 0o644)
-		}
-	}
-}
-
 // DryRunResult 封禁前预演：先看清会影响多少正常流量，再决定是否下手。
 type DryRunResult struct {
 	Kind         string  `json:"kind"`
@@ -934,61 +642,4 @@ type DryRunResult struct {
 	IPs          int64   `json:"ips"`
 	MatchedCIDRs int     `json:"matchedCidrs"`
 	Warning      string  `json:"warning"`
-}
-
-func (s *Service) DryRun(kind, value string) (*DryRunResult, error) {
-	value = strings.TrimSpace(value)
-	res := &DryRunResult{Kind: kind, Value: value, Minutes: 5}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.buckets) == 0 {
-		res.Warning = i18n.L("security.warn.dryrun_no_data", nil)
-		return res, nil
-	}
-
-	switch kind {
-	case "country":
-		code := strings.ToUpper(value)
-		if len(code) != 2 {
-			return nil, fmt.Errorf("国家码必须是两位 ISO 代码")
-		}
-		for _, b := range s.buckets {
-			res.Requests += b.countries[code]
-			res.OK += b.okCountries[code]
-			res.IPs += b.countryIPs[code]
-		}
-		cidrs, err := s.cidrsFor(code)
-		if err != nil {
-			return nil, err
-		}
-		res.MatchedCIDRs = len(cidrs)
-	case "ip":
-		if err := validIPOrCIDR(value); err != nil {
-			return nil, fmt.Errorf("不是合法的 IP/CIDR")
-		}
-		for _, b := range s.buckets {
-			res.Requests += b.ips[value]
-			res.IPs += 1
-		}
-	default:
-		return nil, fmt.Errorf("未知预演类型: %s", kind)
-	}
-	if res.Requests > 0 {
-		res.OKPct = float64(res.OK) * 100 / float64(res.Requests)
-	}
-	if kind == "country" && res.IPs > 0 {
-		res.IPs = int64(float64(res.IPs) / 300 * 60) // 粗估去重后的 1 分钟独立 IP
-		if res.IPs < 1 {
-			res.IPs = 1
-		}
-	}
-	switch {
-	case res.Requests == 0:
-		res.Warning = i18n.L("security.warn.dryrun_no_requests", nil)
-	case res.OKPct >= 30:
-		res.Warning = i18n.L("security.warn.dryrun_risky", map[string]any{"pct": fmt.Sprintf("%.0f", res.OKPct)})
-	default:
-		res.Warning = i18n.L("security.warn.dryrun_safe", nil)
-	}
-	return res, nil
 }

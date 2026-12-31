@@ -1,11 +1,4 @@
 <template>
-  <!-- 顶栏触发：常驻 WS 连接，运行中会话数作角标（与会话状态解耦，弹框开关不影响） -->
-  <a-badge :count="ops.running" :offset="[-2, 4]" size="small">
-    <a-button type="text" class="ops-btn" :title="t('opsagent.title')" @click="openWorkbench">
-      <RobotOutlined />
-    </a-button>
-  </a-badge>
-
   <a-modal
     v-model:open="ops.open"
     :width="isMobile ? '96%' : 1080"
@@ -41,6 +34,7 @@
           <b>{{ t('opsagent.title') }}</b>
           <small>{{ t('opsagent.subtitle') }}</small>
         </span>
+        <OpsRecords :session-id="ops.currentId" :last-run="ops.currentId ? ops.lastRuns[ops.currentId] : undefined" :running="!!curSession && ['running', 'waiting_confirm'].includes(curSession.status)" />
       </div>
     </template>
 
@@ -209,9 +203,21 @@
         <div v-for="card in approvalCards" :key="card.messageId" class="om-confirm">
           <div class="om-confirm-title"><ExclamationCircleOutlined /> {{ t('opsagent.confirm.pending') }}</div>
           <div class="om-confirm-tool"><span class="om-confirm-name">{{ card.toolName }}</span> <span class="om-confirm-args1">{{ t('opsagent.confirm.identity', { callId: card.callId, messageId: card.messageId }) }}</span></div>
-          <pre class="om-confirm-args">{{ prettyArgs(card.toolArgs) }}</pre>
+          <OpsChangeInfo v-if="card.plan" :change="card.plan" />
+          <details :open="!card.plan?.diff">
+            <summary>{{ t('opsRecords.args') }}</summary>
+            <pre class="om-confirm-args">{{ prettyArgs(card.toolArgs) }}</pre>
+          </details>
           <small>{{ t('opsagent.confirm.argsHint') }}</small>
-          <div class="om-confirm-actions">
+          <div v-if="revising" class="om-revision">
+            <a-textarea v-model:value="feedback" :maxlength="2000" :rows="2" :placeholder="t('opsRecords.reviseHint')" />
+            <div class="om-confirm-actions">
+              <a-button size="small" :disabled="deciding" @click="revising = false">{{ t('opsRecords.back') }}</a-button>
+              <a-button size="small" type="primary" :disabled="deciding || !feedback.trim()" @click="decide(card, false, $event, feedback.trim())">{{ t('opsRecords.requestRevision') }}</a-button>
+            </div>
+          </div>
+          <div v-else class="om-confirm-actions">
+            <a-button size="small" :disabled="deciding" @click="revising = true">{{ t('opsRecords.revise') }}</a-button>
             <a-button size="small" :disabled="deciding" @click="decide(card, false, $event)">{{ t('opsagent.confirm.decline') }}</a-button>
             <a-button size="small" type="primary" danger :disabled="deciding" @click="decide(card, true, $event)">{{ t('opsagent.confirm.approve') }}</a-button>
           </div>
@@ -631,10 +637,12 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { fmtDateTime, fmtNumber } from '../utils/format'
 import { useOpsAgent, OPS_MODE_OPTIONS, opsModeLabel, isSessionRead, attachmentUrl, isImageAttachment, DEFAULT_REASONING_EFFORTS, DEFAULT_REASONING_EFFORT, EFFORT_MODEL_DEFAULT, effortLabel, resolveEffort, type OpsSession, type OpsRewindResult, type OpsApproval, type OpsMode, type OpsToolInfo, type OpsQueueItem, type OpsDraft, type OpsComposerStash, type OpsAttachment, type OpsMessage, type OpsRef, type OpsRefKind, type OpsJob } from '../store/opsagent'
-import { wsTopic, get, http, fmtBytes } from '../api'
-import { usePolling } from '../composables/usePolling'
+import { get, http, fmtBytes } from '../api'
+import { usePageVisible, usePolling } from '../composables/usePolling'
 import { useTimelineScroll } from '../composables/useTimelineScroll'
 import { useConversationTurns } from '../composables/useConversationTurns'
+import OpsRecords from './opsagent/OpsRecords.vue'
+import OpsChangeInfo from './opsagent/OpsChangeInfo.vue'
 import OpsTurnGroup from './opsagent/OpsTurnGroup.vue'
 import OpsRewindNote from './opsagent/OpsRewindNote.vue'
 import OpsRefPicker from './opsagent/OpsRefPicker.vue'
@@ -899,7 +907,7 @@ const toggleSide = () => {
 }
 // 移动端左栏是浮层：选中/新建会话后自动收起，把整幅留给聊天列
 const pickSession = (id: number) => {
-  ops.selectSession(id)
+  void ops.selectSession(id).catch(() => message.error(t('common.loadFailed')))
   if (isMobile.value) sideOpen.value = false
 }
 
@@ -1286,11 +1294,17 @@ const approvalCards = computed(() => {
   return card ? [card] : []
 })
 const deciding = ref(false)
-async function decide(card: OpsApproval, approve: boolean, event: MouseEvent) {
+const revising = ref(false)
+const feedback = ref('')
+watch(() => approvalCards.value[0]?.messageId, () => {
+  revising.value = false
+  feedback.value = ''
+})
+async function decide(card: OpsApproval, approve: boolean, event: MouseEvent, revision?: string) {
   if (deciding.value || event.detail > 1) return
   deciding.value = true
   try {
-    await ops.confirm(card, approve)
+    await ops.confirm(card, approve, revision)
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('opsagent.confirm.submitFailed'))
   } finally {
@@ -1654,11 +1668,13 @@ async function removeDraft(d: OpsDraft) {
 async function openWorkbench() {
   ops.open = true
   await Promise.all([ops.fetchSessions(), ops.loadSettings(), loadHosts()])
-  if (ops.currentId == null && ops.sessions.length) ops.selectSession(ops.sessions[0].id)
-  // 会话在后台持续运行：重开工作台先全量回补当前会话（覆盖关闭/断连期间的缺帧），再贴底
-  if (ops.currentId != null) {
-    try { await Promise.all([ops.fetchMessages(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId)]) } catch { /* ignore */ }
-  }
+  if (!ops.open) return
+  try {
+    // 首次选中已加载队列、暂存、消息和后台任务；只有重开原会话才需要单独补齐。
+    const id = ops.currentId
+    if (id != null) await Promise.all([ops.fetchMessages(id), ops.fetchQueue(id), ops.fetchDrafts(id), ops.fetchJobs(id)])
+    else if (ops.sessions.length) await ops.selectSession(ops.sessions[0].id, true)
+  } catch { /* 回补失败保留已有消息 */ }
   backToLatest()
 }
 
@@ -1805,70 +1821,56 @@ watch(
   () => onContentChanged(),
 )
 
-// 常驻 WS：角标实时刷新，弹框开着时增量消息由 store upsert。
-// 重连成功后全量回补：断连期间可能错过 status 帧，仅靠后续增量会把会话卡在 running，
-// 表现为面板重启/网络闪断后仍一直显示「正在思考」。
-const stopWs = wsTopic('opsagent', (frame: any) => {
-  ops.onWsFrame(frame)
-}, false, {
-  onOpen: (reconnected) => { if (reconnected && ops.open) void resyncToLatest() },
-})
-usePolling(() => ops.fetchRunning(), 60000, { immediate: false })
-// WS 静默断连兜底：当前会话仍在运行/待确认时，定期回读详情，发现终态即刷新消息。
-usePolling(() => {
-  const s = curSession.value
-  if (ops.open && s && (s.status === 'running' || s.status === 'waiting_confirm')) return ops.fetchSessionDetail(s.id)
-  return undefined
-}, 30000, { immediate: false })
-// WS 静默断连兜底：后台命令运行期间定期回读任务表，任务完成/被终止时状态条能及时消失。
-usePolling(() => {
-  const sid = ops.currentId
-  if (!ops.open || sid == null) return undefined
-  const jobs = ops.jobs[sid] || []
-  if (jobs.some(j => j.status === 'running')) return ops.fetchJobs(sid)
-  return undefined
-}, 5000, { immediate: false })
+defineExpose({ openWorkbench, resyncToLatest, resume })
+// 隐藏工作台只暂停观察，角标和服务端任务不受影响。恢复首帧由下方的同步逻辑统一处理。
+const workbenchVisible = usePageVisible(() => ops.open)
+const fallback = { visible: workbenchVisible, immediate: false, resume: false }
+const sessionRunning = () => busySession.value
+const jobsRunning = () => curJobs.value.some(j => j.status === 'running')
+usePolling(() => ops.fetchSessionDetail(curSession.value!.id), 30000, { ...fallback, enabled: sessionRunning })
+usePolling(() => ops.fetchJobs(ops.currentId!), 5000, { ...fallback, enabled: jobsRunning })
 
-// 后台往返重同步：会话在服务端持续运行，页面隐藏期间 WS 可能断连丢帧（回来时间线缺内容/卡在旧位置）。
-// 回前台且工作台开着时回补实时消息，不打断历史阅读。
-let hiddenAt = 0
+// 长时间切到后台后，wsTopic 会重建连接。由 onOpen 补齐缺帧，连接迟迟未恢复时才走兜底。
+let resumeTimer: number | undefined
+function resume(reconnecting: boolean) {
+  if (reconnecting) {
+    window.clearTimeout(resumeTimer)
+    resumeTimer = window.setTimeout(resyncToLatest, 1000)
+    return
+  }
+  if (sessionRunning()) void ops.fetchSessionDetail(curSession.value!.id)
+  if (jobsRunning()) void ops.fetchJobs(ops.currentId!)
+}
+watch(workbenchVisible, visible => { if (!visible) window.clearTimeout(resumeTimer) })
 async function resyncToLatest() {
+  window.clearTimeout(resumeTimer)
+  if (!workbenchVisible.value) return
+  const id = ops.currentId
   try {
     const tasks: Promise<unknown>[] = [ops.fetchSessions()]
-    if (ops.currentId != null) tasks.push(ops.fetchMessages(ops.currentId), ops.fetchSessionDetail(ops.currentId), ops.fetchQueue(ops.currentId), ops.fetchDrafts(ops.currentId), ops.fetchJobs(ops.currentId))
+    if (id != null) tasks.push(
+      ops.fetchMessages(id), ops.fetchSessionDetail(id, 'resync'),
+      ops.fetchQueue(id), ops.fetchDrafts(id), ops.fetchJobs(id),
+    )
     await Promise.all(tasks)
   } catch { /* 网络失败保持现况，WS 重连后增量帧会继续补齐 */ }
-  if (!hasNewer.value) onContentChanged()
+  if (workbenchVisible.value && id === ops.currentId && !hasNewer.value) onContentChanged()
 }
-const onVisibility = () => {
-  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
-  const away = hiddenAt ? Date.now() - hiddenAt : 0
-  hiddenAt = 0
-  // 短暂切窗（<10s）不重复请求，长时间离开后补齐缺帧。
-  if (!ops.open || away < 10000) return
-  void resyncToLatest()
-}
-document.addEventListener('visibilitychange', onVisibility)
-
 const onResize = () => { isMobile.value = window.innerWidth < 768 }
 window.addEventListener('resize', onResize)
 onMounted(() => {
-  ops.fetchRunning()
   // 外部 MCP 同步状态：用于工具面板「尚未同步」提示（失败不打扰用户）
   void ops.loadExtMCP().catch(() => {})
   document.addEventListener('mousedown', onDocMousedown, true)
 })
 onUnmounted(() => {
-  stopWs()
-  document.removeEventListener('visibilitychange', onVisibility)
+  window.clearTimeout(resumeTimer)
   document.removeEventListener('mousedown', onDocMousedown, true)
   window.removeEventListener('resize', onResize)
 })
 </script>
 
 <style scoped>
-.ops-btn { padding: 0 8px; font-size: 15px; }
-
 /* ---- 主体布局 ---- */
 .om-body { display: flex; height: min(70vh, 640px); background: var(--surface-card, transparent); position: relative; }
 
@@ -2010,6 +2012,7 @@ onUnmounted(() => {
 
 /* 确认卡 */
 .om-confirm {
+  max-height: 42vh; overflow: auto; flex-shrink: 0;
   margin: 0 16px 10px; border: 1px solid rgba(245,158,11,.5); border-radius: 12px;
   background: rgba(245,158,11,.07); padding: 12px 14px;
   box-shadow: 0 6px 18px rgba(245,158,11,.12);
@@ -2027,7 +2030,7 @@ html[data-theme='dark'] .om-confirm-title { color: #fbbf24; }
   font-size: 12px; font-family: ui-monospace, Consolas, monospace; max-height: 130px; overflow: auto;
   white-space: pre-wrap; word-break: break-all;
 }
-.om-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.om-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
 /* ---- 输入区 composer ----
    与消息列同宽（860px）居中收窄，不再撑满整栏；textarea 固定 3 行起高 */

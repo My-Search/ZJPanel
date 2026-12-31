@@ -174,15 +174,17 @@ func (f *fakeCtx) RegisterRoute(string, string, http.HandlerFunc) {
 }
 func (f *fakeCtx) RegisterPublicRoute(string, string, http.HandlerFunc) {
 }
-func (f *fakeCtx) RegisterCron(string, func()) {}
-func (f *fakeCtx) RegisterMCPTool(string, string, map[string]any, func(map[string]any) (string, error)) {
+func (f *fakeCtx) RegisterCron(string, func())     {}
+func (f *fakeCtx) ReadFile(string) ([]byte, error) { return nil, fmt.Errorf("unused") }
+func (f *fakeCtx) WriteFile(string, []byte) error  { return fmt.Errorf("unused") }
+func (f *fakeCtx) Fetch(string, string, map[string]string, []byte) (int, []byte, error) {
+	return 0, nil, fmt.Errorf("unused")
 }
 func (f *fakeCtx) RegisterMCPToolWithOptions(string, string, map[string]any, sdk.MCPToolOptions, func(map[string]any) (string, error)) {
 }
-func (f *fakeCtx) RegisterMCPToolAlias(string, string, map[string]any) {}
-func (f *fakeCtx) RegisterInheritedMCP(sdk.InheritedMCP) error         { return nil }
-func (f *fakeCtx) SubscribeEvent(string, func(map[string]any))         {}
-func (f *fakeCtx) SetMenuBadge(int)                                    {}
+func (f *fakeCtx) RegisterInheritedMCP(sdk.InheritedMCP) error { return nil }
+func (f *fakeCtx) SubscribeEvent(string, func(map[string]any)) {}
+func (f *fakeCtx) SetMenuBadge(int)                            {}
 func (f *fakeCtx) RegisterDNSProvider(string, string, []sdk.FieldDef, func(map[string]string) (sdk.DNSProvider, error)) {
 }
 func (f *fakeCtx) RegisterDeployTarget(string, string, []sdk.FieldDef, func(sdk.DeployArgs) (string, error)) {

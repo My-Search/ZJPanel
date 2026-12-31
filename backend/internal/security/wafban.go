@@ -6,99 +6,108 @@ import (
 	"time"
 )
 
-// BanRequest 规则引擎（WAF）批量封禁请求。
 type BanRequest struct {
 	IP      string
-	Minutes int // <=0 视为永久（WAF 阶梯封禁不会传永久）
+	Minutes int
 	Reason  string
+	OnlyNew bool
+	Until   time.Time // 重试沿用首次命中的到期时间，避免因重试意外延长封禁
 }
 
-// BanAuto 批量下发自动封禁。
-//
-// 与逐条 BlockIP 的区别：同一批只在最后保存一次策略、触发一次 nginx reload。
-// 攻击期间一条命中一次 reload 会把 nginx 自己拖垮，这也是这里必须批量的原因。
-// 合并规则：同一 IP 已有更长剩余封禁则跳过，否则延长到期时间并刷新原因。
+func (s *Service) BlockBatch(bans []autoBan) error {
+	reqs := make([]BanRequest, 0, len(bans))
+	for _, b := range bans {
+		reqs = append(reqs, BanRequest{IP: b.IP, Reason: b.Reason, Minutes: 60, OnlyNew: true})
+	}
+	_, err := s.BanAuto(reqs)
+	return err
+}
+
 func (s *Service) BanAuto(reqs []BanRequest) (int, error) {
+	result, err := s.BanResults(reqs)
+	added := 0
+	for _, status := range result {
+		if status == "applied" || status == "submitted" || status == "configured" {
+			added++
+		}
+	}
+	return added, err
+}
+
+// 返回每个 IP 的实际下发结果，不将手动永久封禁或豁免计作本批成功。
+func (s *Service) BanResults(reqs []BanRequest) (map[string]string, error) {
+	result := map[string]string{}
 	if len(reqs) == 0 {
-		return 0, nil
+		return result, nil
 	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	p := s.PolicyCopy()
 	now := time.Now()
-	s.polMu.Lock()
-	// 自动封禁的唯一开关：WAF 与扫描/爆破检测都走这里，policy.autoBan 关闭时一律拒绝。
-	if s.pol == nil || !s.pol.AutoBan {
-		s.polMu.Unlock()
-		return 0, nil
-	}
-	wl := append([]string(nil), s.pol.Whitelist...)
+	changed := false
 	exists := map[string]int{}
-	for i, b := range s.pol.BlockIPs {
+	for i, b := range p.BlockIPs {
 		exists[b.Value] = i
 	}
-	added := 0
-	changed := false
-	skippedProtected := 0
 	for _, r := range reqs {
 		ip := strings.TrimSpace(r.IP)
-		if ip == "" || ipInList(ip, wl) {
+		if !p.AutoBan {
+			result[ip] = "observe"
 			continue
 		}
-		if err := validIPOrCIDR(ip); err != nil {
+		if validIPOrCIDR(ip) != nil || ipInList(ip, p.Whitelist) || s.isProtectedProxy(ip) {
+			result[ip] = "exempt"
+			if s.isProtectedProxy(ip) && now.Sub(s.protectWarnAt) > 10*time.Minute {
+				s.protectWarnAt = now
+				slog.Warn("已拒绝自动封禁 CDN/反代节点地址，请检查真实 IP 还原")
+			}
 			continue
 		}
-		// CDN/反代节点地址永远不自动封：realip 未生效时日志里全是 CF 边缘 IP，
-		// 写进 geo 会在下一次 reload 后切断所有 CF 站点。人工封禁不受此限制。
-		if s.isProtectedProxy(ip) {
-			skippedProtected++
+		until := r.Until
+		if !until.IsZero() && !until.After(now) {
+			result[ip] = "cancelled"
 			continue
 		}
-		var until time.Time
-		if r.Minutes > 0 {
+		if until.IsZero() && r.Minutes > 0 {
 			until = now.Add(time.Duration(r.Minutes) * time.Minute)
 		}
-		if idx, ok := exists[ip]; ok {
-			old := s.pol.BlockIPs[idx]
-			if old.Until.IsZero() {
-				continue // 已有人工永久封禁，自动封禁不能把它缩短成临时封禁
+		if i, ok := exists[ip]; ok {
+			old := p.BlockIPs[i]
+			if r.OnlyNew || old.Until.IsZero() || until.IsZero() || !old.Until.Before(until) {
+				result[ip] = "existing"
+				continue
 			}
-			if until.IsZero() || old.Until.After(until) {
-				continue // 已有更长的封禁，不用改
-			}
-			s.pol.BlockIPs[idx].Until = until
-			s.pol.BlockIPs[idx].Reason = r.Reason
-			changed = true
-			continue
+			p.BlockIPs[i].Until = until
+			p.BlockIPs[i].Reason = r.Reason
+		} else {
+			exists[ip] = len(p.BlockIPs)
+			p.BlockIPs = append(p.BlockIPs, Block{Value: ip, Until: until, Reason: r.Reason, CreatedAt: now, Auto: true})
 		}
-		s.pol.BlockIPs = append(s.pol.BlockIPs, Block{
-			Value: ip, Until: until, Reason: r.Reason, CreatedAt: now, Auto: true,
-		})
-		exists[ip] = len(s.pol.BlockIPs) - 1
-		added++
 		changed = true
-	}
-	warnProtected := false
-	if skippedProtected > 0 && now.Sub(s.protectWarnAt) > 10*time.Minute {
-		s.protectWarnAt = now
-		warnProtected = true
+		result[ip] = "submitted"
+		if !p.Enabled || p.Observe || !s.nginx.Available() {
+			result[ip] = "configured"
+		}
 	}
 	if !changed {
-		s.polMu.Unlock()
-		if warnProtected {
-			slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
-				"count", skippedProtected)
-		}
-		return 0, nil
+		return result, nil
 	}
-	p := *s.pol
 	p.UpdatedAt = now
-	s.polMu.Unlock()
-
-	if warnProtected {
-		slog.Warn("已拒绝自动封禁 CDN/反代节点地址：请检查真实 IP 还原是否生效",
-			"count", skippedProtected)
+	if _, err := s.publish(&p, true); err != nil {
+		for ip, status := range result {
+			if status == "submitted" || status == "configured" {
+				result[ip] = "failed"
+			}
+		}
+		return result, err
 	}
-	if err := s.savePolicy(&p); err != nil {
-		return added, err
+	// 只有带探针的部署且整个事务成功，才将下发升级为已核验加载。
+	if s.cfg.WAFSocket != "" {
+		for ip, status := range result {
+			if status == "submitted" {
+				result[ip] = "applied"
+			}
+		}
 	}
-	_, err := s.applyPolicy()
-	return added, err
+	return result, nil
 }

@@ -17,6 +17,7 @@ type Config struct {
 	NginxLogsDir     string   // nginx 日志目录
 	NginxHTMLDir     string   // nginx 默认页目录
 	NginxBin         string   // nginx 可执行文件（默认 "nginx"，走 PATH）
+	WAFSocket        string   // 独立 Coraza worker 的本机 socket；未配置时保留日志检测模式
 	ComposeRoot      string   // docker-compose 项目扫描根目录
 	UpdateURL        string   // 版本清单 URL（检查更新）
 	DeployDir        string   // 面板自身 compose 部署目录（宿主机路径），容器自更新据此改写镜像 tag
@@ -73,6 +74,7 @@ func LoadConfig() *Config {
 		NginxLogsDir:     env("ZJPANEL_NGINX_LOGS", "/var/log/nginx"),
 		NginxHTMLDir:     env("ZJPANEL_NGINX_HTML", "/usr/share/nginx/html"),
 		NginxBin:         env("ZJPANEL_NGINX_BIN", "nginx"),
+		WAFSocket:        env("ZJPANEL_WAF_SOCKET", ""),
 		ComposeRoot:      env("ZJPANEL_COMPOSE_ROOT", "/compose"),
 		UpdateURL:        env("ZJPANEL_UPDATE_URL", "https://api.github.com/repos/My-Search/ZJPanel/releases/latest"),
 		DeployDir:        env("ZJPANEL_DEPLOY_DIR", ""),

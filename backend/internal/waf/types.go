@@ -85,7 +85,8 @@ type Hit struct {
 	RuleName string    `json:"ruleName"`
 	Category string    `json:"category"`
 	Severity string    `json:"severity"`
-	Action   string    `json:"action"` // 实际生效动作（已被 blockMode 归一）
+	Action   string    `json:"action"`  // 规则意图，不代表 Nginx 实际拦截
+	Outcome  string    `json:"outcome"` // 历史日志没有回执，空值表示未知
 	Site     string    `json:"site,omitempty"`
 	IP       string    `json:"ip"`
 	Country  string    `json:"country,omitempty"`
@@ -115,6 +116,10 @@ type BanRequest struct {
 	IP      string
 	Minutes int
 	Reason  string
+	HitID   uint
+	Attempt int
+	At      time.Time
+	RuleID  string
 }
 
 // BanFunc 封禁下发回调（boot 注入，实际落到 security.Service.BanAuto）。

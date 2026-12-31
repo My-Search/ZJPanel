@@ -340,6 +340,7 @@ func (j *commandJob) finish(exit int, runErr error) {
 				"status": j.row.Status, "exit_code": j.row.ExitCode, "output": j.row.Output,
 				"error": j.row.Error, "finished_at": j.row.FinishedAt, "updated_at": now,
 			})
+		j.svc.recordCommand(j.call, j.row.Status, j.row.ExitCode)
 		// 回写原工具行必须在解锁前完成：解锁后 snapshotView 立刻对外暴露终态，
 		// 并发 await 会马上读取原工具行并标记已通知；若此时还没回写，读到的仍是「已转后台」的旧内容。
 		if background {
@@ -388,6 +389,7 @@ func (j *commandJob) cancel(reason string) bool {
 			"status": "cancelled", "output": j.row.Output, "error": reason,
 			"finished_at": &now, "notified_at": &now, "updated_at": now,
 		})
+	j.svc.recordCommand(j.call, j.row.Status, j.row.ExitCode)
 	j.writeBackgroundResult(view)
 	j.mu.Unlock()
 	if j.proc != nil {
@@ -473,6 +475,12 @@ func (s *Service) writeCallOrStop(call registeredCall, content, meta string) boo
 
 // execHostExec 复用已领取的工具行。超时转后台时返回回执，后台完成后仍回写同一行。
 func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context.Context, call registeredCall) bool {
+	started := false
+	defer func() {
+		if !started {
+			s.recordCommand(call, "failed", -1)
+		}
+	}()
 	var in struct {
 		HostID     uint   `json:"hostId"`
 		Command    string `json:"command"`
@@ -515,7 +523,8 @@ func (s *Service) execHostExec(id uint, sess *model.OpsAgentSession, ctx context
 	if err != nil {
 		return s.writeCallOrStop(call, "错误: "+err.Error(), metaToolJSON(call.ID))
 	}
-	s.audit("opsagent.host_exec", fmt.Sprintf("host=%d wait=%ds cmd=%s", hostID, waitSec, trunc(command, 200)))
+	started = true
+	s.audit("opsagent.host_exec", fmt.Sprintf("session=%d message=%d host=%d wait=%ds cmd=%s", sess.ID, call.RowID, hostID, waitSec, trunc(displayLines(command), 200)))
 	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
 	defer timer.Stop()
 	var view JobView

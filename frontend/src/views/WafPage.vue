@@ -6,8 +6,11 @@
         v-if="snap.level === 'critical'"
         type="error" show-icon banner class="banner"
         :message="t('waf.banner.highRisk', { health: snap.health, active: snap.active })"
-        :description="t('waf.banner.highRiskDesc')"
-      />
+      >
+        <template #action>
+          <a-button size="small" @click="tab = 'overview'">{{ t('waf.tab.overview') }}</a-button>
+        </template>
+      </a-alert>
       <a-alert
         v-else-if="snap.level === 'warn'"
         type="warning" show-icon banner class="banner"
@@ -17,7 +20,6 @@
         v-else-if="blockReason"
         type="warning" show-icon banner class="banner"
         :message="t('waf.banner.blockReason', { reason: blockReason })"
-        :description="t('waf.banner.blockReasonDesc')"
       >
         <template #action>
           <a-button size="small" @click="tab = 'policy'">{{ t('waf.banner.adjustPolicy') }}</a-button>
@@ -29,7 +31,7 @@
         <a-col :xs="12" :md="6">
           <a-card size="small" class="stat">
             <div class="stat-label">{{ t('waf.stat.health') }}</div>
-            <div class="stat-value" :style="{ color: healthColor }">{{ snap.health ?? 100 }}<span class="unit">/100</span></div>
+            <div class="stat-value" :style="{ color: healthColor }">{{ snap.health ?? '—' }}<span class="unit">/100</span></div>
             <div class="stat-sub">{{ levelText }}</div>
           </a-card>
         </a-col>
@@ -58,8 +60,7 @@
         </a-col>
       </a-row>
 
-      <a-tabs v-model:activeKey="tab" class="waf-tabs" @change="onTabChange">
-        <!-- ============ 安全态势：实时监控与封禁处置 ============ -->
+      <a-tabs :activeKey="tab" class="waf-tabs" @update:activeKey="onTabChange">
         <a-tab-pane key="overview" :tab="t('waf.tab.overview')">
           <div class="tab-body">
             <a-row :gutter="12">
@@ -77,7 +78,6 @@
                     <a-descriptions-item :label="t('waf.overview.inBandwidth')">{{ fmtBps(l4.rxBps) }}</a-descriptions-item>
                     <a-descriptions-item :label="t('waf.overview.acceptOverflow')">{{ fmtNum(l4.overflows) }}</a-descriptions-item>
                   </a-descriptions>
-                  <div class="hint">{{ t('waf.overview.kernelHint') }}</div>
                 </a-card>
               </a-col>
             </a-row>
@@ -140,17 +140,18 @@
 
             <a-row :gutter="12">
               <a-col :xs="24" :lg="12">
-                <a-card size="small" :title="t('waf.manual.title')">
-                  <a-space direction="vertical" style="width: 100%">
-                    <a-input-group compact>
-                      <a-input v-model:value="ipInput" :placeholder="t('waf.manual.ipPlaceholder')" style="width: calc(100% - 180px)" />
-                      <a-select v-model:value="ipMinutes" style="width: 90px">
-                        <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
-                      </a-select>
-                      <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
-                    </a-input-group>
-                    <div class="hint">{{ t('waf.manual.hint') }}</div>
-                  </a-space>
+                <a-card size="small">
+                  <template #title>
+                    {{ t('waf.manual.title') }}
+                    <HelpTip :text="t('waf.manual.hint')" />
+                  </template>
+                  <a-input-group compact>
+                    <a-input v-model:value="ipInput" :placeholder="t('waf.manual.ipPlaceholder')" style="width: calc(100% - 180px)" />
+                    <a-select v-model:value="ipMinutes" style="width: 90px">
+                      <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
+                    </a-select>
+                    <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
+                  </a-input-group>
                 </a-card>
               </a-col>
               <a-col :xs="24" :lg="12">
@@ -176,7 +177,10 @@
           </div>
         </a-tab-pane>
 
-        <!-- ============ 策略与规则：检测（WAF）→ 自动封禁 → 下发（安全中心） ============ -->
+        <a-tab-pane key="edge" :tab="t('waf.tab.edge')">
+          <WafInline :active="tab === 'edge'" />
+        </a-tab-pane>
+
         <a-tab-pane key="policy" :tab="t('waf.tab.policy')">
           <div class="tab-body">
             <div class="pipeline">
@@ -185,156 +189,128 @@
                 <span v-if="i > 0" class="pipe-arrow">→</span>
                 <span class="pipe-node" :class="node.state"><i class="pipe-dot"></i>{{ node.label }} · {{ node.text }}</span>
               </template>
-              <span class="pipe-hint">{{ t('waf.pipeline.hint') }}</span>
+              <HelpTip :text="t('waf.pipeline.hint')" />
             </div>
 
-            <a-card size="small" :title="t('waf.settings.title')" :body-style="{ paddingTop: '12px' }">
-              <template #extra>
-                <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? t('waf.mode.detecting') : t('waf.mode.closed') }}</a-tag>
-              </template>
-              <a-form layout="vertical" :model="form">
-                <a-row :gutter="16">
-                  <a-col :xs="12" :md="4">
-                    <a-form-item :label="t('waf.settings.enabled')">
-                      <a-switch v-model:checked="form.enabled" :checked-children="t('waf.pipeline.on')" :un-checked-children="t('waf.pipeline.off')" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="5">
-                    <a-form-item :label="t('waf.settings.hitMode')">
-                      <a-radio-group v-model:value="form.blockMode">
-                        <a-radio-button value="observe">{{ t('waf.mode.observe') }}</a-radio-button>
-                        <a-radio-button value="block">{{ t('waf.mode.block') }}</a-radio-button>
-                      </a-radio-group>
-                      <div class="hint">{{ t('waf.settings.observeHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="5">
-                    <a-form-item :label="t('waf.settings.banResetHours')">
-                      <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
-                      <div class="hint">{{ t('waf.settings.banResetHoursHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="24" :md="10">
-                    <a-form-item :label="t('waf.settings.banLadder')">
-                      <a-input v-model:value="ladderText" placeholder="10,60,1440" />
-                      <div class="hint">{{ t('waf.settings.banLadderHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :xs="24" :md="18">
-                    <a-form-item :label="t('waf.settings.exempt')">
-                      <a-textarea v-model:value="exemptText" :rows="3" placeholder="127.0.0.1&#10;::1&#10;10.0.0.0/8" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="24" :md="6">
-                    <a-form-item label=" ">
-                      <a-space direction="vertical">
-                        <a-button type="primary" :loading="savingWaf" @click="saveSettings">{{ t('waf.settings.save') }}</a-button>
-                        <div class="hint">{{ t('waf.settings.exemptHint') }}</div>
-                      </a-space>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-              </a-form>
-            </a-card>
+            <a-row :gutter="12">
+              <a-col :xs="24" :lg="12">
+                <a-card size="small" :title="t('waf.settings.title')" :body-style="{ paddingTop: '12px' }">
+                  <template #extra>
+                    <a-tag :color="cfg.settings.enabled ? 'green' : 'default'">{{ cfg.settings.enabled ? t('waf.mode.detecting') : t('waf.mode.closed') }}</a-tag>
+                  </template>
+                  <a-form layout="vertical" :model="form">
+                    <div class="form-grid">
+                      <a-form-item :label="t('waf.settings.enabled')">
+                        <a-switch v-model:checked="form.enabled" :checked-children="t('waf.pipeline.on')" :un-checked-children="t('waf.pipeline.off')" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.settings.hitMode') }}<HelpTip :text="t('waf.settings.observeHint')" /></template>
+                        <a-radio-group v-model:value="form.blockMode">
+                          <a-radio-button value="observe">{{ t('waf.mode.observe') }}</a-radio-button>
+                          <a-radio-button value="block">{{ t('waf.mode.block') }}</a-radio-button>
+                        </a-radio-group>
+                      </a-form-item>
+                    </div>
+                    <a-collapse ghost class="sub-collapse">
+                      <a-collapse-panel key="adv" :header="t('waf.settings.advanced')">
+                        <div class="form-grid">
+                          <a-form-item>
+                            <template #label>{{ t('waf.settings.banResetHours') }}<HelpTip :text="t('waf.settings.banResetHoursHint')" /></template>
+                            <a-input-number v-model:value="form.banResetHours" :min="1" :max="720" style="width: 100%" />
+                          </a-form-item>
+                          <a-form-item>
+                            <template #label>{{ t('waf.settings.banLadder') }}<HelpTip :text="t('waf.settings.banLadderHint')" /></template>
+                            <a-input v-model:value="ladderText" placeholder="10,60,1440" />
+                          </a-form-item>
+                        </div>
+                        <a-form-item>
+                          <template #label>{{ t('waf.settings.exempt') }}<HelpTip :text="t('waf.settings.exemptHint')" /></template>
+                          <a-textarea v-model:value="exemptText" :rows="3" placeholder="127.0.0.1&#10;::1&#10;10.0.0.0/8" />
+                        </a-form-item>
+                      </a-collapse-panel>
+                    </a-collapse>
+                    <a-button type="primary" :loading="savingWaf" @click="saveSettings">{{ t('waf.settings.save') }}</a-button>
+                  </a-form>
+                </a-card>
+              </a-col>
 
-            <a-card size="small" :title="t('waf.enforce.title')" :body-style="{ paddingTop: '12px' }">
-              <template #extra>
-                <a-tag :color="!pol.enabled ? 'default' : pol.observe ? 'orange' : 'red'">{{ enforceText }}</a-tag>
-              </template>
-              <a-form layout="vertical">
-                <a-row :gutter="16">
-                  <a-col :xs="12" :md="4">
-                    <a-form-item :label="t('waf.enforce.enable')">
-                      <a-switch v-model:checked="pol.enabled" />
-                      <div class="hint">{{ t('waf.enforce.enableHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="4">
-                    <a-form-item :label="t('waf.enforce.observe')">
-                      <a-switch v-model:checked="pol.observe" />
-                      <div class="hint">{{ t('waf.enforce.observeHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="6">
-                    <a-form-item :label="t('waf.enforce.autoBan')">
-                      <a-switch v-model:checked="pol.autoBan" />
-                      <div class="hint">{{ t('waf.enforce.autoBanHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="4">
-                    <a-form-item :label="t('waf.enforce.cc')">
-                      <a-switch v-model:checked="pol.ccEnabled" />
-                      <div class="hint">{{ t('waf.enforce.ccHint') }}</div>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="3">
-                    <a-form-item :label="t('waf.enforce.ccRate')">
-                      <a-input-number v-model:value="pol.ccRate" :min="1" :max="2000" style="width: 100%" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="3">
-                    <a-form-item :label="t('waf.enforce.ccBurst')">
-                      <a-input-number v-model:value="pol.ccBurst" :min="0" :max="2000" style="width: 100%" />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :xs="24" :md="18">
-                    <a-form-item :label="t('waf.enforce.whitelist')">
-                      <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :xs="24" :md="6">
-                    <a-form-item label=" ">
-                      <a-space direction="vertical">
-                        <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
-                        <div class="hint">{{ t('waf.enforce.saveHint') }}</div>
-                      </a-space>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-              </a-form>
-            </a-card>
+              <a-col :xs="24" :lg="12">
+                <a-card size="small" :title="t('waf.enforce.title')" :body-style="{ paddingTop: '12px' }">
+                  <template #extra>
+                    <a-tag :color="!pol.enabled ? 'default' : pol.observe ? 'orange' : 'red'">{{ enforceText }}</a-tag>
+                  </template>
+                  <a-form layout="vertical">
+                    <div class="form-grid four">
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.enable') }}<HelpTip :text="t('waf.enforce.enableHint')" /></template>
+                        <a-switch v-model:checked="pol.enabled" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.observe') }}<HelpTip :text="t('waf.enforce.observeHint')" /></template>
+                        <a-switch v-model:checked="pol.observe" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.autoBan') }}<HelpTip :text="t('waf.enforce.autoBanHint')" /></template>
+                        <a-switch v-model:checked="pol.autoBan" />
+                      </a-form-item>
+                      <a-form-item>
+                        <template #label>{{ t('waf.enforce.cc') }}<HelpTip :text="t('waf.enforce.ccHint')" /></template>
+                        <a-switch v-model:checked="pol.ccEnabled" />
+                      </a-form-item>
+                      <a-form-item :label="t('waf.enforce.ccRate')">
+                        <a-input-number v-model:value="pol.ccRate" :min="1" :max="2000" style="width: 100%" />
+                      </a-form-item>
+                      <a-form-item :label="t('waf.enforce.ccBurst')">
+                        <a-input-number v-model:value="pol.ccBurst" :min="0" :max="2000" style="width: 100%" />
+                      </a-form-item>
+                    </div>
+                    <a-collapse ghost class="sub-collapse">
+                      <a-collapse-panel key="wl" :header="t('waf.enforce.advanced')">
+                        <a-form-item>
+                          <template #label>{{ t('waf.enforce.whitelist') }}<HelpTip :text="t('waf.enforce.saveHint')" /></template>
+                          <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
+                        </a-form-item>
+                      </a-collapse-panel>
+                    </a-collapse>
+                    <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
+                  </a-form>
+                </a-card>
+              </a-col>
+            </a-row>
 
-            <a-card size="small" :title="t('waf.realIp.title')" :body-style="{ paddingTop: '12px' }">
-              <template #extra>
-                <a-tag v-if="!pol.realIpEnabled" color="default">{{ t('waf.mode.closed') }}</a-tag>
-                <a-tag v-else-if="realIpSupported === false" color="red">{{ t('waf.realIp.unsupported') }}</a-tag>
-                <a-tag v-else-if="realIpSupported === true" color="green">{{ t('waf.realIp.supported') }}</a-tag>
-                <a-tag v-else color="default">{{ t('waf.realIp.probing') }}</a-tag>
-              </template>
-              <a-alert
-                v-if="pol.realIpEnabled && realIpSupported === false"
-                type="warning" show-icon style="margin-bottom: 12px"
-                :message="t('waf.realIp.unsupportedMsg')"
-                :description="t('waf.realIp.unsupportedDesc')"
-              />
-              <a-form layout="vertical">
-                <a-row :gutter="16">
-                  <a-col :xs="12" :md="4">
-                    <a-form-item :label="t('waf.realIp.enable')">
+            <a-collapse class="mod-collapse">
+              <a-collapse-panel key="realip">
+                <template #header>
+                  {{ t('waf.realIp.title') }}
+                  <a-tag v-if="!pol.realIpEnabled" color="default" class="tag-inline">{{ t('waf.mode.closed') }}</a-tag>
+                  <a-tag v-else-if="realIpSupported === false" color="red" class="tag-inline">{{ t('waf.realIp.unsupported') }}</a-tag>
+                  <a-tag v-else-if="realIpSupported === true" color="green" class="tag-inline">{{ t('waf.realIp.supported') }}</a-tag>
+                  <a-tag v-else color="default" class="tag-inline">{{ t('waf.realIp.probing') }}</a-tag>
+                </template>
+                <a-alert
+                  v-if="pol.realIpEnabled && realIpSupported === false"
+                  type="warning" show-icon style="margin-bottom: 12px"
+                  :message="t('waf.realIp.unsupportedMsg')"
+                />
+                <a-form layout="vertical">
+                  <div class="form-grid">
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.enable') }}<HelpTip :text="t('waf.realIp.enableHint')" /></template>
                       <a-switch v-model:checked="pol.realIpEnabled" />
-                      <div class="hint">{{ t('waf.realIp.enableHint') }}</div>
                     </a-form-item>
-                  </a-col>
-                  <a-col :xs="12" :md="8">
-                    <a-form-item :label="t('waf.realIp.header')">
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.header') }}<HelpTip :text="t('waf.realIp.headerHint')" /></template>
                       <a-input v-model:value="pol.realIpHeader" placeholder="CF-Connecting-IP" />
-                      <div class="hint">{{ t('waf.realIp.headerHint') }}</div>
                     </a-form-item>
-                  </a-col>
-                  <a-col :xs="24" :md="12">
-                    <a-form-item :label="t('waf.realIp.cidrs')">
-                      <a-textarea v-model:value="realIpFromText" :rows="3" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
-                      <div class="hint">{{ t('waf.realIp.cidrsHint') }}</div>
+                    <a-form-item>
+                      <template #label>{{ t('waf.realIp.cidrs') }}<HelpTip :text="t('waf.realIp.cidrsHint')" /></template>
+                      <a-textarea v-model:value="realIpFromText" :rows="2" placeholder="173.245.48.0/20&#10;104.16.0.0/13" />
                     </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
-              </a-form>
-            </a-card>
+                  </div>
+                  <a-button type="primary" :loading="savingPolicy" @click="savePolicy">{{ t('waf.enforce.save') }}</a-button>
+                </a-form>
+              </a-collapse-panel>
+            </a-collapse>
 
             <a-card size="small" :title="t('waf.rules.title', { n: cfg.rules.length })" :body-style="{ padding: '0 8px 8px' }">
               <template #extra>
@@ -380,15 +356,31 @@
           </div>
         </a-tab-pane>
 
-        <!-- ============ 攻击日志：规则命中证据与快速封禁 ============ -->
-        <a-tab-pane key="hits" :tab="t('waf.tab.hits', { n: fmtCount(stats.hits) })">
-          <div class="tab-body">
+        <a-tab-pane key="logs">
+          <template #tab>
+            <a-dropdown v-model:open="logsDropdownOpen" :trigger="['click']">
+              <span class="logs-tab-label" @click.stop>
+                {{ t('waf.tab.logs') }}
+                <a-tag v-if="logsSubLabel" class="logs-tab-tag">{{ logsSubLabel }}</a-tag>
+                <DownOutlined class="logs-tab-caret" />
+              </span>
+              <template #overlay>
+                <a-menu @click="onLogsMenuClick">
+                  <a-menu-item v-for="p in logsMenuPages" :key="p.key">{{ p.label }}</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
+          </template>
+          <div v-if="logsSub === 'edge'" class="tab-body">
+            <WafEdgeLogs :active="tab === 'logs' && logsSub === 'edge'" />
+          </div>
+          <div v-else-if="logsSub === 'hits'" class="tab-body">
             <a-card size="small" :body-style="{ padding: '8px 8px 8px' }">
               <div class="hits-bar">
                 <a-select v-model:value="filter.category" :options="catOptions" style="width: 150px" allow-clear :placeholder="t('waf.hits.categoryAll')" @change="loadHits(true)" />
                 <a-input v-model:value="filter.ip" :placeholder="t('waf.hits.ipFilter')" style="width: 180px" allow-clear @press-enter="loadHits(true)" />
                 <a-button @click="loadHits(true)">{{ t('waf.hits.query') }}</a-button>
-                <span class="dim">{{ t('waf.hits.hint') }}</span>
+                <HelpTip :text="t('waf.hits.hint')" />
                 <span v-if="stats.hits > HITS_LIMIT" class="dim cap-hint">
                   {{ t('waf.hits.capHint', { total: fmtCount(stats.hits), limit: HITS_LIMIT }) }}
                 </span>
@@ -415,8 +407,8 @@
                     <div v-if="record.snippet" class="snippet" :title="record.snippet">{{ record.snippet }}</div>
                   </template>
                   <template v-else-if="column.key === 'action'">
-                    <a-tag :color="record.action === 'block' ? 'red' : 'orange'">{{ record.action === 'block' ? t('waf.mode.block') : t('waf.mode.observe') }}</a-tag>
-                    <a v-if="record.ip" class="mini-act" @click="askBlock(record.ip)">{{ t('waf.action.block') }}</a>
+                    <a-tag :color="record.outcome === 'failed' ? 'error' : 'default'">{{ t('edge.outcome.' + (record.outcome || 'unknown')) }}</a-tag>
+                    <a v-if="record.ip" class="mini-act" @click="askBlockIp(record.ip, t('waf.reason.wafManual'), 1440)">{{ t('waf.action.block') }}</a>
                   </template>
                 </template>
               </a-table>
@@ -491,7 +483,6 @@
               </a-form-item>
             </a-col>
           </a-row>
-          <div class="hint">{{ t('waf.add.hint') }}</div>
         </a-form>
       </a-modal>
     </div>
@@ -499,8 +490,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
+import { DownOutlined } from '@ant-design/icons-vue'
+import WafInline from '../components/WafInline.vue'
+import WafEdgeLogs from '../components/WafEdgeLogs.vue'
+import HelpTip from '../shared/ui/HelpTip.vue'
 import { useI18n } from 'vue-i18n'
 import { del, fmtBytes, getQuiet, post, put, wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
@@ -508,13 +503,13 @@ import { fmtDateTime, fmtNumber } from '../utils/format'
 import { intlLocale } from '../i18n'
 import { timezoneOption } from '../utils/timezone'
 
+type PageTab = 'overview' | 'edge' | 'policy' | 'logs'
+
 const { t } = useI18n()
 
 interface Rule { id: string; name: string; category: string; severity: string; action: string; scope?: string[]; pattern?: string; enabled: boolean; builtin: boolean; desc?: string }
 interface Settings { enabled: boolean; blockMode: string; banLadder: number[]; banResetHours: number; exempt: string[] }
-interface Hit { time: string; ruleId: string; ruleName: string; category: string; severity: string; action: string; site?: string; ip: string; country?: string; method?: string; path: string; snippet?: string; ua?: string; count: number }
-
-type TabKey = 'overview' | 'policy' | 'hits'
+interface LogHit { time: string; ruleId?: string; ruleName: string; category: string; ip: string; site?: string; country?: string; method?: string; path: string; snippet?: string; count: number; outcome?: string }
 
 // ---- 安全中心（nginx 侧态势与封禁下发） ----
 const snap = ref<any>({ status: {}, events: [], topCountries: [], topIps: [], l4: {}, policy: {} })
@@ -548,8 +543,27 @@ const filter = reactive<{ category?: string; ip: string }>({ category: undefined
 // ---- 页面状态 ----
 const loading = ref(true)
 const ready = ref(false)
-const tab = ref<TabKey>('overview')
+const tab = ref<PageTab>('overview')
 const rpsBox = ref<HTMLElement | null>(null)
+
+// ---- 「防护日志」下拉 Tab：实时防护日志 / 访问日志命中，行为对齐设置里的「Agent运维」 ----
+const logsSub = ref<'' | 'edge' | 'hits'>('')
+const logsDropdownOpen = ref(false)
+const logsPages = computed(() => [
+  { key: 'edge', label: t('waf.tab.edgeLogs') },
+  { key: 'hits', label: t('waf.tab.hits', { n: fmtCount(stats.hits) }) },
+])
+const logsSubLabel = computed(() => logsPages.value.find(p => p.key === logsSub.value)?.label || '')
+const logsMenuPages = computed(() => logsPages.value.filter(p => p.key !== logsSub.value))
+const onTabChange = (k: string | number) => {
+  if (k === 'logs') { logsDropdownOpen.value = true; return }
+  tab.value = String(k) as PageTab
+}
+const onLogsMenuClick = ({ key }: { key: string | number }) => {
+  logsSub.value = String(key) as 'edge' | 'hits'
+  tab.value = 'logs'
+  logsDropdownOpen.value = false
+}
 
 // ---- 规则测试 / 新增规则 ----
 const testOpen = ref(false)
@@ -629,16 +643,18 @@ const hitCols = computed(() => [
   { title: t('waf.column.hitRule'), key: 'rule', width: 200 },
   { title: t('waf.column.source'), key: 'source', width: 150 },
   { title: t('waf.column.request'), key: 'path', ellipsis: true },
-  { title: t('waf.column.disposal'), key: 'action', width: 100 },
+  { title: t('waf.column.disposal'), key: 'action', width: 196 },
 ])
 
 const l4 = computed(() => snap.value.l4 || {})
 const healthColor = computed(() => {
-  const h = snap.value.health ?? 100
+  const h = snap.value.health
+  if (h == null) return undefined
   return h >= 80 ? '#10b981' : h >= 50 ? '#f59e0b' : '#ef4444'
 })
 const levelText = computed(() => {
   const l = snap.value.level
+  if (!l) return '—'
   return l === 'critical' ? t('waf.level.critical') : l === 'warn' ? t('waf.level.warn') : t('waf.level.normal')
 })
 const enabledRules = computed(() => cfg.rules.filter(r => r.enabled).length)
@@ -681,7 +697,7 @@ const blockedRows = computed(() => {
 
 const catText = (c: string) => catOptions.value.find(o => o.value === c)?.label || c
 const catColor = (c: string) => ({ sqli: 'red', xss: 'volcano', rce: 'magenta', lfi: 'orange', webshell: 'red', scanner: 'blue', sensitive: 'gold', custom: 'purple' } as any)[c] || 'default'
-const fmtNum = (v: any) => (v === undefined || v === null ? fmtNumber(0) : Number(v) >= 1000 ? (Number(v) / 1000).toFixed(1) + 'k' : fmtNumber(Number(v)))
+const fmtNum = (v: any) => (v === undefined || v === null ? '—' : Number(v) >= 1000 ? (Number(v) / 1000).toFixed(1) + 'k' : fmtNumber(Number(v)))
 // 计数类数字不做 k 压缩：标签上的日志条数要能精确对账
 const fmtCount = (v: any) => fmtNumber(Number(v || 0))
 const fmtBps = (v: any) => fmtBytes(Math.round(Number(v) || 0)) + '/s'
@@ -718,7 +734,7 @@ const pushPoint = (rps: number, base: number) => {
 
 const ensureChart = async () => {
   if (chart || !rpsBox.value) return
-  const echarts = await import('echarts')
+  const echarts = await import('../utils/trendCharts')
   chart = echarts.init(rpsBox.value)
   ro = new ResizeObserver(() => {
     if (rpsBox.value && rpsBox.value.clientWidth > 0) chart?.resize()
@@ -783,7 +799,7 @@ const loadHits = async (showSpin = false) => {
   if (filter.ip.trim()) q.ip = filter.ip.trim()
   try {
     const r = await getQuiet<any>('/api/waf/hits', q)
-    hits.value = (r || []).map((h: Hit, i: number) => ({ ...h, _k: h.time + '-' + h.ruleId + '-' + i }))
+    hits.value = (r || []).map((h: LogHit, i: number) => ({ ...h, _k: h.time + '-' + h.ruleId + '-' + i }))
   } finally {
     if (showSpin) hitsLoading.value = false
   }
@@ -805,12 +821,11 @@ const onSnap = (m: any) => {
 }
 
 // 轮询：统计与规则 10s 一次；攻击日志只在日志标签页激活时刷
-const pollTick = () => {
-  if (!ready.value) return
-  loadWaf(false).catch(() => { /* 轮询失败静默 */ })
-  if (tab.value === 'hits') loadHits().catch(() => { /* 轮询失败静默 */ })
-}
-const poll = usePolling(pollTick, 10000, { immediate: false, enabled: () => ready.value })
+const pollTick = () => Promise.allSettled([
+  loadWaf(false),
+  ...(tab.value === 'logs' && logsSub.value === 'hits' ? [loadHits()] : []),
+])
+const pageVisible = usePolling(pollTick, 10000, { immediate: false, enabled: () => ready.value })
 
 const firstLoad = async () => {
   await Promise.all([
@@ -820,66 +835,59 @@ const firstLoad = async () => {
   ])
   loading.value = false
   ready.value = true
-  poll.resume()
 }
 
-// ---- 生命周期：keep-alive 页面切走即断流，切回重连并补齐快照 ----
-let stopWs: (() => void) | null = null
-
+// 首帧请求慢时切走再回来，复用在途加载；旧的回调不能重新建立订阅。
+let initialLoad: Promise<void> | undefined
 onMounted(() => { ensureChart().catch(() => { /* 图表初始化失败不影响数据 */ }) })
-
-onActivated(async () => {
+watch(pageVisible, async (visible, _, cleanup) => {
+  if (!visible) return
+  let disposed = false
+  let stopWs: (() => void) | undefined
+  cleanup(() => { disposed = true; stopWs?.() })
   if (!ready.value) {
-    await firstLoad()
+    await (initialLoad ??= firstLoad())
   } else {
     loadPolicy(false).catch(() => { /* 静默 */ })
     getQuiet<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 静默 */ })
   }
-  stopWs?.()
+  if (disposed) return
   stopWs = wsTopic('security', onSnap)
   await nextTick()
-  // 页面被 keep-alive 回收后 DOM 重新挂载，图表需要按新尺寸重排；非态势标签下不可见，跳过
-  if (tab.value === 'overview') chart?.resize()
-})
-
-onDeactivated(() => {
-  stopWs?.()
-  stopWs = null
-})
+  if (!disposed && tab.value === 'overview') chart?.resize()
+}, { immediate: true })
 
 onUnmounted(() => {
-  stopWs?.()
-  stopWs = null
   ro?.disconnect()
   chart?.dispose()
   chart = null
 })
 
-const onTabChange = (key: string | number) => {
+watch([tab, logsSub], ([key, sub]) => {
   if (key === 'overview') {
     ensureChart().then(() => nextTick(() => chart?.resize())).catch(() => { /* 忽略 */ })
-  } else if (key === 'hits') {
+  } else if (key === 'logs' && sub === 'hits') {
     loadHits(true).catch(() => { /* 已在表格内提示 */ })
   }
-}
+})
 
 // ---- 处置动作 ----
-const askBlockIp = async (ip: string, reason: string) => {
+const askBlockIp = async (ip: string, reason: string, minutes = ipMinutes.value) => {
   if (!ip) { message.warning(t('waf.toast.ipRequired')); return }
   let warn = ''
   try {
     const r = await post<any>('/api/security/dryrun', { kind: 'ip', value: ip })
-    warn = r.warning || ''
+    warn = t('edge.dryrun', { requests: r.requests, ips: r.ips, pct: Number(r.okPct).toFixed(1) }) + ' ' + (r.warning || '')
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('waf.toast.dryrunFailed')); return
   }
-  const duration = ipMinutes.value ? t('waf.duration.minutes', { n: ipMinutes.value }) : t('waf.duration.permanent')
+  const duration = minutes ? t('waf.duration.minutes', { n: minutes }) : t('waf.duration.permanent')
   Modal.confirm({
     title: t('waf.modal.blockIpTitle', { ip }),
     content: (warn ? t('waf.modal.dryrunWarning', { warning: warn }) : '') + t('waf.modal.blockIpContent', { duration }),
     okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
     onOk: async () => {
-      await post('/api/security/block/ip', { value: ip, minutes: ipMinutes.value, reason })
+      await post('/api/security/block/ip', { value: ip, minutes, reason })
       message.success(t('waf.toast.blocked'))
       ipInput.value = ''
       await refreshBlocks()
@@ -927,8 +935,6 @@ const savePolicy = async () => {
       ...pol,
       whitelist: wl,
       realIpFrom,
-      blockIps: blocks.blockIps,
-      blockCountries: blocks.blockCountries,
     })
     message.success(t('waf.toast.policyApplied'))
     await loadPolicy(true)
@@ -994,19 +1000,6 @@ const removeRule = (r: Rule) => {
   })
 }
 
-const askBlock = (ip: string) => {
-  Modal.confirm({
-    title: t('waf.modal.blockIpTitle', { ip }),
-    content: t('waf.modal.block24h'),
-    okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
-    onOk: async () => {
-      await post('/api/security/block/ip', { value: ip, minutes: 1440, reason: t('waf.reason.wafManual') })
-      message.success(t('waf.toast.blockedAppliedNginx'))
-      await refreshBlocks()
-    },
-  })
-}
-
 // ---- 规则测试 ----
 const openTest = () => {
   testDone.value = false
@@ -1045,6 +1038,9 @@ const runTest = async () => {
 .unit { font-size: 12px; font-weight: 400; color: var(--color-slate); margin-left: 3px; }
 .stat-sub { font-size: 12px; color: var(--color-slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .waf-tabs :deep(.ant-tabs-nav) { margin-bottom: 8px; }
+.logs-tab-label { display: inline-flex; align-items: center; gap: 3px; }
+.logs-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
+.logs-tab-caret { font-size: 10px; color: var(--color-slate); }
 .tab-body { display: flex; flex-direction: column; gap: 12px; }
 .chart { height: 240px; }
 .hint { color: var(--color-slate); font-size: 12px; margin-top: 4px; }
@@ -1059,13 +1055,19 @@ const runTest = async () => {
 .snippet { font-size: 12px; color: #ef4444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px; }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hits-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-.hits-bar .dim { opacity: 0.75; }
-.hits-bar .cap-hint { flex-basis: 100%; }
+.hits-bar .cap-hint { flex-basis: 100%; margin: 0; }
 .test-result { margin-top: 16px; }
 .test-hit { margin-top: 6px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 14px; }
+.form-grid.four { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+.sub-collapse { margin-bottom: 8px; }
+.sub-collapse :deep(.ant-collapse-header) { padding-inline: 0 !important; color: var(--color-slate); font-size: 12px; }
+.sub-collapse :deep(.ant-collapse-content-box) { padding-inline: 0 !important; }
+.mod-collapse { background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-cards); }
+.mod-collapse :deep(.ant-collapse-header) { font-weight: 500; }
+.tag-inline { margin-inline-start: 8px; }
 
-/* 生效链路条：把「检测 → 自动封禁 → nginx 下发」画成一条可见的线，
-   让两个原本分属不同页面的策略看起来是同一套防护流程 */
+/* 生效链路条：把「检测 → 自动封禁 → nginx 下发」画成一条可见的线 */
 .pipeline {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 10px 12px; font-size: 12px;
@@ -1078,7 +1080,6 @@ const runTest = async () => {
 .pipe-node.warn .pipe-dot { background: #f59e0b; }
 .pipe-node.off { color: var(--color-slate); }
 .pipe-arrow { color: var(--color-slate); }
-.pipe-hint { margin-left: auto; color: var(--color-slate); opacity: 0.8; }
 
 @media (max-width: 767px) {
   /* 观察模式横幅在窄屏把操作按钮放到正文下方，避免挤压说明文字 */
@@ -1088,7 +1089,6 @@ const runTest = async () => {
   .stat { height: auto; min-height: 76px; }
   .stat-value { font-size: 20px; }
   .chart { height: 200px; }
-  .pipe-hint { margin-left: 0; width: 100%; }
   /* 手动处置：IP 输入独占一行，时长与封禁按钮各半，避免整组输入被压扁 */
   .waf-page :deep(.ant-input-group-compact) { display: flex; flex-wrap: wrap; gap: 8px; }
   .waf-page :deep(.ant-input-group-compact > .ant-input) { flex: 1 1 100%; width: 100% !important; border-radius: 8px !important; }

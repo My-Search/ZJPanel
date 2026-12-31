@@ -385,6 +385,10 @@ func (s *Service) StartBuild(items []string, trigger string) (*BackupJob, error)
 	return s.startJob(JobCreate, strings.Join(items, ","), trigger, func(j *BackupJob) error {
 		rec, err := s.Build(items, j.step(s))
 		if err != nil {
+			// 未生成归档时不能执行上传和清理，但仍要更新最近一次定时结果。
+			if trigger == TriggerSchedule {
+				s.saveLastRun("", err)
+			}
 			return err
 		}
 		j.push(s, i18n.L("job.backup.finished", map[string]any{"name": rec.Name, "size": humanBytes(rec.Size)}))

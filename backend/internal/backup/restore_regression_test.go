@@ -134,7 +134,7 @@ func TestDatabaseSnapshotAndPendingRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := New(testConfig(data), nil, nil, nil, nil)
+	s := newArchiveService(t, data)
 	rec, err := s.Build([]string{ItemDatabase}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestSnapshotFailureCleansUp(t *testing.T) {
 				}
 				stubFree(t, minFreeBytes+1)
 			}
-			s := New(testConfig(data), nil, nil, nil, nil)
+			s := newArchiveService(t, data)
 			if _, err := s.Build([]string{ItemDatabase}, nil); err == nil {
 				t.Fatal("不应发布无效快照")
 			}

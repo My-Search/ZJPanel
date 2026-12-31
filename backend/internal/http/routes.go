@@ -2,14 +2,18 @@ package httpapi
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"zjpanel/backend/internal/compose"
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/logretention"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/paneltz"
@@ -905,6 +909,39 @@ func (s *Server) registerSettingsRoutes() {
 		}
 		s.audit(c, "settings.timezone", tz)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "timezone": tz, "initialized": true})
+	})
+
+	// 日志保存：统一 WAF 全部日志（实时防护事件 + 访问日志命中）的保留天数，默认 7 天。
+	g.GET("/logs", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"days": logretention.Days(s.db)})
+	})
+	g.PUT("/logs", func(c *gin.Context) {
+		var req struct {
+			Days int `json:"days"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || !logretention.Valid(req.Days) {
+			fail(c, http.StatusBadRequest, "settings.logs_invalid", nil)
+			return
+		}
+		rec := model.Setting{Key: logretention.SettingKey, Value: strconv.Itoa(req.Days)}
+		if err := s.db.Save(&rec).Error; err != nil {
+			failErr(c, http.StatusInternalServerError, "settings.save_failed", err)
+			return
+		}
+		// 缩短保留期时立即清理，不等下一次定时任务。
+		now := time.Now()
+		if s.WAF != nil {
+			if _, err := s.WAF.PurgeLogs(req.Days, now); err != nil {
+				slog.Warn("清理 WAF 访问日志命中失败", "err", err)
+			}
+		}
+		if s.EdgeWAF != nil {
+			if _, err := s.EdgeWAF.PurgeLogs(req.Days, now); err != nil {
+				slog.Warn("清理 WAF 实时防护日志失败", "err", err)
+			}
+		}
+		s.audit(c, "settings.logs", strconv.Itoa(req.Days)+"d")
+		c.JSON(http.StatusOK, gin.H{"ok": true, "days": req.Days})
 	})
 
 	// 安全入口：读取当前入口路径（未配置为空串，表示不启用）

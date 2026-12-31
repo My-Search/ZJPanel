@@ -26,7 +26,7 @@ func newSshHostSaveServer(t *testing.T) *hostSaveServer {
 	if sqlDB, err := db.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(1)
 	}
-	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}, &model.AgentBootstrap{}, &model.HostCheck{}, &model.AgentCommand{}); err != nil {
+	if err := db.AutoMigrate(&model.SshHost{}, &model.AuditLog{}, &model.AgentBootstrap{}, &model.AgentCommand{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	gin.SetMode(gin.TestMode)

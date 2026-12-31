@@ -21,6 +21,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePolling } from '../composables/usePolling'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { intlLocale } from '../i18n'
@@ -49,7 +50,6 @@ const diskBox = ref<HTMLElement | null>(null)
 
 let charts: any[] = []
 let echartsMod: any = null
-let pollTimer: any = null
 let resizeObserver: ResizeObserver | null = null
 let reqSeq = 0
 
@@ -124,17 +124,11 @@ const load = async () => {
   }
 }
 
-const startPoll = () => {
-  clearInterval(pollTimer)
-  pollTimer = setInterval(() => {
-    if (!props.open || document.hidden) return
-    load()
-  }, 5000)
-}
+usePolling(load, 5000, { enabled: () => props.open && !!props.hostId })
 
 const initCharts = async () => {
   if (charts.length) return
-  echartsMod = await import('echarts')
+  echartsMod = await import('../utils/trendCharts')
   charts = [cpuBox.value, memBox.value, netBox.value, loadBox.value, diskBox.value]
     .filter(Boolean)
     .map(el => echartsMod.init(el!))
@@ -150,18 +144,16 @@ watch(
   () => props.open,
   async open => {
     if (!open) {
-      clearInterval(pollTimer)
-      pollTimer = null
+      ++reqSeq
       points.value = []
       return
     }
     await nextTick()
     // antd 模态框内容在 open=true 后的下一帧才真正挂载，等一帧再初始化图表（否则容器宽度为 0）。
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    if (!props.open) return
     await initCharts()
     render()
-    await load()
-    startPoll()
   },
 )
 
@@ -171,7 +163,6 @@ onMounted(() => window.addEventListener('resize', onResize))
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
-  clearInterval(pollTimer)
   resizeObserver?.disconnect()
   resizeObserver = null
   charts.forEach(c => c?.dispose())

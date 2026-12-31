@@ -28,7 +28,7 @@ func (s *Server) registerDockerRoutes() {
 		c.JSON(http.StatusOK, list)
 	})
 	g.GET("/containers/stats", func(c *gin.Context) {
-		stats, err := s.Docker.ContainersStats()
+		stats, err := s.Docker.ContainersStats(c.Request.Context())
 		if err != nil {
 			failErr(c, http.StatusServiceUnavailable, "docker.stats_failed", err)
 			return

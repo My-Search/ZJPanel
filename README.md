@@ -28,7 +28,7 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 - **Real protection, not dashboards.** WAF with content-level rule engine, automatic IP/country bans written into native nginx `geo`, kernel-level L4 detection, and a declared-state host firewall (`inet zjpanel`) with dead-man rollback.
 - **SSL done like certd.** ACME pipelines (HTTP-01 / DNS-01 via lego) with pluggable deploy targets (local nginx / SSH upload / custom script) and cron renewal.
 - **AI ops agent that acts.** Multi-session workbench running server-side, MCP tool registry, sub-agents, scheduled inspections, long-term memory — with a three-level guard (observe → confirm → auto) for mutating actions.
-- **Extensible by design.** Plugins are plain Go source executed by yaegi, contributing menus, HTTP routes, cron jobs, events, MCP tools, DNS providers and cert deploy targets.
+- **Extensible by design.** A shared Go SDK supports menus, HTTP routes, cron, events, MCP tools, DNS providers and certificate deployment targets. Approved external plugins run in separate worker processes.
 
 ## Features
 
@@ -43,15 +43,15 @@ Self-hosted server panel written in Go + Vue 3: **nginx sites, SSL automation, S
 | **Docker** | Containers, images, networks, volumes, log follow, exec terminal, image pull with progress |
 | **Certificates** | certd-style ACME pipeline: request → deploy → cron renew, certificate vault and live run logs |
 | **Request map** | Incremental access-log parsing + GeoLite2 city-level aggregation, live map; optional real blocking of regions/countries |
-| **WAF** | Access-log aggregation, attack detection (scan/CC/brute force/site bleeding/region spikes), L4 kernel metrics, IP/country bans, CC rate limit, observe + dry-run modes |
-| **WAF rule engine** | Content-level checks on URI/query/UA/referer: libinjection SQLi/XSS, command injection, path traversal, webshell, scanner UA, custom regex, escalating bans |
+| **[Inline WAF](docs/design-waf.md)** | Nginx checks requests before forwarding via a separate Coraza worker with OWASP CRS. Site and path profiles, body inspection, rate limits, access rules, argument exceptions and version rollback. Off by default; start in observe mode. Only matching Nginx receipts count as confirmed denials |
+| **WAF logs and bans** | Access-log aggregation, libinjection analysis, scan/brute-force/region alerts and L4 metrics; redacted hits, escalating bans, IP/country impact preview and independent global rate limits. Log analysis can only affect subsequent requests |
 | **Monitoring** | Per-host overview: live CPU/memory/disk/network with 15-minute trend charts built from stored Agent samples. An htop-style process list lives in each host's Process tab, now including per-process upload/download rate (Linux `inet_diag`, Windows ETW, macOS `nettop`) and disk read/write rate, sortable and searchable |
 | **Databases** | Built-in plugin: MySQL/MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Redis, MongoDB — browse, DDL, row editing, SQL console |
 | **Cloudflare** | Built-in plugin: zones, DNS records, Workers read-only view, plus six MCP tools; optionally inherits the official Cloudflare MCP |
 | **Browser** | Built-in headless Chromium in the panel container, driven by the AI agent through `browser_admin` — no external browser or extension |
-| **MCP** | One `/mcp` endpoint (Streamable HTTP + API key); core tools and the ops agent's built-in capabilities (memory, knowledge base, read-only subagents, `host_exec`, external-MCP management — except session-only `todo_write`/`ask_user`) are listed directly; plugin tools grouped under `plugin:<id>`; `expand_tools({group:"all"})` returns every tool definition, `call_tool` invokes any registered tool; destructive actions follow the same policy as the built-in agent's Auto mode (off unless "allow automatic destructive actions" is enabled) |
+| **MCP** | One `/mcp` endpoint (Streamable HTTP + API key); core tools and the ops agent's built-in capabilities (memory, knowledge base, read-only subagents, `host_exec`, external-MCP management — except session-only `todo_write`/`ask_user`/`ops_context`) are listed directly; plugin tools grouped under `plugin:<id>`; `expand_tools({group:"all"})` returns every tool definition, `call_tool` invokes any registered tool; destructive actions require an admin key and the external MCP destructive-action setting |
 | **AI ops agent** | Server-side sessions, streaming output, queued messages, `@`-resources, image/file attachments, sub-agents, scheduled inspections, context compaction, two-way history paging, message fork/rewind, external MCP; approval cards are bound to the exact call (callId + messageId), tool batches are committed before dispatch, and interrupted runs settle from evidence instead of replaying |
-| **Plugins** | One SDK for built-in and external plugins: menus, routes, cron, events, MCP tools, cert providers; zip install, yaegi interpreted |
+| **Plugins** | Per-package approval, sandboxed pages, compatibility checks, upgrade rollback, diagnostics, developer CLI and optional signed catalog |
 | **Backup & restore** | Consistent SQLite snapshots, certs, policies, plugin data, nginx configs and Compose apps (excluding the panel itself) → age encryption → WebDAV/Google Drive/OneDrive, with retention and background restore. Verified database restores take effect on restart; other files are restored in place |
 | **Updates** | In-app one-click update with durable state machine (image mode for containers, binary replacement otherwise) plus `update.sh` on the host |
 
@@ -66,6 +66,8 @@ The exhaustive per-module description lives in the `docs/` reference set: **[doc
 - Free ports: `80`, `443`, `9000` (panel), `9100` (ACME HTTP-01), `2022` (reserved)
 - Images are published for `linux/amd64` and `linux/arm64`
 
+**Restrict management access before starting the panel.** The first administrator is created directly in the browser without a setup code. Limit the panel port (default `9000`) to a trusted management network in the firewall or security group for both IPv4 and IPv6. Use a VPN or an HTTPS reverse proxy for remote access. Do not expose the raw HTTP port to the public internet.
+
 **Install — no manual file download**
 
 ```bash
@@ -78,7 +80,7 @@ chmod +x update.sh
 docker compose up -d
 ```
 
-Open `http://<server-ip>:9000` and create the admin account on first launch.
+From the protected management network, open `http://<server-ip>:9000` and create the admin account on first launch.
 
 Notes:
 
@@ -155,36 +157,31 @@ Create an API key on the panel's **MCP** page:
 { "mcpServers": { "zjpanel": { "url": "http://<panel-ip>:9000/mcp", "headers": { "X-Api-Key": "<key>" } } } }
 ```
 
-Core capabilities are exposed as domain tools selected by an `action` argument: `app_admin`, `site_admin`, `cert_admin`, `host_admin`, `firewall_admin`, `backup_admin`, `portforward_admin`. The ops agent's built-in tools are exposed as well (`memory_save/search/forget`, `kb_search/kb_read`, `subagent`, `subagent_list`, `await`, `cancel`, `host_exec`, `extmcp_list/import/remove/sync`) and run without a panel session; only the interactive `todo_write` and `ask_user` stay internal. Keys are scoped `read` / `write` / `admin`; every call is audited.
+Core capabilities are exposed as domain tools selected by an `action` argument: `app_admin`, `site_admin`, `cert_admin`, `host_admin`, `firewall_admin`, `backup_admin`, `portforward_admin`. The ops agent's built-in tools are exposed as well (`memory_save/search/forget`, `kb_search/kb_read`, `subagent`, `subagent_list`, `await`, `cancel`, `host_exec`, `extmcp_list/import/remove/sync`) and run without a panel session; `todo_write`, `ask_user` and `ops_context` stay internal. Keys are scoped `read` / `write` / `admin`; every call is audited.
 
 Plugin tools are grouped as `plugin:<plugin-id>` and stay hidden from `tools/list` until expanded; core tools are always listed. External MCP clients can pull every definition in one call:
 
 1. `expand_tools({ "group": "all" })` (or `group: "core"` / `group: "plugin:browser"`; omit `group` to list expandable groups)
 2. `call_tool({ "name": "browser_admin", "arguments": { ... } })` (core tools may also be invoked directly by name)
 
-External MCP follows the same disposition policy as the built-in agent's Auto mode: there is no per-key `auto` flag and no `confirm=true` bypass. Normal changes run directly (write/admin keys); destructive actions (`delete` / `restore` / firewall `apply`, etc.) require an admin-scope key and the AI setting "allow automatic destructive actions" (off by default — rejected with a hint otherwise). Scope boundaries are never relaxed. `host_exec` shares the "allow the agent to run arbitrary commands on hosts" master switch (off by default).
+External MCP is authorized independently of the built-in agent: there is no per-key `auto` flag and no `confirm=true` bypass. Normal changes run directly (write/admin keys); destructive actions (`delete` / `restore` / firewall `apply`, etc.) require an admin-scope key and the AI setting "allow automatic destructive actions" (off by default — rejected with a hint otherwise). Scope boundaries are never relaxed. `host_exec` requires the host command setting (off by default). **Built-in Auto sessions**, including existing scheduled tasks and event handlers, can run commands, destructive actions and enabled third-party writes without further approval. These two settings do not restrict Auto.
 
 Full tool contract, key scopes and inherited-MCP rules: **[docs/MCP.md](docs/MCP.md)**.
 
 ## Plugins
 
-An external plugin is `plugin.yaml` + `main.go` (optionally `dist/` for its UI), packaged as a zip or installed from a GitHub repository:
+Built-in plugins are compiled into the panel. External plugins consist of `plugin.yaml`, `main.go` and an optional `dist/index.html`. Install from a ZIP, a public GitHub repository or an administrator-configured signed catalog.
 
-```go
-package main
-
-import sdk "zjpanel/backend/sdk/plugin"
-
-type P struct{ ctx sdk.Context }
-
-func New() sdk.Plugin { return &P{} }
-
-func (p *P) Meta() sdk.Meta { return sdk.Meta{ID: "my-plugin", Name: "My Plugin", Version: "0.1.0"} }
-func (p *P) OnInit(ctx sdk.Context) error { p.ctx = ctx; return nil }
-func (p *P) OnShutdown()                  {}
+```sh
+zjpanel plugin create my-plugin
+zjpanel plugin validate my-plugin
+zjpanel plugin test my-plugin
+zjpanel plugin build my-plugin my-plugin.zip
 ```
 
-Reference implementations: `backend/plugins/notifywebhook` (events + tools + settings), `backend/plugins/cloudflare` (third-party API + inherited MCP), `backend/plugins/browser` (compiled plugin with chromedp). Full guide including plugin UI localization: **[docs/PLUGINS.md](docs/PLUGINS.md)**.
+Use `zjpanel plugin dev my-plugin` for a local preview. `validate`, `test` and `dev` execute code in a temporary environment; use them only with trusted sources.
+
+**Installation neither runs code nor grants permissions.** On the Plugins page, review the source, permissions and content digest, approve the exact package, then enable it. Existing external plugins without a digest approval also require review. Upgrades require a new approval. See **[docs/PLUGINS.md](docs/PLUGINS.md)** for a tested example, runtime limits, the UI SDK and self-hosted catalogs.
 
 ## Local development
 
@@ -222,7 +219,7 @@ Full security notes: **[docs/SECURITY.md](docs/SECURITY.md)**.
 
 ```
 ZJPanel/
-├── backend/        # Go monolith: panel API + yaegi plugin host + zjagent
+├── backend/        # Go monolith: panel API + Yaegi plugin workers + zjagent
 ├── frontend/       # Vue 3 + TypeScript SPA, build output embedded into the binary
 ├── deploy/         # docker-compose.yml, update.sh, entrypoint.sh, nginx defaults
 ├── plugin-assets/  # frontend bundles of built-in plugins

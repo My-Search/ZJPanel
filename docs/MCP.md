@@ -10,7 +10,7 @@
 
 v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）。旧工具仍保留在 `/mcp` 兼容，但标记 legacy；内置 AI 运维默认只注入域工具 + 文件/通知/概览等基础工具。
 
-**内置运维能力**：内置运维 Agent 的长期记忆（`memory_save / memory_search / memory_forget`）、知识库（`kb_search / kb_read`）、只读子代理与后台任务（`subagent / subagent_list / await / cancel`）、主机命令（`host_exec`）、外部 MCP 管理（`extmcp_list / import / remove / sync`）同样注册在 `/mcp` 注册表里：tools/list 直接可见，`expand_tools(group="all")` 可展开，`call_tool` 可中转，**由无会话实现承接**（不创建面板会话/消息行；子代理与后台命令记在进程内任务表，`await` / `cancel` 用 `cmd:<id>` / `sub:<id>` 目标）。只有会话交互专用的 `todo_write`（任务清单）与 `ask_user`（结构化提问）不对外暴露。`host_exec` 与内置 Agent 共用 AI 设置里的「允许 Agent 在主机上执行任意命令」总开关（默认关闭，未开启时调用被拒）；省略 `hostId` 时默认在面板内置「本机」执行。
+**内置运维能力**：内置运维 Agent 的长期记忆（`memory_save / memory_search / memory_forget`）、知识库（`kb_search / kb_read`）、只读子代理与后台任务（`subagent / subagent_list / await / cancel`）、主机命令（`host_exec`）、外部 MCP 管理（`extmcp_list / import / remove / sync`）同样注册在 `/mcp` 注册表里：tools/list 直接可见，`expand_tools(group="all")` 可展开，`call_tool` 可中转，**由无会话实现承接**（不创建面板会话/消息行；子代理与后台命令记在进程内任务表，`await` / `cancel` 用 `cmd:<id>` / `sub:<id>` 目标）。会话专用的 `todo_write`（任务清单）、`ask_user`（结构化提问）和 `ops_context`（运维事实）不对外暴露。外部 `host_exec` 与内置「执行前确认」共用 AI 设置里的主机命令开关（默认关闭，未开启时调用被拒）；省略 `hostId` 时默认在面板内置「本机」执行。
 
 **工具展开**：插件启用后，其 `RegisterMCPToolWithOptions` 声明的工具自动归入 `plugin:<插件ID>` 组，不出现在 `/mcp` 的 `tools/list` 中；核心工具（域级 action 工具、文件/通知/概览等）始终在 `tools/list`，可直接按名调用，**不需要也不要调用 `expand_tools`**。只有需要插件能力时才展开：
 
@@ -26,9 +26,9 @@ initialize instructions 只在存在插件组时附带展开提示；纯核心�
 
 **插件继承官方 MCP**：插件可在 `OnInit` 通过 `ctx.RegisterInheritedMCP(...)` 声明 HTTP/SSE 型远程 MCP（如 Cloudflare 官方 `https://mcp.cloudflare.com/mcp`：`search`、`docs`、`whoami`、`dns_records`、`d1_studio`、`workers_diagram` 为只读，`execute` 可执行任意 API 调用按处置类门控）。面板自动拉取工具清单，以 `<插件ID>_<声明ID>_<远端工具名>` 并入该插件收纳组；AI 运维与外部 `/mcp` 客户端同样经 `expand_tools` / `call_tool` 使用。URL、Token 与开关由插件自己的设置表单维护（运维 Agent 可用 `plugin_manage` 的 `get_config/set_config` 读写），不进入设置页「外部 MCP」。未显式列入 `ReadOnlyTools` 的远端工具默认按处置类门控；工具数超过 `MaxTools`（默认 100）直接拒绝同步，防止 `?codemode=false` 灌入数千工具。工具快照只缓存清单与端点摘要，不保存 Token。Cloudflare 插件默认开启，可在插件设置关闭。
 
-API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作。旧 Key 未设置作用域时按 admin 兼容；建议新 Key 默认 read，按需升级。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。
+API Key 分 `read / write / admin` 三档：read 只能查询；write 可执行普通变更；admin 才能执行删除、恢复、防火墙 apply 等危险动作。未设置作用域或值非法的 Key 一律按最小权限 read 处理。插件仍可通过 `RegisterMCPToolWithOptions` 声明 `Mutating` 与分动作风险。
 
-**自动处置**：外部 MCP 与内置运维 Agent「自动处置」模式同口径，没有单独的 Key 开关，也不需要（也不接受）`confirm=true`：
+**自动处置**：外部 MCP 独立于[内置自动处置](OPS_AGENT.md)授权，没有单独的 Key 开关，也不需要（也不接受）`confirm=true`：
 - 普通处置类动作（域工具的非危险 action、文件写入、`memory_save`、`cancel`、`extmcp_import/remove/sync` 等）由 write / admin 作用域 Key 直接执行；
 - 危险动作（删除/恢复/防火墙 apply 等 `Destructive` 动作，含插件声明为 destructive 的工具）只有 admin 作用域 Key **且** AI 设置里开启「允许自动执行危险动作」开关（默认关闭）时才放行，否则直接拒绝并提示到 AI 设置开启；
 - 作用域边界不受开关影响（write 不能执行危险动作，read 只能读）；每次调用照常落审计（`mcp.tool.call` / `mcp.tool.denied`）。

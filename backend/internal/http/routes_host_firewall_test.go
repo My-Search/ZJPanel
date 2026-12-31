@@ -14,6 +14,7 @@ import (
 
 	"zjpanel/backend/internal/agent"
 	"zjpanel/backend/internal/bus"
+	"zjpanel/backend/internal/firewall"
 	"zjpanel/backend/internal/firewall/runner"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/pkg"
@@ -27,7 +28,7 @@ func newFirewallRouteServer(t *testing.T) (*Server, uint) {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(
-		&model.SshHost{}, &model.AuditLog{},
+		&model.SshHost{}, &model.AuditLog{}, &model.Site{}, &model.SiteCheckConfig{}, &model.PortForward{},
 		&model.HostFirewallPolicy{}, &model.HostFirewallRule{}, &model.HostFirewallRevision{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -107,6 +108,54 @@ func TestHostFirewallConfigAndState(t *testing.T) {
 	}
 }
 
+func TestHostFirewallVersionAndCheckSites(t *testing.T) {
+	s, id := newFirewallRouteServer(t)
+	base := "/api/hosts/" + itoa(id) + "/firewall"
+	if err := s.db.Model(&model.SshHost{}).Where("id = ?", id).Update("on_panel_host", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	state := doJSON(t, s, http.MethodGet, base+"/state", "")
+	var got agent.FirewallState
+	if err := json.Unmarshal(state.Body.Bytes(), &got); err != nil || got.PanelPort != 9000 || got.Local || got.Online {
+		t.Fatalf("同机远程 Agent 应识别面板入口，但不能改用内置通道: %s", state.Body.String())
+	}
+	for i, target := range []string{"https://test.example/health?probe=1", "http://127.0.0.1", "https://off.example/"} {
+		site := model.Site{Domain: "site" + strconv.Itoa(i) + ".example"}
+		if err := s.db.Create(&site).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.Create(&model.SiteCheckConfig{SiteID: site.ID, Enabled: i != 2, TargetURL: target}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	sites := doJSON(t, s, http.MethodGet, base+"/check-sites", "")
+	var listed []map[string]any
+	if err := json.Unmarshal(sites.Body.Bytes(), &listed); err != nil || len(listed) != 1 || len(listed[0]) != 2 || listed[0]["domain"] != "site0.example" || listed[0]["id"] == nil {
+		t.Fatal("只能返回符合条件的站点 ID 与域名")
+	}
+	for i, snapshot := range []string{`{"enabled":true}`, `{"enabled":true,"settings":null}`, `null`, `{}`, `{"enabled":null}`} {
+		row := model.HostFirewallRevision{HostID: id, Revision: int64(i + 1), Status: "confirmed", PolicyJSON: snapshot, RulesJSON: `[]`}
+		if err := s.db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := doJSON(t, s, http.MethodGet, base+"/revisions/"+strconv.Itoa(i+1), "")
+		if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_revision_invalid" {
+			t.Fatalf("不能将残缺版本当作关闭防火墙: %s", w.Body.String())
+		}
+	}
+	valid := model.HostFirewallRevision{HostID: id, Revision: 6, Status: "confirmed",
+		PolicyJSON: `{"enabled":true,"settings":{"ssh":{"mode":"internal"},"panel":{"mode":""}}}`, RulesJSON: `[]`}
+	if err := s.db.Create(&valid).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := doJSON(t, s, http.MethodGet, base+"/revisions/6", "")
+	var v agent.FirewallVersion
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || !v.Policy.Enabled || v.Policy.ConfirmTimeoutSec != 180 ||
+		v.Policy.Settings.SSH.Mode != firewall.AccessInternal || v.Rules == nil {
+		t.Fatalf("完整快照应正常还原: %s", w.Body.String())
+	}
+}
+
 func TestHostFirewallApplyGuard(t *testing.T) {
 	s, hostID := newFirewallRouteServer(t)
 	base := "/api/hosts/" + itoa(hostID) + "/firewall"
@@ -165,7 +214,7 @@ func TestHostFirewallLocalHostAccepted(t *testing.T) {
 	if runner.Available() == nil {
 		t.Skip("当前测试环境有 nft，跳过缺失预检用例")
 	}
-	w = doJSON(t, s, http.MethodPost, base+"/apply", `{"enabled":true}`)
+	w = doJSON(t, s, http.MethodPost, base+"/apply", `{"enabled":true,"settings":{"ssh":{"mode":""},"panel":{"mode":""}}}`)
 	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "network.firewall_apply_failed" {
 		t.Fatalf("本机缺少 nft 时 apply 应 400 预检错误，code=%d body=%s", w.Code, w.Body.String())
 	}

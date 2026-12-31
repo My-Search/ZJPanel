@@ -232,24 +232,12 @@ func handlerErrorResult(out string, err error) *ToolResult {
 
 type Registry struct {
 	mu sync.RWMutex
-	// tools 是权威工具表：tools/list、expand_tools、组清单都只看它。
+	// tools 是唯一工具表：tools/list、expand_tools、组清单与调用解析都只看它。
 	tools map[string]*Tool
-	// aliases 旧工具名 → 现工具（可带预设参数）。插件改名（如 cronjobs_cronjobs_list →
-	// cronjobs_list）或把单工具收敛成 action 工具（dbadmin_list_connections →
-	// dbadmin_query{action:connections}）后，外接客户端按旧名直调仍然可用；
-	// 别名不进 tools/list，也不出现在 expand_tools 清单。
-	aliases map[string]AliasSpec
-}
-
-// AliasSpec 旧工具名的兼容入口：解析到 Target，并合并 Defaults 参数
-// （调用方显式传的同名参数优先）。
-type AliasSpec struct {
-	Target   string
-	Defaults map[string]any
 }
 
 func NewRegistry() *Registry {
-	return &Registry{tools: map[string]*Tool{}, aliases: map[string]AliasSpec{}}
+	return &Registry{tools: map[string]*Tool{}}
 }
 
 func (r *Registry) Register(t *Tool) error {
@@ -294,31 +282,12 @@ func (r *Registry) Replace(remove []string, add []*Tool) error {
 	return nil
 }
 
-// RegisterAlias 注册旧工具名别名：按旧名直调等价于调 Target（并补 Defaults 参数）。
-// 仅用于兼容改名/收敛后的外部调用方，别名不会出现在任何工具清单里。
-func (r *Registry) RegisterAlias(oldName string, spec AliasSpec) {
-	if oldName == "" || oldName == spec.Target {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.tools[oldName]; ok {
-		return // 真名优先，别名不覆盖
-	}
-	r.aliases[oldName] = spec
-}
-
 func (r *Registry) UnregisterByOwner(owner string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k, v := range r.tools {
 		if v.Owner == owner {
 			delete(r.tools, k)
-		}
-	}
-	for old, spec := range r.aliases {
-		if _, ok := r.tools[spec.Target]; !ok {
-			delete(r.aliases, old)
 		}
 	}
 }
@@ -333,36 +302,17 @@ func (r *Registry) List() []*Tool {
 	return out
 }
 
-// Resolve 解析工具名：返回目标工具与合并后的参数。
-// 命中别名时补上 Defaults（调用方显式传的同名参数优先），审计与门控都用目标工具。
+// Resolve 按唯一工具名解析；不存在时返回 nil。
 func (r *Registry) Resolve(name string, args map[string]any) (*Tool, map[string]any) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if t, ok := r.tools[name]; ok {
 		return t, args
 	}
-	spec, ok := r.aliases[name]
-	if !ok {
-		return nil, nil
-	}
-	t := r.tools[spec.Target]
-	if t == nil {
-		return nil, nil
-	}
-	if len(spec.Defaults) == 0 {
-		return t, args
-	}
-	merged := make(map[string]any, len(args)+len(spec.Defaults))
-	for k, v := range spec.Defaults {
-		merged[k] = v
-	}
-	for k, v := range args {
-		merged[k] = v
-	}
-	return t, merged
+	return nil, nil
 }
 
-// Get 按工具名取工具（含别名解析）；只关心「这个工具是否存在/风险如何」时用它。
+// Get 按工具名取工具；只关心「这个工具是否存在/风险如何」时用它。
 func (r *Registry) Get(name string) *Tool {
 	t, _ := r.Resolve(name, nil)
 	return t

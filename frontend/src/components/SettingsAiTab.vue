@@ -125,6 +125,7 @@
         </div>
         <p class="ai-hint">{{ t('settings.ai.agent.eventGroupsHint') }}</p>
       </a-form-item>
+      <a-alert type="warning" show-icon :message="t('opsRecords.autoWarning')" style="margin-bottom: 12px" />
       <a-form-item :label="t('settings.ai.agent.defenseMode')">
         <a-radio-group v-model:value="agent.defenseMode">
           <a-radio value="observe">{{ t('settings.ai.agent.defenseObserve') }}</a-radio>
@@ -226,6 +227,7 @@
         @keydown.enter="openMemory(m)"
       >
         <div class="ai-mem-main">
+          <div v-if="m.kind" class="ai-kb-time">{{ t(`opsRecords.kind.${m.kind}`) }} · {{ m.source }}<span v-if="m.expiresAt"> · {{ t('opsRecords.until', { time: fmtTime(m.expiresAt) }) }}</span></div>
           <div class="ai-mem-key">{{ m.key }} <a-tag v-if="m.scope === 'host'" style="margin-right: 0">{{ t('settings.ai.memory.hostTag', { id: m.refId }) }}</a-tag></div>
           <div class="ai-mem-content">{{ m.content }}</div>
         </div>

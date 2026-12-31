@@ -39,7 +39,7 @@ import (
 //   observe 仅观察（默认）：工具表剔除处置工具，只能查询+通知+给建议
 //   confirm 执行前确认  ：处置调用挂起等待用户确认后执行
 //   auto    自动处置    ：直接执行（底层工具自带审计）
-// 另有内建工具：长期记忆（跨会话）与 host_exec（SSH 执行，设置显式开启）。
+// 另有内建工具：长期记忆（跨会话）与 host_exec（确认模式需显式开启）。
 
 // ErrSessionRunning 会话已有 runner 在跑：HTTP 层据此返回稳定错误码，前端改为排队发送，
 // 不再依赖中文文案子串匹配（可随语言切换而不失效）。
@@ -64,7 +64,7 @@ const (
 // 后台会话最多占用的并发槽位：给手动会话留出人工干预通道。
 const maxBackgroundConcurrent = maxConcurrent - manualReserveSlots
 
-// 单次运行的止损预算：默认全部为 0（不限制，可一直运行）。
+// 交互任务的默认止损预算。事件和巡检使用 guardFor 的独立预算。
 // 需要临时限制时可在测试/调试中显式赋值；0 表示跳过对应检查。
 var (
 	runWallClockLimit  = time.Duration(0)
@@ -95,11 +95,15 @@ type Service struct {
 	// summaryBudget 摘要输入预算覆盖（tokens）；0 = 按模型窗口自动取。仅测试/诊断用。
 	summaryBudget int
 
-	mu        sync.Mutex
-	runs      map[uint]*sessionRun
-	queueMu   sync.Mutex // 排队消息的取用/变更互斥（runner 轮次间出队与 HTTP 入队/删除/提升并发）
-	lastEvent sync.Map   // 事件去重 key -> time.Time
-	throttle  sync.Map   // 通知节流 key -> time.Time
+	mu          sync.Mutex
+	runs        map[uint]*sessionRun
+	queueMu     sync.Mutex     // 排队消息的取用/变更互斥（runner 轮次间出队与 HTTP 入队/删除/提升并发）
+	incidentMu  sync.Mutex     // 事件归并与人工结案互斥
+	changeLocks [64]sync.Mutex // 同一资源的预检、变更与恢复串行
+	sites       siteControl
+	checks      siteProbe
+	apps        applicationServices
+	throttle    sync.Map // 通知节流 key -> time.Time
 	// 子代理并发闸门（全局）：子代理不占父会话 runs 槽位，但仍要防止一次批量派发把上游模型打爆。
 	subAgentMu      sync.Mutex
 	subAgentRunning int
@@ -125,11 +129,9 @@ type Service struct {
 	inspectEntries map[string]any // 巡检任务 ID -> cron entry
 
 	// 事件处理异步化：bus 是同步分发，事件处理里的多次 DB 查询/建会话不能反向拖慢发布方。
-	eventOnce  sync.Once
-	eventCh    chan eventJob
-	stopCh     chan struct{}
-	eventMu    sync.Mutex
-	eventSwept time.Time
+	eventOnce sync.Once
+	eventCh   chan eventJob
+	stopCh    chan struct{}
 
 	memoryMu sync.Mutex // 记忆 upsert 串行化，避免多会话并发写出重复键
 
@@ -161,18 +163,23 @@ type sessionRun struct {
 	// backgroundNudges 本轮已插入的「后台任务未处理」提醒次数（仅 runLoop 单 goroutine 读写）。
 	// 模型连续无视提醒时系统自动等待/终止兜底，避免无限循环。
 	backgroundNudges int
+	record           model.OpsRun
+	guard            runGuard
+	deployments      []*ChangePlan
 	mu               sync.Mutex
 	pending          *pendingAction
+	revisionRequest  string // 由审批方在送出 decision 之前写入；runner 收到后消费
 	pendingAsk       *pendingAsk
 }
 
 // ApprovalCard 只展示当前可领取的操作，不能从历史消息的 pending 标志反推。
 type ApprovalCard struct {
-	SessionID uint   `json:"sessionId"`
-	CallID    string `json:"callId"`
-	MessageID uint   `json:"messageId"`
-	ToolName  string `json:"toolName"`
-	ToolArgs  string `json:"toolArgs"` // 仅供展示，经过与工具行相同的脱敏/长度限制
+	SessionID uint        `json:"sessionId"`
+	CallID    string      `json:"callId"`
+	MessageID uint        `json:"messageId"`
+	ToolName  string      `json:"toolName"`
+	ToolArgs  string      `json:"toolArgs"` // 敏感字段脱敏
+	Plan      *ChangePlan `json:"plan,omitempty"`
 }
 
 type approvalDecision uint8
@@ -180,6 +187,7 @@ type approvalDecision uint8
 const (
 	approvalDenied approvalDecision = iota
 	approvalGranted
+	approvalRevised
 	approvalExpired
 	approvalStopped
 )
@@ -213,6 +221,7 @@ func (s *Service) Start() {
 	// 外部 MCP：加载配置 + 磁盘工具快照，预热反向映射。
 	// 即使远端 Server 暂时不可达，重启前已同步的工具仍能被 confirm 确认单找回。
 	s.ext.Start()
+	s.recoverOperations()
 	// 先将进程级句柄标为失联，再按持久化证据结算工具行；恢复绝不分派工具。
 	if err := s.recoverToolHistory(); err != nil {
 		slog.Error("智能体中断历史恢复失败", "err", err)
@@ -488,8 +497,7 @@ type AgentConfig struct {
 	EventEnabled bool            `json:"eventEnabled"`
 	Events       map[string]bool `json:"events"`
 	AllowSSHExec bool            `json:"allowSSHExec"`
-	// AllowDestructive 自动处置模式是否允许 destructive 动作（默认关闭）。
-	// 关闭时 restore/delete/apply/panic 等危险动作仍可在 confirm 模式经人工确认执行。
+	// AllowDestructive 仅控制对外 MCP 的危险动作；内置 auto 已获完整授权。
 	AllowDestructive bool `json:"allowDestructive"`
 	// ReasoningEffort 事件会话思考强度（事件自动创建的会话使用，含攻击事件）。
 	// 空 = 跟随模型配置默认；EffortModelDefault = 模型默认（不发送 reasoning_effort）；
@@ -1503,7 +1511,9 @@ func approvalArgs(raw string) string {
 	if json.Unmarshal([]byte(raw), &probe) != nil || probe == nil {
 		return "…"
 	}
-	return trunc(sanitizeToolArgs(raw), 2000)
+	// 审批展示完整参数，历史工具行仍然只留脱敏摘要。
+	data, _ := json.Marshal(sanitizeArgMap(probe, len(raw), false))
+	return string(data)
 }
 
 // ActiveApproval 返回当前可领取卡片的副本，不依赖会话状态或历史消息。
@@ -1526,6 +1536,14 @@ func (s *Service) ActiveApproval(sessionID uint) *ApprovalCard {
 
 // Confirm 只接受客户端实际展示的卡片身份；模型可复用 callID，故还须比对持久化消息 ID。
 func (s *Service) Confirm(sessionID uint, callID string, messageID uint, approve bool) error {
+	return s.ConfirmWithFeedback(sessionID, callID, messageID, approve, "")
+}
+
+func (s *Service) ConfirmWithFeedback(sessionID uint, callID string, messageID uint, approve bool, feedback string) error {
+	feedback = strings.TrimSpace(feedback)
+	if feedback != "" && (approve || utf8.RuneCountInString(feedback) > 2000) {
+		return gorm.ErrInvalidData
+	}
 	s.mu.Lock()
 	run := s.runs[sessionID]
 	s.mu.Unlock()
@@ -1541,6 +1559,9 @@ func (s *Service) Confirm(sessionID uint, callID string, messageID uint, approve
 	decision := approvalDenied
 	if approve {
 		decision = approvalGranted
+	} else if feedback != "" {
+		decision = approvalRevised
+		run.revisionRequest = feedback
 	}
 	if run.resolveApprovalLocked(p, decision) != decision {
 		return ErrApprovalInactive
@@ -1708,30 +1729,50 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		if stillRunning > 0 && !s.hasRunningSubAgents(id) && !s.hasRunningCommandJobs(id) {
 			s.finish(id, "error", "会话执行器异常退出")
 		}
+		s.finishRun(ctx, run, started, steps, usageTotal)
 		s.mu.Lock()
 		delete(s.runs, id)
 		s.mu.Unlock()
 		// 出队兜底：正常完成后的竞态入队由这里补发；手动停止/出错只发优先项（其余保持排队）
 		s.drainQueue(id, true)
 	}()
-	// 运行级预算默认关闭；显式设置后才生效。
+	initial, err := s.GetSession(id)
+	if err != nil {
+		s.batchFailed(id, err)
+		return
+	}
+	run.record = model.OpsRun{SessionID: id, Source: initial.Source, Mode: initial.DefenseMode, Status: "running"}
+	if err := s.db.Create(&run.record).Error; err != nil {
+		s.batchFailed(id, err)
+		return
+	}
+	run.guard = guardFor(initial)
+	if run.guard.duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, run.guard.duration)
+		defer cancel()
+	}
 	for {
 		if ctx.Err() != nil {
 			s.finish(id, "interrupted", "已手动停止")
 			return
 		}
-		if runMaxSteps > 0 && steps >= runMaxSteps {
-			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d 步上限，已中断；发送消息可继续", runMaxSteps))
-			return
-		}
-		if runWallClockLimit > 0 && time.Since(started) > runWallClockLimit {
-			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %s 上限，已中断；发送消息可继续", runWallClockLimit))
+		if run.guard.steps > 0 && steps >= run.guard.steps {
+			s.stopBudget(id)
 			return
 		}
 		// 轮次边界领取已完成子代理/后台命令的通知（写成 event 消息）；只在工具协议完整时插入，
 		// 不会出现在 tool_calls 与工具结果之间。
 		s.drainSubAgentNotices(id)
 		s.drainCommandNotices(id)
+		if _, err := s.settleDeployments(ctx, run, false); err != nil {
+			if errors.Is(err, errDeploymentHalted) {
+				s.haltChange(id)
+				return
+			}
+			s.batchFailed(id, err)
+			return
+		}
 		sess, err := s.GetSession(id)
 		if err != nil {
 			return
@@ -1857,7 +1898,11 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 		s.broadcast(map[string]any{"type": "context", "sessionId": id,
 			"tokens": requestTokens(), "limit": limit})
 		steps++ // 一次成功的模型调用算一步
-		usageTotal += resp.Usage.TotalTokens
+		used := resp.Usage.TotalTokens
+		if used <= 0 {
+			used = requestTokens() + estimateMessagesTokens([]llm.Message{resp})
+		}
+		usageTotal += used
 
 		// 助手消息（可能带工具调用请求）定稿推送：流式行整行替换；纯工具调用（无正文增量）时补建行
 		if len(resp.ToolCalls) > maxToolCallsPerTurn {
@@ -1876,11 +1921,10 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			}
 			activeBatch = batch[0].BatchID
 		}
-		if runMaxTokens > 0 && usageTotal > runMaxTokens {
-			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d token 预算，已中断；发送消息可继续", runMaxTokens))
+		if run.guard.tokens > 0 && usageTotal > run.guard.tokens {
+			s.stopBudget(id)
 			return
 		}
-
 		if len(resp.ToolCalls) == 0 {
 			// 本轮正常完成：先领取子代理/后台命令完成通知（有通知就让模型继续下一轮看到结果）；
 			// 若还有排队消息，只取队首一条继续。
@@ -1928,29 +1972,47 @@ func (s *Service) runLoop(id uint, ctx context.Context, run *sessionRun) {
 			if n := s.drainCommandNotices(id); n > 0 {
 				continue
 			}
+			if changed, err := s.settleDeployments(ctx, run, true); err != nil {
+				if errors.Is(err, errDeploymentHalted) {
+					s.haltChange(id)
+					return
+				}
+				s.batchFailed(id, err)
+				return
+			} else if changed {
+				s.addMessage(id, "event", "部署任务已有新验收证据。请依据后端记录更新结论，不要重复提交任务。", "", "", "")
+				continue
+			}
+			if ctx.Err() != nil {
+				continue
+			}
 			s.finish(id, "idle", "")
 			return
 		}
-		budgetHit := false
 		for _, call := range batch {
 			steps++
-			if runMaxSteps > 0 && steps > runMaxSteps {
-				if err := s.writeCall(call, "未执行：单次运行步数预算已用完", metaToolJSON(call.ID)); err != nil {
-					s.batchFailed(id, err)
-					return
-				}
-				budgetHit = true
-				continue
+			if run.guard.steps > 0 && steps > run.guard.steps {
+				s.stopBudget(id)
+				return
 			}
 			if stop := s.execCall(id, sess, ctx, run, call); stop {
 				return
 			}
+			if run.revisionRequest != "" {
+				// 旧计划中尚未分派的同批调用全部作废，再把用户意见交给模型重新规划。
+				if err := s.settleToolBatch(id, activeBatch); err != nil {
+					s.batchFailed(id, err)
+					return
+				}
+				if row := s.addMessage(id, "user", run.revisionRequest, "", "", ""); row == nil || row.ID == 0 {
+					s.batchFailed(id, gorm.ErrInvalidData)
+					return
+				}
+				run.revisionRequest = ""
+				break
+			}
 		}
 		activeBatch = 0
-		if budgetHit {
-			s.finish(id, "interrupted", fmt.Sprintf("单次运行超过 %d 步上限，已中断；发送消息可继续", runMaxSteps))
-			return
-		}
 	}
 }
 
@@ -1972,6 +2034,10 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		return true
 	}
 	t := lookupTool(s, call.Name)
+	if call.Name == "host_exec" && sess.DefenseMode == ModeAuto {
+		hostTool := hostExecTool()
+		t = &hostTool
+	}
 	if t == nil {
 		if err := s.writeCall(call, "工具不存在: "+call.Name, metaToolJSON(call.ID)); err != nil {
 			return s.batchFailed(id, err)
@@ -1991,15 +2057,40 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	// call_tool 的确认门控必须看内层目标工具与目标 action：外层入口是非处置工具，
 	// 但目标可能是删除/恢复/防火墙应用等危险动作。
 	confirmTool, confirmAction, confirmLabel := *t, callAction(call.Arguments), call.Name
+	var args map[string]any
+	if call.Arguments != "" && json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return s.writeCallOrStop(call, i18n.L("opsagent.ops.invalid", nil), metaToolJSON(call.ID))
+	}
 	if call.Name == mcp.CallToolName {
-		var outer map[string]any
-		if json.Unmarshal([]byte(call.Arguments), &outer) == nil {
-			if target, innerArgs, err := mcp.ResolveNested(s.reg, outer); err == nil {
-				confirmTool = agentToolOf(target)
-				confirmAction = target.ActionName(innerArgs)
-				confirmLabel = target.Name
-			}
+		if target, innerArgs, err := mcp.ResolveNested(s.reg, args); err == nil {
+			confirmTool = agentToolOf(target)
+			confirmAction = target.ActionName(innerArgs)
+			confirmLabel = target.Name
+			args = innerArgs
 		}
+	}
+	spec, known := mcp.ResolveActionSpec(confirmTool.Actions, confirmTool.Mutating, confirmAction)
+	write := known && (spec.Mutating || spec.Destructive) && sess.DefenseMode != ModeObserve
+	if isBackgroundSession(sess) && !run.guard.allow(call, write) {
+		s.stopBudget(id)
+		return true
+	}
+	var plan *ChangePlan
+	if write {
+		var err error
+		plan, err = s.planChange(sess, run, call, confirmTool, confirmAction, spec, args)
+		if err != nil {
+			return s.batchFailed(id, err)
+		}
+		// 异常/停止不能让审批或派发阶段永远挂起；后台命令由其任务句柄结算。
+		defer func() {
+			if plan.Status == "planned" {
+				plan.Approval = "stopped"
+				if err := s.transition(plan, "rejected"); err != nil {
+					slog.Warn("取消变更计划失败", "err", err)
+				}
+			}
+		}()
 	}
 	if needsConfirm(sess.DefenseMode, confirmTool, confirmAction) {
 		// 只有本批次尚未分派的原行才能开卡；不另建审批行，也不重新领取历史结果。
@@ -2010,17 +2101,32 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 		}
 		s.broadcastCall(call)
 		card := ApprovalCard{SessionID: id, CallID: call.ID, MessageID: call.RowID, ToolName: confirmLabel, ToolArgs: approvalArgs(call.Arguments)}
+		if plan != nil {
+			preview := *plan
+			card.Plan = &preview
+		}
 		decision := s.waitForApproval(ctx, run, card, confirmWaitTimeout)
 		if decision != approvalGranted {
 			key := "opsagent.approval_denied"
 			switch decision {
+			case approvalRevised:
+				key = "opsagent.approval_revised"
 			case approvalExpired:
 				key = "opsagent.approval_expired"
 			case approvalStopped:
 				key = "opsagent.approval_stopped"
 			}
+			if plan != nil {
+				plan.Approval = strings.TrimPrefix(key, "opsagent.approval_")
+				if err := s.transition(plan, "rejected"); err != nil {
+					return s.batchFailed(id, err)
+				}
+			}
 			if err := s.writeCall(call, i18n.L(key, nil), metaToolJSON(call.ID)); err != nil {
 				return s.batchFailed(id, err)
+			}
+			if decision != approvalRevised {
+				run.revisionRequest = ""
 			}
 			if decision == approvalStopped {
 				s.finish(id, "interrupted", i18n.L(key, nil))
@@ -2039,6 +2145,11 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	if err := s.dispatchCall(call); err != nil {
 		return s.batchFailed(id, err)
 	}
+	if plan != nil {
+		if err := s.transition(plan, "executing"); err != nil {
+			return s.batchFailed(id, err)
+		}
+	}
 	switch call.Name {
 	case "ask_user":
 		return s.execAsk(id, sess, ctx, run, call)
@@ -2047,11 +2158,40 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 	case "await", "subagent_wait":
 		return s.execAwait(id, sess, ctx, call)
 	case "host_exec":
-		return s.execHostExec(id, sess, ctx, call)
+		if plan != nil && (!s.stillCurrent(plan) || sess.DefenseMode != ModeAuto && !s.AgentConfig().AllowSSHExec) {
+			if err := s.transition(plan, "conflict"); err != nil {
+				return s.batchFailed(id, err)
+			}
+			return s.writeCallOrStop(call, i18n.L("opsagent.ops.conflict", nil), metaToolJSON(call.ID))
+		}
+		stop := s.execHostExec(id, sess, ctx, call)
+		if !stop && plan != nil && isBackgroundSession(sess) {
+			var result model.OpsChange
+			if err := s.db.Select("status,evidence").First(&result, plan.ID).Error; err != nil {
+				return s.batchFailed(id, err)
+			}
+			if result.Status != "executing" {
+				run.guard.observe(toolOutcome{Text: result.Evidence, Failed: result.Status == "failed", Unknown: result.Status == "unknown"})
+			}
+		}
+		return stop
 	}
-	out := s.dispatchRich(ctx, sess, call.ToolCall)
+	out, err := s.executeChange(ctx, sess, call, plan)
+	if err != nil {
+		return s.batchFailed(id, err)
+	}
+	if plan != nil && plan.app != nil && plan.app.pending && plan.Status == "unverified" {
+		run.deployments = append(run.deployments, plan)
+	}
+	if isBackgroundSession(sess) {
+		run.guard.observe(out)
+	}
 	if err := s.writeOutcome(call, out); err != nil {
 		return s.batchFailed(id, err)
+	}
+	if plan != nil && plan.haltsRun() {
+		s.haltChange(id)
+		return true
 	}
 	return false
 }
@@ -2349,7 +2489,7 @@ func (s *Service) buildContextFromRows(sess *model.OpsAgentSession, hosts []mode
 	limit := s.contextLimit()
 	rows = pruneRequestView(rows, limit)
 	memories := s.relatedMemories(sess)
-	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPromptLocalized(s.reg, i18n.LastSeen()))}}
+	out := []llm.Message{{Role: "system", Content: buildSystemPrompt(sess, hosts, siteDomains, memories, s.persistentKnowledge(), mcp.BuildGroupPromptLocalized(s.reg, i18n.LastSeen())) + s.verificationContext(sess.ID)}}
 	// 工具返回的图片不塞进 tool 消息（部分 OpenAI 兼容网关不接受 tool 角色带 image_url），
 	// 先收集，等这一批 tool 结果全部结束后补一条 user 图片消息，兼容性更好。
 	var pendingToolImages []llm.Part
@@ -2438,8 +2578,10 @@ func (s *Service) relatedMemories(sess *model.OpsAgentSession) []model.OpsAgentM
 		ref = strconv.FormatUint(uint64(*sess.HostID), 10)
 	}
 	var list []model.OpsAgentMemory
-	s.db.Where("scope = ? OR (scope = ? AND ref_id = ?)", "global", "host", ref).
-		Order("updated_at desc").Limit(20).Find(&list)
+	// 主机规程和依赖不能被新写入的全局故障线索挤掉。全局用户偏好也优先于普通事实。
+	s.db.Where("(scope = ? OR (scope = ? AND ref_id = ?))", "global", "host", ref).
+		Where("expires_at IS NULL OR expires_at > ?", time.Now()).
+		Order("CASE WHEN kind IN ('procedure','dependency','preference') THEN 0 ELSE 1 END, scope DESC, updated_at DESC, id DESC").Limit(20).Find(&list)
 	return list
 }
 
@@ -2456,70 +2598,6 @@ func (s *Service) panelContext() ([]model.SshHost, []string, int64) {
 
 // ===================== 事件触发 =====================
 
-// handleEvent 事件主题回调：按配置门控 + 去重 + 并发上限，命中即建会话并启动分析。
-func (s *Service) handleEvent(topic string, payload map[string]any) {
-	cfg := s.AgentConfig()
-	if !cfg.EventEnabled {
-		return
-	}
-	// 主题可能对应多个细分事件（如 security.attack 下的扫描/爆破/CC），按载荷 kind 精确匹配
-	entry, ok := matchEventEntry(cfg.Events, topic, payload)
-	if !ok {
-		return
-	}
-	if _, err := s.LLMDetail(); err != nil {
-		return // 未配置模型：静默跳过（通知体系照常工作）
-	}
-	key := topic + "|" + eventKey(payload)
-	sourceKey := "event:" + key
-	// 同一来源已有活跃会话则不再新建（长跑中的分析不会每 10 分钟被重复触发）。
-	if s.hasActiveSource(sourceKey) {
-		return
-	}
-	s.sweepEvents()
-	if v, ok := s.lastEvent.Load(key); ok {
-		if time.Since(v.(time.Time)) < eventDedupeEvery {
-			return
-		}
-	}
-	if s.backgroundRunCount() >= maxBackgroundConcurrent {
-		if s.notify != nil {
-			s.notify.Send("opsagent", notify.Input{Type: "opsagent", Level: "warn",
-				Title: i18n.L("notify.opsagent.throttle.title", nil),
-				Body: i18n.L("notify.opsagent.throttle.body", map[string]any{
-					"event": entry.Key, "limit": maxBackgroundConcurrent,
-				})})
-		}
-		return
-	}
-	s.lastEvent.Store(key, time.Now())
-	// 攻击类事件时效性强，防御模式单独取 AttackMode（默认 auto）；站点失血/地区突变等异常事件沿用 DefenseMode
-	mode := cfg.DefenseMode
-	if entry.Attack {
-		mode = cfg.AttackMode
-	}
-	// 攻击事件载荷带 hostId：把会话绑定到对应主机（AI 的 host_* 操作默认作用于它）
-	var hostID *uint
-	if hid, ok := payload["hostId"].(float64); ok && hid > 0 {
-		id := uint(hid)
-		hostID = &id
-	}
-	// 事件会话思考强度取「事件与防御」配置（空 = 跟随模型配置默认；default = 模型默认不发送）
-	sess, err := s.CreateSessionWithRefs(eventTitle(topic, payload), "event:"+entry.Key, hostID, "event", renderEvent(entry, payload), mode, cfg.ReasoningEffort, nil, nil)
-	if err != nil {
-		slog.Error("事件触发会话创建失败", "topic", topic, "event", entry.Key, "err", err)
-		return
-	}
-	sess.SourceKey = sourceKey
-	if err := s.db.Model(&model.OpsAgentSession{}).Where("id = ?", sess.ID).UpdateColumn("source_key", sourceKey).Error; err != nil {
-		slog.Warn("事件会话去重键落库失败", "session", sess.ID, "err", err)
-	}
-	s.broadcast(map[string]any{"type": "session", "session": *sess})
-	if err := s.startRunner(sess, true); err != nil {
-		s.finish(sess.ID, "error", err.Error())
-	}
-}
-
 // hasActiveSource 是否存在同源活跃会话（事件/巡检跨进程重启也有效，因为落库）。
 func (s *Service) hasActiveSource(sourceKey string) bool {
 	if sourceKey == "" {
@@ -2530,24 +2608,6 @@ func (s *Service) hasActiveSource(sourceKey string) bool {
 		Where("source_key = ? AND status IN ?", sourceKey, []string{"running", "waiting_confirm"}).
 		Count(&n)
 	return n > 0
-}
-
-// sweepEvents 定期清掉过期的 lastEvent 去重键，避免攻击 IP 多样时 sync.Map 无限增长。
-func (s *Service) sweepEvents() {
-	s.eventMu.Lock()
-	if time.Since(s.eventSwept) < eventDedupeEvery {
-		s.eventMu.Unlock()
-		return
-	}
-	s.eventSwept = time.Now()
-	s.eventMu.Unlock()
-	cutoff := time.Now().Add(-eventDedupeEvery)
-	s.lastEvent.Range(func(k, v any) bool {
-		if t, ok := v.(time.Time); ok && t.Before(cutoff) {
-			s.lastEvent.Delete(k)
-		}
-		return true
-	})
 }
 
 // MarkError 无 runner 可启动时的错误落库（如并发上限），供 HTTP 层调用。

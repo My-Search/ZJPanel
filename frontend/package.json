@@ -7,6 +7,10 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
+    "test:ui": "vite build --outDir dist && playwright test",
+    "test:unit": "node --test tests/unit/*.test.ts",
+    "contracts": "cd ../backend && go run ./cmd/uitypes",
+    "contracts:check": "cd ../backend && go run ./cmd/uitypes -check",
     "i18n:check": "node scripts/check-i18n.mjs",
     "messages:check": "node scripts/check-messages.ts",
     "paths:check": "node scripts/check-paths.ts",
@@ -30,6 +34,7 @@
     "vue3-ace-editor": "^2.2.4"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.0",
     "@types/node": "^24.19.2",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/tsconfig": "^0.9.1",

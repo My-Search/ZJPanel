@@ -123,7 +123,7 @@ const action = async (r: any, act: string) => {
   }
 }
 const refresh = async (r: any) => {
-  const res = await post(`/api/compose/${r.id}/refresh`, {})
+  const res = await post<{ error?: string; message?: string }>(`/api/compose/${r.id}/refresh`, {})
   if (res.error) message.error(res.error)
   else message.success(res.message || t('apps.composeList.refreshed'))
   scan()

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"zjpanel/backend/internal/firewall"
 )
 
 type User struct {
@@ -24,7 +26,7 @@ type ApiKey struct {
 	Name       string     `gorm:"size:64" json:"name"`
 	Prefix     string     `gorm:"size:16;index" json:"prefix"`
 	Hash       string     `gorm:"size:64;uniqueIndex" json:"-"`
-	Scope      string     `gorm:"size:16" json:"scope"` // read | write | admin；空按 admin 兼容旧 Key
+	Scope      string     `gorm:"size:16" json:"scope"` // read | write | admin；空按最小权限 read 处理
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
@@ -145,18 +147,6 @@ type HostTransfer struct {
 	FinishedAt   *time.Time `json:"finishedAt"`
 }
 
-// HostCheck 主机防御检查的最近结果（按主机 + 检查类型唯一），
-// 页面刷新/面板重启后仍能展示上一次检查，而不是退回「未检查」。
-type HostCheck struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	HostID    uint      `gorm:"uniqueIndex:idx_host_check" json:"hostId"`
-	Kind      string    `gorm:"size:32;uniqueIndex:idx_host_check" json:"kind"`
-	CheckedAt time.Time `json:"checkedAt"`
-	OK        bool      `json:"ok"`
-	Result    string    `gorm:"type:text" json:"result"` // Agent 返回的 JSON
-	Error     string    `gorm:"type:text" json:"error"`
-}
-
 // QuickCmd 终端页常用命令（点击即发送到当前 SSH 会话执行）。
 type QuickCmd struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
@@ -170,15 +160,16 @@ type QuickCmd struct {
 // HostFirewallPolicy 每台主机的前置云防火墙策略（一台一行）。面板是规则事实源，
 // 执行器（本机 runner 或远程 zjagent）只负责把完整规则集声明式落到独立表 inet zjpanel。
 type HostFirewallPolicy struct {
-	HostID            uint      `gorm:"primaryKey" json:"hostId"`
-	Enabled           bool      `json:"enabled"` // 前置云防火墙总开关：true=公网默认拒绝
-	ConfirmTimeoutSec int       `gorm:"column:confirm_timeout_sec" json:"confirmTimeoutSec"`
-	Revision          int64     `json:"revision"`        // 单调递增策略版本号
-	AppliedRevision   int64     `json:"appliedRevision"` // 执行器已确认生效的版本号
-	Status            string    `gorm:"size:24" json:"status"`
-	LastError         string    `gorm:"type:text" json:"lastError"`
-	Dirty             bool      `json:"dirty"` // 有未应用改动（离线/失败后）
-	UpdatedAt         time.Time `json:"updatedAt"`
+	Settings          firewall.Settings `gorm:"serializer:json;type:text" json:"settings"`
+	HostID            uint              `gorm:"primaryKey" json:"hostId"`
+	Enabled           bool              `json:"enabled"` // 前置云防火墙总开关：true=公网默认拒绝
+	ConfirmTimeoutSec int               `gorm:"column:confirm_timeout_sec" json:"confirmTimeoutSec"`
+	Revision          int64             `json:"revision"`        // 单调递增策略版本号
+	AppliedRevision   int64             `json:"appliedRevision"` // 执行器已确认生效的版本号
+	Status            string            `gorm:"size:24" json:"status"`
+	LastError         string            `gorm:"type:text" json:"lastError"`
+	Dirty             bool              `json:"dirty"` // 有未应用改动（离线/失败后）
+	UpdatedAt         time.Time         `json:"updatedAt"`
 }
 
 // HostFirewallRule 公网入站白名单；应用时整包下发给执行器生成 nftables。
@@ -196,17 +187,22 @@ type HostFirewallRule struct {
 
 // HostFirewallRevision 一次应用快照，用于历史、审计与回滚定位。
 type HostFirewallRevision struct {
-	ID          uint       `gorm:"primaryKey" json:"id"`
-	HostID      uint       `gorm:"index" json:"hostId"`
-	Revision    int64      `gorm:"index" json:"revision"`
-	PolicyJSON  string     `gorm:"type:text" json:"-"`
-	RulesJSON   string     `gorm:"type:text" json:"-"`
-	Hash        string     `gorm:"size:64" json:"hash"`
-	Status      string     `gorm:"size:16" json:"status"` // applying|pending|confirmed|rolled_back|failed
-	Error       string     `gorm:"type:text" json:"error"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	AppliedAt   *time.Time `json:"appliedAt"`
-	ConfirmedAt *time.Time `json:"confirmedAt"`
+	RestoredFrom   int64      `json:"restoredFrom,omitempty"`
+	ManualRequired bool       `json:"manualRequired"`
+	CheckStatus    string     `gorm:"size:16" json:"checkStatus,omitempty"`
+	CheckCode      int        `json:"checkCode,omitempty"`
+	CheckedAt      *time.Time `json:"checkedAt,omitempty"`
+	ID             uint       `gorm:"primaryKey" json:"id"`
+	HostID         uint       `gorm:"index" json:"hostId"`
+	Revision       int64      `gorm:"index" json:"revision"`
+	PolicyJSON     string     `gorm:"type:text" json:"-"`
+	RulesJSON      string     `gorm:"type:text" json:"-"`
+	Hash           string     `gorm:"size:64" json:"hash"`
+	Status         string     `gorm:"size:16" json:"status"` // applying|pending|confirmed|rolled_back|failed
+	Error          string     `gorm:"type:text" json:"error"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	AppliedAt      *time.Time `json:"appliedAt"`
+	ConfirmedAt    *time.Time `json:"confirmedAt"`
 }
 
 // Site 站点（nginx vhost 的面板元数据；配置实体在 sites-available/<domain>.conf）
@@ -339,21 +335,30 @@ type CertRun struct {
 
 // PluginRecord 已装插件
 type PluginRecord struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	PluginID    string    `gorm:"size:64;uniqueIndex" json:"pluginId"`
-	Name        string    `gorm:"size:128" json:"name"`
-	Version     string    `gorm:"size:32" json:"version"`
-	Enabled     bool      `json:"enabled"`
-	Builtin     bool      `json:"builtin"`
-	Manifest    string    `gorm:"type:text" json:"manifest"` // plugin.yaml 原文
-	InstalledAt time.Time `json:"installedAt"`
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	PluginID       string    `gorm:"size:64;uniqueIndex" json:"pluginId"`
+	Name           string    `gorm:"size:128" json:"name"`
+	Version        string    `gorm:"size:32" json:"version"`
+	Enabled        bool      `json:"enabled"`
+	Builtin        bool      `json:"builtin"`
+	Manifest       string    `gorm:"type:text" json:"manifest"` // plugin.yaml 原文
+	InstalledAt    time.Time `json:"installedAt"`
+	ApprovedDigest string    `gorm:"size:64" json:"-"` // 授权绑定整个插件包，旧安装默认未授权
+	PackageDigest  string    `gorm:"size:64" json:"-"` // 最近一次成功安装的包，崩溃恢复用
+	Source         string    `json:"source"`           // zip / github / catalog
+	Verified       bool      `json:"-"`                // 当前摘要已通过初始化和挂载
+	FallbackID     uint      `json:"-"`                // 待验证升级的恢复点
+	ManualRestart  bool      `json:"-"`                // 旧记录默认自动恢复
+	ResourceScope  string    `gorm:"type:text" json:"-"`
 }
 
 // PluginSetting 插件独立设置（KV）
 type PluginSetting struct {
-	PluginID string `gorm:"primaryKey;size:64" json:"pluginId"`
-	Key      string `gorm:"primaryKey;size:128" json:"key"`
-	Value    string `gorm:"type:text" json:"value"`
+	PluginID  string `gorm:"primaryKey;size:64" json:"pluginId"`
+	Key       string `gorm:"primaryKey;size:128" json:"key"`
+	Value     string `gorm:"type:text" json:"value"`
+	Kind      string `gorm:"size:16" json:"kind"` // 空值仅代表旧库未迁移
+	Encrypted bool   `json:"encrypted"`
 }
 
 // MetricSample 监控历史采样
@@ -373,7 +378,7 @@ type MetricSample struct {
 type HostMetricSample struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	HostID    uint      `gorm:"index:idx_host_metric_time,priority:1" json:"hostId"`
-	Time      time.Time `gorm:"index:idx_host_metric_time,priority:2" json:"time"`
+	Time      time.Time `gorm:"index:idx_host_metric_time,priority:2;index:idx_host_metric_expiry" json:"time"`
 	CPU       float64   `json:"cpu"`
 	MemUsed   uint64    `json:"memUsed"`
 	MemTotal  uint64    `json:"memTotal"`
@@ -468,6 +473,7 @@ type WafHit struct {
 	Category  string    `gorm:"size:32;index" json:"category"`
 	Severity  string    `gorm:"size:16" json:"severity"`
 	Action    string    `gorm:"size:16" json:"action"`
+	Outcome   string    `gorm:"size:24" json:"outcome"`
 	Count     int       `json:"count"`
 	Time      time.Time `gorm:"index" json:"time"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -577,13 +583,16 @@ type OpsAgentDraft struct {
 
 // OpsAgentMemory 智能体持久记忆：跨会话生效。Scope=global 全局事实 / host 主机事实（RefID=主机ID）。
 type OpsAgentMemory struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Scope     string    `gorm:"size:16;index" json:"scope"` // global | host
-	RefID     string    `gorm:"size:32;index" json:"refId"` // host 作用域的主机 ID
-	Key       string    `gorm:"size:255" json:"key"`
-	Content   string    `gorm:"type:text" json:"content"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Kind      string     `json:"kind"`   // fact | preference | dependency | procedure | success | failure
+	Source    string     `json:"source"` // session:<id> | mcp；只由服务端填写
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	Scope     string     `gorm:"size:16;index" json:"scope"` // global | host
+	RefID     string     `gorm:"size:32;index" json:"refId"` // host 作用域的主机 ID
+	Key       string     `gorm:"size:255" json:"key"`
+	Content   string     `gorm:"type:text" json:"content"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 // OpsAgentKnowledge 运维知识库：人工维护的操作规范/手册/约定（区别于智能体自己积累的记忆），

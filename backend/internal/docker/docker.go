@@ -19,12 +19,13 @@ import (
 // Service Docker 管理（moby SDK over unix socket）。终端 exec/日志跟随由 HTTP 层基于本服务的句柄实现。
 
 type Service struct {
-	cli *client.Client
-	err error
+	cli        *client.Client
+	err        error
+	statsSlots chan struct{} // 多个浏览器同时刷新也共享这个并发上限
 }
 
 func New() *Service {
-	s := &Service{}
+	s := &Service{statsSlots: make(chan struct{}, maxStatsConcurrency)}
 	s.cli, s.err = client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if s.err != nil {
 		s.err = fmt.Errorf("Docker 连接失败（检查 DOCKER_HOST/docker.sock 挂载）: %w", s.err)
@@ -195,11 +196,11 @@ func (s *Service) ImagesList() ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(list))
 	for _, im := range list {
 		out = append(out, map[string]any{
-			"id":        im.ID,
-			"shortId":   im.ID[7:19],
-			"tags":      im.RepoTags,
-			"size":      im.Size,
-			"created":   im.Created * 1000,
+			"id":         im.ID,
+			"shortId":    im.ID[7:19],
+			"tags":       im.RepoTags,
+			"size":       im.Size,
+			"created":    im.Created * 1000,
 			"containers": im.Containers,
 		})
 	}
@@ -262,12 +263,12 @@ func (s *Service) NetworksList() ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(list))
 	for _, n := range list {
 		out = append(out, map[string]any{
-			"id":      n.ID,
-			"name":    n.Name,
-			"driver":  n.Driver,
-			"scope":   n.Scope,
+			"id":       n.ID,
+			"name":     n.Name,
+			"driver":   n.Driver,
+			"scope":    n.Scope,
 			"internal": n.Internal,
-			"created": n.Created,
+			"created":  n.Created,
 		})
 	}
 	return out, nil
@@ -320,12 +321,12 @@ func (s *Service) DockerInfo() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"version":        info.ServerVersion,
-		"containers":     info.Containers,
+		"version":           info.ServerVersion,
+		"containers":        info.Containers,
 		"containersRunning": info.ContainersRunning,
-		"images":         info.Images,
-		"name":           info.Name,
-		"os":             info.OperatingSystem,
+		"images":            info.Images,
+		"name":              info.Name,
+		"os":                info.OperatingSystem,
 	}, nil
 }
 

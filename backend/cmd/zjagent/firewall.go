@@ -26,7 +26,7 @@ var (
 func firewallRunner() *runner.Runner {
 	fwOnce.Do(func() {
 		fwRunner = runner.New(fwStatePath)
-		fwRunner.LegacyLog = logf
+		fwRunner.Logf = logf
 		fwRunner.AfterRollback = refreshPortForwardAllows
 	})
 	return fwRunner
@@ -43,7 +43,7 @@ func firewallApplyCmd(p map[string]any) (bool, string) {
 		return false, err.Error()
 	}
 	// 整表重建会把 pf_allow 清空；应用成功后必须按当前监听状态补回放行规则。
-	if pfErr := refreshPortForwardAllows(); pfErr != nil {
+	if pfErr := runner.RefreshForwardChain(status, refreshPortForwardAllows); pfErr != nil {
 		status["portForwardError"] = pfErr.Error()
 		logf("防火墙应用后刷新 pf_allow 失败: %v", pfErr)
 	}
@@ -66,7 +66,7 @@ func firewallRollbackCmd(_ map[string]any) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	if pfErr := refreshPortForwardAllows(); pfErr != nil {
+	if pfErr := runner.RefreshForwardChain(status, refreshPortForwardAllows); pfErr != nil {
 		status["portForwardError"] = pfErr.Error()
 		logf("防火墙回滚后刷新 pf_allow 失败: %v", pfErr)
 	}
@@ -139,14 +139,6 @@ func firewallStatusJSON() string {
 
 // restoreFirewallOnBoot 在连接面板前恢复本机已确认规则；未确认变更先回滚。
 func restoreFirewallOnBoot() {
-	// 升级兼容：旧版状态文件为 firewall.json，新文件不存在时直接丢弃旧状态，
-	// 由面板侧迁移标记强制重新下发（旧表先保留，避免升级瞬间门户大开）。
-	if _, err := os.Stat(fwStatePath); err != nil {
-		if _, oldErr := os.Stat(stateDir + "/firewall.json"); oldErr == nil {
-			_ = os.Rename(stateDir+"/firewall.json", stateDir+"/firewall.json.bak")
-			logf("检测到旧版防火墙状态，已备份为 firewall.json.bak；请到面板重新应用一次规则")
-		}
-	}
 	firewallRunner().RestoreOnBoot()
 }
 

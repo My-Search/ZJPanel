@@ -30,7 +30,7 @@ http.interceptors.response.use(
     const msg = serverMsg || (err.code === 'ECONNABORTED'
       ? t('errors.timeout')
       : err.response ? t('errors.server') : t('errors.network'))
-    const silent = (err.config as any)?.silent === true
+    const silent = err.config?.silent === true
     if (status === 401 && !location.pathname.startsWith(ENTRY_BASE + '/login')) {
       location.href = ENTRY_BASE + '/login'
     } else if (msg && !silent) {
@@ -47,35 +47,38 @@ http.interceptors.response.use(
 )
 
 // 请求附加配置：timeout 覆写（备份恢复等大文件上传传 0 = 不限时）、silent 静默错误提示。
+declare module 'axios' {
+  interface AxiosRequestConfig { silent?: boolean }
+}
 export type ReqCfg = { timeout?: number; silent?: boolean }
 
-export const get = <T = any>(url: string, params?: any, cfg?: ReqCfg) => http.get<T>(url, { params, ...cfg }).then(r => r.data)
+export const get = <T = unknown>(url: string, params?: unknown, cfg?: ReqCfg) => http.get<T>(url, { params, ...cfg }).then(r => r.data)
 // 后台自动请求用（轮询 / 定时刷新 / WS 重连回补 / 可见性恢复后的补拉 / 首屏并发铺数据）：
 // 失败不弹全局 toast，由调用方就地展示或静默等下一轮自愈。
 // 反之，用户点击/提交触发的请求用 get/post/put/del，失败时保留全局提示。
-export const getQuiet = <T = any>(url: string, params?: any) =>
-  http.get<T>(url, { params, silent: true } as any).then(r => r.data)
-export const post = <T = any>(url: string, data?: any, cfg?: ReqCfg) => http.post<T>(url, data, cfg as any).then(r => r.data)
-export const put = <T = any>(url: string, data?: any, cfg?: ReqCfg) => http.put<T>(url, data, cfg as any).then(r => r.data)
-export const del = <T = any>(url: string, cfg?: ReqCfg) => http.delete<T>(url, cfg as any).then(r => r.data)
+export const getQuiet = <T = unknown>(url: string, params?: unknown) =>
+  http.get<T>(url, { params, silent: true }).then(r => r.data)
+export const post = <T = unknown>(url: string, data?: unknown, cfg?: ReqCfg) => http.post<T>(url, data, cfg).then(r => r.data)
+export const put = <T = unknown>(url: string, data?: unknown, cfg?: ReqCfg) => http.put<T>(url, data, cfg).then(r => r.data)
+export const del = <T = unknown>(url: string, cfg?: ReqCfg) => http.delete<T>(url, cfg).then(r => r.data)
 export const upload = (url: string, file: File, field = 'file', cfg?: ReqCfg) => {
   const fd = new FormData()
   fd.append(field, file)
-  return http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' }, ...cfg } as any).then(r => r.data)
+  return http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' }, ...cfg }).then(r => r.data)
 }
 
 // WebSocket 主题订阅（统一 /api/ws?topic=xxx，带自动重连）。
 // 重连用指数退避（1s→2s→4s…上限 30s + 随机抖动，连上即重置）：
 // 固定 3s 重试在后端宕机/网络中断时会形成重连风暴，白耗前后端 CPU。
-export function wsTopic(
+export function wsTopic<T = unknown>(
   topic: string,
-  onData: (msg: any) => void,
+  onData: (msg: T) => void,
   isBinary = false,
-  hooks: { onOpen?: (reconnected: boolean) => void; onClose?: () => void } = {},
+  hooks: { onOpen?: (reconnected: boolean) => void; onClose?: () => void; onResume?: (reconnecting: boolean) => void } = {},
 ): () => void {
   let ws: WebSocket | null = null
   let closed = false
-  let timer: any = null
+  let timer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
   let everOpened = false
   const connect = () => {
@@ -90,6 +93,7 @@ export function wsTopic(
       everOpened = true
     }
     sock.onmessage = (ev) => {
+      if (closed || sock !== ws) return
       if (isBinary) onData(ev.data)
       else {
         try { onData(JSON.parse(ev.data)) } catch { /* ignore */ }
@@ -115,9 +119,11 @@ export function wsTopic(
   const onVisibility = () => {
     if (closed) return
     if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return }
-    const away = hiddenAt ? Date.now() - hiddenAt : 0
+    if (!hiddenAt) return
+    const reconnecting = Date.now() - hiddenAt >= 5000
     hiddenAt = 0
-    if (away < 5000) return
+    hooks.onResume?.(reconnecting)
+    if (!reconnecting) return
     clearTimeout(timer)
     attempt = 0
     const old = ws
@@ -141,7 +147,7 @@ export function wsTopic(
 export function sseTopic(url: string, onData: (msg: any) => void): () => void {
   let es: EventSource | null = null
   let closed = false
-  let watchdog: any = null
+  let watchdog: ReturnType<typeof setTimeout> | undefined
   const STALL_MS = 35000
   const arm = () => {
     clearTimeout(watchdog)
@@ -153,12 +159,15 @@ export function sseTopic(url: string, onData: (msg: any) => void): () => void {
   }
   const connect = () => {
     if (closed) return
-    es = new EventSource(url)
-    es.onmessage = (ev) => {
+    const source = new EventSource(url)
+    es = source
+    source.onmessage = (ev) => {
+      // 超时重连或主动退订后，旧连接队列里的帧不能重置看门狗或覆盖新摘要。
+      if (closed || source !== es) return
       arm()
       try { onData(JSON.parse(ev.data)) } catch { /* ignore */ }
     }
-    es.onerror = () => { if (closed) es?.close() } // 未手动关闭时交给原生自动重连，看门狗兜底
+    // 断线交给原生自动重连，看门狗兜底。
     arm()
   }
   connect()

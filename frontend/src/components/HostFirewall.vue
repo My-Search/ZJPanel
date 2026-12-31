@@ -23,12 +23,11 @@
             </a-tooltip>
             <a-tag v-if="drift" color="red">{{ t('hosts.firewall.drift') }}</a-tag>
             <a-tag v-if="policy.dirty" color="orange">{{ t('hosts.firewall.dirty') }}</a-tag>
-          </div>
-          <div class="hint">
-            {{ t('hosts.firewall.hintBefore') }}<span class="mono">inet zjpanel</span>{{ t('hosts.firewall.hintAfter') }}
+            <HelpTip :text="t('hosts.firewall.hintBefore') + 'inet zjpanel' + t('hosts.firewall.hintAfter')" />
           </div>
         </div>
         <a-space wrap>
+          <a-button size="small" :disabled="!canEdit" @click="review()">{{ t('fw.manage') }}</a-button>
           <a-button size="small" :loading="loading" @click="load">{{ t('common.refresh') }}</a-button>
         </a-space>
       </div>
@@ -51,7 +50,12 @@
         :message="t('hosts.firewall.conflict', { detail: agent.conflictDetail || t('hosts.firewall.conflictDefault') })"
       >
         <template #action>
-          <a-checkbox v-model:checked="allowConflict" class="conflict-check">{{ t('hosts.firewall.allowConflict') }}</a-checkbox>
+          <a-popover trigger="click" placement="bottomRight">
+            <template #content>
+              <a-checkbox v-model:checked="allowConflict" class="conflict-check">{{ t('hosts.firewall.allowConflict') }}</a-checkbox>
+            </template>
+            <a-button size="small" type="link">{{ t('common.more') }}</a-button>
+          </a-popover>
         </template>
       </a-alert>
 
@@ -89,22 +93,29 @@
         v-else-if="!pending && online && unverified" type="warning" show-icon style="margin-bottom: 12px"
         :message="t('hosts.firewall.stale')"
       />
+      <a-alert v-if="panelMismatch" type="warning" show-icon
+        :message="t('fw.panelMismatch', { port: panelPort || agent.effective?.panelPort })" />
       <a-row :gutter="[12, 12]">
         <a-col :xs="24" :lg="9">
           <a-card size="small" :title="t('hosts.firewall.baseline')">
-            <a-descriptions :column="1" size="small" class="base-desc">
-              <a-descriptions-item :label="t('hosts.firewall.protectedPorts')">
-                <a-space wrap size="[4, 4]">
-                  <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
-                  <span class="hint">{{ t('hosts.firewall.protectedPortsHint') }}</span>
-                  <span v-if="managed.enabled && !managed.protectedKnown" class="hint">{{ t('hosts.firewall.estimatedPorts') }}</span>
-                </a-space>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.internalNetworks')">
-                <span class="hint">{{ t('hosts.firewall.internalNetworksHint') }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.portForwardAllows')">
-                <div class="pf-allows">
+            <div class="base-list">
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.protectedPorts') }}<HelpTip :text="t('hosts.firewall.protectedPortsHint')" /></span>
+                <div class="base-val">
+                  <a-space wrap size="[4, 4]">
+                    <a-tag v-for="p in protectedPorts" :key="p" color="blue" class="mono">TCP {{ p }}</a-tag>
+                    <span v-if="!protectedPorts.length">—</span>
+                    <a-tag v-if="managed.enabled && !managed.protectedKnown" color="default">{{ t('hosts.firewall.estimatedPortsShort') }}</a-tag>
+                  </a-space>
+                </div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.internalNetworks') }}<HelpTip :text="t('hosts.firewall.internalNetworksHint')" /></span>
+                <div class="base-val"><a-tag color="green">{{ t('hosts.firewall.allowed') }}</a-tag></div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.portForwardAllows') }}<HelpTip :text="t('hosts.firewall.portForwardAllowsHint')" /></span>
+                <div class="base-val">
                   <a-space wrap size="[4, 4]">
                     <a-tag
                       v-for="(a, i) in portForwardAllows" :key="i"
@@ -113,62 +124,47 @@
                     >
                       {{ protoLabel(a.protocol) }} {{ a.listenPort }}
                     </a-tag>
-                    <span v-if="!portForwardAllows.length" class="hint">{{ t('hosts.firewall.portForwardNone') }}</span>
+                    <span v-if="!portForwardAllows.length" class="dim">{{ t('hosts.firewall.portForwardNone') }}</span>
                   </a-space>
-                  <div class="hint">{{ t('hosts.firewall.portForwardAllowsHint') }}</div>
                 </div>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.conntrack')">
-                <span class="hint">{{ t('hosts.firewall.conntrackHint') }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.antiSpoof')">
-                <a-tag :color="antiColor">{{ antiLabel }}</a-tag>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.confirmTimeout')">
-                <span class="hint">{{ t('hosts.firewall.confirmTimeoutHint', { seconds: policy.confirmTimeoutSec || 180 }) }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.ruleHash')">
-                <span class="mono hash">{{ managed.hash ? managed.hash.slice(0, 16) : '-' }}</span>
-              </a-descriptions-item>
-            </a-descriptions>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.conntrack') }}<HelpTip :text="t('hosts.firewall.conntrackHint')" /></span>
+                <div class="base-val"><a-tag color="green">{{ t('hosts.firewall.allowed') }}</a-tag></div>
+              </div>
+              <div class="base-row">
+                <span class="base-label">{{ t('hosts.firewall.antiSpoof') }}</span>
+                <div class="base-val"><a-tag :color="antiColor">{{ antiLabel }}</a-tag></div>
+              </div>
+            </div>
+            <div class="base-foot">
+              <span>{{ t('hosts.firewall.confirmTimeout') }} {{ policy.confirmTimeoutSec || 180 }}s</span>
+              <span>{{ backendLabel }}</span>
+              <span>{{ t('hosts.firewall.ruleCount') }} {{ agent.rules ?? '-' }}</span>
+              <span>{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
+              <span class="mono" :title="t('hosts.firewall.ruleHash')">{{ managed.hash ? managed.hash.slice(0, 12) : '-' }}</span>
+            </div>
 
-            <a-collapse v-if="systemRules.length" ghost size="small" class="sys-rules">
-              <a-collapse-panel key="1" :header="t('hosts.firewall.systemRulesHeader', { backend: agent.backend || t('hosts.firewall.notDetected'), count: systemRules.length })">
-                <pre class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
+            <a-collapse v-if="systemRules.length || !local" ghost size="small" class="sys-rules">
+              <a-collapse-panel key="maint" :header="t('hosts.firewall.maintenance')">
+                <pre v-if="systemRules.length" class="rule-pre mono">{{ systemRules.join('\n') }}</pre>
+                <div class="sys-actions">
+                  <a-popconfirm
+                    v-if="!local"
+                    :title="t('hosts.firewall.takeoverConfirm')"
+                    :ok-text="t('hosts.firewall.takeover')" :cancel-text="t('common.cancel')" @confirm="doTakeover"
+                  >
+                    <a-button size="small" danger :loading="takingOver" :disabled="!online">{{ t('hosts.firewall.takeoverButton') }}</a-button>
+                  </a-popconfirm>
+                  <a-popconfirm
+                    :title="t('hosts.firewall.panicConfirm')"
+                    :ok-text="t('hosts.common.stop')" :cancel-text="t('common.cancel')" @confirm="doPanic"
+                  >
+                    <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">{{ t('hosts.firewall.panicButton') }}</a-button>
+                  </a-popconfirm>
+                </div>
               </a-collapse-panel>
             </a-collapse>
-
-            <div class="sys-actions">
-              <a-popconfirm
-                v-if="!local"
-                :title="t('hosts.firewall.takeoverConfirm')"
-                :ok-text="t('hosts.firewall.takeover')" :cancel-text="t('common.cancel')" @confirm="doTakeover"
-              >
-                <a-button size="small" danger :loading="takingOver" :disabled="!online">{{ t('hosts.firewall.takeoverButton') }}</a-button>
-              </a-popconfirm>
-              <a-popconfirm
-                :title="t('hosts.firewall.panicConfirm')"
-                :ok-text="t('hosts.common.stop')" :cancel-text="t('common.cancel')" @confirm="doPanic"
-              >
-                <a-button size="small" type="text" danger :loading="panicking" :disabled="!online">{{ t('hosts.firewall.panicButton') }}</a-button>
-              </a-popconfirm>
-            </div>
-          </a-card>
-
-          <a-card size="small" :title="t('hosts.firewall.runtime')" style="margin-top: 12px">
-            <a-descriptions :column="1" size="small">
-              <a-descriptions-item :label="t('hosts.firewall.backend')">{{ backendLabel }}</a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.ruleCount')">{{ agent.rules ?? '-' }}</a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.panelPolicy')">
-                {{ statusLabel }}<span v-if="managed.revision">{{ t('hosts.firewall.revisionHash', { n: managed.revision }) }}</span>
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.appliedRevision')">
-                {{ managed.appliedRevision ? '#' + managed.appliedRevision : '-' }}
-              </a-descriptions-item>
-              <a-descriptions-item :label="t('hosts.firewall.dynamicBan')">
-                <span class="hint">{{ t('hosts.firewall.bansActive', { n: bans.length }) }}</span>
-              </a-descriptions-item>
-            </a-descriptions>
           </a-card>
         </a-col>
 
@@ -185,7 +181,8 @@
                 <a-button size="small" type="primary" :disabled="!canEdit" :loading="applying" @click="openAdd">
                   {{ t('hosts.firewall.addPort') }}
                 </a-button>
-                <a-button size="small" :loading="applying" :disabled="!canEdit" @click="applyAll()">{{ t('hosts.firewall.applyNow') }}</a-button>
+                <a-button size="small" :loading="applying" :disabled="!canEdit" @click="review()">{{ t('hosts.firewall.applyNow') }}</a-button>
+                <HelpTip :text="t('hosts.firewall.applyHint', { seconds: policy.confirmTimeoutSec || 180 })" />
               </a-space>
             </template>
             <!-- 手机端：规则改成卡片，开关与操作不再藏在横向滚动之后 -->
@@ -258,20 +255,22 @@
                 </template>
               </template>
             </a-table>
-            <div class="hint" style="margin-top: 8px">
-              {{ t('hosts.firewall.applyHint', { seconds: policy.confirmTimeoutSec || 180 }) }}
-            </div>
           </a-card>
 
-          <a-card size="small" :title="t('hosts.firewall.history')" style="margin-top: 12px">
+          <a-card size="small" :title="t('fw.history')" style="margin-top: 12px">
             <a-table
               :data-source="revisions" :columns="revCols" row-key="id" size="small"
-              :pagination="false" :scroll="{ x: 560 }" :locale="{ emptyText: t('hosts.firewall.noHistory') }"
+              :pagination="{ pageSize: 8, hideOnSinglePage: true, showSizeChanger: false }" :scroll="{ x: 560 }" :locale="{ emptyText: t('hosts.firewall.noHistory') }"
             >
               <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'revision'">
+                  <a-button size="small" type="link" @click="showVersion(record.revision)">#{{ record.revision }}</a-button>
+                  <div v-if="record.restoredFrom" class="hint">{{ t('fw.restoreFrom', { n: record.restoredFrom }) }}</div>
+                </template>
                 <template v-if="column.key === 'time'">{{ fmtDateTime(record.createdAt) }}</template>
                 <template v-else-if="column.key === 'status'">
                   <a-tag :color="revColor(record.status)">{{ revLabel(record.status) }}</a-tag>
+                  <div v-if="record.checkStatus" class="hint">{{ t(record.checkStatus === 'online' ? 'fw.checkPass' : 'fw.checkFail') }} {{ record.checkCode || '' }}</div>
                 </template>
                 <template v-else-if="column.key === 'error'">
                   <span class="hint" :title="record.error">{{ record.error || '-' }}</span>
@@ -281,11 +280,19 @@
           </a-card>
         </a-col>
       </a-row>
+      <EffectivePolicy :effective="online && !drift ? agent.effective : null" :bound="agent.bound || {}"
+        :pending="pending" :chain="agent.forwardChain" :protected-ports="protectedPorts" />
     </template>
 
+    <FirewallPreview v-if="preview && hostId" :before="preview.before" :candidate="preview.candidate"
+      :restore="preview.restore" :host-id="hostId" :ssh="detectedSSH" :panel="panelPort" :bound="agent.bound || {}"
+      :advanced="advanced" :busy="applying" :stale="unverified" :applied="!drift ? agent.effective : null"
+      :previous-restricted="previousRestricted" @apply="applyAll" @close="preview = undefined" />
+    <VersionReview v-if="historyVersion && hostId" :host-id="hostId" :current="currentBundle" :version="historyVersion"
+      :revisions="revisions.map(r => r.revision)" :can-restore="canEdit" @close="historyVersion = undefined" @restore="restoreVersion" />
     <a-modal
       v-model:open="ruleOpen" :title="editingId ? t('hosts.firewall.editRule') : t('hosts.firewall.addRule')"
-      :confirm-loading="applying" :width="narrow ? '94vw' : 560" @ok="saveRule" :ok-text="t('hosts.firewall.saveAndApply')"
+      :confirm-loading="applying" :width="narrow ? '94vw' : 560" @ok="saveRule" :ok-text="t('fw.preview')"
     >
       <a-form layout="vertical">
         <a-row :gutter="12">
@@ -300,7 +307,8 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item :label="t('hosts.firewall.sourceLabel')">
+        <a-form-item>
+          <template #label>{{ t('hosts.firewall.sourceLabel') }}<HelpTip :text="t('hosts.firewall.sourceHint')" /></template>
           <a-textarea
             v-model:value="ruleForm.sourceCidr" :rows="2" allow-clear
             :placeholder="t('hosts.firewall.sourcePlaceholder')"
@@ -314,20 +322,23 @@
           v-if="proxyHint" type="info" show-icon class="proxy-hint"
           :message="proxyHint"
         />
-        <div class="hint" style="margin-top: 8px">
-          {{ t('hosts.firewall.sourceHint') }}
-        </div>
       </a-form>
     </a-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { message, Modal } from 'ant-design-vue'
+import { usePageVisible, usePolling } from '../composables/usePolling'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { get, getQuiet, post } from '../api'
 import { fmtDateTime } from '../utils/format'
+import { copyBundle, defaults, protoLabel, type Rule, type Bundle, type Version } from './firewall/policy'
+import EffectivePolicy from './firewall/EffectivePolicy.vue'
+import FirewallPreview from './firewall/FirewallPreview.vue'
+import VersionReview from './firewall/VersionReview.vue'
+import HelpTip from '../shared/ui/HelpTip.vue'
 
 const { t } = useI18n()
 
@@ -338,16 +349,13 @@ const props = defineProps<{
   active: boolean
 }>()
 
-type Rule = {
-  id: number
-  hostId?: number
-  protocol: string
-  portSpec: string
-  sourceCidr: string
-  comment: string
-  enabled: boolean
-  order: number
-}
+const preview = ref<{ before: Bundle; candidate: Bundle; base: number; restore: number }>()
+const historyVersion = ref<Version>()
+const panelPort = ref(0)
+const advanced = ref(false)
+const previousRestricted = ref(false)
+const currentBundle = computed(() => copyBundle(policy, rules.value))
+const detectedSSH = computed<number[]>(() => agent.value.detectedSSH || [22])
 
 const loading = ref(false)
 const applying = ref(false)
@@ -363,7 +371,7 @@ const proxiedPorts = ref<number[]>([])
 const portForwardAllows = ref<any[]>([])
 const portForwardError = ref('')
 
-const policy = reactive<any>({ enabled: false, confirmTimeoutSec: 180, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
+const policy = reactive<any>({ settings: defaults(), enabled: false, confirmTimeoutSec: 180, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
 const rules = ref<Rule[]>([])
 const agent = ref<any>({})
 const revisions = ref<any[]>([])
@@ -381,7 +389,7 @@ const needsApply = computed(() => props.online && managed.value.status === 'none
 const unverified = computed(() => !!agent.value?.statusError || drift.value || policy.dirty || needsApply.value ||
   (managed.value.status === 'active' && (!managed.value.protocolScoped || agent.value?.upgradeRequired)) ||
   (!pending.value && policy.revision > 0 && managed.value.appliedRevision !== policy.revision))
-const canToggle = computed(() => props.online && !loading.value && !applying.value && !confirming.value && !rolling.value &&
+const canToggle = computed(() => props.online && !pending.value && !agent.value?.statusError && !loading.value && !applying.value && !confirming.value && !rolling.value &&
   !(props.local && agent.value?.nftAvailable === false) && (!agent.value?.upgradeRequired || policy.enabled))
 const canEdit = computed(() => canToggle.value && !agent.value?.upgradeRequired)
 // 手动确认/回滚：等待自动流程、漂移或版本不一致时禁用，避免与自动确认竞态。
@@ -394,7 +402,11 @@ const systemRules = computed<string[]>(() => Array.isArray(agent.value?.systemRu
 const bans = computed<any[]>(() => Array.isArray(agent.value?.bans) ? agent.value.bans : [])
 const protectedPorts = computed<number[]>(() => {
   const list = managed.value?.protectedTcpPorts
-  return Array.isArray(list) && list.length ? list : [22]
+  return Array.isArray(list) ? list : managed.value?.protectedKnown ? [] : detectedSSH.value
+})
+const panelMismatch = computed(() => {
+  if (!props.online || drift.value || !managed.value.enabled) return false
+  return !!agent.value.effective && agent.value.effective.panelPort !== panelPort.value
 })
 const antiLabel = computed(() => {
   const a = agent.value?.antiSpoof
@@ -490,7 +502,6 @@ const revCols = computed(() => [
   { title: t('common.error'), key: 'error', ellipsis: true },
 ])
 
-const protoLabel = (p: string) => p === 'both' ? 'TCP+UDP' : String(p || 'tcp').toUpperCase()
 const splitSources = (spec: string) => String(spec || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
 const portFromSpec = (spec: string) => {
   const s = String(spec || '').trim()
@@ -510,6 +521,9 @@ const revColor = (s: string) => ({
 const applyState = (st: any) => {
   if (!st) return
   if (st.policy) Object.assign(policy, st.policy)
+  panelPort.value = st.panelPort || 0
+  advanced.value = !!st.advanced
+  previousRestricted.value = !!st.previousManagementRestricted
   if ('rules' in st) rules.value = Array.isArray(st.rules) ? st.rules : []
   if ('proxiedPorts' in st && Array.isArray(st.proxiedPorts)) proxiedPorts.value = st.proxiedPorts
   if (Array.isArray(st.portForwardAllows)) portForwardAllows.value = st.portForwardAllows
@@ -547,7 +561,7 @@ const loadQuiet = async () => {
     const st = await getQuiet<any>(`/api/hosts/${hostId}/firewall/state`)
     if (request !== stateRequest || hostId !== props.hostId || applying.value) return
     // 草稿在 ruleForm 内，不能把其他客户端的新版本号和本地旧列表拼成已生效状态。
-    if (!ruleOpen.value) applyState(st)
+    if (!ruleOpen.value && !preview.value) applyState(st)
     else {
       agent.value = st.agent || {}
       loadedAt.value = Date.now()
@@ -564,41 +578,46 @@ const loadRevisions = async () => {
   const hostId = props.hostId
   if (!hostId) return
   try {
-    const list = await getQuiet<any[]>(`/api/hosts/${hostId}/firewall/revisions`)
+    const list = await getQuiet<any[]>(`/api/hosts/${hostId}/firewall/revisions?limit=100`)
     if (hostId !== props.hostId) return
     revisions.value = Array.isArray(list) ? list : []
   } catch { /* ignore */ }
 }
 
-const serializeRules = () => rules.value.map((r) => ({
-  id: r.id > 0 ? r.id : undefined,
-  protocol: r.protocol,
-  portSpec: r.portSpec,
-  sourceCidr: r.sourceCidr,
-  comment: r.comment,
-  enabled: r.enabled,
-  order: r.order,
-}))
+function review(candidate = currentBundle.value, restore = 0) {
+  preview.value = { before: currentBundle.value, candidate, base: policy.revision, restore }
+}
+async function showVersion(revision: number) {
+  const id = props.hostId
+  try {
+    const version = await get<Version>(`/api/hosts/${id}/firewall/revisions/${revision}`)
+    if (id === props.hostId) historyVersion.value = version
+  } catch { /* 请求层显示原因 */ }
+}
+function restoreVersion() {
+  if (!historyVersion.value) return
+  review(historyVersion.value, historyVersion.value.revision)
+  historyVersion.value = undefined
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// applyAll 一键应用：保存 + 下发 → 1.5s 探活 → 自动确认；断网则等 deadman 回滚。
-const applyAll = async () => {
+// 预览持有不可变的基准版本；服务端在锁内检查该版本并重新读取恢复快照。
+const applyAll = async (draft: Bundle, managementAck: boolean) => {
   const hostId = props.hostId
-  if (!hostId || applying.value) return
-  const enabled = policy.enabled
+  const change = preview.value
+  if (!hostId || applying.value || !change) return
   const base = `/api/hosts/${hostId}/firewall`
   ++stateRequest
   applying.value = true
   try {
     const r = await post<any>(`${base}/apply`, {
-      enabled,
-      confirmTimeoutSec: policy.confirmTimeoutSec || 180,
-      force: true,
-      allowConflict: allowConflict.value,
-      rules: serializeRules(),
-    })
+      ...(change.restore ? { restoreRevision: change.restore } : { ...draft.policy, rules: draft.rules }),
+      baseRevision: change.base, managementAck, allowConflict: allowConflict.value,
+    }, { timeout: 75000, silent: true })
     if (hostId !== props.hostId) return
+    preview.value = undefined
+    const enabled = r.policy.enabled
     if (r?.agent) agent.value = r.agent
     portForwardError.value = String(r?.agent?.portForwardError || '')
     if (portForwardError.value) message.warning(t('hosts.firewall.portForwardError', { error: portForwardError.value }))
@@ -608,6 +627,11 @@ const applyAll = async () => {
     loadedAt.value = Date.now()
 
     // 关闭操作由后端直接确认；开启时只有浏览器、面板、执行器三方的版本和规则都一致才确认。
+    if (r.manualRequired) {
+      message.info(t('fw.waitManual'))
+      await load()
+      return
+    }
     if (enabled) {
       await sleep(1500)
       if (hostId !== props.hostId) return
@@ -621,13 +645,14 @@ const applyAll = async () => {
           current.hash !== r.agent?.managed?.hash || !(current.remainingSeconds > 0)) {
         throw new Error('firewall_unverified')
       }
-      await post(`${base}/confirm`, { revision: r.revision })
+      await post(`${base}/confirm`, { revision: r.revision }, { timeout: 95000, silent: true })
       if (hostId !== props.hostId) return
     }
     message.success(enabled ? t('hosts.firewall.applied') : t('hosts.firewall.disabledApplied'))
     await load()
   } catch (e: any) {
     if (hostId !== props.hostId) return
+    if (e?.response?.data?.code === 'network.firewall_stale') preview.value = undefined
     const err = e?.response?.data?.error
     if (err) message.error(err)
     else message.error(t('hosts.firewall.verifyFailed'))
@@ -638,22 +663,9 @@ const applyAll = async () => {
 }
 
 const onToggleEnabled = (checked: boolean) => {
-  const hostId = props.hostId
-  const doIt = () => {
-    if (hostId !== props.hostId) return
-    policy.enabled = checked
-    return applyAll()
-  }
-  if (checked && !rules.value.some(rule => rule.enabled)) {
-    Modal.confirm({
-      title: t('hosts.firewall.confirmEnableTitle'),
-      content: t('hosts.firewall.confirmEnableContent'),
-      okText: t('hosts.firewall.enableAnyway'), cancelText: t('common.cancel'),
-      onOk: doIt,
-    })
-    return
-  }
-  doIt()
+  const draft = copyBundle(policy, rules.value)
+  draft.policy.enabled = checked
+  review(draft)
 }
 
 const openAdd = () => {
@@ -662,7 +674,7 @@ const openAdd = () => {
   ruleOpen.value = true
 }
 const openEdit = (r: Rule) => {
-  editingId.value = r.id
+  editingId.value = r.id ?? 0
   Object.assign(ruleForm, {
     protocol: r.protocol || 'tcp', portSpec: r.portSpec || '', sourceCidr: r.sourceCidr || '',
     comment: r.comment || '', enabled: r.enabled,
@@ -683,22 +695,25 @@ const saveRule = async () => {
     enabled: ruleForm.enabled,
     order: (rules.value.length + 1) * 10,
   }
+  const draft = copyBundle(policy, rules.value)
   if (editingId.value > 0) {
-    const idx = rules.value.findIndex((x) => x.id === editingId.value)
-    if (idx >= 0) rules.value.splice(idx, 1, { ...rules.value[idx], ...row })
+    draft.rules = draft.rules.map(r => r.id === editingId.value ? row : r)
   } else {
-    rules.value.push(row)
+    delete row.id
+    draft.rules.push(row)
   }
   ruleOpen.value = false
-  await applyAll()
+  review(draft)
 }
-const toggleRule = async (r: Rule, enabled: boolean) => {
-  r.enabled = enabled
-  await applyAll()
+const toggleRule = (rule: Rule, enabled: boolean) => {
+  const draft = copyBundle(policy, rules.value)
+  draft.rules = draft.rules.map(r => r.id === rule.id ? { ...r, enabled } : r)
+  review(draft)
 }
-const removeRule = async (r: Rule) => {
-  rules.value = rules.value.filter((x) => x.id !== r.id)
-  await applyAll()
+const removeRule = (rule: Rule) => {
+  const draft = copyBundle(policy, rules.value)
+  draft.rules = draft.rules.filter(r => r.id !== rule.id)
+  review(draft)
 }
 
 const confirmApply = async () => {
@@ -707,7 +722,7 @@ const confirmApply = async () => {
   ++stateRequest
   confirming.value = true
   try {
-    const r = await post<any>(`/api/hosts/${hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0 })
+    const r = await post<any>(`/api/hosts/${hostId}/firewall/confirm`, { revision: Number(managed.value.revision) || 0, manual: true }, { timeout: 95000, silent: true })
     if (hostId !== props.hostId) return
     if (r) agent.value = r
     message.success(t('hosts.firewall.confirmed'))
@@ -716,6 +731,7 @@ const confirmApply = async () => {
   } catch (e: any) {
     if (hostId !== props.hostId) return
     message.error(e?.response?.data?.error || t('hosts.firewall.confirmFailed'))
+    await load()
   } finally { confirming.value = false }
 }
 const rollback = async () => {
@@ -766,50 +782,43 @@ const panic = async () => {
 }
 const doPanic = () => panic()
 
-let pollTimer: any = null
-const startPoll = () => {
-  stopPoll()
-  if (!props.active) return
-  pollTimer = setInterval(() => {
-    if (!props.active || document.hidden || !props.online) return
-    loadQuiet()
-    if (pending.value) loadRevisions()
-  }, 5000)
-}
-const stopPoll = () => {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-}
+const pageVisible = usePageVisible()
+usePolling(() => { nowTs.value = Date.now() }, 1000, { enabled: () => props.active && pending.value })
 
-let clock: any = null
 onMounted(() => {
   narrow.value = window.matchMedia('(max-width: 767px)').matches
-  clock = setInterval(() => { nowTs.value = Date.now() }, 1000)
-  if (props.active) { load(); startPoll() }
-})
-onUnmounted(() => {
-  stopPoll()
-  if (clock) clearInterval(clock)
 })
 
 watch(() => props.hostId, () => {
   ++stateRequest
   ruleOpen.value = false
+  preview.value = undefined
+  historyVersion.value = undefined
+  panelPort.value = 0
+  advanced.value = false
+  previousRestricted.value = false
   allowConflict.value = false
   loading.value = false
   rules.value = []
-  Object.assign(policy, { enabled: false, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
+  Object.assign(policy, { settings: defaults(), confirmTimeoutSec: 180, enabled: false, revision: 0, appliedRevision: 0, status: 'disabled', dirty: false })
   revisions.value = []
   agent.value = {}
   portForwardAllows.value = []
   portForwardError.value = ''
-  if (props.active) { load(); startPoll() }
 })
-watch(() => props.active, (v) => {
-  if (v) { load(); startPoll() } else stopPoll()
-})
-watch(() => props.online, () => {
-  if (props.active) { load(); startPoll() }
-})
+// 切换主机/标签时先完整加载，避免在同一帧又发起一次静默轮询。
+let needsLoad = true
+watch([pageVisible, () => props.active, () => props.hostId, () => props.online],
+  ([visible, active, id, online], [, wasActive, prevId, wasOnline]) => {
+    if (!wasActive || id !== prevId || online !== wasOnline) needsLoad = true
+    if (!visible || !active || !needsLoad) return
+    needsLoad = false
+    void load()
+  }, { immediate: true })
+usePolling(async () => {
+  if (loading.value) return
+  await Promise.all([loadQuiet(), pending.value && loadRevisions()])
+}, 5000, { immediate: false, enabled: () => props.active && props.online })
 </script>
 
 <style scoped>
@@ -823,8 +832,13 @@ watch(() => props.online, () => {
 .source-empty { color: var(--color-slate); font-size: 12px; }
 .source-tip { max-height: 280px; overflow-y: auto; line-height: 1.7; font-size: 12px; padding-right: 4px; }
 .status-pill { cursor: help; }
-.base-desc :deep(.ant-descriptions-item-label) { width: 88px; color: var(--color-slate); font-size: 12px; }
-.pf-allows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.base-list { display: grid; gap: 0; }
+.base-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border-card); font-size: 13px; }
+.base-row:last-child { border-bottom: 0; }
+.base-label { color: var(--color-slate); white-space: nowrap; }
+.base-val { min-width: 0; text-align: end; }
+.base-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; color: var(--color-slate); }
+.dim { font-size: 12px; color: var(--color-slate); }
 .sys-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sys-rules { margin-top: 8px; }
 .rule-pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px; border-radius: 6px; background: rgba(15, 23, 42, .06); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
@@ -848,8 +862,6 @@ watch(() => props.online, () => {
   .fw-head :deep(.ant-space) { width: 100%; justify-content: flex-end; }
   .fw-head :deep(.ant-space-item) { width: auto; }
   .fw-head :deep(.ant-btn) { width: auto; min-width: 96px; }
-  .base-desc :deep(.ant-descriptions-item-label) { width: 88px; }
-  .base-desc :deep(.ant-descriptions-item-content) { min-width: 0; }
   .sys-actions { gap: 8px; }
   .sys-actions > * { flex: 1 1 auto; }
   .sys-actions :deep(.ant-btn) { width: 100%; }

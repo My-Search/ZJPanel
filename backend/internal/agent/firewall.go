@@ -4,8 +4,8 @@
 //   - 远程主机：zjagent 通过 WS RPC（fw.apply/fw.confirm/...）把完整规则集落到内核；
 //   - 本机（单容器部署）：面板进程直接调用 runner 操作宿主内核 inet zjpanel（需 NET_ADMIN）。
 //
-// 一次 apply 即「保存 + 下发」，不再有独立的保存策略步骤；应用后由前端探活并自动确认，
-// 超时未确认由执行器自动回滚。
+// 一次 apply 即「保存 + 下发」。启用时按版本选择自动或手动确认，
+// 可在确认前核验已保存的站点；超时未确认由执行器自动回滚。
 package agent
 
 import (
@@ -39,13 +39,16 @@ type FirewallConfig struct {
 
 // FirewallState 面板合并后的状态：DB 期望 + 执行器实际。
 type FirewallState struct {
-	Online            bool                     `json:"online"`
-	Local             bool                     `json:"local"`
-	Policy            model.HostFirewallPolicy `json:"policy"`
-	Rules             []model.HostFirewallRule `json:"rules"`
-	ProxiedPorts      []int                    `json:"proxiedPorts"`
-	PortForwardAllows []PortForwardAllow       `json:"portForwardAllows"`
-	Agent             map[string]any           `json:"agent"`
+	PreviousManagementRestricted bool                     `json:"previousManagementRestricted,omitempty"`
+	PanelPort                    int                      `json:"panelPort"` // 仅本机或与面板同机时非零
+	Advanced                     bool                     `json:"advanced"`
+	Online                       bool                     `json:"online"`
+	Local                        bool                     `json:"local"`
+	Policy                       model.HostFirewallPolicy `json:"policy"`
+	Rules                        []model.HostFirewallRule `json:"rules"`
+	ProxiedPorts                 []int                    `json:"proxiedPorts"`
+	PortForwardAllows            []PortForwardAllow       `json:"portForwardAllows"`
+	Agent                        map[string]any           `json:"agent"`
 }
 
 // PortForwardAllow 端口转发的入口端口。前置防火墙的 pf_allow 子链会独立放行它们，
@@ -61,11 +64,15 @@ type PortForwardAllow struct {
 
 // FirewallApplyRequest 一键应用请求（保存 + 下发合并）。
 type FirewallApplyRequest struct {
-	Enabled           bool            `json:"enabled"`
-	ConfirmTimeoutSec int             `json:"confirmTimeoutSec"`
-	Force             bool            `json:"force"`
-	AllowConflict     bool            `json:"allowConflict"`
-	Rules             []firewall.Rule `json:"rules"`
+	Settings          *firewall.Settings `json:"settings"`
+	BaseRevision      *int64             `json:"baseRevision"`
+	RestoreRevision   int64              `json:"restoreRevision"`
+	ManagementAck     bool               `json:"managementAck"`
+	Enabled           bool               `json:"enabled"`
+	ConfirmTimeoutSec int                `json:"confirmTimeoutSec"`
+	Force             bool               `json:"force"`
+	AllowConflict     bool               `json:"allowConflict"`
+	Rules             []firewall.Rule    `json:"rules"`
 }
 
 func (s *Service) ensureFirewallPolicy(hostID uint) (*model.HostFirewallPolicy, error) {
@@ -121,7 +128,7 @@ func (s *Service) lockFirewall(hostID uint) func() {
 func (s *Service) localRunner() *runner.Runner {
 	s.fwLocalOnce.Do(func() {
 		r := runner.New(filepath.Join(s.cfg.DataDir, "host-firewall.json"))
-		r.LegacyLog = func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }
+		r.Logf = func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }
 		r.AfterRollback = s.refreshPortForwardAllows
 		s.fwLocal = r
 	})
@@ -134,8 +141,8 @@ func (s *Service) RestoreLocalFirewall() {
 }
 
 func (s *Service) hostLocal(hostID uint) (bool, error) {
-	var h model.SshHost
-	if err := s.db.Select("id", "local").First(&h, hostID).Error; err != nil {
+	h, err := s.firewallTarget(hostID)
+	if err != nil {
 		return false, fmt.Errorf("主机不存在")
 	}
 	return h.Local, nil
@@ -172,16 +179,32 @@ func (s *Service) checkFirewallAgentVersion(hostID uint) error {
 // ApplyFirewall 保存规则并下发；一次操作完成 apply，返回新 revision 与执行器状态。
 func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[string]any, error) {
 	defer s.lockFirewall(hostID)()
-	local, err := s.hostLocal(hostID)
+	host, err := s.firewallTarget(hostID)
 	if err != nil {
 		return nil, err
+	}
+	local := host.Local
+	panelPort := 0
+	if local || host.OnPanelHost {
+		panelPort = s.cfg.Port
 	}
 	if !local && !s.Online(hostID) {
 		return nil, fmt.Errorf("Agent 离线，无法应用防火墙规则")
 	}
+	cur, err := s.ensureFirewallPolicy(hostID)
+	if err != nil {
+		return nil, err
+	}
+	manual, err := s.prepareFirewall(cur, &req)
+	if err != nil {
+		return nil, err
+	}
 	if !local {
 		if req.Enabled && !s.Supports(hostID, "firewall_v2") {
 			return nil, i18n.E("network.firewall_upgrade_required", nil)
+		}
+		if req.Enabled && req.Settings.Custom() && !s.Supports(hostID, "firewall_v3") {
+			return nil, i18n.E("network.firewall_v3_required", nil)
 		}
 		if err := s.checkFirewallAgentVersion(hostID); err != nil {
 			return nil, err
@@ -193,7 +216,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 		}
 	}
 
-	pol := firewall.NormalizePolicy(firewall.Policy{Enabled: req.Enabled, ConfirmTimeoutSec: req.ConfirmTimeoutSec})
+	pol := firewall.NormalizePolicy(firewall.Policy{Enabled: req.Enabled, ConfirmTimeoutSec: req.ConfirmTimeoutSec, Settings: *req.Settings})
 	if err := firewall.ValidatePolicy(pol); err != nil {
 		return nil, err
 	}
@@ -213,10 +236,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 		rules = append(rules, r)
 	}
 
-	cur, err := s.ensureFirewallPolicy(hostID)
-	if err != nil {
-		return nil, err
-	}
+	settingsJSON, _ := json.Marshal(pol.Settings)
 	newRev := cur.Revision + 1
 	if newRev < 1 {
 		newRev = 1
@@ -237,14 +257,14 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 			}
 		}
 		if err := tx.Model(&model.HostFirewallPolicy{}).Where("host_id = ?", hostID).Updates(map[string]any{
-			"enabled": pol.Enabled, "confirm_timeout_sec": pol.ConfirmTimeoutSec,
+			"enabled": pol.Enabled, "confirm_timeout_sec": pol.ConfirmTimeoutSec, "settings": string(settingsJSON),
 			"revision": newRev, "status": firewall.StatusPending, "last_error": "", "dirty": true,
 		}).Error; err != nil {
 			return err
 		}
 		return tx.Create(&model.HostFirewallRevision{
 			HostID: hostID, Revision: newRev, PolicyJSON: string(polJSON), RulesJSON: string(rulesJSON),
-			Status: "applying", CreatedAt: time.Now(),
+			Status: "applying", CreatedAt: time.Now(), RestoredFrom: req.RestoreRevision, ManualRequired: manual,
 		}).Error
 	})
 	if err != nil {
@@ -254,14 +274,15 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 	params := map[string]any{
 		"revision": newRev, "enabled": pol.Enabled, "rules": rules,
 		"confirmTimeoutSec": pol.ConfirmTimeoutSec, "panelPort": s.cfg.Port,
-		"localMode": local, "force": req.Force, "allowConflict": req.AllowConflict,
+		// 旧执行器只用 localMode 派生面板保护端口，同机 Agent 仍经 RPC 执行。
+		"localMode": panelPort != 0, "settings": pol.Settings, "force": req.Force, "allowConflict": req.AllowConflict,
 	}
 	var status map[string]any
 	if local {
 		status, err = s.localRunner().Apply(runner.Request{
 			Revision: newRev, Enabled: pol.Enabled, Rules: rules,
 			ConfirmTimeoutSec: pol.ConfirmTimeoutSec, PanelPort: s.cfg.Port,
-			LocalMode: true, Force: req.Force, AllowConflict: req.AllowConflict,
+			LocalMode: true, Settings: pol.Settings, Force: req.Force, AllowConflict: req.AllowConflict,
 		})
 	} else {
 		var res *result
@@ -274,7 +295,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 			}
 		}
 	}
-	if err == nil && !validFirewallReport(status, newRev, pol.Enabled, "", true) {
+	if err == nil && (!validFirewallReport(status, newRev, pol.Enabled, "", true) || !managementApplied(status, pol, panelPort)) {
 		err = i18n.E("network.firewall_unverified", nil)
 	}
 	if err != nil {
@@ -289,7 +310,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 	// 远程 Agent 在 fw.apply 里做同一件事，失败会把 portForwardError 带回。
 	pfErr := ""
 	if local {
-		if refreshErr := s.refreshPortForwardAllows(); refreshErr != nil {
+		if refreshErr := runner.RefreshForwardChain(status, s.refreshPortForwardAllows); refreshErr != nil {
 			pfErr = refreshErr.Error()
 		}
 	} else if status != nil {
@@ -320,7 +341,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 
 	// 关闭防火墙不会把人锁在门外，无需 deadman 倒计时：直接确认。
 	if !pol.Enabled {
-		confirmed, err := s.confirmFirewallLocked(hostID, local, newRev)
+		confirmed, err := s.confirmFirewallLocked(hostID, local, newRev, false)
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +355,7 @@ func (s *Service) ApplyFirewall(hostID uint, req FirewallApplyRequest) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"revision": newRev, "agent": status, "policy": cfg.Policy, "rules": cfg.Rules}, nil
+	return map[string]any{"manualRequired": manual, "revision": newRev, "agent": status, "policy": cfg.Policy, "rules": cfg.Rules}, nil
 }
 
 // validFirewallReport 不把缺字段的旧回执、仅 HTTP 成功或仅版本匹配当作内核已核验。
@@ -370,7 +391,7 @@ func (s *Service) confirmRaw(hostID uint, local bool, revision int64, hash strin
 }
 
 // confirmFirewallLocked 只确认面板当前期望版本，不能用执行器最新回执代替下发时保存的哈希。
-func (s *Service) confirmFirewallLocked(hostID uint, local bool, revision int64) (map[string]any, error) {
+func (s *Service) confirmFirewallLocked(hostID uint, local bool, revision int64, manual bool) (map[string]any, error) {
 	pol, err := s.ensureFirewallPolicy(hostID)
 	if err != nil {
 		return nil, err
@@ -391,6 +412,16 @@ func (s *Service) confirmFirewallLocked(hostID uint, local bool, revision int64)
 	if row.Hash == "" || (row.Status != "pending" && row.Status != "confirmed") {
 		return nil, i18n.E("network.firewall_unverified", nil)
 	}
+	if row.Status == "pending" && pol.Enabled {
+		if row.ManualRequired && !manual {
+			return nil, i18n.E("network.firewall_manual_required", nil)
+		}
+		if pol.Settings.CheckSiteID != 0 {
+			if err := s.checkFirewallSite(&row, pol.Settings.CheckSiteID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	status, err := s.confirmRaw(hostID, local, revision, row.Hash)
 	if err != nil {
 		return nil, err
@@ -406,6 +437,13 @@ func (s *Service) confirmFirewallLocked(hostID uint, local bool, revision int64)
 
 // ConfirmFirewall 确认当前 pending 版本，取消 deadman 回滚。
 func (s *Service) ConfirmFirewall(hostID uint, revision int64) (map[string]any, error) {
+	return s.ConfirmFirewallChange(hostID, revision, false)
+}
+
+func (s *Service) ConfirmFirewallChange(hostID uint, revision int64, manual bool) (map[string]any, error) {
+	if manual && revision <= 0 {
+		return nil, i18n.E("network.firewall_unverified", nil)
+	}
 	defer s.lockFirewall(hostID)()
 	local, err := s.hostLocal(hostID)
 	if err != nil {
@@ -414,7 +452,7 @@ func (s *Service) ConfirmFirewall(hostID uint, revision int64) (map[string]any, 
 	if !local && !s.Online(hostID) {
 		return nil, fmt.Errorf("Agent 离线，无法确认")
 	}
-	return s.confirmFirewallLocked(hostID, local, revision)
+	return s.confirmFirewallLocked(hostID, local, revision, manual)
 }
 
 // RollbackFirewall 立即回滚到应用前现场。
@@ -428,7 +466,7 @@ func (s *Service) RollbackFirewall(hostID uint) (map[string]any, error) {
 	if local {
 		status, err = s.localRunner().Rollback()
 		if err == nil {
-			if refreshErr := s.refreshPortForwardAllows(); refreshErr != nil {
+			if refreshErr := runner.RefreshForwardChain(status, s.refreshPortForwardAllows); refreshErr != nil {
 				status["portForwardError"] = refreshErr.Error()
 			}
 		}
@@ -518,7 +556,12 @@ func (s *Service) PanicFirewall(hostID uint) (string, error) {
 }
 
 // BanIP 下发动态封禁：本机直接写 runner，远程走 zjagent RPC。
-func (s *Service) BanIP(hostID uint, ip string, seconds int) (string, error) {
+func (s *Service) BanIP(hostID uint, ip string, seconds int) (output string, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			s.recordManualBan(hostID, ip, seconds, "manual_ban")
+		}
+	}()
 	local, err := s.hostLocal(hostID)
 	if err != nil {
 		return "", err
@@ -540,7 +583,12 @@ func (s *Service) BanIP(hostID uint, ip string, seconds int) (string, error) {
 }
 
 // UnbanIP 解除动态封禁。
-func (s *Service) UnbanIP(hostID uint, ip string) (string, error) {
+func (s *Service) UnbanIP(hostID uint, ip string) (output string, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			s.recordManualBan(hostID, ip, 0, "manual_unban")
+		}
+	}()
 	local, err := s.hostLocal(hostID)
 	if err != nil {
 		return "", err
@@ -581,12 +629,20 @@ func (s *Service) FirewallState(hostID uint) (*FirewallState, error) {
 	if err != nil {
 		return nil, err
 	}
-	local, _ := s.hostLocal(hostID)
+	host, err := s.firewallTarget(hostID)
+	if err != nil {
+		return nil, err
+	}
+	local := host.Local
 	online := local || s.Online(hostID)
 	out := &FirewallState{
 		Online: online, Local: local, Policy: cfg.Policy, Rules: cfg.Rules,
 		ProxiedPorts: cfg.ProxiedPorts, PortForwardAllows: s.portForwardAllows(hostID), Agent: map[string]any{},
 	}
+	if local || host.OnPanelHost {
+		out.PanelPort = s.cfg.Port
+	}
+	out.Advanced = local || s.Supports(hostID, "firewall_v3")
 	if !online {
 		out.Agent["managed"] = map[string]any{"status": "unknown"}
 		out.Agent["backend"] = "none"
@@ -623,6 +679,9 @@ func (s *Service) FirewallState(hostID uint) (*FirewallState, error) {
 	// 同一次查询就返回对账后的策略；不能让界面再等下一次轮询。
 	if err := s.db.First(&out.Policy, "host_id = ?", hostID).Error; err != nil {
 		return nil, err
+	}
+	if out.Policy.Status != firewall.StatusPending {
+		out.PreviousManagementRestricted = s.previousManagementRestricted(&out.Policy)
 	}
 	return out, nil
 }
@@ -673,16 +732,12 @@ func (s *Service) syncFirewallRevision(hostID uint, status map[string]any) error
 	}
 	st := str(m["status"])
 	applied := int64(numOf(m["appliedRevision"]))
-	// 兼容旧 Agent：超时、重启回滚只变更 active/disabled，revision 仍指向失败的变更。
-	if (st == firewall.StatusActive || st == firewall.StatusDisabled) && m["appliedRevision"] != nil && applied < rev {
-		st = firewall.StatusRolledBack
-	}
 	updates := map[string]any{}
 	switch st {
 	case firewall.StatusRolledBack, firewall.StatusFailed:
 		pol.Dirty = true
 		pol.LastError = str(m["lastError"])
-		if st == firewall.StatusRolledBack && m["appliedRevision"] != nil && applied >= 0 && applied < rev {
+		if st == firewall.StatusRolledBack && applied < rev {
 			pol.AppliedRevision = applied
 		}
 		if row.Status != st || row.Error != pol.LastError {

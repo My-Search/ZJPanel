@@ -763,13 +763,16 @@ func (s *Service) SaveConf(id uint, content string) error {
 	if err := s.db.First(&site, id).Error; err != nil {
 		return fmt.Errorf("站点不存在")
 	}
-	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
-	return s.applyChange(&site, false, func() error {
+	return s.saveConfLocked(&site, nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix), true)
+}
+
+func (s *Service) saveConfLocked(site *model.Site, content string, advanced bool) error {
+	return s.applyChange(site, false, func() error {
 		if err := s.ng.WriteFile("nginx", "sites-available/"+site.Domain+".conf", content); err != nil {
 			return err
 		}
 		return s.syncEnabledCopy(site.Domain)
-	}, func() error { return s.db.Model(&site).Update("advanced", true).Error })
+	}, func() error { return s.db.Model(site).Update("advanced", advanced).Error })
 }
 
 // SetAdvanced 切换高级模式；退出高级模式时按元数据重新生成 conf。

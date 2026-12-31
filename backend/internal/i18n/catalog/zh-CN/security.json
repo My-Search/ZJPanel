@@ -8,7 +8,7 @@
   "security.warn.dryrun_no_data": "暂无最近请求数据",
   "security.warn.dryrun_no_requests": "近 5 分钟没有该来源的请求，封禁收益为零",
   "security.warn.dryrun_risky": "该来源近 5 分钟仍有 {pct}% 正常请求（2xx），封禁很可能误伤真实用户",
-  "security.warn.dryrun_safe": "正常请求占比低，可以封禁",
+  "security.warn.dryrun_safe": "样本中 2xx 占比低，仍需核对来源与业务用途",
   "waf.warn.rule_skipped": "WAF 规则「{rule}」已跳过：{error}",
   "security.policy_save_failed": "保存安全策略失败",
   "security.ip_required": "缺少 IP/CIDR",

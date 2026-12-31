@@ -42,7 +42,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useElapsedClock } from '../../composables/usePolling'
 import { useI18n } from 'vue-i18n'
 import { CodeOutlined, LoadingOutlined, PoweroffOutlined } from '@ant-design/icons-vue'
 import type { OpsJob } from '../../store/opsagent'
@@ -53,27 +54,12 @@ const props = defineProps<{ jobs: OpsJob[] }>()
 const emit = defineEmits<{ (e: 'cancel', job: OpsJob): void }>()
 
 const running = computed(() => props.jobs.filter(j => j.status === 'running'))
-const now = ref(Date.now())
+const now = useElapsedClock(() => running.value.length > 0)
 const panelOpen = ref(false)
 const expandedId = ref<number | null>(null)
-let timer: number | undefined
-
-function syncTimer() {
-  if (running.value.length && timer === undefined) {
-    now.value = Date.now()
-    timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-    return
-  }
-  if (!running.value.length && timer !== undefined) {
-    clearInterval(timer)
-    timer = undefined
-  }
-}
-watch(() => running.value.length, syncTimer, { immediate: true })
-watch(running, () => {
-  if (!running.value.length) { panelOpen.value = false; expandedId.value = null }
-}, { deep: true })
-onUnmounted(() => { if (timer !== undefined) clearInterval(timer) })
+watch(() => running.value.length, count => {
+  if (!count) { panelOpen.value = false; expandedId.value = null }
+})
 
 const totalElapsed = computed(() => {
   if (!running.value.length) return ''

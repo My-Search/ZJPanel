@@ -373,6 +373,9 @@ func tableDump() string {
 // 203.0.113.9（二者语义相同），漂移比对必须视为等价。
 var ipv4Slash32 = regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3})/32`)
 
+// 只忽略本模块写入的匿名计数值，匹配条件、序号和其他规则仍参与漂移比较。
+var ruleCounter = regexp.MustCompile(`\bcounter packets ([0-9]+) bytes ([0-9]+) comment "zjp:rule:([0-9]+)"$`)
+
 // normalizeForCompare 归一化 nft 脚本文本：去掉注释/空白，整块移除 ban_v4/ban_v6
 // 集合定义（运行时封禁状态不参与漂移判断），并把 nft dump 的等价写法折叠成同一形态：
 //   - `priority filter - 5` → `priority-5`（filter 基数即 0）
@@ -415,6 +418,7 @@ func normalizeForCompare(text string) string {
 		if strings.HasPrefix(trimmed, "#") || trimmed == "" {
 			continue
 		}
+		trimmed = ruleCounter.ReplaceAllString(trimmed, `counter comment "zjp:rule:$3"`)
 		s := strings.Join(strings.Fields(trimmed), "")
 		s = strings.ReplaceAll(s, "priorityfilter-", "priority-")
 		s = strings.ReplaceAll(s, "priorityfilter+", "priority+")

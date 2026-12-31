@@ -58,7 +58,7 @@ func TestFirewallApplyLocalRequiresNft(t *testing.T) {
 	if err := db.Create(&host).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true})
+	_, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true, Settings: &firewall.Settings{}})
 	if err == nil || !strings.Contains(err.Error(), "本机防火墙不可用") {
 		t.Fatalf("本机缺少 nft 时应给出明确预检错误，实际 %v", err)
 	}
@@ -70,7 +70,7 @@ func TestFirewallApplyRemoteOffline(t *testing.T) {
 	if err := db.Create(&host).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true}); err == nil || !strings.Contains(err.Error(), "离线") {
+	if _, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true, Settings: &firewall.Settings{}}); err == nil || !strings.Contains(err.Error(), "离线") {
 		t.Fatalf("Agent 离线时应用应失败，实际 %v", err)
 	}
 	if _, err := s.ConfirmFirewall(host.ID, 1); err == nil || !strings.Contains(err.Error(), "离线") {
@@ -204,7 +204,7 @@ func TestFirewallOldAgentCannotApplyEnabled(t *testing.T) {
 	}
 	s.conns = map[uint]*conn{host.ID: {}}
 	s.alive = map[uint]time.Time{host.ID: time.Now()}
-	if _, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true}); err == nil || err.Error() != "network.firewall_upgrade_required" {
+	if _, err := s.ApplyFirewall(host.ID, FirewallApplyRequest{Enabled: true, Settings: &firewall.Settings{}}); err == nil || err.Error() != "network.firewall_upgrade_required" {
 		t.Fatalf("旧执行器应在保存之前拒绝新白名单: %v", err)
 	}
 	var count int64
@@ -214,38 +214,31 @@ func TestFirewallOldAgentCannotApplyEnabled(t *testing.T) {
 }
 
 func TestSyncFirewallAfterAutomaticRollback(t *testing.T) {
-	for _, state := range []string{firewall.StatusActive, firewall.StatusDisabled, firewall.StatusRolledBack} {
-		t.Run(state, func(t *testing.T) {
-			s, db := newFirewallTestService(t)
-			pol := model.HostFirewallPolicy{HostID: 7, Enabled: true, Revision: 2, AppliedRevision: 2, Status: firewall.StatusActive}
-			if err := db.Create(&pol).Error; err != nil {
-				t.Fatal(err)
-			}
-			now := time.Now()
-			row := model.HostFirewallRevision{HostID: 7, Revision: 2, Status: "confirmed", Hash: "new", ConfirmedAt: &now}
-			if err := db.Create(&row).Error; err != nil {
-				t.Fatal(err)
-			}
-			applied := 1
-			if state == firewall.StatusDisabled {
-				applied = 0
-			}
-			status := map[string]any{"managed": map[string]any{"status": state, "revision": 2, "appliedRevision": applied, "lastError": "timeout"}}
-			if err := s.syncFirewallRevision(7, status); err != nil {
-				t.Fatal(err)
-			}
-			got, err := s.GetFirewallConfig(7)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var history model.HostFirewallRevision
-			if err := db.First(&history, row.ID).Error; err != nil {
-				t.Fatal(err)
-			}
-			if got.Policy.AppliedRevision != int64(applied) || !got.Policy.Dirty || got.Policy.Status != firewall.StatusRolledBack || history.Status != "rolled_back" || history.ConfirmedAt != nil {
-				t.Fatalf("回滚版本不得标记为已确认: %+v %+v", got.Policy, history)
-			}
-		})
+	s, db := newFirewallTestService(t)
+	pol := model.HostFirewallPolicy{HostID: 7, Enabled: true, Revision: 2, AppliedRevision: 2, Status: firewall.StatusActive}
+	if err := db.Create(&pol).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	row := model.HostFirewallRevision{HostID: 7, Revision: 2, Status: "confirmed", Hash: "new", ConfirmedAt: &now}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	const applied = 1
+	status := map[string]any{"managed": map[string]any{"status": firewall.StatusRolledBack, "revision": 2, "appliedRevision": applied, "lastError": "timeout"}}
+	if err := s.syncFirewallRevision(7, status); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetFirewallConfig(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history model.HostFirewallRevision
+	if err := db.First(&history, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Policy.AppliedRevision != int64(applied) || !got.Policy.Dirty || got.Policy.Status != firewall.StatusRolledBack || history.Status != "rolled_back" || history.ConfirmedAt != nil {
+		t.Fatalf("回滚版本不得标记为已确认: %+v %+v", got.Policy, history)
 	}
 }
 

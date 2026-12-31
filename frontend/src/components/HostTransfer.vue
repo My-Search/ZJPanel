@@ -115,6 +115,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePageVisible, usePolling } from '../composables/usePolling'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -146,8 +147,8 @@ const active = ref<any>(null)
 const history = ref<any[]>([])
 const speedText = ref('')
 let lastSample = { at: 0, bytes: 0 }
-let pollTimer: any = null
-let unsub: (() => void) | null = null
+const pageVisible = usePageVisible()
+const showing = computed(() => pageVisible.value && props.open)
 let historyBusy = false
 
 const capsOf = (h: any) => String(h?.caps || '').split(',').map(s => s.trim()).filter(Boolean)
@@ -267,25 +268,17 @@ const applyActive = (job: any) => {
   active.value = job
 }
 
-const startPolling = () => {
-  stopPolling()
-  pollTimer = setInterval(async () => {
-    if (!active.value) { stopPolling(); return }
-    if (!isRunning(active.value)) { stopPolling(); return }
-    try {
-      const r = await getQuiet<any>(`/api/host-transfers/${active.value.id}`)
-      if (r?.transfer) {
-        applyActive(r.transfer)
-        if (!isRunning(r.transfer)) {
-          stopPolling()
-          loadHistory()
-          emit('changed')
-        }
-      }
-    } catch { /* 下一轮重试 */ }
-  }, 1500)
-}
-const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } }
+// 只暂停观察，不停止服务端传输。旧任务的轮询结果不能覆盖新选择或 WS 终态。
+usePolling(async () => {
+  const id = active.value.id
+  const r = await getQuiet<any>(`/api/host-transfers/${id}`)
+  if (!showing.value || !r?.transfer || active.value?.id !== id || !isRunning(active.value)) return
+  applyActive(r.transfer)
+  if (!isRunning(r.transfer)) {
+    void loadHistory()
+    emit('changed')
+  }
+}, 1500, { immediate: false, enabled: () => showing.value && !!active.value && isRunning(active.value) })
 
 const loadHistory = async () => {
   if (historyBusy) return
@@ -312,7 +305,6 @@ const start = async () => {
     })
     applyActive(r.transfer)
     message.success(t('hosts.transfer.started'))
-    startPolling()
     await loadHistory()
     emit('changed')
   } catch (e: any) {
@@ -338,36 +330,29 @@ const show = (job: any) => {
   applyActive(job)
   speedText.value = ''
   lastSample = { at: 0, bytes: job?.transferred || 0 }
-  if (isRunning(job)) startPolling()
 }
 const close = () => emit('update:open', false)
 
-watch(() => props.open, (v) => {
-  if (v) {
-    loadHistory()
-    if (active.value && isRunning(active.value)) startPolling()
-  } else {
-    stopPolling()
-  }
-})
+watch(showing, (visible, _, cleanup) => {
+  if (!visible) return
+  void loadHistory()
+  const unsubscribe = wsTopic('host-transfer', (msg: any) => {
+    const job = msg?.transfer
+    if (!showing.value || !job) return
+    if (active.value && job.id === active.value.id) applyActive(job)
+    const idx = history.value.findIndex(item => item.id === job.id)
+    if (idx >= 0) history.value[idx] = job
+    if (idx < 0 || !isRunning(job)) void loadHistory()
+    if (!isRunning(job)) emit('changed')
+  })
+  cleanup(unsubscribe)
+}, { immediate: true })
 
 onMounted(() => {
   syncNarrow()
   mq.addEventListener('change', syncNarrow)
-  unsub = wsTopic('host-transfer', (msg: any) => {
-    if (!props.open) return
-    const job = msg?.transfer
-    if (!job) return
-    if (active.value && job.id === active.value.id) applyActive(job)
-    loadHistory()
-    if (!isRunning(job)) emit('changed')
-  })
 })
-onUnmounted(() => {
-  mq.removeEventListener('change', syncNarrow)
-  stopPolling()
-  unsub?.()
-})
+onUnmounted(() => mq.removeEventListener('change', syncNarrow))
 </script>
 
 <style scoped>

@@ -4,27 +4,38 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	fwmodel "zjpanel/backend/internal/firewall"
+	"zjpanel/backend/internal/firewall/runner"
 )
 
-// TestFirewallManagedLifecycle 是唯一需要真实 netfilter 的集成测试：
-// 仅在 Linux + root/NET_ADMIN + ZJ_TEST_NFT=1 时运行，验证 apply/confirm/rollback/
-// 动态封禁保留/reboot 恢复/panic 的完整链路。CI 默认跳过。
-func TestFirewallManagedLifecycle(t *testing.T) {
+// 只在空白的测试网络空间运行。网络命名空间不隔离文件系统，启动恢复和
+// 执行器必须同时指向临时目录，不能清除已安装 Agent 的规则快照。
+func useIsolatedFirewall(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
-		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
+		t.Skip("设置 ZJ_TEST_NFT=1 且在独立的 Linux 测试网络空间运行")
 	}
-	_ = os.MkdirAll(stateDir, 0o755)
-	_ = os.Remove(fwStatePath)
-	_, _ = nftRun("delete", "table", "inet", zjTable)
+	if out, err := nftRun("list", "tables"); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatal("需要空白且有 NET_ADMIN 的测试网络空间")
+	}
+	oldPath, oldRunner := fwStatePath, firewallRunner()
+	fwStatePath = filepath.Join(t.TempDir(), "fw_state.json")
+	fwRunner = runner.New(fwStatePath)
+	fwRunner.Logf, fwRunner.AfterRollback = oldRunner.Logf, oldRunner.AfterRollback
 	t.Cleanup(func() {
+		fwStatePath, fwRunner = oldPath, oldRunner
 		_, _ = nftRun("delete", "table", "inet", zjTable)
-		_ = os.Remove(fwStatePath)
 	})
+}
+
+// TestFirewallManagedLifecycle 验证 apply/confirm/rollback、动态封禁保留、重启恢复和 panic。
+func TestFirewallManagedLifecycle(t *testing.T) {
+	useIsolatedFirewall(t)
 
 	status := func() map[string]any {
 		var st map[string]any
@@ -166,16 +177,7 @@ func TestFirewallManagedLifecycle(t *testing.T) {
 // TestMultiSourceDrift 验证多来源（IPv4 + IPv6、相邻 CIDR）在 nft 合并区间后
 // 不会被误判为漂移：漂移基线取应用后的真实内核 dump，而不是生成脚本。
 func TestMultiSourceDrift(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
-		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
-	}
-	_ = os.MkdirAll(stateDir, 0o755)
-	_ = os.Remove(fwStatePath)
-	_, _ = nftRun("delete", "table", "inet", zjTable)
-	t.Cleanup(func() {
-		_, _ = nftRun("delete", "table", "inet", zjTable)
-		_ = os.Remove(fwStatePath)
-	})
+	useIsolatedFirewall(t)
 
 	src := `allow 173.245.48.0/20;
 allow 103.21.244.0/22;
@@ -231,16 +233,7 @@ allow 2c0f:f248::/32;`
 
 // TestBanAndUnban 验证动态封禁从 nft 集合添加、读取剩余时间并在解封后真正移除。
 func TestBanAndUnban(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
-		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
-	}
-	_ = os.MkdirAll(stateDir, 0o755)
-	_ = os.Remove(fwStatePath)
-	_, _ = nftRun("delete", "table", "inet", zjTable)
-	t.Cleanup(func() {
-		_, _ = nftRun("delete", "table", "inet", zjTable)
-		_ = os.Remove(fwStatePath)
-	})
+	useIsolatedFirewall(t)
 
 	bans := func() []any {
 		var st map[string]any
@@ -280,16 +273,7 @@ func TestBanAndUnban(t *testing.T) {
 // 旧表只有 banned 集合且新执行器无状态文件时，封禁不能触发重建把旧规则放开；
 // 面板首次 apply 重建新表时，旧 banned 中的 IP 必须无损迁移到 ban_v4。
 func TestLegacyBanTableUpgrade(t *testing.T) {
-	if runtime.GOOS != "linux" || os.Getenv("ZJ_TEST_NFT") != "1" {
-		t.Skip("设置 ZJ_TEST_NFT=1 且在具备 NET_ADMIN 的 Linux 环境运行")
-	}
-	_ = os.MkdirAll(stateDir, 0o755)
-	_ = os.Remove(fwStatePath)
-	_, _ = nftRun("delete", "table", "inet", zjTable)
-	t.Cleanup(func() {
-		_, _ = nftRun("delete", "table", "inet", zjTable)
-		_ = os.Remove(fwStatePath)
-	})
+	useIsolatedFirewall(t)
 
 	// 构造旧版 managed 表：banned 集合 + 放行 8080 + 公网默认拒绝。
 	legacy := `table inet zjpanel {

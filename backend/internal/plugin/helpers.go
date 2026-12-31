@@ -46,18 +46,19 @@ func unzipPlugin(data []byte, root string) (string, string, error) {
 			_ = os.RemoveAll(tmp)
 		}
 	}()
-	// 定位根前缀（首个条目的第一段路径）
-	prefix := ""
+	// 以清单定位 GitHub 归档外层目录，不能把碰巧排第一的 dist/ 当成根目录。
+	prefix, found := "", false
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
+		name := filepath.ToSlash(f.Name)
+		if name == "plugin.yaml" || strings.Count(name, "/") == 1 && strings.HasSuffix(name, "/plugin.yaml") {
+			if found {
+				return "", "", fmt.Errorf("duplicate plugin.yaml")
+			}
+			found = true
+			prefix = strings.TrimSuffix(name, "plugin.yaml")
 		}
-		parts := strings.SplitN(filepath.ToSlash(f.Name), "/", 2)
-		if len(parts) == 2 && parts[0] != "" && !strings.Contains(parts[0], "..") {
-			prefix = parts[0] + "/"
-		}
-		break
 	}
+	seen := map[string]bool{}
 	var manifestData []byte
 	var totalBytes int64
 	for _, f := range zr.File {
@@ -71,7 +72,15 @@ func unzipPlugin(data []byte, root string) (string, string, error) {
 		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
 			return "", "", fmt.Errorf("zip 中含非法路径: %s", name)
 		}
+		if !strings.HasPrefix(name, prefix) || strings.ContainsAny(name, "\\:") {
+			return "", "", fmt.Errorf("zip: %q", name)
+		}
 		rel := strings.TrimPrefix(name, prefix)
+		key := strings.ToLower(filepath.Clean(rel))
+		if seen[key] {
+			return "", "", fmt.Errorf("zip duplicate: %s", name)
+		}
+		seen[key] = true
 		if rel == "" || strings.HasPrefix(rel, ".") || strings.HasPrefix(rel, "/") {
 			continue
 		}

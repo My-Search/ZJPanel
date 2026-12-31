@@ -22,7 +22,6 @@
     "parentheses": " ({text})",
     "status": {
       "running": "Running",
-      "run": "Running",
       "maintenance": "Under maintenance",
       "appDisabled": "App disabled",
       "noAlert": "No alerts",

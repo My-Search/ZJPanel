@@ -337,7 +337,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
+import type { CertRun } from '../api/generated'
+import { computed, nextTick, onActivated, ref, watch } from 'vue'
+import { usePolling } from '../composables/usePolling'
 import { message } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -678,17 +680,17 @@ const saveWizard = async () => {
 
 // ---- 任务操作 ----
 const runTask = async (task: any) => {
-  const r = await post(`/api/cert/tasks/${task.id}/run`, { force: false })
+  const r = await post<{ runId: number; error?: string }>(`/api/cert/tasks/${task.id}/run`, { force: false })
   if (r.error) { message.error(t('certs.toast.runFailed', { error: r.error })); return }
   message.success(t('certs.toast.runStarted'))
   // 后端异步执行：立即拿到 runId，先拉一次已有日志（覆盖提交瞬间的输出），随后由 WS 追加
-  await openRuns(task)
+  const replacing = !!trackedRun.value
+  trackedRun.value = { runId: r.runId, taskId: task.id }
   viewRunId.value = r.runId
-  try {
-    const d = await getQuiet(`/api/cert/runs/${r.runId}`)
-    runLog.value = d.log || ''
-  } catch { /* 运行记录可能尚未可见，忽略 */ }
-  watchRun(r.runId, task)
+  if (!pageVisible.value) return
+  // 首次启用由轮询立即补帧；切换到另一任务时 enabled 不变，需要显式刷新。
+  if (replacing) void refreshRun().catch(() => { /* 等下一轮 */ })
+  await openRuns(task)
 }
 const delTask = async (task: any) => { await del(`/api/cert/tasks/${task.id}`); loadAll() }
 
@@ -700,37 +702,47 @@ const openRuns = async (task: any) => {
   await loadTaskRuns(task)
 }
 // quiet=true：WS 日志帧 / 轮询收尾的自动刷新，失败不弹全局提示；用户点开抽屉用默认请求
+let taskRunsSeq = 0
 const loadTaskRuns = async (task: any, quiet = false) => {
-  taskRuns.value = await (quiet ? getQuiet('/api/cert/runs', { taskId: task.id }) : get('/api/cert/runs', { taskId: task.id }))
+  const seq = ++taskRunsSeq
+  const request = quiet ? getQuiet : get
+  try {
+    const items = await request<CertRun[]>('/api/cert/runs', { taskId: task.id })
+    if (seq === taskRunsSeq && runsTask.value?.id === task.id) taskRuns.value = items
+  } catch { /* 手动请求由全局拦截器提示，自动刷新保留上次结果 */ }
 }
 const viewRun = async (r: any) => {
   viewRunId.value = r.id
-  const d = await get(`/api/cert/runs/${r.id}`)
+  const d = await get<CertRun>(`/api/cert/runs/${r.id}`)
   runLog.value = d.log || t('certs.runs.noLog')
 }
 
-// 运行中轮询兜底：WS 断线/丢帧时按 runId 补齐日志；结束后停止轮询并刷新列表
-let runPollTimer: any = null
-const stopRunPoll = () => { if (runPollTimer) { clearInterval(runPollTimer); runPollTimer = null } }
-const watchRun = (runId: number, task: any) => {
-  stopRunPoll()
-  runPollTimer = setInterval(async () => {
-    try {
-      // 2s 轮询兜底：后台自动请求，失败静默并停止本轮轮询（WS 帧仍会推日志）
-      const d = await getQuiet(`/api/cert/runs/${runId}`)
-      if (viewRunId.value === runId && d?.log && d.log !== runLog.value) runLog.value = d.log
-      if (d?.status && d.status !== 'running') {
-        stopRunPoll()
-        loadAll()
-        if (runsOpen.value && runsTask.value?.id === task.id) loadTaskRuns(task, true)
-      }
-    } catch { stopRunPoll() }
-  }, 2000)
+// 切走只暂停观察，保留运行编号；回到页面补齐漏掉的日志和终态。
+const trackedRun = ref<{ runId: number; taskId: number }>()
+let fetchingRun: number | undefined
+const refreshRun = async () => {
+  const run = trackedRun.value
+  if (!run || fetchingRun === run.runId) return
+  fetchingRun = run.runId
+  try {
+    const d = await getQuiet<CertRun>(`/api/cert/runs/${run.runId}`)
+    if (!pageVisible.value || trackedRun.value !== run) return
+    // 后端先广播，再落库。已显示的 WS 行不能被在途的旧快照截短。
+    if (viewRunId.value === run.runId && d?.log && !runLog.value.startsWith(d.log)) runLog.value = d.log
+    if (d?.status && d.status !== 'running') {
+      trackedRun.value = undefined
+      void loadAll()
+      if (runsOpen.value && runsTask.value?.id === run.taskId) void loadTaskRuns(runsTask.value, true)
+    }
+  } finally {
+    if (fetchingRun === run.runId) fetchingRun = undefined
+  }
 }
+const pageVisible = usePolling(refreshRun, 2000, { enabled: () => !!trackedRun.value })
 
 // ---- 账户 / 凭证 ----
 const saveAcct = async (payload?: any) => {
-  const r = await post('/api/cert/accounts', payload ?? editAcct.value)
+  const r = await post<{ id: number }>('/api/cert/accounts', payload ?? editAcct.value)
   message.success(t('certs.toast.accountSaved'))
   acctOpen.value = false
   loadAll()
@@ -747,7 +759,7 @@ const openCred = () => {
   credOpen.value = true
 }
 const saveCred = async () => {
-  const r = await post('/api/cert/credentials', credForm.value)
+  const r = await post<{ id: number }>('/api/cert/credentials', credForm.value)
   message.success(t('certs.toast.credSaved'))
   credOpen.value = false
   loadAll()
@@ -762,25 +774,30 @@ const viewCert = async (r: any, kind: string) => {
   certViewOpen.value = true
 }
 
-let stopRunWs: (() => void) | null = null
 const logBox = ref<HTMLElement | null>(null)
 const scrollLogBottom = () => { nextTick(() => { const el = logBox.value; if (el) el.scrollTop = el.scrollHeight }) }
 // 首次加载交给 onActivated（证书页在 MainLayout 的 keep-alive 白名单内，挂载后必触发激活）；
 // 不再 mounted+activated 各拉一遍整套数据。
-onActivated(() => {
-  loadAll()
-  stopRunWs = wsTopic('cert-run', (m) => {
-    if (m.type === 'log') {
-      if (m.runId === viewRunId.value) {
-        runLog.value += m.line + '\n'
-        scrollLogBottom()
-      }
-      if (runsOpen.value) loadTaskRuns(runsTask.value, true)
+onActivated(loadAll)
+watch(() => pageVisible.value && runsOpen.value, (visible, _, cleanup) => {
+  if (!visible) return
+  let refreshTimer: number | undefined
+  const stop = wsTopic<{ type: string; runId: number; line: string }>('cert-run', m => {
+    if (m.type !== 'log') return
+    if (m.runId === viewRunId.value) {
+      runLog.value += m.line + '\n'
+      scrollLogBottom()
     }
+    // 本页启动的任务已在打开抽屉和到达终态时刷新列表。其他来源的任务
+    // （如自动续签）没有对应轮询，合并同一批日志引发的列表刷新。
+    if (m.runId === trackedRun.value?.runId || refreshTimer !== undefined) return
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = undefined
+      void loadTaskRuns(runsTask.value, true)
+    }, 1000)
   })
+  cleanup(() => { stop(); window.clearTimeout(refreshTimer) })
 })
-onDeactivated(() => { stopRunWs?.(); stopRunWs = null; stopRunPoll() })
-onUnmounted(() => { stopRunWs?.(); stopRunPoll() })
 </script>
 
 <style scoped>

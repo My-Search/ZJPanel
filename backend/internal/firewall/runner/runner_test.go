@@ -314,9 +314,10 @@ func TestSyncPFAllowRealNft(t *testing.T) {
 		}
 		return string(out)
 	}
-	cleanup := func() { _ = deleteTable() }
-	defer cleanup()
-	_ = deleteTable()
+	if out, err := nftRun("list", "tables"); err != nil || out != "" {
+		t.Fatal("需要空白且有 NET_ADMIN 的测试网络空间")
+	}
+	t.Cleanup(func() { _ = deleteTable() })
 
 	// 1. 正常路径：整表生成 → pf_allow 局部刷新 → 动态规则不出现在比对哈希里。
 	res, err := fwmodel.Generate(fwmodel.Policy{Enabled: true}, nil, fwmodel.Options{PanelPort: 9000})
@@ -328,8 +329,12 @@ func TestSyncPFAllowRealNft(t *testing.T) {
 		{NfProto: "ipv4", Proto: "tcp", ListenAddr: "0.0.0.0", Port: 18080, Sources: []string{"10.0.0.0/8"}},
 		{NfProto: "ipv4", Proto: "udp", ListenAddr: "::", Port: 18080},
 	}
-	if err := SyncPFAllow(portforward.PFAllowScript(rules)); err != nil {
+	status := map[string]any{"forwardChain": []string{}}
+	if err := RefreshForwardChain(status, func() error { return SyncPFAllow(portforward.PFAllowScript(rules)) }); err != nil {
 		t.Fatal(err)
+	}
+	if got, _ := status["forwardChain"].([]string); len(got) != 2 || !strings.Contains(got[0], "tcp dport 18080 accept") {
+		t.Fatalf("补链后的回执应与内核一致: %v", got)
 	}
 	out, err := nftRun("list", "chain", "inet", tableName, "pf_allow")
 	if err != nil {

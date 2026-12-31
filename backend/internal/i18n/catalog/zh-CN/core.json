@@ -62,6 +62,7 @@
   "settings.entry_path_invalid": "安全入口路径无效",
   "settings.locale_invalid": "界面语言设置无效",
   "settings.timezone_invalid": "面板时区无效（需 IANA 时区名，如 Asia/Shanghai）",
+  "settings.logs_invalid": "日志保留天数需为 1-365 之间的整数",
   "settings.save_failed": "保存设置失败",
   "notify.settings_save_failed": "保存通知设置失败",
   "monitor.process_failed": "读取进程列表失败",

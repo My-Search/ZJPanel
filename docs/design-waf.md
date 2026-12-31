@@ -1,141 +1,57 @@
-# WAF 规则引擎设计（参考 SamWaf）
+# WAF 防护链路、启用与验收
 
-> 状态：v0.2.x 已落地（`backend/internal/waf` + `/api/waf`；原「WAF 规则」页已并入「WAF」页「策略与规则」标签）
-> 参考项目：`SamWaf`（Go 自研 WAF，反向代理式）
+## 先区分三种能力
 
-## 1. 为什么不是照搬 SamWaf
-
-SamWaf 是**反向代理式 WAF**：自己监听端口、接管全部 HTTP 流量，因此能拿到 method/header/body/cookie/响应体，做规则匹配、挑战页、篡改防护、敏感词过滤。
-
-ZJPanel 的架构契约是**「面板只管理宿主机 nginx，不做流量代理」**（单二进制 + 直接管理宿主 nginx/docker，站点流量始终走 nginx）。把 SamWaf 的引擎原样搬进来只有两条路，都不合适：
-
-| 方案 | 代价 |
-|---|---|
-| 面板内置一个反代 WAF，站点流量改走面板 | 推翻「站点由 nginx 承载」的产品定位；引入吞吐/稳定性风险；现有 nginx 站点配置全部要改成 upstream 指向面板 |
-| 在 nginx 里塞 OpenResty + Lua 规则 | 镜像从 `nginx:alpine` 变成 OpenResty，构建/升级链路全改；Lua 规则引擎可维护性差 |
-
-所以本次增强选择**与现有架构一致的最小闭环**：把「看得见的请求」做深——用 nginx access log 的 URI/查询串/UA/Referer 做内容级检测，命中后复用已有的 nginx geo 封禁通道处置。
-
-**能做到**：SQLi、XSS、命令执行、路径穿越、webshell 访问特征、扫描器 UA、敏感路径探测、自定义正则规则，命中证据落盘可回溯，按 IP 累犯阶梯封禁。
-
-**做不到（必须清楚）**：请求体（POST form/JSON）、Cookie、除 UA/Referer 外的请求头不进入 access log，本层**看不见**。这类攻击只能靠「响应状态异常 + CC/爆破统计」侧写，或后续按路线图补 mirror 方案。
-
-## 2. 从 SamWaf 借鉴的机制
-
-| SamWaf 机制 | 本项目落地方式 |
-|---|---|
-| `libinjection` 词法级 SQLi/XSS 判定（不依赖正则堆砌） | 直接依赖上游 `github.com/corazawaf/libinjection-go`（与 SamWaf 同版本线），**不复制源码** |
-| 多轮 URL 解码（`RawQuery` 已多轮解码）+ HTML 实体/Unicode 还原 | `decodeLayers`（最多 3 层）+ `decodeEntities`（`&lt;`/`&#x27;`/`\u003c`）|
-| 多信号判定压误报（libinjection 命中 + 执行信号才判 XSS；SQLi 补高危关键字兜底） | XSS 要求命中 libinjection 且含 `<字母`/`on…=`/`javascript:` 等执行信号；SQLi 命中后要求引号/注释/SQL 结构词等第二信号 |
-| 规则动作分级：拦截 / 放行 / 仅记录，按优先级仲裁 | 规则 `action` = block / observe，全局 `blockMode` 可整体降级为观察 |
-| 逐条规则可开关、可改动作、自定义规则 | 「WAF」页「策略与规则」标签逐条 Switch + 动作下拉；自定义正则规则（作用范围 url/query/ua/referer）|
-| 封禁带时长、累犯递增 | 阶梯封禁：默认 `10 / 60 / 1440` 分钟，超出取最后一级；`banResetHours`（默认 24h）内无新命中则重新从第一级算 |
-| 攻击日志保留证据（payload 片段） | 命中记录含解码后的证据片段，环形 1000 条 + 落盘 `data/waf/hits.jsonl`（8MB 滚动）|
-| 扫描器 UA 库 | 内置 UA 正则（sqlmap/nikto/nuclei/fscan/xray…），**排除 curl/wget 等通用客户端**避免误杀 |
-| 敏感路径 / 后台探测 | 敏感路径内置规则，默认**观察**（误伤面大，先看日志）|
-
-未借鉴的部分及原因：
-
-- **Grule 规则引擎（GRL 表达式）**：表达力强但要引入 hyperjumptech/grule 依赖与规则 DSL，配置面陡增；本项目用「内置类别 + 自定义正则」已覆盖日志层能判定的场景。
-- **挑战页 / JS 验证 / Cookie 挑战**：需要接管响应，反代式才有意义；本项目由 nginx 承载，挑战页属于后续 nginx 侧方案。
-- **响应体敏感词 / 篡改防护 / 防盗链**：需要代理响应流，不在本层能力范围。
-- **IP 组、ASN 封禁**：现有安全中心已有 IP/国家封禁与 GeoIP 展开，IP 组可在封禁面板手动维护 CIDR，暂不单独建模。
-
-## 3. 数据流
-
-```
-nginx access_log(zjp 格式)
-        │  logmap 增量解析（已有）
-        ▼
-  logmap.Entry ──SubscribeFast(detail=true)──┬─→ security（RPS/CC/爆破/失血/L4）
-                                             └─→ waf（本层）
-                                                   │  豁免过滤（127.0.0.1/::1/自定义 CIDR）
-                                                   │  规则判定（无锁快照）
-                                                   ▼
-                                              命中聚合（同 IP+规则 30s 合并计数）
-                                                   │
-                                    ┌──────────────┴───────────────┐
-                                    ▼                              ▼
-                         hits.jsonl（证据落盘）          block 命中 → 累犯计数
-                                    │                              │
-                                    ▼                              ▼
-                           /api/waf/hits（页面）        pend 排队（1s 合并）
-                                                                   │
-                                                                   ▼
-                                              security.BanAuto（批量保存策略 + 一次 nginx reload）
-                                                                   │
-                                                                   ▼
-                                                   conf.d/zjp-security.conf（geo + 444）
-```
-
-关键点：**封禁必须批量**。攻击期间每条命中触发一次 `nginx -t && reload`，reload 本身就会变成拒绝服务；所以 WAF 侧把封禁请求压进 `pend`，每秒合并一次交给 `security.BanAuto`。
-
-## 4. 判定细节与误报控制
-
-1. **只判参数值，不判参数名（除含引号等异常字符）**：`?style=dark&href=…` 这类键名进 libinjection 会被当成 HTML 属性误报（SamWaf 同款处理）。
-2. **SQLi 双信号**：libinjection 词法命中后，仍要求出现 `' " -- /*` 或 `union select … from`、`sleep(`、`information_schema` 等结构词/等号，避免 `1<2 and 3>2` 这类散文比较被误判。
-3. **XSS 双信号**：libinjection 命中 + `<字母/!/‌`、`on…=`、`javascript:`、`srcdoc=`、`data:text/html` 之一。
-4. **命令执行用强特征**：`${jndi:`、`Runtime.getRuntime().exec`、`ProcessBuilder`、`exec/system/passthru(`、`;|&& cmd` 等，不做「单个单词黑名单」。
-5. **敏感路径默认观察**：`/.env`、`/wp-login.php`、`/actuator` 也是正常运维/健康检查的常见路径，先记录让用户确认。`/api/*` 是应用代码路由，不参与敏感路径判定（面板自身轮询 `/api/backup/*` 曾产生大量误报）；API 上的注入/命令执行仍由 sqli/xss/rce/webshell 规则检测。
-6. **扫描器 UA 不含 curl/wget/python-requests**：通用客户端有大量正常用途。
-7. **豁免地址**：默认含本机回环；面板自检、同机运维走 127.0.0.1 不应被判成攻击。
-8. **观察模式是默认**：与安全中心既有哲学一致（先跑一天观察），页面切到拦截需要一次显式确认。
-
-## 5. 处置与状态
-
-- `Settings.enabled`：总开关（关闭后不判定、不封禁）。
-- `Settings.blockMode`：`observe`（全部规则降级为只记录）/ `block`（按规则动作执行）。默认 `observe`。
-- **自动封禁开关只有一份**：`data/security/policy.json` 的 `autoBan`。WAF 与服务端的扫描/爆破检测都走 `security.BanAuto`，关闭时命中只记录、不写封禁；`waf_stats` 与 `security_overview` 因此返回一致状态。旧的 `data/waf/config.json` `autoBan` 字段已废弃（读取时忽略，下次保存自动移除）。
-- `Settings.banLadder`：封禁阶梯（分钟），自动封禁**不允许 0/负数**（永久封禁只保留人工操作入口，避免手滑锁死整片网段），单级上限 7 天。
-- `Settings.exempt`：豁免 IP/CIDR。
-- 累犯语义：**解封后再次作恶才升级**。封禁期内重复命中只累加计数，不刷新 TTL、不升级阶梯。
-- 解封：走安全中心「当前封禁」列表（WAF 封禁与 CC/手动封禁同一份 `policy.json`）。
-- **CDN 节点免封**：`realIpFrom` 内的网段 + 内置 Cloudflare 网段永远不会被自动封禁。realip 未生效时日志来源是 CF 边缘 IP，若写进 geo 会在 reload 后切断全部 CF 站点；此时日志会告警「WAF 命中来源是 Cloudflare 节点地址」。
-
-## 5.1 真实 IP 还原（CDN 后站点）
-
-GeoIP、WAF 命中、封禁与 CC 限速全部依赖 nginx 的 `$remote_addr`。站点在 Cloudflare（橙云）或自建反代后面时，直连地址是 CDN/反代节点，必须还原：
-
-- 安全策略渲染 `conf.d/zjp-security.conf` 时写入：
-  ```nginx
-  set_real_ip_from <realIpFrom 每个网段>;
-  real_ip_header CF-Connecting-IP;   # 可在页面改成 X-Forwarded-For
-  real_ip_recursive on;
-  ```
-- 默认 `realIpFrom` 为 Cloudflare 官方网段、请求头 `CF-Connecting-IP`；`realip` 只信任这些来源，直连客户端伪造请求头无效。
-- 下发前用 `nginx -V` 探测 `--with-http_realip_module`；未编译时跳过指令并在页面/日志告警（否则 `nginx -t` 会失败并回滚整份策略）。Alpine 官方 nginx 包已内置该模块。
-- 还原后 `$remote_addr`/`$binary_remote_addr` 都是真实客户端地址：日志、`geo $zjp_blocked`、`limit_req_zone` 同时生效。
-- 只影响回源请求；Cloudflare 已缓存的响应不经过 nginx，WAF 看不见，需要在 Cloudflare 侧另配规则。
-
-## 6. 接口
-
-| 方法 | 路径 | 说明 |
+| 能力 | 何时执行 | 开关和结果 |
 |---|---|---|
-| GET | `/api/waf/view` | 配置（settings + rules）+ 概况统计 |
-| PUT | `/api/waf/settings` | 保存设置（校验豁免 CIDR、归一化阶梯） |
-| PUT | `/api/waf/rule` | 开关规则 / 切换动作（`{id, enabled, action}`） |
-| POST | `/api/waf/rule` | 新增自定义规则（保存前编译正则） |
-| DELETE | `/api/waf/rule/:id` | 删除自定义规则（内置规则只能关不能删） |
-| GET | `/api/waf/hits` | 命中日志（ip/category/ruleId/site/limit） |
-| GET | `/api/waf/stats` | 近 1 小时命中分布 / Top IP / Top 规则 |
-| POST | `/api/waf/test` | 规则测试（构造 path/ua → 返回命中，不封禁） |
+| 实时防护 `internal/edgewaf` | Nginx access 阶段，业务 upstream 收到请求之前 | 默认关闭。观察仅记录；拦截可返回 403、413、429。判定不可用时拦截路径返回 503，观察和关闭路径继续通过这一层 |
+| 来源/地区封禁和全局 CC `internal/security` | Nginx 原生 `geo`、`limit_req` | 「系统设置」下独立管理。封禁观察保留列表但不执行来源/地区拒绝；全局 CC 保持原先独立语义，不随封禁观察开关改变 |
+| 访问日志检测 `internal/waf` 与态势分析 `internal/security` | 请求完成后 | libinjection、规则、扫描/爆破、EWMA、RPS、状态码及 L4 指标。命中只反映已发生的访问，批量封禁只能影响后续请求 |
 
-配置落盘：`data/waf/config.json`（内置规则以代码为准，文件只覆盖开关/动作；代码新增内置规则自动补齐）。
+**观察指该层不主动拒绝，不是对所有防护层强制放行。** 关闭 `autoBan` 只阻止日志规则、扫描和爆破新增自动封禁，不会移除已有封禁，不控制实时模板。已有站点不会因为升级而自动启用实时检查。命中、发出拒绝指令、Nginx 确认拒绝、后续 IP 封禁是不同结果。
 
-## 7. 后续路线（按收益排序）
+## 从一个站点开始
 
-1. **请求体覆盖（mirror 方案）**：站点 server 块加 `mirror /zjp-waf-mirror;` + `mirror_request_body`，面板侧异步接收副本做 body 检测。优点：不改流量主链路；缺点：镜像流量有额外带宽/延迟，且「事后判定」只能封 IP 不能阻断当前请求——适合作为「观察增强」，判定到高危 IP 后由 nginx geo 阻断后续请求。
-2. **nginx 侧挑战页**：对命中 CC/扫描的 IP 用 `map` 生成 302 到面板挑战页，校验通过后种 cookie 放行（需要 `auth_request` 或 map+cookie 方案，属于 nginx 配置层能力）。
-3. **IP 组 / ASN / 威胁情报同步**：把安全中心的国家封禁扩展到 ASN/云厂商段，支持订阅外部恶意 IP 库。
-4. **规则模板库**：常见框架（WordPress/Spring/ThinkPHP）的路径+参数模板，一键导入为自定义规则。
-5. **WAF 与安全中心事件流合并**：把高危命中并入安全中心 WS 快照，攻击时在同一个时间轴看「统计异常 + 内容命中」。
+1. 在「安全概览」确认实时防护状态。在「系统设置」核对 CDN 回源网段和真实 IP 请求头。默认仅信任 Cloudflare 的回源网段和 `CF-Connecting-IP`；自建反代应只填写实际可信地址。实时检查使用 Nginx 的 `$remote_addr`，不要把未经还原的共享节点当成单个访客。日志自动封禁另有 CDN 地址保护。
+2. 在「防护策略」复制一个观察模板。内置通用网站、静态、WordPress、API、管理后台、文件服务、电商和高安全模板。PL1–4 和入站累计分阈值决定 CRS 严格程度。单次发布最多 32 个模板、8 种同时激活的不重复 CRS 配置；未引用的模板不会预热。
+3. 保持默认模板为关闭，在「站点防护」指定一个站点。未指定站点继承默认模板，包含将来新增的站点。按 Nginx `$server_name` 而非客户端 Host 选站，别名随主站；路径按 `$uri` 最长前缀匹配，同前缀时具体 HTTP 方法优先。前缀是字符串前缀，不是通配符或正则。
+4. 为大文件和流式接口设置单独路径策略。关闭时不读取正文；启用时由 Nginx 缓冲正文，按模板限制交给独立进程。支持 JSON、URL 编码表单及 multipart 解析、文件数/单文件大小/扩展名约束；模板正文上限 1–16384 KiB，不能替代 Nginx 自身的请求限制。扩展名检查不是内容查毒。仅检查入站请求，不检查响应和升级后的 WebSocket 帧。
+5. 「流量预演」用独立引擎，按时间回放最近 5 分钟日志中的最多 200 条 GET/HEAD，不发送请求、不写线上限流状态、不改封禁。缺少正文、部分请求头和精确到达时间，仅适合粗估。手动 IP/CIDR/地区封禁另按最近 5 分钟秒桶计算请求、去重 IP、2xx 和占比；2xx 不等于正常用户。
+6. 「验证并发布」前确认变更范围。先用观察模板覆盖业务高峰、登录、正常编辑和上传，再从「攻击日志」核对命中。误报可填写原因或撤销；仅在有明确 CRS 规则和参数时生成例外草稿。例外同时限定站点、方法、精确路径、规则 ID 和单个参数，不跳过整个 URL。人工检查并重新发布才生效。
+7. 切到拦截后检查运行版本、事件回执及业务错误率。回退时在「系统设置」将历史版本载入草稿，核对并发变更后再发布为新版本；首次启用前的状态也可通过将默认、站点和路径全部设为关闭恢复。保存日志设置与发布实时策略是不同操作。
 
-## 8. 测试
+## 运行与发布
 
-`backend/internal/waf` 单测覆盖：
+- 官方单容器使用 Alpine Nginx 和 `nginx-mod-http-lua`。`/app/waf/nginx` 在启动、测试和重载时统一装载模块，不改用户挂载的 `nginx.conf`。`deploy/entrypoint.sh` 单独守护 `/app/zjpanel waf-worker`，默认套接字 `/run/zjp-waf/worker.sock`，不开放网络服务。独立安装需自行提供相同模块、脚本、可访问套接字的 Nginx worker 身份及 `ZJPANEL_WAF_SOCKET`。未配置时保留原日志和原生策略。
+- Nginx 仍负责 TLS、反代和静态服务。`access.lua` 仅向本机判定进程提交请求元数据、请求头和受限正文；由 Coraza + OWASP CRS 判断，面板 HTTP 服务不是代理。面板进程重载期间已启动的 Nginx 和判定进程可继续工作；**整个容器重启不是零停机**。不要将持久化的 `/etc/nginx` 与 `/data` 分开回退。
+- `conf.d/zjp-edge.conf` 包含站点、路径分流及仅限本机的版本探针。`zjp-security/server.inc` 经通配 include 接入 `edge-waf.inc`。只覆盖接入上述配置的业务 server；自管的原始配置须检查 include、`server_name`、自定义 Lua 阶段和提前结束请求的指令。健康探针验证运行代次与判定进程，不能证明每个自定义 location 均已接入。CDN 已缓存的响应不经过此处。
+- 提交必须带草稿基准版本，过期返回 409。面板先保存未发布版本并预热，再在 Nginx 配置锁内替换文件、执行 `nginx -t` 和 reload，探针连续确认目标版本并再次确认判定快照，最后标记已发布。失败恢复文件；已重载则再加载原配置。面板启动及容器冷启动分别处理未完成的发布，以上次已提交版本重建，不将候选自动升级为已批准版本。运行中旧、新 Nginx worker 分别使用各自的版本号。
+- `waf/edge.db` 是独立 SQLite WAL 库，保存策略历史、分钟计数和事件。判定进程启动后预热最后一个已发布版本。管理进程每 15 秒检查一次，连续两次异常通知一次，恢复后通知一次；健康轮询不会覆盖草稿。报告异常时同时检查运行版本、判定服务、事件写入状态和磁盘空间。
 
-- 内置规则正/负样本（SQLi 布尔盲注/union、XSS 双重编码、JNDI、穿越、webshell、扫描器 UA、敏感路径、正常搜索/中文参数/curl 客户端/富文本比较、`/api/backup/*` 不误报）
-- 观察模式降级、规则开关、自定义规则命中
-- 多轮解码、HTML 实体还原、阶梯封禁取值
-- 服务层：命中聚合去重、封禁下发、封禁期内不升级、到期累犯升级、豁免地址、总开关关闭、设置校验、自动封禁统一开关
-- 安全策略：真实 IP 还原渲染（模块可用/缺失/关闭）、老策略默认网段迁移、/0 与非法头校验、CDN 节点自动封禁保护、`/api/` 敏感路径忽略
+## 规则包、访问规则和 CC
+
+- 内置 `coraza-coreruleset/v4`，版本见 `backend/go.mod`。独立更新时先在可信渠道核验上游发行包及摘要，再由本机管理员把 ZIP 保存到 `$ZJPANEL_DATA/waf/rules/<64 位小写 SHA-256>.zip`（数据目录默认 `/data`）。包应含 `crs-setup.conf.example` 和 `rules/`，可带一层发行目录。限制 16 MiB 压缩、48 MiB 规则数据、4096 个条目，内存读取，不解压到宿主。摘要用于校验内容一致性，不代替来源验证。面板不在线下载或上传任意 SecLang。刷新后在模板选择摘要，先观察并发布。保留历史版本所需的 ZIP 和本地数据库，否则重启或回退时无法编译。
+- 组合规则支持分组和启停，按优先级数字升序、同优先级按声明顺序。站点、方法、前缀、IP 组、地区、ASN、UTC 时段和 User-Agent 条件同时满足才匹配。地区和 ASN 分别需要数据目录 `geoip/GeoLite2-Country.mmdb`、`geoip/GeoLite2-ASN.mmdb`。Bot 分类只表示客户端自报特征，不能作为身份认证。记录动作不免除后续检查。
+- 实时 CC 按站点、路径策略和来源 IP 使用令牌桶。自适应只收紧管理员设定的限额。可记录、返回 429、交互验证或临时封禁。交互页仅用于接受 HTML 的 GET，其他需要验证的请求返回 429；验证状态绑定站点、地址、UA 和时间窗口，不免除 CRS。临时封禁、速率桶及验证状态仅在当前进程和策略版本有效，不触发 reload。
+
+## 事件与运行边界
+
+- `observe` 是仅记录，`requested` 是已请求拒绝但无匹配回执，只有 `receipt.lua` 在 Nginx log 阶段回传相符的事件 ID 和状态码才能更新为 `blocked`。后端应用自行返回的 4xx、全局 CC、Nginx 自身错误或判定进程离线的 503 不会被推断为 CRS 成功拦截。报告按站点、近 1/7/30 天统计；事件列表最近 300 条，保留期可设 1–365 天。
+- 实时事件不保存完整请求、查询串、Cookie、UA 或正文；保留来源 IP、站点、路径、参数名、规则、处理结果及人工备注。日志侧新的 SQLite 和滚动 `waf/hits.jsonl` 记录移除查询值、UA、命中片段；历史原文件、Nginx 自身日志及备份不会被自动改写。路径和备注仍可能含业务信息，按敏感数据管理。
+- 判定进程限并发，事件和回执各有 4096 个排队槽。写入事务失败保留当前批次重试；持续故障会显示待处理数和故障状态。排队超时、进程异常退出、回执丢失仍可能导致统计缺失，不能作为无损审计系统。请求地图 UI 与两个安全订阅分开，安全消费落后时对日志扫描施加背压；原日志被删除、轮转或进程停止期间不保证补齐。
+- 日志检测与扫描、爆破共用 `security/policy.json` 的 `autoBan`。按 IP 每秒合并下发，`waf/disposition.json` 保留待处理请求和累犯状态。失败退避 2–60 秒，重试沿用原到期时间并复核规则；成功后才记阶梯（默认 10/60/1440 分钟，24 小时重置）。`configured` 仅配置、`submitted` 未核验、`applied` 表示配置加载已核验，均不是当次 HTTP 拒绝回执。
+
+## 接口与验收
+
+管理 API 需面板登录。`/api/waf/edge` 下：`GET /view`、`GET /health`、`GET /versions/:id`、`POST /preview`、`PUT /policy`、`GET /events`、`PUT /events/:id/review`、`GET /report`。发布与误报操作记录审计。原 `/api/waf` 日志规则接口和 `/api/security` 安全中心接口继续独立工作。
+
+```sh
+go test -C backend -count=1 -cover ./internal/edgewaf ./internal/waf ./internal/security ./internal/logmap ./internal/nginx
+go test -C backend -run '^$' -bench 'Benchmark(Evaluate|ParallelEvaluate|LogParsing)$' -benchmem ./internal/edgewaf ./internal/logmap
+npm --prefix frontend run test:ui -- waf.spec.ts
+sh scripts/test-waf.sh
+# 可选：固定四个并发连接，在隔离容器内持续回归一小时
+WAF_SOAK_SECONDS=3600 sh scripts/test-waf.sh
+```
+
+联测构建 `waf-runtime`（也可设 `WAF_TEST_IMAGE` 使用已核对脚本的本地同版本镜像）。只挂载测试二进制，不映射端口、不挂载面板数据，`--network none`。硬性断言：拒绝请求到达上游 **0 次**，允许请求原样到达 **1 次**，正常并发请求 **0 误拒绝、0 丢失、0 重复**；检查数和拒绝回执严格对账，旧草稿不得覆盖新策略，发布失败、异常中断和判定进程重启后均核对实际行为。记录发布耗时、启用/关闭各 100 次的 P50/P95/P99、并发吞吐、测试进程 CPU 和峰值 RSS。CPU/RSS 包含客户端、判定器和测试上游，不包含独立 Nginx 进程。它们不是生产容量承诺；上线前应在目标机器按实际正文大小、规则包、业务流量和延迟预算另行验收。

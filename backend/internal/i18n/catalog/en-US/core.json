@@ -62,6 +62,7 @@
   "settings.entry_path_invalid": "Invalid security entry path",
   "settings.locale_invalid": "Invalid interface language preference",
   "settings.timezone_invalid": "Invalid panel timezone (expects an IANA name such as Asia/Shanghai)",
+  "settings.logs_invalid": "Log retention must be an integer between 1 and 365 days",
   "settings.save_failed": "Failed to save settings",
   "notify.settings_save_failed": "Failed to save notification settings",
   "monitor.process_failed": "Failed to read the process list",

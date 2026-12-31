@@ -248,26 +248,45 @@ func TestImportEvidenceFiles(t *testing.T) {
 	}
 }
 
-// 保留期清理器：超过 90 天的命中记录被删除，近期记录保留。
+// 保留期清理器：默认保留 7 天，设置页修改后按新天数生效。
 func TestHitCleanerRetention(t *testing.T) {
 	db := testWafDB(t)
+	if err := db.AutoMigrate(&model.Setting{}); err != nil {
+		t.Fatal(err)
+	}
 	s := New(&pkg.Config{DataDir: t.TempDir()}, nil, db)
 	t.Cleanup(s.Close)
 	now := time.Now()
 	rows := []model.WafHit{
-		{IP: "10.0.0.1", RuleID: "sqli", Time: now.Add(-91 * 24 * time.Hour), Count: 1},
-		{IP: "10.0.0.2", RuleID: "sqli", Time: now.Add(-30 * 24 * time.Hour), Count: 1},
+		{IP: "10.0.0.1", RuleID: "sqli", Time: now.Add(-8 * 24 * time.Hour), Count: 1},
+		{IP: "10.0.0.2", RuleID: "sqli", Time: now.Add(-5 * 24 * time.Hour), Count: 1},
 	}
 	if err := db.Create(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.HitCleaner().Cleanup(now)
 	if err != nil || n != 1 {
-		t.Fatalf("应清理 1 条过期记录, n=%d err=%v", n, err)
+		t.Fatalf("默认 7 天应清理 1 条 8 天前记录, n=%d err=%v", n, err)
 	}
 	var remain int64
 	db.Model(&model.WafHit{}).Count(&remain)
 	if remain != 1 {
-		t.Fatalf("近期记录应保留，剩余 %d", remain)
+		t.Fatalf("5 天前记录应保留，剩余 %d", remain)
+	}
+	// 调大保留天数后，8 天前的新记录应保留。
+	old := model.WafHit{IP: "10.0.0.3", RuleID: "sqli", Time: now.Add(-8 * 24 * time.Hour), Count: 1}
+	if err := db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(&model.Setting{Key: "logs.retention_days", Value: "30"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	n, err = s.HitCleaner().Cleanup(now)
+	if err != nil || n != 0 {
+		t.Fatalf("保留 30 天时不应清理 8 天前记录, n=%d err=%v", n, err)
+	}
+	db.Model(&model.WafHit{}).Count(&remain)
+	if remain != 2 {
+		t.Fatalf("配置 30 天后应保留 2 条，剩余 %d", remain)
 	}
 }

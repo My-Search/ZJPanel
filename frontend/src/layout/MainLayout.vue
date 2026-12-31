@@ -33,7 +33,7 @@
           <span class="ver"><span class="ver-brand">ZJPanel </span>{{ fmtVer(version) }}</span>
         </div>
         <a-space :size="4">
-          <OpsAgentWorkbench />
+          <OpsAgentLauncher />
           <NotifyBell />
           <a-dropdown>
             <a-button type="text" class="theme-btn" :title="t('layout.theme.title', { name: themeLabel })">
@@ -88,17 +88,20 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { getQuiet, put, fmtVer, wsTopic } from '../api'
 import { browserLocale, currentLocale, hasLocaleOverride, setLocale, storeLocaleMirror, type LocaleCode } from '../i18n'
-import { prefetchRoute, HEAVY_ROUTE_PATHS } from '../router'
+import { prefetchRoute } from '../router'
+import { usePageVisible } from '../composables/usePolling'
 import { browserTimezone, setPanelTimezone, storeTimezoneMirror } from '../utils/timezone'
 import { useAuth } from '../store/auth'
 import { useTheme, type ThemeMode } from '../store/theme'
-import { usePluginMenu } from '../store/pluginMenu'
+import { pluginMenuAt, pluginMenuRoute, usePluginMenu } from '../store/pluginMenu'
 import { useNotify } from '../store/notify'
 import SideMenu from '../components/SideMenu.vue'
 import NotifyBell from '../components/NotifyBell.vue'
-import OpsAgentWorkbench from '../components/OpsAgentWorkbench.vue'
+import OpsAgentLauncher from '../components/OpsAgentLauncher.vue'
 import { MenuOutlined, SkinOutlined, UserOutlined } from '@ant-design/icons-vue'
 
+// 全部缓存页面共用一个文档可见性监听，页面自身再按 keep-alive 激活状态暂停。
+usePageVisible()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
@@ -118,28 +121,8 @@ const pendingPath = ref('')
 const navBusy = ref(false)
 const navVisible = ref(false)
 let navBarTimer: any = null
-let idleTimer: any = null
-let idlePrefetchStopped = false
+// 仅在用户有导航意图时预加载，避免登录后定时导入所有页面及其编辑器、终端依赖。
 let stopPluginMenuWs: (() => void) | undefined
-
-const stopIdlePrefetch = () => { idlePrefetchStopped = true; clearTimeout(idleTimer) }
-
-// 首屏稳定后按空闲逐页预热主菜单 chunk：点击时模块已在内存里，路由不再等网络。
-// 2G/3G/省流量模式只预热轻量页，重页面留给菜单 hover；快速网络后台预热全量。
-const IDLE_ROUTES = ['/dashboard', '/apps', '/hosts', '/certs', '/map', '/waf', '/mcp', '/plugins']
-const scheduleIdlePrefetch = () => {
-  const conn: any = (navigator as any).connection
-  if (conn?.saveData) return
-  const slow = /2g|3g/i.test(String(conn?.effectiveType || ''))
-  const queue = slow ? IDLE_ROUTES : [...IDLE_ROUTES, ...HEAVY_ROUTE_PATHS]
-  let i = 0
-  const step = () => {
-    if (idlePrefetchStopped || i >= queue.length) return
-    prefetchRoute(queue[i++])
-    idleTimer = setTimeout(step, slow ? 1000 : 220)
-  }
-  idleTimer = setTimeout(step, 1200)
-}
 
 // keep-alive 白名单：组件名需与页面文件名一致（SFC 默认继承文件名，但 vite 插件已显式注入 name）
 const cachedViews = [
@@ -158,19 +141,21 @@ const selected = computed(() => {
   const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/terminal', '/certs', '/map', '/waf', '/security', '/mcp', '/plugins', '/settings']
     .find(k => p.startsWith(k))
   if (hit) return [hit]
-  const pm = p.match(/^\/plugin\/([^/]+)/)
-  if (pm) return ['/plugin/' + pm[1]]
+  if (p.startsWith('/plugin/')) {
+    if (pendingPath.value) return [pendingPath.value]
+    const item = pluginMenuAt(menus.items, String(route.params.id), route.query.path)
+    return [item ? pluginMenuRoute(item) : route.path]
+  }
   return []
 })
 
 const onMenu = ({ key }: { key: string }) => {
   drawerOpen.value = false
-  if (key === route.path) return
+  if (key === (key.startsWith('/plugin/') ? route.fullPath : route.path)) return
   const target = key
   // 先高亮菜单、再发起导航：chunk 还没下载完时用户也能立刻看到「已选中」反馈。
   // router.push 放到下一帧，避免页面挂载/首屏渲染把这次高亮一起拖到 100ms 后才上屏。
   pendingPath.value = target
-  stopIdlePrefetch()
   prefetchRoute(target)
   requestAnimationFrame(() => {
     // 再隔一个宏任务，确保选中态先完成一次绘制，再开始可能阻塞主线程的页面挂载
@@ -221,7 +206,7 @@ const syncLocalePreference = async () => {
     }
     const manual = isLocaleCode(st.locale) ? st.locale : browser
     storeLocaleMirror('manual', manual)
-    if (manual !== currentLocale()) setLocale(manual)
+    if (manual !== currentLocale()) await setLocale(manual)
   } catch { /* 静默：未登录/网络波动由统一拦截器兜底 */ }
 }
 
@@ -259,11 +244,11 @@ onMounted(() => {
   // 插件菜单角标（如 Agent 浏览器已打开标签页数）：增量推送，不重拉整份菜单；
   // 断线重连后补拉一次，避免连接期间的变化丢失。
   stopPluginMenuWs = wsTopic('plugin-menu', (msg: any) => {
+    if (msg?.refresh) { void menus.load(true); return }
     if (!msg?.pluginId) return
     menus.applyBadge(String(msg.pluginId), Number(msg.badge) || 0)
   }, false, { onOpen: (reconnected) => { if (reconnected) menus.load(true) } })
   useNotify().fetchUnread()
-  scheduleIdlePrefetch()
   removeNavBefore = router.beforeEach((to, from) => {
     if (to.path !== from.path) {
       navBusy.value = true
@@ -285,7 +270,6 @@ onUnmounted(() => {
   mq.removeEventListener('change', syncViewport)
   removeNavBefore?.()
   removeNavAfter?.()
-  stopIdlePrefetch()
   stopPluginMenuWs?.()
   clearTimeout(navBarTimer)
 })

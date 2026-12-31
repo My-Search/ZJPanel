@@ -17,6 +17,12 @@ func testConfig(data string) *pkg.Config {
 	}
 }
 
+// 归档测试也走真实的设置表和密钥组件，不能依赖生产代码跳过加密策略检查。
+func newArchiveService(t *testing.T, data string) *Service {
+	t.Helper()
+	return New(testConfig(data), testScheduleDB(t), pkg.NewSecretBox(make([]byte, 32)), nil, nil)
+}
+
 func TestComposeWholeDirBackup(t *testing.T) {
 	data := t.TempDir()
 	s := New(testConfig(data), nil, nil, nil, nil)
@@ -114,8 +120,7 @@ func TestSanitizeRedirectURI(t *testing.T) {
 func TestBuildAndRestoreRoundTrip(t *testing.T) {
 	// 临时数据目录，构造少量可备份文件。
 	data := t.TempDir()
-	cfg := testConfig(data)
-	s := New(cfg, nil, nil, nil, nil)
+	s := newArchiveService(t, data)
 
 	// 写一个证书文件与一个 nginx 站点配置。
 	mk := func(dir, name, body string) {

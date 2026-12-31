@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,14 +146,19 @@ type Service struct {
 	startedAt time.Time           // 服务启动时刻：仅此后发生的请求才算「实时」
 	subs      map[chan Entry]bool // SSE 实时条目订阅者；value = 是否携带 UA/Referer 明细
 	fast      int                 // 高优先级订阅者数（安全态势页）：>0 时扫描周期降到 1s
+	consumers []*securityFeed     // 独立安全订阅，背压落在日志游标，不能丢旧保新
 	lastQuery time.Time           // 最近一次 Summary 查询时刻（驱动扫描周期自适应）
+	// 普通摘要、路径树各保留最新一份；不在写入锁内做聚合或等待其他读者。
+	summaryCache summaryCache
+	pathsCache   summaryCache
 	// 增量解析游标
+	replay   map[string]*replayIndex // 仅由扫描循环维护，重启时复用已验证的历史计数
 	offsets  map[string]int64
 	lastStat map[string]fileStat // 最近一次扫描时的文件 size/mtime：未变化直接跳过 open/read
 	// parse 每个日志文件的解析统计（不持锁读写的只有这里，统一走 s.mu）
 	parse map[string]*parseStat
-	stop     chan struct{}
-	once     sync.Once
+	stop  chan struct{}
+	once  sync.Once
 	// 服务器位置状态（serverloc.go：手动指定/在线反查缓存，落盘 geoip/serverloc.json）
 	locMu    sync.Mutex
 	locState *serverLocState
@@ -230,6 +237,59 @@ func (s *Service) SubscribeFast(detail bool) (<-chan Entry, func()) {
 	}
 }
 
+type securityFeed struct {
+	ch   chan Entry
+	done chan struct{}
+}
+
+// SubscribeSecurity 与展示订阅隔离。消费滞后时暂停 tailFile 读下一行，剩余记录留在原日志。
+// push 在锁外等消费者并同时监听关闭信号，不会阻塞页面读 ring 或服务退出。
+func (s *Service) SubscribeSecurity() (<-chan Entry, func()) {
+	f := &securityFeed{make(chan Entry, 2048), make(chan struct{})}
+	s.mu.Lock()
+	s.consumers = append(slices.Clone(s.consumers), f)
+	s.fast++
+	s.mu.Unlock()
+	return f.ch, sync.OnceFunc(func() {
+		close(f.done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.fast--
+		s.consumers = slices.DeleteFunc(slices.Clone(s.consumers), func(other *securityFeed) bool { return other == f })
+	})
+}
+
+// SecuritySample 仅供服务端策略预演。跳过没有请求体副本的写请求，不对外返回原始样本。
+func (s *Service) SecuritySample() []Entry {
+	cut := time.Now().Add(-5 * time.Minute)
+	out := make([]Entry, 0, 200)
+	s.mu.Lock()
+	for i := 0; i < s.ringN && len(out) < cap(out); i++ {
+		e := s.ring[(s.head-1-i+s.ringN)%s.ringN]
+		if e.Time.IsZero() {
+			break
+		}
+		if !e.Time.Before(cut) && (e.Method == "GET" || e.Method == "HEAD") {
+			out = append(out, e)
+		}
+	}
+	s.mu.Unlock()
+	// 多份站点日志按文件扫描，写入 ring 的次序不保证是请求次序。限流回放不能倒拨时间。
+	slices.Reverse(out)
+	slices.SortStableFunc(out, func(a, b Entry) int { return a.Time.Compare(b.Time) })
+	return out
+}
+
+func (s *Service) SecurityBacklog() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, f := range s.consumers {
+		n += len(f.ch)
+	}
+	return n
+}
+
 func (s *Service) push(e Entry) {
 	s.mu.Lock()
 	s.ring[s.head] = e
@@ -263,7 +323,16 @@ func (s *Service) push(e Entry) {
 			}
 		}
 	}
+	feeds := s.consumers
 	s.mu.Unlock()
+	for _, f := range feeds {
+		select {
+		case f.ch <- e:
+		case <-f.done:
+		case <-s.stop:
+			return
+		}
+	}
 }
 
 // Start 周期增量解析 access log。实时条目由 push 即时投递 SSE 订阅者（逐条，无批量延迟）；
@@ -329,8 +398,7 @@ func (s *Service) tailLogs() {
 }
 
 func (s *Service) tailFile(path string) {
-	// 首扫（offsets 无记录）会从头解析整份日志：历史条目进 ring 供 Summary 聚合统计，
-	// 但 push 按 startedAt 过滤，历史条目不会进入实时流（面板重启不产生「实时」洪峰）。
+	// 重启只跳过已经验证、确定被后续记录覆盖的历史前缀；实时条目仍由 push 逐条分发。
 	s.mu.Lock()
 	off := s.offsets[path]
 	s.mu.Unlock()
@@ -350,7 +418,15 @@ func (s *Service) tailFile(path string) {
 		s.mu.Unlock()
 		off = 0
 	}
-	if _, err := f.Seek(off, 0); err != nil {
+	index := s.openReplay(f, fi.Size(), off)
+	before := index.current
+	var skipped int64
+	if off == 0 {
+		// 首扫的健康度按整份文件计算；运行期的健康度仍只反映当次增量。
+		skipped = before.Valid
+		before = logPrefix{}
+	}
+	if _, err := f.Seek(index.current.Offset, io.SeekStart); err != nil {
 		return
 	}
 	// 用 ReadSlice 而不是 Scanner：
@@ -359,43 +435,52 @@ func (s *Service) tailFile(path string) {
 	//  2) 这里只在「真读到换行」时推进游标，末尾残行留到下次补全后再解析。
 	//  3) 超长行（无换行的垃圾数据）丢到下一个换行并推进游标，不让该文件永久卡死。
 	r := bufio.NewReaderSize(f, 64*1024)
-	newOff := off
-	var total, failed int64
 	for {
 		frag, rerr := r.ReadSlice('\n')
 		if rerr == nil {
-			newOff += int64(len(frag))
+			index.consume(frag)
 			line := strings.TrimSuffix(strings.TrimSuffix(string(frag), "\n"), "\r")
 			if line != "" {
-				total++
+				index.current.Total++
 				if e, ok := parseLine(line); ok {
+					if e.Time.IsZero() {
+						// 无法判定时间的记录沿用当前时间，不允许后续检查点跳过它。
+						index.hash = nil
+						e.Time = time.Now()
+					}
+					index.record(e.Time.Unix(), s.ringN)
 					e.Country, e.City, e.Lat, e.Lon = s.lookupGeo(e.IP)
 					s.push(e)
 				} else {
-					failed++
+					index.current.Failed++
 				}
 			}
 			continue
 		}
 		if errors.Is(rerr, bufio.ErrBufferFull) {
-			newOff += int64(len(frag))
+			index.consume(frag)
 			for {
 				more, e2 := r.ReadSlice('\n')
-				newOff += int64(len(more))
-				if e2 == nil || !errors.Is(e2, bufio.ErrBufferFull) {
+				index.consume(more)
+				if !errors.Is(e2, bufio.ErrBufferFull) {
+					if e2 != nil { // 超长行跨扫描，下一次从头解析时的行界可能不同
+						index.hash = nil
+					}
 					break
 				}
 			}
-			failed++
+			index.current.Failed++
 			continue
 		}
 		// EOF 等：末尾残行（无换行）不推进游标，等日志被补全后再读。
 		break
 	}
 	s.mu.Lock()
-	s.offsets[path] = newOff
-	s.noteParseLocked(path, total, failed)
+	s.count += skipped
+	s.offsets[path] = index.current.Offset
+	s.noteParseLocked(path, index.current.Total-before.Total, index.current.Failed-before.Failed)
 	s.mu.Unlock()
+	index.save()
 }
 
 // noteParseLocked 记录解析成功率并在异常时限频告警。需持 s.mu。
@@ -441,16 +526,63 @@ func (s *Service) parseHealthLocked() LogParseHealth {
 	return h
 }
 
+// 首扫仍完整读取历史，保留统计、坏行比例和实时分界。常见的无转义标准行
+// 直接切片，避免逐行执行正则并分配捕获组；其他格式统一交回 reLog 判断。
+func plainLogFields(line string, fields *[10]string) bool {
+	word := func(v string) bool { return v != "" && !strings.ContainsAny(v, " \t\n\f\r") }
+	digits := func(v string) bool {
+		for i := range len(v) {
+			if v[i] < '0' || v[i] > '9' {
+				return false
+			}
+		}
+		return v != ""
+	}
+	cut := func(i int, sep string) bool {
+		var ok bool
+		fields[i], line, ok = strings.Cut(line, sep)
+		return ok
+	}
+	quoted := func(i int) bool {
+		return cut(i, `"`) && !strings.ContainsRune(fields[i], '\\')
+	}
+	if !cut(1, " - ") || !word(fields[1]) || !cut(2, " [") || !word(fields[2]) ||
+		!cut(3, `] "`) || fields[3] == "" || strings.ContainsRune(fields[3], ']') ||
+		!quoted(4) || !strings.HasPrefix(line, " ") {
+		return false
+	}
+	line = line[1:]
+	if !cut(5, " ") || len(fields[5]) != 3 || !digits(fields[5]) ||
+		!cut(6, ` "`) || (fields[6] != "-" && !digits(fields[6])) ||
+		!quoted(7) || !strings.HasPrefix(line, ` "`) {
+		return false
+	}
+	line = line[2:]
+	if !quoted(8) {
+		return false
+	}
+	if line == "" {
+		return true
+	}
+	var ok bool
+	fields[9], ok = strings.CutPrefix(line, " srv=")
+	return ok && word(fields[9])
+}
+
 func parseLine(line string) (Entry, bool) {
-	m := reLog.FindStringSubmatch(line)
-	if m == nil {
-		return Entry{}, false
+	var fields [10]string
+	m := fields[:]
+	if !plainLogFields(line, &fields) {
+		m = reLog.FindStringSubmatch(line)
+		if m == nil {
+			return Entry{}, false
+		}
 	}
 	e := Entry{IP: m[1], Method: "", Path: ""}
 	// request: "GET /path HTTP/1.1"
-	reqParts := strings.SplitN(logUnescape(m[4]), " ", 3)
-	if len(reqParts) >= 2 {
-		e.Method, e.Path = reqParts[0], reqParts[1]
+	if method, rest, ok := strings.Cut(logUnescape(m[4]), " "); ok {
+		e.Method = method
+		e.Path, _, _ = strings.Cut(rest, " ")
 	}
 	status, _ := strconv.Atoi(m[5])
 	e.Status = status
@@ -470,11 +602,8 @@ func parseLine(line string) (Entry, bool) {
 	} else {
 		e.Site = "default"
 	}
-	if t, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[3]); err == nil {
-		e.Time = t
-	} else {
-		e.Time = time.Now()
-	}
+	// 解析失败以零值告诉扫描器使用当前时间，不能将其当成历史记录跳过。
+	e.Time, _ = time.Parse("02/Jan/2006:15:04:05 -0700", m[3])
 	return e, true
 }
 
@@ -553,46 +682,16 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	if recent <= 0 {
 		recent = 100
 	}
-	cut := time.Now().Add(-time.Duration(minutes) * time.Minute)
-	s.mu.Lock()
-	s.lastQuery = time.Now() // 标记有活跃查询：扫描循环据此保持 5s 快速档
-	var entries []Entry
-	// ring 按 push 顺序（≈时间升序）环形存放，倒序遍历即时间倒序；但多站点日志文件
-	// 交错 push 时时间可能轻微乱序，不能见旧就 break——连续一大段旧条目（远超任何
-	// 交错误差）才判定其后全是窗口外，提前终止。否则每次 Summary 恒定 O(ringN)
-	// 持锁扫描（2 万条 × 15s 轮询 + SSE 10s 帧），期间阻塞日志 ingest。
-	staleRun := 0
-	for i := 0; i < s.ringN; i++ {
-		idx := (s.head - 1 - i + 2*s.ringN) % s.ringN
-		e := s.ring[idx]
-		if e.Time.IsZero() {
-			break
-		}
-		if e.Time.Before(cut) {
-			staleRun++
-			if staleRun >= 64 {
-				break
-			}
-			continue
-		}
-		staleRun = 0
-		entries = append(entries, e)
+	cache := &s.summaryCache
+	if withPaths {
+		cache = &s.pathsCache
 	}
-	s.mu.Unlock()
-
-	sum := &Summary{
-		Minutes: minutes, Countries: []CountryAgg{}, Cities: []CityAgg{}, Sites: []SiteAgg{},
-		Statuses: map[string]int64{}, Recent: []Entry{}, GeoLoaded: s.geo.Loaded(),
-	}
+	sum := cache.get(s, minutes, recent, withPaths)
+	// 这些状态独立于日志版本：即使命中聚合缓存，也要返回最新配置和健康度。
+	sum.GeoLoaded = s.geo.Loaded()
 	s.mu.Lock()
 	sum.Parse = s.parseHealthLocked()
 	s.mu.Unlock()
-	// 展示屏蔽配置：nil 时 masked 恒为 false，下面的判断退化为一次指针判空，无额外开销。
-	mask := s.maskSnapshot()
-	sum.Mask = MaskConfig{Mode: MaskModeOff}
-	if mask != nil {
-		sum.Mask = *mask
-	}
 	// 真实拦截未生效原因由安全中心提供（GeoIP 缺失/规则未覆盖国家）；未装配时为空。
 	s.maskMu.RLock()
 	warnFn := s.maskWarnFn
@@ -608,29 +707,125 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 		sum.ServerLocSource = loc.Source
 		sum.ServerLocCity = loc.City
 	}
+	return sum
+}
+
+// 只缓存有界的常规请求。写入、屏蔽规则变动、窗口内最早一条（含被屏蔽条目）
+// 过期，任一项都必须重算；不用固定 TTL，避免无流量时统计停留在旧窗口。
+type summaryCache struct {
+	mu          sync.Mutex
+	version     int64
+	mask        *MaskConfig
+	cut, oldest time.Time
+	sum         *Summary
+}
+
+func (c *summaryCache) get(s *Service, minutes, recent int, paths bool) *Summary {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	mask := s.maskSnapshot()
+	s.mu.Lock()
+	s.lastQuery = time.Now()
+	cut := s.lastQuery.Add(-time.Duration(minutes) * time.Minute)
+	version := s.count
+	if c.sum != nil && c.sum.Minutes == minutes && c.version == version && c.mask == mask &&
+		recent <= 100 && !cut.Before(c.cut) && (c.oldest.IsZero() || !c.oldest.Before(cut)) {
+		s.mu.Unlock()
+		return c.sum.copyForReader(recent)
+	}
+	entries, oldest := s.windowLocked(cut)
+	s.mu.Unlock()
+	sum := aggregate(entries, cut, minutes, max(100, recent), paths, mask)
+	if recent > 100 {
+		return sum
+	}
+	c.version, c.mask, c.cut, c.oldest, c.sum = version, mask, cut, oldest, sum
+	return sum.copyForReader(recent)
+}
+
+// HTTP 出口会按 detail 原地裁剪 UA/Referer，不能与其他连接共享可写结果。
+func (sum *Summary) copyForReader(recent int) *Summary {
+	out := *sum
+	out.Recent = slices.Clone(sum.Recent[:min(recent, len(sum.Recent))])
+	out.Statuses = maps.Clone(sum.Statuses)
+	out.Countries = slices.Clone(sum.Countries)
+	out.Cities = slices.Clone(sum.Cities)
+	out.Sites = slices.Clone(sum.Sites)
+	for i := range out.Sites {
+		out.Sites[i].Paths = slices.Clone(out.Sites[i].Paths)
+	}
+	return &out
+}
+
+// 多站点日志允许轻微乱序，沿用连续 64 条过期才停的边界。先确定跨度，
+// 再按环形分界至多复制两段；避免持锁逐条 append、扩容和重复拷贝。
+func (s *Service) windowLocked(cut time.Time) ([]Entry, time.Time) {
+	var oldest time.Time
+	span, stale := 0, 0
+	for i := 0; i < s.ringN; i++ {
+		t := s.ring[(s.head-1-i+s.ringN)%s.ringN].Time
+		if t.IsZero() {
+			break
+		}
+		if t.Before(cut) {
+			stale++
+			if stale == 64 {
+				break
+			}
+			continue
+		}
+		stale = 0
+		span = i + 1
+		if oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	entries := make([]Entry, span)
+	start := (s.head - span + s.ringN) % s.ringN
+	n := copy(entries, s.ring[start:])
+	copy(entries[n:], s.ring[:s.head])
+	return entries, oldest
+}
+
+func aggregate(entries []Entry, cut time.Time, minutes, recent int, withPaths bool, mask *MaskConfig) *Summary {
+	sum := &Summary{
+		Minutes: minutes, Countries: []CountryAgg{}, Cities: []CityAgg{}, Sites: []SiteAgg{},
+		Statuses: map[string]int64{}, Recent: make([]Entry, 0, min(recent, len(entries))),
+		Mask: MaskConfig{Mode: MaskModeOff},
+	}
+	if mask != nil {
+		sum.Mask = *mask
+	}
 	countries := map[string]*CountryAgg{}
 	sites := map[string]*SiteAgg{}
-	sitePaths := map[string]map[string]*PathAgg{} // 站点 → 路径 → 聚合（withPaths 时填充明细）
+	sitePaths := map[string]map[string]*PathAgg{}
 	cities := map[string]*CityAgg{}
-	// 展示屏蔽：被屏蔽的请求不计入任何常规统计（国家/城市/站点/状态码/最近请求），
-	// 只汇总到 Masked*。地图上这些来源以红色流线单独呈现（SSE 侧标记 Masked）。
-	// visible 单独收集「可显示」条目供 Recent 使用：此前直接把未过滤的 entries 截取给 Recent，
-	// 导致屏蔽规则对「最近请求」无效（悬停明细回填时又把屏蔽来源当普通请求喂回前端）。
-	visible := make([]Entry, 0, len(entries))
-	for _, e := range entries {
+	type location struct {
+		country, city string
+		lat, lon      float64
+	}
+	locations := map[location]*CityAgg{}
+	statuses := map[int]int64{}
+	// 倒序只收前 recent 条未屏蔽明细，其余只累计统计。
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.Time.Before(cut) { // 多文件间的乱序旧条目
+			continue
+		}
 		if mask.masked(e) {
 			sum.MaskedTotal++
 			sum.MaskedBytes += e.Bytes
 			continue
 		}
-		visible = append(visible, e)
+		if len(sum.Recent) < recent {
+			sum.Recent = append(sum.Recent, e)
+		}
 		sum.Total++
 		sum.Bytes += e.Bytes
 		if e.Status >= 400 {
 			sum.Errors++
 		}
-		key := fmt.Sprintf("%dxx", e.Status/100)
-		sum.Statuses[key+""]++
+		statuses[e.Status/100]++
 		ca := countries[e.Country]
 		if ca == nil {
 			ca = &CountryAgg{Country: e.Country}
@@ -655,22 +850,34 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 			pm = map[string]*PathAgg{}
 			sitePaths[e.Site] = pm
 		}
-		pa := pm[pathKey]
-		if pa == nil {
-			pa = &PathAgg{Path: pathKey}
-			pm[pathKey] = pa
+		if withPaths {
+			pa := pm[pathKey]
+			if pa == nil {
+				pa = &PathAgg{Path: pathKey}
+				pm[pathKey] = pa
+			}
+			pa.Count++
+			pa.Bytes += e.Bytes
+		} else {
+			pm[pathKey] = nil // 普通摘要只需去重计数，不为每条路径分配明细。
 		}
-		pa.Count++
-		pa.Bytes += e.Bytes
-		// 城市级：坐标 2 位小数做 bucket（同城 IP 在 City 库中质心一致）
-		ck := fmt.Sprintf("%s|%s|%.2f,%.2f", e.Country, e.City, e.Lat, e.Lon)
-		cia := cities[ck]
+		// 同一地点只做一次浮点格式化。不同原始坐标仍按两位小数合并。
+		loc := location{e.Country, e.City, e.Lat, e.Lon}
+		cia := locations[loc]
 		if cia == nil {
-			cia = &CityAgg{City: e.City, Country: e.Country, Lat: e.Lat, Lon: e.Lon}
-			cities[ck] = cia
+			ck := fmt.Sprintf("%s|%s|%.2f,%.2f", e.Country, e.City, e.Lat, e.Lon)
+			cia = cities[ck]
+			if cia == nil {
+				cia = &CityAgg{City: e.City, Country: e.Country, Lat: e.Lat, Lon: e.Lon}
+				cities[ck] = cia
+			}
+			locations[loc] = cia
 		}
 		cia.Count++
 		cia.Bytes += e.Bytes
+	}
+	for code, count := range statuses {
+		sum.Statuses[strconv.Itoa(code)+"xx"] = count
 	}
 	for _, ca := range countries {
 		if sum.Total > 0 {
@@ -683,7 +890,7 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	}
 	sort.Slice(sum.Cities, func(i, j int) bool { return sum.Cities[i].Count > sum.Cities[j].Count })
 	if len(sum.Cities) > 500 {
-		sum.Cities = sum.Cities[:500]
+		sum.Cities = slices.Clone(sum.Cities[:500])
 	}
 	// 站点输出：按次数降序（此前 map 遍历顺序随机，仪表盘「站点分布」顺序不稳定）；
 	// 路径明细仅 withPaths 时携带，按次数降序、单站点最多 30 条，站点最多 100 个。
@@ -693,7 +900,7 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 	}
 	sort.Slice(sum.Sites, func(i, j int) bool { return sum.Sites[i].Count > sum.Sites[j].Count })
 	if len(sum.Sites) > 100 {
-		sum.Sites = sum.Sites[:100]
+		sum.Sites = slices.Clone(sum.Sites[:100])
 	}
 	if withPaths {
 		for i := range sum.Sites { // 注意：SiteAgg 是值切片，必须按下标写回
@@ -702,16 +909,10 @@ func (s *Service) Summary(minutes, recent int, withPaths bool) *Summary {
 			}
 			sort.Slice(sum.Sites[i].Paths, func(a, b int) bool { return sum.Sites[i].Paths[a].Count > sum.Sites[i].Paths[b].Count })
 			if len(sum.Sites[i].Paths) > 30 {
-				sum.Sites[i].Paths = sum.Sites[i].Paths[:30]
+				sum.Sites[i].Paths = slices.Clone(sum.Sites[i].Paths[:30])
 			}
 		}
 	}
-	// 最近 N 条（新→旧，只取未被屏蔽的可显示条目）
-	n := recent
-	if n > len(visible) {
-		n = len(visible)
-	}
-	sum.Recent = visible[:n]
 	return sum
 }
 

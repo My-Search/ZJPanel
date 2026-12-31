@@ -45,6 +45,11 @@ type Port struct {
 // Kind/Detail 保留为可直接展示的兜底文本；KindParams/DetailCode/DetailParams 为结构化增量字段：
 // 新版 Agent 与面板生产端写入展示码，REST 出口按请求语言渲染，旧版忽略未知字段不受影响。
 type Event struct {
+	UID          string         `json:"uid,omitempty"` // Agent 生成，重传不变；面板按主机隔离去重
+	Method       string         `json:"method,omitempty"`
+	Path         string         `json:"path,omitempty"`
+	Process      string         `json:"process,omitempty"`
+	Evidence     map[string]any `json:"evidence,omitempty"`
 	ID           int64          `json:"id"`
 	Time         time.Time      `json:"time"`
 	HostID       uint           `json:"hostId"`

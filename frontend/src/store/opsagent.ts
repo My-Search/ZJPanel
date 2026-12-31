@@ -21,6 +21,7 @@ export interface OpsSession {
 // 单独存放而不是挂在会话对象上：会话列表刷新会用接口返回的新对象整表替换 sessions，
 // 挂在上面的字段会被抹掉（表现为回复完成后上下文条消失）。
 export interface OpsContextUsage { tokens: number; limit: number }
+type DetailMode = 'check' | 'select' | 'resync'
 
 // 防御模式是会话级授权级别（工作台创建/切换；巡检任务各自指定；事件会话用全局默认）。
 export type OpsMode = 'observe' | 'confirm' | 'auto'
@@ -129,7 +130,18 @@ export interface OpsRef {
 }
 
 // 只来自服务端的活动审批；展示与提交使用同一份不可变身份，不从消息列表推算。
+export interface OpsRun {
+  id: number; sessionId: number; source: string; mode: string; status: string
+  steps: number; tokens: number; durationMs: number; createdAt: string; updatedAt: string
+}
+export interface OpsChange {
+  id: number; sessionId: number; runId: number; messageId: number; hostId: number; siteId: number
+  tool: string; action: string; operation?: string; hostName?: string; target: string; reason: string; status: string; approval: string
+  risk: string; check: string; evidence: string; recovery: string; before: string; after: string
+  createdAt: string; updatedAt: string; diff?: string; siteNames?: string[]
+}
 export interface OpsApproval {
+  readonly plan?: OpsChange
   readonly sessionId: number
   readonly callId: string
   readonly messageId: number
@@ -358,7 +370,7 @@ export interface OpsAgentSettings {
   events: OpsEventDesc[]
 }
 
-export interface OpsMemory { id: number; scope: string; refId: string; key: string; content: string; updatedAt: string }
+export interface OpsMemory { kind?: string; source?: string; expiresAt?: string; id: number; scope: string; refId: string; key: string; content: string; updatedAt: string }
 
 // 运维知识库条目：人工维护的操作规范/手册/约定（区别于智能体自动积累的记忆）。
 // persistent=true 为常驻知识：每次会话自动注入系统提示词。
@@ -412,8 +424,8 @@ export interface OpsAgentAPI extends MessageState {
   fetchTodos(id: number): Promise<void>
   fetchJobs(id: number): Promise<void>
   cancelJob(id: number, jobId: number): Promise<void>
-  selectSession(id: number | null): void
-  fetchSessionDetail(id: number): Promise<void>
+  selectSession(id: number | null, refreshMessages?: boolean): Promise<void>
+  fetchSessionDetail(id: number, mode?: DetailMode): Promise<void>
   uploadAttachment(file: File): Promise<OpsAttachment>
   newSession(message: string, hostId?: number, defenseMode?: OpsMode, attachmentIds?: number[], reasoningEffort?: string, references?: OpsRef[]): Promise<any>
   sendMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]): Promise<void>
@@ -428,8 +440,9 @@ export interface OpsAgentAPI extends MessageState {
   restoreDraft(id: number, draftId: number, stash?: OpsComposerStash): Promise<{ draft: OpsDraft; stashed?: OpsDraft }>
   setSessionMode(id: number, mode: OpsMode): Promise<void>
   setSessionEffort(id: number, effort: string): Promise<string>
+  lastRuns: Record<number, OpsRun>
   approvals: Record<number, OpsApproval | null>
-  confirm(card: OpsApproval, approve: boolean): Promise<void>
+  confirm(card: OpsApproval, approve: boolean, feedback?: string): Promise<void>
   answerAsk(id: number, callId: string, action: 'accept' | 'decline', answers: Record<string, string>): Promise<void>
   stop(id: number): Promise<void>
   rewind(id: number, messageId: number): Promise<OpsRewindResult>
@@ -463,6 +476,22 @@ const stashBody = (s?: OpsComposerStash) => ({
   attachmentIds: s?.attachmentIds || [],
   references: s?.references || [],
 })
+
+// 这些列表的 WS 帧都是整表替换。请求在途期间若列表已换，或同一路径有更新的请求，丢弃旧快照。
+const pendingLists = new Map<string, Promise<unknown>>()
+async function fetchSessionItems<T>(id: number, resource: 'queue' | 'drafts' | 'todos' | 'jobs', lists: Record<number, T[]>) {
+  const url = `/api/opsagent/sessions/${id}/${resource}`
+  const previous = lists[id]
+  const request = getQuiet<{ items: T[] }>(url)
+  pendingLists.set(url, request)
+  try {
+    const { items } = await request
+    if (pendingLists.get(url) === request && lists[id] === previous) lists[id] = items || []
+  } catch { /* 保留当前列表，后续推送或回补会再同步 */ }
+  finally {
+    if (pendingLists.get(url) === request) pendingLists.delete(url)
+  }
+}
 
 // 状态同步类 fetch*（供轮询 / WS 重连回补 / 可见性恢复 / 页内切换自动拉取）一律走 getQuiet：
 // 它们失败会被本地 catch 吞掉并由下一轮自动自愈，不能经拦截器弹全局「网络请求失败」。
@@ -552,57 +581,40 @@ export const api: OpsAgentAPI = reactive({
   fetchNewerMessages: (id: number) => pager.page(id, 'newer'),
   showLatest: (id: number) => pager.latest(id),
   previousMessageId: (id: number, messageId: number) => pager.previous(id, messageId),
-  async fetchQueue(id: number) {
-    try {
-      const r = await getQuiet<{ items: OpsQueueItem[] }>(`/api/opsagent/sessions/${id}/queue`)
-      api.queues[id] = r.items || []
-    } catch { /* ignore：队列回填失败不阻塞主流程，WS 后续帧会补齐 */ }
-  },
-  async fetchDrafts(id: number) {
-    try {
-      const r = await getQuiet<{ items: OpsDraft[] }>(`/api/opsagent/sessions/${id}/drafts`)
-      api.drafts[id] = r.items || []
-    } catch { /* ignore：暂存回填失败不阻塞主流程，WS 后续帧会补齐 */ }
-  },
-  async fetchTodos(id: number) {
-    try {
-      const r = await getQuiet<{ items: OpsTodo[] }>(`/api/opsagent/sessions/${id}/todos`)
-      api.todos[id] = r.items || []
-    } catch { /* 无清单按空处理 */ }
-  },
-  async fetchJobs(id: number) {
-    try {
-      const r = await getQuiet<{ items: OpsJob[] }>(`/api/opsagent/sessions/${id}/jobs`)
-      api.jobs[id] = r.items || []
-    } catch { /* 后台任务回填失败不阻塞主流程，WS 帧会补齐 */ }
-  },
+  fetchQueue: (id: number) => fetchSessionItems(id, 'queue', api.queues),
+  fetchDrafts: (id: number) => fetchSessionItems(id, 'drafts', api.drafts),
+  fetchTodos: (id: number) => fetchSessionItems(id, 'todos', api.todos),
+  fetchJobs: (id: number) => fetchSessionItems(id, 'jobs', api.jobs),
   async cancelJob(id: number, jobId: number) {
     await post(`/api/opsagent/sessions/${id}/jobs/${jobId}/cancel`, {}, { silent: true })
     await api.fetchJobs(id)
   },
-  selectSession(id: number | null) {
+  async selectSession(id: number | null, refreshMessages = false) {
     if (api.currentId !== id && api.currentId != null) pager.latest(api.currentId)
     api.currentId = id
     if (id == null) return
-    if (api.msgHasOlder[id] == null) void api.fetchMessages(id)
+    // 选择、创建和分叉共用这次消息加载，调用方可等待首屏，无需再请求一次。
+    const messages = refreshMessages || api.msgHasOlder[id] == null ? api.fetchMessages(id) : undefined
     void api.fetchQueue(id)       // 刷新/重开后回填服务端排队消息
     void api.fetchDrafts(id)      // 暂存区（服务端持久化）
-    void api.fetchTodos(id)       // 任务清单
     void api.fetchJobs(id)        // 后台命令（输入框上方状态条）
-    void api.fetchSessionDetail(id) // 回填上下文用量等详情字段
+    void api.fetchSessionDetail(id, 'select') // 上下文用量、审批和任务清单
     void api.markViewed(id)         // 打开即已查看（完成后未查看的分组排序依据）
+    await messages
   },
-  async fetchSessionDetail(id: number) {
+  async fetchSessionDetail(id: number, mode: DetailMode = 'check') {
     const seq = nextApprovalSeq(id)
+    const todos = api.todos[id]
     try {
       const d = await getQuiet<any>(`/api/opsagent/sessions/${id}`)
       // 请求发出后若有审批帧或更新的详情请求，迟到的快照不能复活旧卡。
       if (approvalSeq[id] === seq) setApproval(id, d?.activeApproval)
+      if (d?.latestRun) acceptRun(d.latestRun)
       // 上下文用量单独存 map：列表刷新整表替换 sessions 时不会被抹掉
       if (d && d.contextLimit > 0) {
         api.context[id] = { tokens: d.contextTokens || 0, limit: d.contextLimit }
       }
-      if (Array.isArray(d?.todos)) api.todos[id] = d.todos
+      if (api.todos[id] === todos && Array.isArray(d?.todos)) api.todos[id] = d.todos
       const s = api.sessions.find(x => x.id === id)
       if (s && d?.status) {
         const terminal = ['idle', 'interrupted', 'error'].includes(d.status)
@@ -611,13 +623,15 @@ export const api: OpsAgentAPI = reactive({
         s.error = d.error || ''
         if (d.reasoningEffort) s.reasoningEffort = d.reasoningEffort
         if (d.updatedAt) s.updatedAt = d.updatedAt
-        // 轮询兜底：WS 静默断连时靠详情接口发现终态，并回补可能漏掉的消息。
-        if (changed && terminal) {
+        // 单独检查详情时用终态补齐漏帧；重连已经并行同步列表和消息，不再触发第二轮。
+        if (mode !== 'resync' && changed && terminal) {
           scheduleSessionsRefresh()
-          void api.fetchMessages(id)
+          await api.fetchMessages(id)
         }
       }
-    } catch { /* ignore */ }
+    } catch { /* 保留现有详情 */ }
+    // 详情已带清单。仅在选中会话时，详情失败或未提供清单且期间没有 WS 更新才单独补拉。
+    if (mode === 'select' && api.currentId === id && api.todos[id] === todos) await api.fetchTodos(id)
   },
   async uploadAttachment(file: File): Promise<OpsAttachment> {
     const r = await upload('/api/opsagent/attachments', file, 'file', { timeout: 0, silent: true })
@@ -630,8 +644,7 @@ export const api: OpsAgentAPI = reactive({
     })
     await api.fetchSessions()
     api.todos[r.session.id] = []
-    api.selectSession(r.session.id)
-    await api.fetchMessages(r.session.id)
+    await api.selectSession(r.session.id, true)
     return r
   },
   async sendMessage(id: number, message: string, attachmentIds?: number[], references?: OpsRef[]) {
@@ -702,11 +715,12 @@ export const api: OpsAgentAPI = reactive({
     if (s) s.reasoningEffort = applied
     return applied
   },
+  lastRuns: {} as Record<number, OpsRun>,
   approvals: {} as Record<number, OpsApproval | null>,
-  async confirm({ sessionId, callId, messageId }: OpsApproval, approve: boolean) {
+  async confirm({ sessionId, callId, messageId }: OpsApproval, approve: boolean, feedback?: string) {
     // 身份在点击时已固定。即使 WS 已送来下一张卡，整个操作也只 POST 这一次。
     try {
-      await post(`/api/opsagent/sessions/${sessionId}/confirm`, { callId, messageId, approve }, { silent: true })
+      await post(`/api/opsagent/sessions/${sessionId}/confirm`, { callId, messageId, approve, feedback }, { silent: true })
     } finally {
       // 网络错误时不能猜测是否已执行；撤下本卡，只用 GET 校准，不清除已经到达的新卡。
       const current = api.approvals[sessionId]
@@ -749,8 +763,7 @@ export const api: OpsAgentAPI = reactive({
     const r = await post<{ ok: boolean; session: OpsSession }>(`/api/opsagent/sessions/${id}/fork`, { messageId, title })
     await api.fetchSessions()
     api.todos[r.session.id] = []
-    api.selectSession(r.session.id)
-    await api.fetchMessages(r.session.id)
+    await api.selectSession(r.session.id, true)
     return r.session
   },
   async removeSession(id: number) {
@@ -761,6 +774,7 @@ export const api: OpsAgentAPI = reactive({
     delete api.drafts[id]
     delete api.jobs[id]
     delete api.context[id]
+    delete api.lastRuns[id]
     delete api.approvals[id]
     delete approvalSeq[id]
     if (api.currentId === id) api.currentId = null
@@ -846,6 +860,7 @@ export const api: OpsAgentAPI = reactive({
    */
   onWsFrame(frame: any) {
     if (!frame || !frame.type) return
+    if (frame.type === 'run' && frame.run) { acceptRun(frame.run); return }
     if (frame.type === 'approval' && frame.sessionId != null) {
       nextApprovalSeq(frame.sessionId)
       setApproval(frame.sessionId, frame.activeApproval)
@@ -943,6 +958,10 @@ let loadingMore = false
 const missingFetch = new Set<number>()
 
 // 详情快照和 WS 共享每会话序号，避免跨请求覆盖；旧服务端及无身份帧一律不提供审批。
+function acceptRun(run: OpsRun) {
+  const prev = api.lastRuns[run.sessionId]
+  if (!prev || run.id > prev.id || (run.id === prev.id && (prev.status === 'running' || Date.parse(run.updatedAt) > Date.parse(prev.updatedAt)))) api.lastRuns[run.sessionId] = run
+}
 const approvalSeq: Record<number, number> = {}
 const nextApprovalSeq = (id: number) => (approvalSeq[id] = (approvalSeq[id] || 0) + 1)
 function setApproval(id: number, card?: OpsApproval | null) {
