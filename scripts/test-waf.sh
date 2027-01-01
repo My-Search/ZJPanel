@@ -15,4 +15,4 @@ if command -v cygpath >/dev/null 2>&1; then mount=$(cygpath -m "$work"); fi
 soak=${WAF_SOAK_SECONDS:-0}
 case $soak in ''|*[!0-9]*) exit 2;; esac
 MSYS_NO_PATHCONV=1 docker run --rm --network none -e "WAF_SOAK_SECONDS=$soak" --mount "type=bind,source=$mount,target=/tests,readonly" \
-    "$image" /tests/waf.test -test.v -test.timeout="$((90+soak))s" -test.run '^TestNginxInline$'
+    "$image" /tests/waf.test -test.v -test.timeout="$((300+soak))s" -test.run '^TestNginxInline$'

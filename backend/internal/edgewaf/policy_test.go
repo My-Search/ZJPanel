@@ -13,7 +13,7 @@ import (
 func TestExactExceptionBoundary(t *testing.T) {
 	c := policy()
 	c.Sites["b.example.org"] = "live"
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", RuleSQLi, "title"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "title"}}
 	engine, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -127,19 +127,19 @@ func TestConcurrentFirstOpenAndValidation(t *testing.T) {
 		t.Fatal("invalid country code accepted")
 	}
 	c = policy()
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", RuleSQLi, "two args"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "two args"}}
 	if c.validate() == nil {
 		t.Fatal("ambiguous exception accepted")
 	}
 	// 例外只能引用真实存在的精确检测规则，不能写入任意 CRS 编号。
 	c = policy()
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "title"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title"}}
 	if c.validate() == nil {
 		t.Fatal("unknown detector rule accepted")
 	}
 	// 旧 CRS 例外在读取/编译时丢弃，不能阻塞升级后的首次启动。
 	legacy := policy()
-	legacy.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "title"}}
+	legacy.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title"}}
 	if _, err := Compile(t.TempDir(), legacy); err != nil {
 		t.Fatal("legacy exception blocked compile", err)
 	}

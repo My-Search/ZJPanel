@@ -9,8 +9,11 @@ import (
 	"zjpanel/backend/internal/i18n"
 )
 
-func (s *Service) DryRun(kind, value string) (*DryRunResult, error) {
+func (s *Service) DryRun(kind, value, site string) (*DryRunResult, error) {
 	value = strings.TrimSpace(value)
+	if site != "" && (kind != "ip" || !validBanSite(site) || net.ParseIP(value) == nil) {
+		return nil, fmt.Errorf("无效的站点 IP 封禁")
+	}
 	res := &DryRunResult{Kind: kind, Value: value, Minutes: 5}
 	var matches func(string, string) bool
 	switch kind {
@@ -47,12 +50,16 @@ func (s *Service) DryRun(kind, value string) (*DryRunResult, error) {
 		if b.t.Before(cut) {
 			continue
 		}
-		haveData = true
-		for ip, count := range b.ips {
-			if matches(ip, b.ipCountry[ip]) {
-				res.Requests += count
-				res.OK += b.okIPs[ip]
-				seen[ip] = true
+		// 同一秒内一个来源可以访问多个站点，不能用首个站点代替全部访问。
+		for source, count := range b.siteRequests {
+			if site != "" && source.site != site {
+				continue
+			}
+			haveData = true
+			if matches(source.ip, b.ipCountry[source.ip]) {
+				res.Requests += count.total
+				res.OK += count.ok
+				seen[source.ip] = true
 			}
 		}
 	}

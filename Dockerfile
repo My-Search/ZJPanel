@@ -63,10 +63,31 @@ COPY --from=agents /src/internal/agentbin/bin ./internal/agentbin/bin
 ARG VERSION=dev
 RUN go build -ldflags "-s -w -X zjpanel/backend/internal/buildinfo.Version=${VERSION}" -o /out/zjpanel ./cmd/zjpanel
 
+# 与 Alpine 3.20 的 Nginx ABI 一致。只编译 HTTP/2 预读模块，编译工具不进入运行镜像。
+FROM alpine:3.20 AS waf-module
+RUN apk add --no-cache build-base linux-headers openssl-dev pcre-dev zlib-dev curl
+WORKDIR /build
+RUN curl -fsSL --retry 3 https://nginx.org/download/nginx-1.26.3.tar.gz -o nginx.tar.gz && \
+    printf '%s  nginx.tar.gz\n' 69ee2b237744036e61d24b836668aad3040dda461fe6f570f1787eab570c75aa | sha256sum -c - && \
+    tar xzf nginx.tar.gz --strip-components=1
+COPY deploy/waf-module/ /module/
+RUN ./configure --with-threads --with-file-aio --without-pcre2 --with-http_ssl_module \
+    --with-http_v2_module --with-http_realip_module --with-http_addition_module \
+    --with-http_sub_module --with-http_dav_module --with-http_flv_module \
+    --with-http_mp4_module --with-http_gunzip_module --with-http_gzip_static_module \
+    --with-http_auth_request_module --with-http_random_index_module \
+    --with-http_secure_link_module --with-http_degradation_module \
+    --with-http_slice_module --with-http_stub_status_module --with-mail=dynamic \
+    --with-mail_ssl_module --with-stream=dynamic --with-stream_ssl_module \
+    --with-stream_realip_module --with-stream_ssl_preread_module \
+    --with-cc-opt=-DNGX_HTTP_HEADERS=1 \
+    --add-dynamic-module=/module && make modules
+
 # 联测与最终镜像共用同一份 Nginx、模块、挂载前默认配置及 Lua 接入代码。
 FROM alpine:3.20 AS waf-runtime
 RUN apk add --no-cache nginx nginx-mod-http-lua
 COPY deploy/waf/ /app/waf/
+COPY --from=waf-module /build/objs/ngx_http_zjp_body_module.so /app/waf/
 COPY deploy/nginx-defaults/ /app/nginx-defaults/
 ENV ZJPANEL_NGINX_BIN=/app/waf/nginx ZJPANEL_WAF_SOCKET=/run/zjp-waf/worker.sock
 # 保留发行版样例，但不让它遮住入口脚本的首次初始化，或二次加载 modules/*.conf。

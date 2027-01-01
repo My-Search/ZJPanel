@@ -291,14 +291,20 @@ func Run() error {
 	// 命中后按 IP 累犯阶梯封禁，封禁批量交给安全中心下发（一次策略保存 + 一次 nginx reload）。
 	// 命中记录持久化 SQLite（重启不丢），历史证据文件首启导入。
 	wafSvc := waf.New(cfg, logmapSvc, db)
+	if edgeErr != nil {
+		wafSvc.ExceptionsUnavailable()
+	} else if err := edge.BindExceptions(wafSvc.SetExceptions); err != nil {
+		wafSvc.ExceptionsUnavailable()
+		slog.Error("WAF 无法读取已发布的误报例外，内置日志规则暂仅观察", "err", err)
+	}
 	// 自动封禁开关只有一份：security/policy.json 的 autoBan。WAF 不再读自己的配置，
 	// 避免 waf_stats 与 security_overview 返回互相矛盾的状态。
-	wafSvc.SetAutoBanFunc(securitySvc.AutoBanEnabled)
+	wafSvc.SetBanPolicyFunc(securitySvc.BanPolicy)
 	wafSvc.SetBanResults(func(reqs []waf.BanRequest) (map[string]string, error) {
 		secReqs := make([]security.BanRequest, 0, len(reqs))
 		for _, r := range reqs {
 			secReqs = append(secReqs, security.BanRequest{
-				IP: r.IP, Minutes: r.Minutes, Reason: "WAF: " + r.Reason,
+				BanEpoch: &r.BanEpoch, Site: r.Site, IP: r.IP, Minutes: r.Minutes, Reason: "WAF: " + r.Reason,
 				Until: r.At.Add(time.Duration(r.Minutes) * time.Minute),
 			})
 		}

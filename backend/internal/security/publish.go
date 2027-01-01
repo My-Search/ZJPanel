@@ -3,6 +3,7 @@ package security
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +21,7 @@ func (s *Service) applyPolicy() (string, error) {
 }
 
 // 所有策略写操作先持 applyMu，再取副本。任何一步失败都不更新内存、信任网段和前端状态。
-// 不长期持 polMu，以免 nginx -t 期间阻塞检测或快照。
+// nginx -t 和重载期间，检测继续使用上次提交的只读策略。
 func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	conf, inc, warnings := s.render(p)
 	panelInc := s.panelSecurityInclude(inc)
@@ -102,24 +103,26 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	v := s.withRealIPSupport(policyViewOf(p))
 	v.RealIPWarning = strings.Join(warnings, "；")
 	if persist {
-		s.polMu.Lock()
-		s.pol = p
-		s.polMu.Unlock()
-		s.autoBanOn.Store(p.AutoBan)
 		s.setTrusted(p.Whitelist)
 		s.setProtected(p.RealIPFrom)
 	}
 	s.mu.Lock()
+	if persist {
+		s.pol.Store(p)
+	}
 	s.view = v
 	s.mu.Unlock()
 	return out, nil
 }
 
-func (s *Service) changeBlock(country, remove bool, value string, minutes int, reason string, auto bool) error {
+func (s *Service) changeBlock(country, remove bool, site, value string, minutes int, reason string, auto bool) error {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	p := s.PolicyCopy()
 	value = strings.TrimSpace(value)
+	if site != "" && (!validBanSite(site) || net.ParseIP(value) == nil) {
+		return fmt.Errorf("无效的站点 IP 封禁")
+	}
 	list := &p.BlockIPs
 	if country {
 		value = strings.ToUpper(value)
@@ -142,14 +145,14 @@ func (s *Service) changeBlock(country, remove bool, value string, minutes int, r
 	}
 	now := time.Now()
 	p.UpdatedAt = now
-	idx := slices.IndexFunc(*list, func(b Block) bool { return b.Value == value })
+	idx := slices.IndexFunc(*list, func(b Block) bool { return b.Site == site && b.Value == value })
 	if remove {
 		if idx < 0 {
 			return fmt.Errorf("未找到该封禁项")
 		}
-		*list = slices.DeleteFunc(*list, func(b Block) bool { return b.Value == value })
+		*list = slices.DeleteFunc(*list, func(b Block) bool { return b.Site == site && b.Value == value })
 	} else {
-		b := Block{Value: value, Reason: reason, CreatedAt: now, Auto: auto}
+		b := Block{Site: site, Value: value, Reason: reason, CreatedAt: now, Auto: auto}
 		if minutes > 0 {
 			b.Until = now.Add(time.Duration(minutes) * time.Minute)
 		}
@@ -163,23 +166,27 @@ func (s *Service) changeBlock(country, remove bool, value string, minutes int, r
 	return err
 }
 func (s *Service) BlockIP(ip string, minutes int, reason string, auto bool) error {
-	return s.changeBlock(false, false, ip, minutes, reason, auto)
+	return s.changeBlock(false, false, "", ip, minutes, reason, auto)
 }
-func (s *Service) UnblockIP(ip string) error { return s.changeBlock(false, true, ip, 0, "", false) }
+func (s *Service) UnblockIP(ip string) error { return s.UnblockSiteIP("", ip) }
+func (s *Service) UnblockSiteIP(site, ip string) error {
+	return s.changeBlock(false, true, site, ip, 0, "", false)
+}
+func (s *Service) BlockSiteIP(site, ip string, minutes int, reason string) error {
+	return s.changeBlock(false, false, site, ip, minutes, reason, false)
+}
 func (s *Service) BlockCountry(code string, minutes int, reason string, auto bool) error {
-	return s.changeBlock(true, false, code, minutes, reason, auto)
+	return s.changeBlock(true, false, "", code, minutes, reason, auto)
 }
 func (s *Service) UnblockCountry(code string) error {
-	return s.changeBlock(true, true, code, 0, "", false)
+	return s.changeBlock(true, true, "", code, 0, "", false)
 }
 
 // 失败保留旧状态，下个 tick 重试；无到期项时不复制整份策略。
 func (s *Service) expireBlocks(now time.Time) error {
 	expired := func(b Block) bool { return !b.Until.IsZero() && !b.Until.After(now) }
-	s.polMu.Lock()
-	due := slices.ContainsFunc(s.pol.BlockIPs, expired) || slices.ContainsFunc(s.pol.BlockCountries, expired)
-	s.polMu.Unlock()
-	if !due {
+	current := s.pol.Load()
+	if !slices.ContainsFunc(current.BlockIPs, expired) && !slices.ContainsFunc(current.BlockCountries, expired) {
 		return nil
 	}
 	s.applyMu.Lock()

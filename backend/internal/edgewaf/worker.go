@@ -8,19 +8,28 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type WorkerHealth struct {
+	RuntimeStats
+	P95         int64  `json:"p95"`
+	P99         int64  `json:"p99"`
+	Samples     int    `json:"samples"`
+	BodyBytes   int64  `json:"bodyBytes"`
+	Overloads   uint64 `json:"overloads"`
 	Online      bool   `json:"online"`
 	Loaded      []uint `json:"loaded"`
 	Queue       int    `json:"queue"`
@@ -30,6 +39,11 @@ type WorkerHealth struct {
 }
 
 type worker struct {
+	metrics    workerCounters
+	reserved   atomic.Int64
+	overloads  atomic.Uint64
+	durations  [1024]int64
+	checks     int
 	stream     *stream
 	mu         sync.Mutex
 	compileMu  sync.Mutex // 冷启动/并发预热只编译一次；不阻塞已命中快照
@@ -38,9 +52,10 @@ type worker struct {
 	lastMicros int64
 }
 type snapshot struct {
-	e     *Engine
-	users int
-	last  time.Time
+	traffic map[string]Traffic
+	e       *Engine
+	users   int
+	last    time.Time
 }
 
 // 编译不占用正在服务的快照锁；发布前预热，重启后也能从独立库按版本加载。
@@ -126,6 +141,21 @@ func (w *worker) handle(conn net.Conn) {
 	}
 	cmd, arg, _ := strings.Cut(string(line[:len(line)-1]), " ")
 	switch cmd {
+	case "coverage":
+		n, err := strconv.ParseUint(arg, 10, 32)
+		if err != nil {
+			return
+		}
+		w.mu.Lock()
+		snap := w.cache[uint(n)]
+		if snap == nil {
+			w.mu.Unlock()
+			return
+		}
+		out := maps.Clone(snap.traffic)
+		w.mu.Unlock()
+		_ = json.NewEncoder(conn).Encode(out)
+		return
 	case "health":
 		w.mu.Lock()
 		h := WorkerHealth{
@@ -136,7 +166,17 @@ func (w *worker) handle(conn net.Conn) {
 		for id := range w.cache {
 			h.Loaded = append(h.Loaded, id)
 		}
+		sample := slices.Clone(w.durations[:min(w.checks, len(w.durations))])
 		w.mu.Unlock()
+		h.RuntimeStats = w.stats()
+		h.Samples = len(sample)
+		h.Overloads = w.overloads.Load()
+		h.BodyBytes = w.reserved.Load()
+		if len(sample) > 0 {
+			slices.Sort(sample)
+			h.P95 = sample[(len(sample)*95-1)/100]
+			h.P99 = sample[(len(sample)*99-1)/100]
+		}
 		_ = json.NewEncoder(conn).Encode(h)
 		return
 	case "ack":
@@ -148,10 +188,11 @@ func (w *worker) handle(conn net.Conn) {
 		select {
 		case w.stream.acks <- receipt{id, n}:
 		case <-time.After(time.Second):
+			w.metrics.receipts.Add(1)
 			w.stream.failures.Add(1)
 		}
 		return
-	case "warm", "check":
+	case "warm", "check", "response":
 	default:
 		return
 	}
@@ -177,6 +218,13 @@ func (w *worker) handle(conn net.Conn) {
 		fmt.Fprintln(conn, "ok")
 		return
 	}
+	if cmd == "response" {
+		if w.response(e, uint(n), data, r) != nil {
+			w.metrics.missedResponses.Add(1)
+			w.stream.failures.Add(1)
+		}
+		return
+	}
 	meta, raw, ok := strings.Cut(data, "\t")
 	if !ok {
 		return
@@ -189,7 +237,14 @@ func (w *worker) handle(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	q := Request{IP: v.Get("ip"), Site: strings.ToLower(v.Get("site")), URI: v.Get("uri"), Path: v.Get("path"), Protocol: v.Get("protocol"), Method: v.Get("method"), ServerIP: v.Get("server"), Headers: http.Header{}, Incomplete: v.Get("partial") == "1"}
+	q := Request{
+		Site: strings.ToLower(v.Get("site")), IP: v.Get("ip"), ServerIP: v.Get("server"),
+		Scheme: v.Get("scheme"), Protocol: v.Get("protocol"), Method: v.Get("method"),
+		URI: v.Get("uri"), Path: v.Get("path"), Headers: http.Header{},
+		BodySkipped: v.Get("skipped") == "1", Incomplete: v.Get("partial") == "1",
+		IPRewritten: v.Get("rewritten") == "1",
+	}
+	q.Peer = v.Get("peer")
 	q.Port, _ = strconv.Atoi(v.Get("port"))
 	q.ServerPort, _ = strconv.Atoi(v.Get("serverPort"))
 	if q.Site == "" || q.Method == "" || q.URI == "" || net.ParseIP(q.IP) == nil {
@@ -215,6 +270,16 @@ func (w *worker) handle(conn net.Conn) {
 			return
 		}
 		if size > 0 {
+			// 统一限制所有版本、连接正在持有的原始和解压检查副本。过载交给 Lua 的故障策略。
+			amount := int64(size)
+			if q.Headers.Get("Content-Encoding") != "" {
+				amount += int64(p.BodyKB) * 1024
+			}
+			if !w.reserve(amount) {
+				w.overloads.Add(1)
+				return
+			}
+			defer w.reserved.Add(-amount)
 			q.Body = make([]byte, size)
 			if _, err = io.ReadFull(r, q.Body); err != nil {
 				return
@@ -222,20 +287,45 @@ func (w *worker) handle(conn net.Conn) {
 		}
 	}
 	start := time.Now()
+	if challenge := q.Headers.Get("X-Zjp-Challenge"); challenge != "" && p.Mode == "block" {
+		if proof := e.solveChallenge(q, start, challenge); proof != "" {
+			fmt.Fprintln(conn, "verified-browser", proof)
+		} else {
+			fmt.Fprintln(conn, "invalid")
+		}
+		return
+	}
+	if q.Headers.Get("X-Zjp-Captcha") != "" && p.Mode == "block" && e.captchaEnabled {
+		if proof := e.solve(q, start); proof != "" {
+			fmt.Fprintln(conn, "verified", proof)
+		} else {
+			fmt.Fprintln(conn, "invalid")
+		}
+		return
+	}
 	d := e.Evaluate(q, start)
 	d.Event.Revision = uint(n)
+	d.Event.RequestID = v.Get("rid")
 	w.mu.Lock()
-	w.lastMicros = time.Since(start).Microseconds()
+	w.lastMicros = d.Event.LatencyUS
+	w.durations[w.checks%len(w.durations)] = w.lastMicros
+	w.checks++
+	w.metrics.record(start, d)
+	if snap := w.cache[uint(n)]; snap != nil {
+		snap.record(q, d, start)
+	}
 	w.mu.Unlock()
 	if d.Event.Outcome != "allow" {
 		d.Event.ID = rand.Text()
 	}
-	select {
-	case w.stream.queue <- d.Event:
-	case <-time.After(time.Second):
-		w.stream.failures.Add(1)
+	w.enqueue(d.Event)
+	if d.Captcha != "" {
+		fmt.Fprintln(conn, "captcha", d.Event.ID, d.Captcha)
+	} else if d.Code == 0 && (p.ResponseHeaders || p.ResponseKB > 0) {
+		fmt.Fprintln(conn, p.scanDirective())
+	} else {
+		fmt.Fprintf(conn, "%d %s %s\n", d.Code, d.Event.ID, d.Proof)
 	}
-	fmt.Fprintf(conn, "%d %s %s\n", d.Code, d.Event.ID, d.Proof)
 }
 
 func Serve(ctx context.Context, data, socket string) error {
@@ -300,5 +390,19 @@ func Serve(ctx context.Context, data, socket string) error {
 		}
 		slots <- struct{}{}
 		wg.Go(func() { defer func() { <-slots }(); w.handle(conn) })
+	}
+}
+
+const bodyBudget = 128 << 20
+
+func (w *worker) reserve(amount int64) bool {
+	for {
+		used := w.reserved.Load()
+		if amount > bodyBudget-used {
+			return false
+		}
+		if w.reserved.CompareAndSwap(used, used+amount) {
+			return true
+		}
 	}
 }

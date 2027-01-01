@@ -2,222 +2,257 @@ package edgewaf
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/json"
-	"html"
+	"io"
 	"mime"
-	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
-	libinjection "github.com/corazawaf/libinjection-go"
+	"zjpanel/backend/internal/wafdetect"
 )
 
-// 精确检测只覆盖可确定的高置信攻击特征，不做通用负向打分。
-// 规则号供事件、误报例外与前端日志统一引用。
+// 公共策略与历史事件的规则号保持不变。
 const (
-	RuleDangerousMethod = 910100
-	RulePathTraversal   = 910110
-	RuleSensitivePath   = 910120
-	RuleSQLi            = 910200
-	RuleXSS             = 910210
-	RuleRCE             = 910220
-	RuleLFI             = 910230
-	RuleWebshell        = 910240
+	RuleDangerousMethod = wafdetect.DangerousMethod
+	RulePathTraversal   = wafdetect.PathTraversal
+	RuleSensitivePath   = wafdetect.SensitivePath
+	RuleSQLi            = wafdetect.SQLi
+	RuleXSS             = wafdetect.XSS
+	RuleRCE             = wafdetect.RCE
+	RuleLFI             = wafdetect.LFI
+	RuleWebshell        = wafdetect.Webshell
 )
 
-func knownRule(id int) bool {
-	switch id {
-	case RuleDangerousMethod, RulePathTraversal, RuleSensitivePath,
-		RuleSQLi, RuleXSS, RuleRCE, RuleLFI, RuleWebshell:
-		return true
+func knownRule(id int) bool { return wafdetect.Reason(id) != "" }
+
+// 只解码需要解析的正文副本。原始和解压后的大小都受同一策略限制，不影响转发数据。
+func decodedBody(q Request, limit int) ([]byte, string) {
+	if len(q.Body) == 0 {
+		return nil, ""
 	}
-	return false
+	var r io.ReadCloser
+	var err error
+	switch strings.ToLower(strings.TrimSpace(strings.Join(q.Headers.Values("Content-Encoding"), ","))) {
+	case "", "identity":
+		return q.Body, ""
+	case "gzip", "x-gzip":
+		r, err = gzip.NewReader(bytes.NewReader(q.Body))
+	case "deflate":
+		r, err = zlib.NewReader(bytes.NewReader(q.Body))
+	default:
+		return nil, "parse"
+	}
+	if err != nil {
+		return nil, "parse"
+	}
+	defer r.Close()
+	body, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(body) > limit {
+		return nil, "incomplete"
+	}
+	if err != nil {
+		return nil, "parse"
+	}
+	return body, ""
 }
 
-// Hit 是一次命中的检测结果。Param 为空表示 URL 路径或请求级命中。
-type Hit struct {
-	Rule   int
-	Param  string
-	Reason string
+type Evidence = wafdetect.Evidence
+
+type compiledCondition struct {
+	Condition
+	pattern *regexp.Regexp
+}
+type fieldKey struct{ location, name string }
+type inspection struct {
+	profile       Profile
+	scope         wafdetect.Scope
+	needs         map[string]bool
+	fields        map[fieldKey][]string
+	deadline      time.Time
+	count         int
+	partial       bool
+	invalidForm   bool
+	bodyInspected bool
+	evidence      []Evidence
+	primary       Evidence
+	reason        string
+	observe       bool
 }
 
-var (
-	reSensitivePath = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.[^/]*)?|\.git(?:/|$)|\.svn(?:/|$)|\.hg(?:/|$)|\.ds_store|wp-config\.php(?:\.(?:bak|old|save|swp|txt|zip))?|web\.config|composer\.(?:json|lock)|package-lock\.json|yarn\.lock|docker-compose\.ya?ml|id_rsa(?:\.pub)?|authorized_keys|proc/self/(?:environ|cmdline)|etc/(?:passwd|shadow|group|hosts|sudoers)|web-inf/web\.xml|meta-inf/application\.xml|server-status|server-info)(?:/|$)`)
-	reSQLMeta       = regexp.MustCompile(`(?i)(?:union\s+(?:all\s+)?select\b|;\s*(?:select|insert|update|delete|drop|alter|truncate)\b|\b(?:sleep|benchmark|pg_sleep|extractvalue|updatexml)\s*\(|\binto\s+(?:out|dump)file\b|(?:'|"|\))\s*(?:or|and)\s+(?:'[^']*'|\d+)\s*=\s*(?:'[^']*'|\d+)|\b(?:or|and)\s+\d+\s*=\s*\d+\b)`)
-	reRCEPatterns   = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\$\{jndi:(?:ldap|rmi|dns|iiop|http)s?://`),
-		regexp.MustCompile(`(?i)(?:runtime\.getruntime\(\)\.exec|processbuilder\s*\(|java\.lang\.runtime)`),
-		regexp.MustCompile(`(?i)(?:;|&&|\|\||\||` + "`" + `|\$\(|\r|\n)\s*(?:cat|ls|id|whoami|uname|wget|curl|bash|sh|zsh|nc|ncat|python[0-9.]*|perl|busybox|chmod|rm)\b`),
-		regexp.MustCompile(`(?i)(?:^|\s)/(?:bin|usr/bin)/(?:sh|bash|wget|curl|nc)\b`),
-	}
-	reLFIPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:^|/)(?:etc/(?:passwd|shadow|group|hosts|sudoers)|proc/self/(?:environ|cmdline)|web-inf/web\.xml|meta-inf/application\.xml)(?:$|[?#/])`),
-		regexp.MustCompile(`(?i)(?:php|expect|zip|phar)://(?:filter|input|text/plain|data)`),
-		regexp.MustCompile(`(?i)data://text/plain;base64,`),
-	}
-	reCommandValue = regexp.MustCompile(`(?i)(?:^|[\s;|&])(?:cat|ls|id|whoami|uname|wget|curl|bash|sh|nc|whoami|ipconfig|net\s+user)\b`)
-	reScriptEval   = regexp.MustCompile(`(?i)(?:eval|assert|system|exec|shell_exec|passthru|popen)\s*\(|base64_decode\s*\(`)
-	reFilename     = regexp.MustCompile(`(?i)\.(?:php[0-9]?|phtml|jsp|jspx|asp|aspx|ashx|asmx)(?:$|/)`)
-	webshellParams = map[string]bool{"cmd": true, "command": true, "exec": true, "shell": true, "eval": true, "system": true}
-)
+func (in *inspection) overBudget() bool {
+	return !in.deadline.IsZero() && time.Now().After(in.deadline)
+}
+func (in *inspection) step() bool { return in.consume(fieldUnits) }
 
-func decodeLayers(s string, layers int, query bool) string {
-	for range layers {
-		var next string
-		var err error
-		if query {
-			next, err = url.QueryUnescape(s)
-		} else {
-			next, err = url.PathUnescape(s)
+func (in *inspection) consume(units int) bool {
+	in.count += units
+	return in.count <= maxFields*fieldUnits && !in.overBudget()
+}
+func (in *inspection) matchField(f wafdetect.Field) {
+	if !in.needs[f.Location] {
+		return
+	}
+	if in.fields == nil {
+		in.fields = make(map[fieldKey][]string)
+	}
+	k := fieldKey{f.Location, f.Name}
+	in.fields[k] = append(in.fields[k], f.Value)
+}
+func (in *inspection) matches(conditions []compiledCondition) bool {
+	for _, c := range conditions {
+		if in.overBudget() || !slices.ContainsFunc(in.fields[fieldKey{c.Location, c.Name}], c.pattern.MatchString) {
+			return false
 		}
-		if err != nil || next == s {
-			break
-		}
-		s = next
 	}
-	return s
+	return true
 }
-
-func pathTarget(q Request) string {
-	raw := q.Path
-	if q.URI != "" {
-		raw = q.URI
-		if i := strings.IndexByte(raw, '?'); i >= 0 {
-			raw = raw[:i]
+func (in *inspection) ruleIDs() string {
+	var ids []string
+	for _, v := range in.evidence {
+		id := strconv.Itoa(v.Rule)
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
-	return decodeLayers(raw, 2, false)
+	return strings.Join(ids, ",")
 }
-
-type paramValue struct {
-	Name  string
-	Value string
-}
-
-// requestParams 只检查 query 与 urlencoded 表单；JSON 与 multipart 的自由文本不参与内容规则，
-// 避免聊天内容、代码片段、文章正文被当作 SQL/XSS 而误杀。
-func requestParams(q Request) []paramValue {
-	var out []paramValue
-	if raw := queryPart(q.URI); raw != "" {
-		out = append(out, parseValues(raw)...)
+func (in *inspection) signal(h wafdetect.Match, extra bool) {
+	p := in.profile
+	mode := p.RuleModes[h.Rule]
+	if mode == "off" || extra && !p.enhanced() || in.scope.Exempt(h) {
+		return
 	}
-	mediaType, _, _ := mime.ParseMediaType(q.Headers.Get("Content-Type"))
-	if mediaType == "application/x-www-form-urlencoded" && len(q.Body) > 0 {
-		out = append(out, parseValues(string(q.Body))...)
+	item := h.Evidence(mode == "observe" || extra && p.Inspection != "block")
+	observe := item.Observe
+	// 优先保留真正拒绝请求的依据；动作相同时采用更强证据，不覆盖已有策略约束。
+	primary := in.reason == "" || in.observe && !observe ||
+		in.observe == observe && in.primary.Rule != 0 && h.Strength() > in.primary.Strength()
+	if primary {
+		in.primary = item
+		in.reason = wafdetect.Reason(h.Rule)
+		in.observe = observe
 	}
-	return out
+	if len(in.evidence) < 12 {
+		if !slices.Contains(in.evidence, item) {
+			in.evidence = append(in.evidence, item)
+		}
+	} else if primary {
+		in.evidence[11] = item
+	}
 }
-
-func queryPart(uri string) string {
-	if i := strings.IndexByte(uri, '?'); i >= 0 {
-		return uri[i+1:]
+func (in *inspection) field(f wafdetect.Field) string {
+	if len(f.Value) > maxFieldBytes || len(f.Name) > 512 {
+		return "complexity"
+	}
+	in.matchField(f)
+	if in.profile.enhanced() {
+		in.scope.InspectField(f, true, func(h wafdetect.Match) bool { in.signal(h, true); return !in.overBudget() })
 	}
 	return ""
 }
-
-// parseValues 按 & 拆分参数名和值并逐项解码。标准库 ParseQuery 会因值里出现未编码的 ;
-// 返回错误并丢掉参数名，这里保留参数名与值，且同一参数的多个值不会互相覆盖。
-func parseValues(raw string) []paramValue {
-	var out []paramValue
-	for _, pair := range strings.Split(raw, "&") {
-		if pair == "" {
-			continue
-		}
-		key, value, ok := strings.Cut(pair, "=")
-		if !ok {
-			out = append(out, paramValue{Name: "", Value: decodeLayers(pair, 2, true)})
-			continue
-		}
-		out = append(out, paramValue{Name: decodeLayers(key, 2, true), Value: decodeLayers(value, 2, true)})
+func (in *inspection) issue(reason string, extra bool) {
+	if reason == "" {
+		return
 	}
-	return out
+	switch reason {
+	case "parse", "incomplete", "complexity":
+		in.partial = true
+	}
+	observe := extra && in.profile.Inspection != "block"
+	if observe && in.reason != "" && !in.observe {
+		return
+	}
+	in.reason = reason
+	in.observe = observe
+	in.primary = Evidence{}
 }
 
-// inspectRequest 按确定性优先级返回所有命中，由 Evaluate 结合例外决定是否放行。
-func inspectRequest(q Request) []Hit {
-	var hits []Hit
-	switch strings.ToUpper(q.Method) {
-	case "TRACE", "TRACK", "CONNECT":
-		hits = append(hits, Hit{Rule: RuleDangerousMethod, Reason: "bad_method"})
+func (e *Engine) inspect(q Request, p Profile, now, start time.Time, needs map[string]bool) inspection {
+	in := inspection{scope: wafdetect.Scope{Site: q.Site, Method: q.Method, Path: q.Path, Exceptions: e.exceptions, Now: now}, profile: p, needs: needs, partial: q.BodySkipped}
+	if p.BudgetMS > 0 {
+		in.deadline = start.Add(time.Duration(p.BudgetMS) * time.Millisecond)
+	} else if p.enhanced() || len(needs) > 0 {
+		in.deadline = start.Add(200 * time.Millisecond)
 	}
-	path := pathTarget(q)
-	if path != "" {
-		normalized := strings.ReplaceAll(path, `\`, "/")
-		if strings.ContainsRune(normalized, '\x00') || hasDotDotSegment(normalized) {
-			hits = append(hits, Hit{Rule: RulePathTraversal, Reason: "traversal"})
-		} else if reSensitivePath.MatchString(normalized) {
-			hits = append(hits, Hit{Rule: RuleSensitivePath, Reason: "sensitive_path"})
+	media, _, err := mime.ParseMediaType(q.Headers.Get("Content-Type"))
+	isJSON := media == "application/json" || strings.HasSuffix(media, "+json")
+	isXML := media == "application/xml" || media == "text/xml" || strings.HasSuffix(media, "+xml")
+	isForm := media == "application/x-www-form-urlencoded"
+	multipart := strings.HasPrefix(strings.ToLower(q.Headers.Get("Content-Type")), "multipart/")
+	text := strings.HasPrefix(media, "text/") && !isXML
+	if err != nil && q.Headers.Get("Content-Type") != "" && p.enhanced() {
+		in.signal(wafdetect.Match{Rule: wafdetect.Protocol, Location: "header", Param: "Content-Type"}, true)
+	}
+	if isJSON || isForm || multipart || isXML && (p.enhanced() || in.needs["xml"]) || text && (p.enhanced() || in.needs["text"]) {
+		body, reason := decodedBody(q, p.BodyKB*1024)
+		if reason != "" {
+			in.issue(reason, isXML || text)
+			if !in.observe {
+				return in
+			}
+		}
+		q.Body = body
+	}
+	for h := range in.scope.RequestMatches(q.URI) {
+		in.signal(h, false)
+	}
+	_, query, _ := strings.Cut(q.URI, "?")
+	inputs := [2]string{query, ""}
+	if isForm {
+		inputs[1] = string(q.Body)
+		if p.ParseMode == "observe" || p.ParseMode == "block" {
+			in.invalidForm = !validEncoding(inputs[1])
 		}
 	}
-	for _, p := range requestParams(q) {
-		hits = append(hits, paramHits(p, path)...)
+	for i, data := range inputs {
+		loc := "query"
+		if i == 1 {
+			loc = "form"
+		}
+		for f := range wafdetect.Fields(data, loc) {
+			if in.overBudget() {
+				return in
+			}
+			if (p.enhanced() || in.needs[loc]) && (!in.step() || len(f.Value) > maxFieldBytes || len(f.Name) > 512) {
+				in.issue("complexity", true)
+				if !in.observe {
+					return in
+				}
+			} else {
+				in.matchField(f)
+			}
+			in.scope.InspectField(f, p.enhanced(), func(h wafdetect.Match) bool {
+				in.signal(h, h.Extended)
+				return !in.overBudget()
+			})
+		}
 	}
-	if mediaType, _, _ := mime.ParseMediaType(q.Headers.Get("Content-Type")); len(q.Body) > 0 && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")) {
+	if p.enhanced() || in.needs["header"] || in.needs["cookie"] {
+		in.issue(in.headers(q.Headers), true)
+	}
+	switch {
+	case multipart:
+		reason := in.files(q)
+		in.issue(reason, reason == "complexity")
+	case isJSON && len(q.Body) > 0:
 		body := bytes.TrimPrefix(q.Body, []byte{0xEF, 0xBB, 0xBF})
 		if !json.Valid(body) {
-			hits = append(hits, Hit{Reason: "parse"})
+			in.issue("parse", false)
+		} else if p.enhanced() || in.needs["json"] {
+			in.issue(in.jsonBody(body), true)
 		}
+	case isXML && (p.enhanced() || in.needs["xml"]) && len(q.Body) > 0:
+		in.issue(in.xmlBody(q.Body), true)
+	case text && (p.enhanced() || in.needs["text"]):
+		in.issue(in.field(wafdetect.Field{Location: "text", Value: string(q.Body)}), true)
 	}
-	return hits
-}
-
-func hasDotDotSegment(path string) bool {
-	for _, seg := range strings.Split(path, "/") {
-		if len(seg) >= 2 && strings.Trim(seg, ".") == "" {
-			return true
-		}
-	}
-	return false
-}
-
-func paramHits(p paramValue, path string) []Hit {
-	var hits []Hit
-	if sqliValue(p.Value) {
-		hits = append(hits, Hit{Rule: RuleSQLi, Param: p.Name, Reason: "sqli"})
-	}
-	if xssValue(p.Value) {
-		hits = append(hits, Hit{Rule: RuleXSS, Param: p.Name, Reason: "xss"})
-	}
-	for _, re := range reRCEPatterns {
-		if re.MatchString(p.Value) {
-			hits = append(hits, Hit{Rule: RuleRCE, Param: p.Name, Reason: "rce"})
-			break
-		}
-	}
-	for _, re := range reLFIPatterns {
-		if re.MatchString(p.Value) {
-			hits = append(hits, Hit{Rule: RuleLFI, Param: p.Name, Reason: "lfi"})
-			break
-		}
-	}
-	if webshellParams[strings.ToLower(p.Name)] && (reScriptEval.MatchString(p.Value) || reFilename.MatchString(path) && reCommandValue.MatchString(p.Value)) {
-		hits = append(hits, Hit{Rule: RuleWebshell, Param: p.Name, Reason: "webshell"})
-	}
-	return hits
-}
-
-func sqliValue(value string) bool {
-	if value == "" {
-		return false
-	}
-	strong := reSQLMeta.MatchString(value)
-	if !strong && !strings.ContainsAny(value, `'"`) {
-		return false
-	}
-	if strong {
-		return true
-	}
-	ok, _ := libinjection.IsSQLi(value)
-	return ok
-}
-
-func xssValue(value string) bool {
-	if value == "" {
-		return false
-	}
-	decoded := html.UnescapeString(value)
-	if !strings.ContainsAny(decoded, `<>'"`) && !strings.Contains(strings.ToLower(decoded), "javascript:") {
-		return false
-	}
-	return libinjection.IsXSS(decoded)
+	// 仅统计完整走过内容检测的正文；收到字节、只验 JSON 语法或只匹配访问条件都不等于扩展检查。
+	in.bodyInspected = p.enhanced() && len(q.Body) > 0 && !in.partial &&
+		(isForm || isJSON || isXML || multipart || text) && !strings.HasPrefix(in.reason, "file_")
+	return in
 }

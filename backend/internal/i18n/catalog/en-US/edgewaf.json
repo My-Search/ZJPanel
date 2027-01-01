@@ -1,13 +1,15 @@
 {
   "waf.edge.invalid": "Invalid protection profile, site, path, exception or access rule. Region and ASN conditions need local Country and ASN databases.",
   "notify.waf.edge.title": "Inline WAF health check",
-  "notify.waf.edge.degraded": "Two consecutive checks could not confirm policy health. Check the Nginx revision probe, worker and event store.",
+  "notify.waf.edge.degraded": "Two consecutive checks could not confirm policy health, or events/receipts were lost. Check the Nginx revision probe, worker and event store.",
   "notify.waf.edge.recovered": "The running inline configuration matches the published policy again.",
   "waf.edge.offline": "The inline integration or worker is unavailable. The current revision was not changed.",
+  "waf.edge.packVersion": "This rule pack version has already been published. Use a new version for modified rules.",
   "waf.edge.stale": "A newer policy was published. Refresh the page and try again.",
   "waf.edge.deploy": "Nginx configuration or revision verification failed. Check the running revision before proceeding.",
   "waf.edge.storage": "Inline WAF data is unavailable. Check the event store and service logs.",
   "audit.action.waf.edge.publish": "Published inline WAF policy",
+  "audit.action.waf.edge.pack": "Saved WAF rule pack version",
   "audit.action.waf.edge.review": "Updated WAF false positive review",
   "notify.waf.delivery.title": "WAF auto-ban delivery failed",
   "notify.waf.delivery.body": "{count} sources queued for retry. Check the Nginx configuration and panel logs."

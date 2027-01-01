@@ -37,30 +37,68 @@ func (m *Manager) Health() (Health, error) {
 	return m.health(id, c), nil
 }
 
-// 连续两轮异常才发一次告警，避免正常重载短暂的版本交叠引起告警风暴。
+func lossCount(w WorkerHealth) uint64 {
+	return w.DroppedEvents + w.DroppedReceipts + w.MissedResponses + w.Truncated
+}
+
+// monitorState 将健康轮询转换为去重的告警/恢复通知。事件或回执丢失立即告警，
+// 运行状态异常仍需连续两轮确认，避免正常重载期间的版本交叠触发告警风暴。
+type monitorState struct {
+	failures int
+	alerted  bool
+	loss     uint64
+}
+
+func (s *monitorState) observe(h Health, err error) *bool {
+	bad := err != nil || !h.Ready
+	lost := false
+	if err == nil && h.Configured {
+		current := lossCount(h.Worker)
+		switch {
+		case current < s.loss:
+			s.loss = current
+		case current > s.loss:
+			lost = true
+			s.loss = current
+		}
+	}
+	if bad {
+		s.failures++
+	} else {
+		s.failures = 0
+	}
+	if lost || s.failures >= 2 {
+		if !s.alerted {
+			s.alerted = true
+			value := false
+			return &value
+		}
+		return nil
+	}
+	if !bad && !lost && s.alerted {
+		s.alerted = false
+		value := true
+		return &value
+	}
+	return nil
+}
+
+// Monitor 连续两轮异常或出现事件丢失时告警，恢复后发送一次恢复通知。
 func (m *Manager) Monitor(ctx context.Context, notify func(recovered bool)) {
 	if m.cfg.WAFSocket == "" {
 		return
 	}
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	failures := 0
+	var state monitorState
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 			h, err := m.Health()
-			if err != nil || !h.Ready {
-				failures++
-				if failures == 2 {
-					notify(false)
-				}
-			} else {
-				if failures >= 2 {
-					notify(true)
-				}
-				failures = 0
+			if value := state.observe(h, err); value != nil {
+				notify(*value)
 			}
 		}
 	}

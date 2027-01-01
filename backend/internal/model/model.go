@@ -459,24 +459,31 @@ type OpsAgentSession struct {
 // 持久化到 SQLite：重启不丢失——此前只存内存环形缓冲（上限 1000 条），重启即清零；
 // 另有 data/waf/hits.jsonl 证据文件回溯原始载荷，两者并存（库表供查询列表，jsonl 供取证）。
 type WafHit struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	IP        string    `gorm:"size:64;index" json:"ip"`
-	Country   string    `gorm:"size:32" json:"country"`
-	Site      string    `gorm:"size:128;index" json:"site"`
-	Method    string    `gorm:"size:8" json:"method"`
-	Path      string    `gorm:"size:512" json:"path"`
-	Snippet   string    `gorm:"type:text" json:"snippet"`
-	UA        string    `gorm:"size:255" json:"ua"`
-	Status    int       `json:"status"`
-	RuleID    string    `gorm:"size:64;index" json:"ruleId"`
-	RuleName  string    `gorm:"size:128" json:"ruleName"`
-	Category  string    `gorm:"size:32;index" json:"category"`
-	Severity  string    `gorm:"size:16" json:"severity"`
-	Action    string    `gorm:"size:16" json:"action"`
-	Outcome   string    `gorm:"size:24" json:"outcome"`
-	Count     int       `json:"count"`
-	Time      time.Time `gorm:"index" json:"time"`
-	CreatedAt time.Time `json:"createdAt"`
+	Revision   uint      `json:"revision,omitempty"`
+	Detector   int       `json:"detector,omitempty"`
+	Location   string    `json:"location,omitempty"`
+	Param      string    `json:"param,omitempty"`
+	Confidence string    `json:"confidence,omitempty"`
+	RequestID  string    `gorm:"size:32;index" json:"requestId,omitempty"`
+	BanSite    string    `json:"banSite,omitempty"`
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	IP         string    `gorm:"size:64;index" json:"ip"`
+	Country    string    `gorm:"size:32" json:"country"`
+	Site       string    `gorm:"size:128;index" json:"site"`
+	Method     string    `gorm:"size:8" json:"method"`
+	Path       string    `gorm:"size:512" json:"path"`
+	Snippet    string    `gorm:"type:text" json:"snippet"`
+	UA         string    `gorm:"size:255" json:"ua"`
+	Status     int       `json:"status"`
+	RuleID     string    `gorm:"size:64;index" json:"ruleId"`
+	RuleName   string    `gorm:"size:128" json:"ruleName"`
+	Category   string    `gorm:"size:32;index" json:"category"`
+	Severity   string    `gorm:"size:16" json:"severity"`
+	Action     string    `gorm:"size:16" json:"action"`
+	Outcome    string    `gorm:"size:24" json:"outcome"`
+	Count      int       `json:"count"`
+	Time       time.Time `gorm:"index" json:"time"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // OpsAgentAttachmentRef 消息/排队项引用的附件元数据（文件实体在 OpsAgentAttachment 表，

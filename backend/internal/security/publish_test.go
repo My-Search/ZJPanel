@@ -51,7 +51,8 @@ func TestPolicyCommitFailureRollsBack(t *testing.T) {
 		t.Fatal("write failure not propagated")
 	}
 	after, err := os.ReadFile(file)
-	if err != nil || !bytes.Equal(old, after) || s.PolicyCopy().CCEnabled || s.AutoBanEnabled() || s.isTrusted("192.0.2.2") {
+	auto, _, epoch := s.BanPolicy()
+	if err != nil || !bytes.Equal(old, after) || s.PolicyCopy().CCEnabled || auto || epoch != 0 || s.isTrusted("192.0.2.2") {
 		t.Fatal("file, memory, switch or trusted ranges changed after failed commit")
 	}
 }
@@ -134,11 +135,11 @@ func TestDryRunDistinctAndOutOfOrder(t *testing.T) {
 	}{{"192.0.2.1", 200, 0}, {"192.0.2.1", 404, time.Second}, {"192.0.2.2", 201, time.Second}, {"203.0.113.2", 200, 0}, {"192.0.2.3", 200, 6 * time.Minute}} {
 		s.ingest(logmap.Entry{IP: v.ip, Status: v.status, Time: now.Add(-v.delay), Site: fmt.Sprint(i)})
 	}
-	r, err := s.DryRun("ip", "192.0.2.0/24")
+	r, err := s.DryRun("ip", "192.0.2.0/24", "")
 	if err != nil || r.Requests != 3 || r.OK != 2 || r.IPs != 2 || r.OKPct < 66 || r.OKPct > 67 {
 		t.Fatal(r, err)
 	}
-	r, err = s.DryRun("ip", "192.0.2.1")
+	r, err = s.DryRun("ip", "192.0.2.1", "")
 	if err != nil || r.Requests != 2 || r.IPs != 1 || r.OKPct != 50 {
 		t.Fatal(r, err)
 	}

@@ -8,13 +8,13 @@ import (
 	"sync/atomic"
 
 	"zjpanel/backend/internal/i18n"
+	"zjpanel/backend/internal/wafdetect"
 )
 
-// compiledRule 运行态规则：内置规则挂函数，自定义规则挂预编译正则。
+// 自定义正则只在配置变更时编译。
 type compiledRule struct {
-	rule  Rule
-	re    *regexp.Regexp
-	check func(*scan) (snippet string, ok bool)
+	rule Rule
+	re   *regexp.Regexp
 }
 
 type engineSnap struct {
@@ -32,16 +32,6 @@ func NewEngine() *Engine {
 	e := &Engine{}
 	e.snap.Store(&engineSnap{})
 	return e
-}
-
-var builtinChecks = map[string]func(*scan) (string, bool){
-	"sqli":      checkSQLi,
-	"xss":       checkXSS,
-	"rce":       checkRCE,
-	"lfi":       checkLFI,
-	"webshell":  checkWebshell,
-	"scanner":   checkScanner,
-	"sensitive": checkSensitive,
 }
 
 // Compile 校验自定义规则正则是否可编译（保存前先校验，避免坏规则进配置）。
@@ -72,11 +62,9 @@ func (e *Engine) Rebuild(rules []Rule, mode string) []string {
 		}
 		c := &compiledRule{rule: r}
 		if r.Builtin {
-			fn, ok := builtinChecks[r.ID]
-			if !ok {
-				continue // 代码里已删除的内置规则 ID，直接忽略
+			if !isBuiltin(r.ID) {
+				continue
 			}
-			c.check = fn
 		} else {
 			re, err := Compile(r.Pattern)
 			if err != nil {
@@ -104,25 +92,55 @@ func (e *Engine) Rules() int {
 }
 
 // Evaluate 对一次请求跑全部规则，返回命中的 Hit 列表（不做封禁决策，由服务层处理）。
-func (e *Engine) Evaluate(req Request) []Hit {
+func (e *Engine) Evaluate(req Request) []Hit { return e.evaluate(req, logPolicy{}) }
+
+func (e *Engine) evaluate(req Request, policy logPolicy) []Hit {
 	s := e.snap.Load()
 	if s == nil || len(s.rules) == 0 {
 		return nil
 	}
-	sc := newScan(req)
+	matches := builtinMatches(req, policy.exceptions)
+	var sc *scan
 	var hits []Hit
 	for _, c := range s.rules {
-		snippet, ok := e.match(c, sc)
-		if !ok {
-			continue
+		action, severity := c.rule.Action, c.rule.Severity
+		var snippet string
+		var evidence wafdetect.Evidence
+		if c.rule.Builtin {
+			h, ok := matches[c.rule.ID]
+			if !ok {
+				continue
+			}
+			// 日志层只能处置后续请求。仅够拒绝当前请求的证据不能累计为 IP 封禁。
+			evidence = h.Evidence(h.RequestOnly || c.rule.Action == ActionObserve || policy.unavailable || s.mode == ActionObserve)
+			snippet = clip(h.Value, 160)
+			switch h.Strength() {
+			case wafdetect.Weak:
+				severity = SevLow
+			case wafdetect.RequestOnly:
+				severity = SevMedium
+			}
+			if evidence.Observe {
+				action = ActionObserve
+			}
+		} else {
+			if sc == nil {
+				sc = newScan(req)
+			}
+			var ok bool
+			snippet, ok = matchCustom(c, sc)
+			if !ok {
+				continue
+			}
 		}
-		action := c.rule.Action
 		if s.mode == ActionObserve {
 			action = ActionObserve
 		}
 		h := Hit{
+			RequestID: req.RequestID, Revision: policy.revision, Detector: evidence.Rule,
+			Location: evidence.Location, Param: evidence.Param, Confidence: evidence.Confidence(),
 			Time: req.Time, RuleID: c.rule.ID, RuleName: c.rule.Name, Category: c.rule.Category,
-			Severity: c.rule.Severity, Action: action, Site: req.Site, IP: req.IP,
+			Severity: severity, Action: action, Site: req.Site, IP: req.IP,
 			Country: req.Country, Method: req.Method, Path: clip(req.Path, 512), Snippet: snippet,
 			UA: clip(req.UA, 200), Status: req.Status, Count: 1,
 		}
@@ -134,10 +152,7 @@ func (e *Engine) Evaluate(req Request) []Hit {
 	return hits
 }
 
-func (e *Engine) match(c *compiledRule, sc *scan) (string, bool) {
-	if c.check != nil {
-		return c.check(sc)
-	}
+func matchCustom(c *compiledRule, sc *scan) (string, bool) {
 	for _, field := range c.rule.Scope {
 		switch strings.ToLower(field) {
 		case "url", "path":

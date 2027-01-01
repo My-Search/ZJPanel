@@ -85,9 +85,46 @@ func TestInterruptedPublishColdStart(t *testing.T) {
 	if err := m.db.Model(&Revision{}).Count(&n).Error; err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if err := m.RecoverPending(); err != nil {
-		t.Fatal(err)
+	// 正常升级没有中断标记，仍需让已发布的旧配置加载 H2 预读；不覆盖手工更改。
+	legacy, ok := strings.CutPrefix(inc, prereadDirective)
+	if !ok {
+		t.Fatal("active policy missing H2 preread")
 	}
+	for _, tc := range []struct{ before, after string }{
+		{legacy, inc}, {inc, inc}, {legacy + "# custom\n", legacy + "# custom\n"},
+	} {
+		if err := replaceConfig(files.inc, tc.before); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RecoverPending(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(files.inc); err != nil || string(got) != tc.after {
+			t.Fatal("unexpected upgrade of generated include", err)
+		}
+	}
+	t.Run("preserve managed symlink", func(t *testing.T) {
+		// 链接目标即使与旧模板完全相同，也不应替换链接或改写目标。
+		target := filepath.Join(root, "managed.inc")
+		if err := os.WriteFile(target, []byte(legacy), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(files.inc); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, files.inc); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := m.RecoverPending(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Readlink(files.inc); err != nil {
+			t.Fatal("managed link replaced", err)
+		}
+		if got, err := os.ReadFile(files.inc); err != nil || string(got) != legacy {
+			t.Fatal("managed target changed", err)
+		}
+	})
 }
 
 func TestEventWriteRetryAndReceipt(t *testing.T) {

@@ -47,7 +47,7 @@ func (s *Service) setProtected(extra []string) {
 }
 
 // isProtectedProxy 判断地址是否属于 CDN/反代节点网段。
-func (s *Service) isProtectedProxy(ip string) bool {
+func (s *Service) IsProtectedProxy(ip string) bool {
 	set := s.protected.Load()
 	if set == nil {
 		return pkg.IsCloudflareIP(ip)

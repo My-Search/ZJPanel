@@ -22,6 +22,7 @@ import (
 
 // Block 一条封禁记录：Until 为零值表示永久；Auto=true 表示规则引擎自动下发。
 type Block struct {
+	Site      string    `json:"site,omitempty"`
 	Value     string    `json:"value"`
 	Until     time.Time `json:"until"`
 	Reason    string    `json:"reason"`
@@ -33,7 +34,9 @@ type Block struct {
 type Policy struct {
 	Enabled        bool     `json:"enabled"`
 	Observe        bool     `json:"observe"` // 观察模式：只判定不拦截（上线前先跑一天）
-	AutoBan        bool     `json:"autoBan"` // P2：规则触发自动封禁（WAF + 扫描/爆破共用这一份开关）
+	SiteAutoBan    bool     `json:"siteAutoBan"`
+	AutoBan        bool     `json:"autoBan"`            // 日志规则和扫描/爆破共用这一份开关
+	BanEpoch       uint64   `json:"banEpoch,omitempty"` // 服务端维护，随待下发任务一起跨重启保留
 	Whitelist      []string `json:"whitelist"`
 	BlockIPs       []Block  `json:"blockIps"`
 	BlockCountries []Block  `json:"blockCountries"`
@@ -51,8 +54,10 @@ type Policy struct {
 
 // PolicyView 快照里的策略摘要（不把完整 CIDR 列表每秒推给前端）。
 type PolicyView struct {
+	banEpoch         uint64
 	Enabled          bool   `json:"enabled"`
 	Observe          bool   `json:"observe"`
+	SiteAutoBan      bool   `json:"siteAutoBan"`
 	AutoBan          bool   `json:"autoBan"`
 	BlockedIPs       int    `json:"blockedIps"`
 	BlockedCountries int    `json:"blockedCountries"`
@@ -87,7 +92,7 @@ func defaultPolicy() *Policy {
 
 func policyViewOf(p *Policy) PolicyView {
 	return PolicyView{
-		Enabled: p.Enabled, Observe: p.Observe, AutoBan: p.AutoBan,
+		banEpoch: p.BanEpoch, Enabled: p.Enabled, Observe: p.Observe, AutoBan: p.AutoBan, SiteAutoBan: p.SiteAutoBan,
 		BlockedIPs: len(p.BlockIPs), BlockedCountries: len(p.BlockCountries),
 		Whitelist: len(p.Whitelist), CCEnabled: p.CCEnabled, CCRate: p.CCRate,
 		CCBurst: p.CCBurst, Status: p.Status,
@@ -231,13 +236,10 @@ func (s *Service) loadPolicy() error {
 		return err
 	}
 	normalizePolicy(&p)
-	s.polMu.Lock()
-	s.pol = &p
-	s.polMu.Unlock()
-	s.autoBanOn.Store(p.AutoBan)
 	s.setTrusted(p.Whitelist)
 	s.setProtected(p.RealIPFrom)
 	s.mu.Lock()
+	s.pol.Store(&p)
 	s.view = s.withRealIPSupport(policyViewOf(&p))
 	s.mu.Unlock()
 	return nil
@@ -260,12 +262,11 @@ func (s *Service) savePolicy(p *Policy) error {
 }
 
 func (s *Service) PolicyCopy() Policy {
-	s.polMu.Lock()
-	defer s.polMu.Unlock()
-	if s.pol == nil {
+	current := s.pol.Load()
+	if current == nil {
 		return Policy{}
 	}
-	p := *s.pol
+	p := *current
 	p.Whitelist = slices.Clone(p.Whitelist)
 	p.RealIPFrom = slices.Clone(p.RealIPFrom)
 	p.BlockIPs = slices.Clone(p.BlockIPs)
@@ -284,15 +285,18 @@ func (s *Service) SetPolicy(p Policy) error {
 	p.UpdatedAt = time.Now()
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
-	if keepIPs || keepCountries {
-		// 设置页不回写可能已经过期的列表，取锁后合并最新的自动封禁。
-		old := s.PolicyCopy()
-		if keepIPs {
-			p.BlockIPs = old.BlockIPs
-		}
-		if keepCountries {
-			p.BlockCountries = old.BlockCountries
-		}
+	// 版本只取自最后一次成功提交。切回原范围也不能复用旧证据或恢复旧任务。
+	old := s.PolicyCopy()
+	p.BanEpoch = old.BanEpoch
+	if p.AutoBan != old.AutoBan || p.SiteAutoBan != old.SiteAutoBan {
+		p.BanEpoch++
+	}
+	// 设置页不回写可能已经过期的列表，取锁后合并最新的自动封禁。
+	if keepIPs {
+		p.BlockIPs = old.BlockIPs
+	}
+	if keepCountries {
+		p.BlockCountries = old.BlockCountries
 	}
 	_, err := s.publish(&p, true)
 	return err
@@ -388,6 +392,9 @@ func (s *Service) validatePolicy(p *Policy) error {
 		}
 	}
 	for _, b := range p.BlockIPs {
+		if b.Site != "" && (!validBanSite(b.Site) || net.ParseIP(b.Value) == nil) {
+			return fmt.Errorf("无效的站点 IP 封禁")
+		}
 		if err := validIPOrCIDR(b.Value); err != nil {
 			return fmt.Errorf("封禁项 %q 不是合法 IP/CIDR", b.Value)
 		}
@@ -421,12 +428,11 @@ func validIPOrCIDR(v string) error {
 
 // ccThreshold 读取当前策略的 CC 速率阈值（r/s）；策略缺失或未配置时回落到默认值。
 func (s *Service) ccThreshold() int {
-	s.polMu.Lock()
-	defer s.polMu.Unlock()
-	if s.pol == nil || s.pol.CCRate <= 0 {
+	p := s.pol.Load()
+	if p == nil || p.CCRate <= 0 {
 		return 20
 	}
-	return s.pol.CCRate
+	return p.CCRate
 }
 
 // ipInList 纯函数版白名单判定：调用方已持有/不需要策略锁时使用。
@@ -549,6 +555,9 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 	// 封禁始终生效（含开放模式）：nginx geo 取最长前缀匹配，手动封禁的具体 IP/CIDR
 	// 比国家网段更精确，因此即使「地区开放」把默认设为拦截，手动封禁仍能盖住被放行国家里的坏 IP。
 	for _, blk := range p.BlockIPs {
+		if blk.Site != "" {
+			continue
+		}
 		b.WriteString("    " + geoEntry(blk.Value) + " 1;\n")
 	}
 	for _, blk := range p.BlockCountries {
@@ -599,10 +608,14 @@ func (s *Service) render(p *Policy) (conf string, inc string, warnings []string)
 		fmt.Fprintf(&b, "\nlimit_req_zone $binary_remote_addr zone=zjp_cc:10m rate=%dr/s;\n", p.CCRate)
 	}
 
+	scoped := renderSiteBans(&b, p)
 	var c strings.Builder
 	c.WriteString("# 由 ZJPanel 安全中心自动生成，请勿手动修改\n")
 	if p.Enabled && !p.Observe {
 		fmt.Fprintf(&c, "if ($zjp_blocked = 1) { return %d; }\n", p.Status)
+		if scoped {
+			fmt.Fprintf(&c, "if ($zjp_site_blocked = 1) { return %d; }\n", p.Status)
+		}
 	} else {
 		c.WriteString("# 观察/停用模式：仅记录不拦截\n")
 	}

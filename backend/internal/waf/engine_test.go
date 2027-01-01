@@ -161,8 +161,8 @@ func TestDecodeLayers(t *testing.T) {
 			t.Errorf("decodeLayers(%q)=%q want %q", in, got, want)
 		}
 	}
-	if got := decodeEntities("&lt;script&gt;"); got != "<script>" {
-		t.Errorf("decodeEntities=%q", got)
+	if hits := evalOne(t, builtinRules(), ActionBlock, Request{Path: "/search?q=%26lt%3Bscript%26gt%3Balert(1)%26lt%3B/script%26gt%3B"}); idsOf(hits)[CatXSS].Action != ActionBlock {
+		t.Errorf("HTML 实体还原失败: %v", keyNames(hits))
 	}
 }
 

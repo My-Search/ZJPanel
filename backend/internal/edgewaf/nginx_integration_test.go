@@ -4,14 +4,17 @@ package edgewaf
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +36,17 @@ func TestNginxInline(t *testing.T) {
 	var reached atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached.Add(1)
+		if r.URL.Path == "/diagnostic" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Add("Set-Cookie", "theme=blue; Path=/")
+			// 重复的响应头在 ngx.header 中是数组，审计不能因此中断响应。
+			w.Header().Add("X-Content-Type-Options", "nosniff")
+			w.Header().Add("X-Content-Type-Options", "nosniff")
+			io.WriteString(w, "SQLSTATE[")
+			w.(http.Flusher).Flush()
+			io.WriteString(w, "12345]")
+			return
+		}
 		if _, err := io.Copy(w, r.Body); err != nil {
 			t.Error(err)
 		}
@@ -56,11 +70,12 @@ events { worker_connections 512; }
 http {
     access_log off;
     client_body_buffer_size 4k;
+    client_body_temp_path %s/body;
     client_max_body_size 512m;
     include %s/conf.d/*.conf;
     include %s/sites-enabled/*.conf;
 }
-`, dir, dir, dir, dir))
+`, dir, dir, dir, dir, dir))
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -75,6 +90,7 @@ http {
 	for _, site := range []string{"a.example.org", "b.example.org"} {
 		write(dir+"/sites-enabled/"+site+".conf", fmt.Sprintf(`server {
     listen 127.0.0.1:8080;
+    listen 127.0.0.1:8081 http2;
     server_name %s;
     location / { proxy_pass %s; }
 }
@@ -323,5 +339,186 @@ http {
 	if err = sec.UnblockIP("192.0.2.3"); err != nil {
 		t.Fatal(err)
 	}
+	send(a, "/normal", "", 200)
+
+	// 同一客户端的站点封禁不得扩散；清除也只能影响对应站点。
+	global.SiteAutoBan = true
+	if err = sec.SetPolicy(global); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sec.BanResults([]security.BanRequest{{Site: a, IP: "192.0.2.3", Minutes: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	send(a, "/normal", "", 403)
+	send(b, "/normal", "", 200)
+	if err = sec.UnblockSiteIP(a, "192.0.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	extended := policy()
+	live := extended.Profiles["live"]
+	live.Inspection, live.MaxConcurrent, live.MaxPerIP, live.FailOpen = "block", 4, 2, true
+	live.ResponseHeaders, live.ResponseKB, live.ResponseMIME = true, 2, []string{"text/plain"}
+	live.ParseMode = "block"
+	extended.Packs = []RulePack{{Name: "browser", Version: 1, Rules: []Rule{{Name: "verify", Action: "captcha", Prefix: "/human"}}}}
+	extended.Profiles["live"] = live
+	previous, _, err := manager.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	extendedID, err := manager.Publish(previous, extended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := manager.Pack("browser", 1)
+	if err != nil || len(pack.Rules) != 1 || pack.Rules[0].Action != "captcha" {
+		t.Fatal("missing published pack", err)
+	}
+	pack.Rules[0].Action = "log"
+	conflicting := extended
+	conflicting.Packs = []RulePack{pack}
+	if _, err := manager.Publish(extendedID, conflicting); !errors.Is(err, ErrPackVersion) || manager.running() != extendedID {
+		t.Fatal("changed content under an existing pack version", err)
+	}
+	send(a, "/normal", `{"message":"order 42"}`, 200)
+	send(a, "/normal", `{"q":"1' OR 1=1--"}`, 403)
+	send(b, "/normal", `{"q":"1' OR 1=1--"}`, 200)
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2 := &http.Client{Transport: &http.Transport{Protocols: protocols}, Timeout: 5 * time.Second}
+	defer h2.CloseIdleConnections()
+	for _, tt := range []struct {
+		site, method, body string
+		declared           bool
+		status             int
+	}{
+		{a, "GET", "", false, 200},
+		{a, "POST", "", false, 200}, // 空 DATA 结束的未知长度流
+		{a, "POST", `{"message":"order 42"}`, false, 200},
+		{a, "POST", `{"message":"` + strings.Repeat("x", 10000) + `"}`, false, 200},
+		{a, "POST", `{"q":"1' OR 1=1--"}`, false, 403},
+		{a, "POST", `{"message":"` + strings.Repeat("x", 10000) + `","q":"1' OR 1=1--"}`, false, 403},
+		{a, "POST", `{"message":"declared length"}`, true, 200},
+		{a, "POST", strings.Repeat("x", 1048577), false, 413},
+		{b, "POST", `{"q":"1' OR 1=1--"}`, false, 200},
+	} {
+		var body io.Reader
+		if tt.method == http.MethodPost {
+			body = io.NopCloser(strings.NewReader(tt.body))
+		}
+		req, err := http.NewRequest(tt.method, "http://127.0.0.1:8081/normal", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = tt.site
+		if body != nil {
+			req.ContentLength = -1
+			if tt.declared {
+				req.ContentLength = int64(len(tt.body))
+			}
+			req.Header.Set("Content-Type", "application/json")
+		}
+		before := reached.Load()
+		resp, err := h2.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		delta := reached.Load() - before
+		if err != nil || resp.ProtoMajor != 2 || resp.StatusCode != tt.status || tt.status == 200 && (delta != 1 || string(data) != tt.body) || tt.status != 200 && delta != 0 {
+			t.Fatalf("H2 %s %s size=%d declared=%t status=%d want=%d upstream=%d bytes=%d err=%v", tt.site, tt.method, len(tt.body), tt.declared, resp.StatusCode, tt.status, delta, len(data), err)
+		}
+	}
+	coverage, err := manager.Coverage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := slices.IndexFunc(coverage.Sites, func(s SiteCoverage) bool { return s.Domain == a })
+	// 两条空流、五条完整检查、一条超过检查上限。关闭站点的请求不进入判定器。
+	if idx < 0 || coverage.Sites[idx].HTTP2 != 8 || coverage.Sites[idx].HTTP2Inspected != 5 || coverage.Sites[idx].Skipped != 1 {
+		t.Fatalf("H2 coverage: %+v", coverage.Sites)
+	}
+	for _, path := range []string{"/diagnostic", "/human"} {
+		req, _ := http.NewRequest("GET", "http://127.0.0.1:8080"+path, nil)
+		req.Host = a
+		req.Header.Set("Accept", "text/html")
+		before := reached.Load()
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == "/human" {
+			if resp.StatusCode != 429 || reached.Load() != before || !strings.Contains(string(data), "data:image/png;base64,") {
+				t.Fatalf("captcha: status=%d bytes=%d", resp.StatusCode, len(data))
+			}
+		} else if resp.StatusCode != 200 || reached.Load() != before+1 || string(data) != "SQLSTATE[12345]" || resp.Header.Get("Set-Cookie") != "theme=blue; Path=/" || !slices.Equal(resp.Header.Values("X-Content-Type-Options"), []string{"nosniff", "nosniff"}) {
+			t.Fatal("response changed")
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(30 * time.Millisecond) {
+		var events []Event
+		if err := manager.db.Where("path IN ?", []string{"/diagnostic", "/human"}).Find(&events).Error; err != nil {
+			t.Fatal(err)
+		}
+		var scanned, verified bool
+		for _, ev := range events {
+			raw, _ := json.Marshal(ev)
+			if strings.Contains(string(raw), "SQLSTATE") || strings.Contains(string(raw), "theme=blue") {
+				t.Fatal("response data persisted")
+			}
+			scanned = scanned || ev.Phase == "response" && ev.RequestID != "" && slices.Contains(ev.Signals, "database_error") && slices.Contains(ev.Signals, "cookie_http_only") && !slices.Contains(ev.Signals, "nosniff")
+			verified = verified || ev.Pack == "browser" && ev.PackVersion == 1 && ev.Action == "captcha" && ev.Outcome == "blocked"
+		}
+		if scanned && verified {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("response=%t captcha receipt=%t", scanned, verified)
+		}
+	}
+	if files, err := os.ReadDir(dir + "/body"); err != nil || len(files) != 0 {
+		t.Fatalf("request body temp files left after completion: %d err=%v", len(files), err)
+	}
+	// 启用/关闭各 50 次（共 100 次真实发布重载），逐次核对生效行为并记录发布耗时分布。
+	publishTiming := make([]time.Duration, 0, 100)
+	lastID := extendedID
+	for range 50 {
+		for _, enabled := range []bool{true, false} {
+			cfg := extended
+			cfg.Sites = maps.Clone(extended.Sites)
+			if enabled {
+				cfg.Sites[b] = "live"
+			} else {
+				delete(cfg.Sites, b)
+			}
+			begin := time.Now()
+			next, err := manager.Publish(lastID, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishTiming = append(publishTiming, time.Since(begin))
+			lastID = next
+			want := 200
+			if enabled {
+				want = 403
+			}
+			send(b, "/normal?q=1%27+OR+1%3D1--", "", want)
+		}
+	}
+	sort.Slice(publishTiming, func(i, j int) bool { return publishTiming[i] < publishTiming[j] })
+	t.Logf("publish toggles n=%d p50=%s p95=%s p99=%s", len(publishTiming), publishTiming[49], publishTiming[94], publishTiming[98])
+	if health, err := manager.Health(); err != nil || !health.Ready || health.Revision != lastID {
+		t.Fatalf("toggle health: %+v %v", health, err)
+	}
+	if _, err := manager.Publish(lastID, Defaults()); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	stop = func() {}
 	send(a, "/normal", "", 200)
 }

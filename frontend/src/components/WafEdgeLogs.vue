@@ -10,6 +10,10 @@
           <a-radio-button value="reviews">{{ t('edge.reviewOnly') }}</a-radio-button>
         </a-radio-group>
       </template>
+      <template v-if="props.active">
+        <a-alert v-if="conflict || saveFailed" type="error" show-icon :message="t(conflict ? 'edge.stale' : 'edge.saveFailed')" />
+        <a-alert v-else-if="saving || dirty" type="info" show-icon :message="t('edge.saving')" />
+      </template>
       <WafEvents :domains="domains" :only-reviews="eventFilter === 'reviews'" @exception="addException" />
     </a-card>
   </a-spin>
@@ -23,7 +27,7 @@ import WafEvents from './WafEvents.vue'
 
 const { t } = useI18n()
 const props = defineProps<{ active: boolean }>()
-const { busy, view, draft, domains, load, ensureLoaded, addException } = useEdgeWaf()
+const { busy, view, draft, domains, load, ensureLoaded, addException, conflict, saving, saveFailed, dirty } = useEdgeWaf()
 const eventFilter = ref<'all' | 'reviews'>('all')
 
 watch(() => props.active, on => {

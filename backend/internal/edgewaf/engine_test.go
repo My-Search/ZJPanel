@@ -28,7 +28,7 @@ func policy() Config {
 func TestPreciseDetection(t *testing.T) {
 	c := policy()
 	c.Routes = []Route{{"a.example.org", "/observe", "", "standard"}, {"a.example.org", "/ignore", "", "off"}}
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "POST", RuleSQLi, "text"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "POST", Rule: RuleSQLi, Arg: "text"}}
 	e, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -296,11 +296,21 @@ func TestWorkerSocket(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	line, err := command(sock, "check 1 ip=192.0.2.1&site=a.example.org&method=GET&uri=/closed&path=/closed\tHost=a.example.org", time.Second)
+	rid := strings.Repeat("ab", 16)
+	line, err := command(sock, "check 1 ip=192.0.2.1&site=a.example.org&method=GET&uri=/closed&path=/closed&scheme=https&rewritten=1&protocol=HTTP%2F2.0&rid="+rid+"\tHost=a.example.org", time.Second)
 	if err != nil || !strings.HasPrefix(line, "403 ") {
 		t.Fatal(line, err)
 	}
 	_, _ = command(sock, "ack "+strings.Fields(line)[1]+" 403", time.Second)
+	line, err = command(sock, "coverage 1", time.Second)
+	var seen map[string]Traffic
+	if err != nil || json.Unmarshal([]byte(line), &seen) != nil {
+		t.Fatalf("invalid coverage response: %v", err)
+	}
+	v := seen["a.example.org"]
+	if v.Rewritten != 1 || v.HTTPS != 1 || v.HTTP2 != 1 || v.HTTP != 0 {
+		t.Fatalf("incorrect socket coverage: %+v", v)
+	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
@@ -308,6 +318,14 @@ func TestWorkerSocket(t *testing.T) {
 	r, err := s.Report("", 1)
 	if err != nil || r.Blocked != 1 {
 		t.Fatal(r, err)
+	}
+	filter := EventFilter{RequestID: rid, Days: 1, Outcome: "blocked", Rule: "maintenance", Path: "closed"}
+	if rows, err := s.SearchEvents(filter); err != nil || len(rows) != 1 || rows[0].Action != "deny" {
+		t.Fatal("request ID must link to the confirmed event", rows, err)
+	}
+	filter.RequestID = strings.Repeat("cd", 16)
+	if rows, err := s.SearchEvents(filter); err != nil || len(rows) != 0 {
+		t.Fatal("must not infer correlation from time or IP", rows, err)
 	}
 }
 func BenchmarkEvaluate(b *testing.B) {

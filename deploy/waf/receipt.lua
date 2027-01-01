@@ -1,13 +1,23 @@
--- log 阶段才能知道实际返回的状态码。回执失败保留 requested，不推断拦截成功。
-local id = ngx.ctx.zjp_receipt
-if not id then return end
-local function ack(premature, socket, msg)
+-- log 阶段才能知道真实状态码。回执与响应取样都不阻塞客户端。
+local id, scan = ngx.ctx.zjp_receipt, ngx.ctx.zjp_scan
+if not id and not scan then return end
+local function deliver(premature, socket, msg)
     if premature then return end
     local conn = ngx.socket.tcp()
     conn:settimeout(500)
-    if conn:connect('unix:' .. socket) then
-        conn:send(msg)
-        conn:close()
+    if not conn:connect('unix:' .. socket) or not conn:send(msg) then
+        ngx.log(ngx.WARN, 'WAF asynchronous delivery failed')
     end
+    conn:close()
 end
-ngx.timer.at(0, ack, ngx.var.zjp_waf_socket, 'ack ' .. id .. ' ' .. ngx.var.status .. '\n')
+local message
+if id then
+    message = 'ack ' .. id .. ' ' .. ngx.var.status .. '\n'
+else
+    scan.meta.status = ngx.var.status
+    scan.meta.size = scan.size
+    message = {'response ', ngx.var.zjp_waf_revision, ' ', ngx.encode_args(scan.meta), '\n', table.concat(scan.parts)}
+end
+if not ngx.timer.at(0, deliver, ngx.var.zjp_waf_socket, message) then
+    ngx.log(ngx.WARN, 'WAF asynchronous queue full')
+end

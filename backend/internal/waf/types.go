@@ -80,46 +80,59 @@ type Rule struct {
 
 // Hit 一次规则命中（同一 IP + 规则在抑制窗口内合并计数）。
 type Hit struct {
-	Time     time.Time `json:"time"`
-	RuleID   string    `json:"ruleId"`
-	RuleName string    `json:"ruleName"`
-	Category string    `json:"category"`
-	Severity string    `json:"severity"`
-	Action   string    `json:"action"`  // 规则意图，不代表 Nginx 实际拦截
-	Outcome  string    `json:"outcome"` // 历史日志没有回执，空值表示未知
-	Site     string    `json:"site,omitempty"`
-	IP       string    `json:"ip"`
-	Country  string    `json:"country,omitempty"`
-	Method   string    `json:"method,omitempty"`
-	Path     string    `json:"path"`
-	Snippet  string    `json:"snippet,omitempty"`
-	UA       string    `json:"ua,omitempty"`
-	Status   int       `json:"status,omitempty"`
-	Count    int       `json:"count"`
+	RequestID  string    `json:"requestId,omitempty"`
+	BanSite    string    `json:"banSite,omitempty"`
+	Revision   uint      `json:"revision,omitempty"`
+	Detector   int       `json:"detector,omitempty"`
+	Location   string    `json:"location,omitempty"`
+	Param      string    `json:"param,omitempty"`
+	Confidence string    `json:"confidence,omitempty"`
+	Time       time.Time `json:"time"`
+	RuleID     string    `json:"ruleId"`
+	RuleName   string    `json:"ruleName"`
+	Category   string    `json:"category"`
+	Severity   string    `json:"severity"`
+	Action     string    `json:"action"`  // 规则意图，不代表 Nginx 实际拦截
+	Outcome    string    `json:"outcome"` // 历史日志没有回执，空值表示未知
+	Site       string    `json:"site,omitempty"`
+	IP         string    `json:"ip"`
+	Country    string    `json:"country,omitempty"`
+	Method     string    `json:"method,omitempty"`
+	Path       string    `json:"path"`
+	Snippet    string    `json:"snippet,omitempty"`
+	UA         string    `json:"ua,omitempty"`
+	Status     int       `json:"status,omitempty"`
+	Count      int       `json:"count"`
 }
 
 // Request 待检测的一次请求（由 logmap.Entry 转换而来）。
 type Request struct {
-	IP      string
-	Country string
-	Site    string
-	Method  string
-	Path    string // 含查询串，与 nginx "request" 的第二段一致
-	UA      string
-	Referer string
-	Status  int
-	Time    time.Time
+	RequestID string
+	IP        string
+	Country   string
+	Site      string
+	Method    string
+	Path      string // 含查询串，与 nginx "request" 的第二段一致
+	UA        string
+	Referer   string
+	Status    int
+	Time      time.Time
 }
 
 // BanRequest 一次封禁请求（由 WAF 服务汇总后批量交给安全中心）。
 type BanRequest struct {
-	IP      string
-	Minutes int
-	Reason  string
-	HitID   uint
-	Attempt int
-	At      time.Time
-	RuleID  string
+	BanEpoch uint64 `json:",omitempty"`
+	Site     string `json:",omitempty"`
+	IP       string
+	Minutes  int
+	Reason   string
+	HitID    uint
+	Attempt  int
+	At       time.Time
+	RuleID   string
+	// 仅内置规则：重试和重启恢复时必须能证明已达到阈值且例外版本未变。
+	Evidence int  `json:",omitempty"`
+	Revision uint `json:",omitempty"`
 }
 
 // BanFunc 封禁下发回调（boot 注入，实际落到 security.Service.BanAuto）。
@@ -300,18 +313,6 @@ func decodeLayers(s string, times int) string {
 		out = v
 	}
 	return out
-}
-
-// decodeEntities HTML 实体与常见 JS 转义还原（&#60; / &lt; / \u003c），供 XSS 检测第二轮比对。
-func decodeEntities(s string) string {
-	if !strings.ContainsAny(s, "&\\") {
-		return s
-	}
-	r := strings.NewReplacer(
-		"&lt;", "<", "&gt;", ">", "&quot;", "\"", "&#39;", "'", "&#x27;", "'",
-		"&amp;", "&", "\\u003c", "<", "\\u003e", ">", "\\x3c", "<", "\\x3e", ">",
-	)
-	return r.Replace(s)
 }
 
 // splitPath 拆出路径与查询串（Path 来自 nginx request 行，含查询串）。

@@ -40,13 +40,14 @@ func (s *Server) registerSecurityRoutes() {
 			failErr(c, http.StatusBadRequest, "security.policy_save_failed", err)
 			return
 		}
-		s.audit(c, "security.policy.save", fmt.Sprintf("enabled=%v observe=%v autoBan=%v cc=%v/%d",
-			p.Enabled, p.Observe, p.AutoBan, p.CCEnabled, p.CCRate))
+		s.audit(c, "security.policy.save", fmt.Sprintf("enabled=%v observe=%v autoBan=%v siteAutoBan=%v cc=%v/%d",
+			p.Enabled, p.Observe, p.AutoBan, p.SiteAutoBan, p.CCEnabled, p.CCRate))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
 	g.POST("/block/ip", func(c *gin.Context) {
 		var req struct {
+			Site    string `json:"site"`
 			Value   string `json:"value"`
 			Minutes int    `json:"minutes"`
 			Reason  string `json:"reason"`
@@ -55,27 +56,28 @@ func (s *Server) registerSecurityRoutes() {
 			fail(c, http.StatusBadRequest, "security.ip_required", nil)
 			return
 		}
-		if err := s.Security.BlockIP(req.Value, req.Minutes, req.Reason, false); err != nil {
+		if err := s.Security.BlockSiteIP(req.Site, req.Value, req.Minutes, req.Reason); err != nil {
 			failErr(c, http.StatusBadRequest, "security.block_ip_failed", err)
 			return
 		}
-		s.audit(c, "security.block.ip", fmt.Sprintf("%s minutes=%d reason=%s", req.Value, req.Minutes, req.Reason))
+		s.audit(c, "security.block.ip", fmt.Sprintf("site=%s %s minutes=%d reason=%s", req.Site, req.Value, req.Minutes, req.Reason))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
 	g.POST("/unblock/ip", func(c *gin.Context) {
 		var req struct {
+			Site  string `json:"site"`
 			Value string `json:"value"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Value == "" {
 			fail(c, http.StatusBadRequest, "security.ip_required", nil)
 			return
 		}
-		if err := s.Security.UnblockIP(req.Value); err != nil {
+		if err := s.Security.UnblockSiteIP(req.Site, req.Value); err != nil {
 			failErr(c, http.StatusBadRequest, "security.unblock_ip_failed", err)
 			return
 		}
-		s.audit(c, "security.unblock.ip", req.Value)
+		s.audit(c, "security.unblock.ip", req.Site+" "+req.Value)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
@@ -117,13 +119,14 @@ func (s *Server) registerSecurityRoutes() {
 	g.POST("/dryrun", func(c *gin.Context) {
 		var req struct {
 			Kind  string `json:"kind"`
+			Site  string `json:"site"`
 			Value string `json:"value"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			failErr(c, http.StatusBadRequest, "errors.bind_invalid", err)
 			return
 		}
-		res, err := s.Security.DryRun(req.Kind, req.Value)
+		res, err := s.Security.DryRun(req.Kind, req.Value, req.Site)
 		if err != nil {
 			failErr(c, http.StatusBadRequest, "security.dryrun_failed", err)
 			return

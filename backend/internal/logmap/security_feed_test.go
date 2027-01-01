@@ -5,6 +5,17 @@ import (
 	"time"
 )
 
+func TestLogRequestIDCorrelation(t *testing.T) {
+	const line = `192.0.2.9 - - [01/Jan/2027:00:00:00 +0000] "GET /status HTTP/2.0" 200 42 "-" "demo" srv=docs.example.org`
+	const id = "1234567890abcdef1234567890abcdef"
+	for _, suffix := range []string{"", " rid=" + id} {
+		e, ok := parseLine(line + suffix)
+		if !ok || e.Site != "docs.example.org" || e.Path != "/status" || suffix != "" && e.RequestID != id || suffix == "" && e.RequestID != "" {
+			t.Fatalf("incorrect request mapping: %+v", e)
+		}
+	}
+}
+
 func TestSecuritySampleChronology(t *testing.T) {
 	s := &Service{ringN: 8, ring: make([]Entry, 8)}
 	now := time.Now()

@@ -127,30 +127,31 @@ func TestSensitivePathIgnoresPanelAPI(t *testing.T) {
 }
 
 func TestBanAutoRespectsPolicySwitchAndProtectedCDN(t *testing.T) {
-	s := &Service{pol: &Policy{AutoBan: false}}
+	s := &Service{}
+	s.pol.Store(&Policy{AutoBan: false})
 	n, err := s.BanAuto([]BanRequest{{IP: "203.0.113.9", Minutes: 10}})
-	if err != nil || n != 0 || len(s.pol.BlockIPs) != 0 {
-		t.Fatalf("autoBan 关闭时不应落封禁: n=%d err=%v blocks=%+v", n, err, s.pol.BlockIPs)
+	if err != nil || n != 0 || len(s.PolicyCopy().BlockIPs) != 0 {
+		t.Fatalf("autoBan 关闭时不应落封禁: n=%d err=%v blocks=%+v", n, err, s.PolicyCopy().BlockIPs)
 	}
 
-	s.pol = &Policy{AutoBan: true}
+	s.pol.Store(&Policy{AutoBan: true})
 	s.setProtected(nil)
 	n, err = s.BanAuto([]BanRequest{{IP: "104.16.1.1", Minutes: 10}}) // Cloudflare 边缘 IP
-	if err != nil || n != 0 || len(s.pol.BlockIPs) != 0 {
-		t.Fatalf("CF 节点地址不能被自动封禁: n=%d err=%v blocks=%+v", n, err, s.pol.BlockIPs)
+	if err != nil || n != 0 || len(s.PolicyCopy().BlockIPs) != 0 {
+		t.Fatalf("CF 节点地址不能被自动封禁: n=%d err=%v blocks=%+v", n, err, s.PolicyCopy().BlockIPs)
 	}
 }
 
 func TestProtectedProxyIncludesConfiguredRanges(t *testing.T) {
 	s := &Service{}
 	s.setProtected([]string{"198.51.100.0/24"})
-	if !s.isProtectedProxy("198.51.100.7") {
+	if !s.IsProtectedProxy("198.51.100.7") {
 		t.Fatal("自定义可信反代网段应受保护")
 	}
-	if !s.isProtectedProxy("104.16.1.1") {
+	if !s.IsProtectedProxy("104.16.1.1") {
 		t.Fatal("内置 Cloudflare 网段应受保护")
 	}
-	if s.isProtectedProxy("203.0.113.9") {
+	if s.IsProtectedProxy("203.0.113.9") {
 		t.Fatal("普通客户端地址不应受保护")
 	}
 }

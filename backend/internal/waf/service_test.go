@@ -53,14 +53,23 @@ func entry(ip, path string, at time.Time) logmap.Entry {
 	return logmap.Entry{IP: ip, Site: "a.example.com", Method: "GET", Path: path, UA: "Mozilla/5.0", Status: 200, Time: at}
 }
 
+// 内置规则由三个独立秒次的高置信请求确认，同一请求的多条信号不算重复访问。
+func confirmedEntries(s *Service, q logmap.Entry) {
+	for i := range evidenceRequired {
+		e := q
+		e.Time = q.Time.Add(time.Duration(i) * time.Second)
+		s.handle(e)
+	}
+}
+
 func TestServiceRecordAndBan(t *testing.T) {
 	s, bans := newTestService(t)
 	now := time.Now()
-	s.handle(entry("203.0.113.9", `/search?q=1%27%20OR%201%3D1--`, now))
+	confirmedEntries(s, entry("203.0.113.9", `/search?q=1%27%20OR%201%3D1--`, now))
 
 	hits := s.Hits(HitFilter{Limit: 10})
-	if len(hits) != 1 || hits[0].RuleID != "sqli" {
-		t.Fatalf("应记录 1 条 SQLi 命中，实际 %d 条", len(hits))
+	if len(hits) != 2 || hits[0].RuleID != "sqli" || hits[0].Outcome != "pending" || hits[1].Count != 2 {
+		t.Fatalf("应分别保留前两次合并证据和达标的 SQLi 事件: %+v", hits)
 	}
 	s.flushBans()
 	if len(*bans) != 1 || (*bans)[0].Minutes != 10 {
@@ -78,7 +87,7 @@ func TestServiceRecordAndBan(t *testing.T) {
 	s.mu.Lock()
 	s.banned["203.0.113.9"] = now.Add(-time.Minute)
 	s.mu.Unlock()
-	s.handle(entry("203.0.113.9", `/api?id=1%20UNION%20SELECT%20a,b%20FROM%20users`, now.Add(20*time.Minute)))
+	confirmedEntries(s, entry("203.0.113.9", `/api?id=1%20UNION%20SELECT%20a,b%20FROM%20users`, now.Add(20*time.Minute)))
 	s.flushBans()
 	if len(*bans) != 2 || (*bans)[1].Minutes != 60 {
 		t.Fatalf("累犯第二次应为 60 分钟，实际 %+v", *bans)
@@ -99,13 +108,18 @@ func TestServiceDedupeAndExempt(t *testing.T) {
 		t.Fatalf("合并后次数应为 2，实际 %d", hits[0].Count)
 	}
 	s.flushBans()
+	if len(*bans) != 0 {
+		t.Fatal("两次命中不应封禁")
+	}
+	s.handle(entry("198.51.100.7", `/x?q=%3Cscript%3Ealert(1)%3C/script%3E`, now.Add(6*time.Second)))
+	s.flushBans()
 	if len(*bans) != 1 {
-		t.Fatalf("合并期内只应下发一次封禁，实际 %+v", *bans)
+		t.Fatalf("独立命中达标后应只下发一次，实际 %+v", *bans)
 	}
 
 	// 本机回环默认豁免
 	s.handle(entry("127.0.0.1", `/search?q=1%27%20OR%201%3D1--`, now))
-	if got := len(s.Hits(HitFilter{Limit: 10})); got != 1 {
+	if got := len(s.Hits(HitFilter{Limit: 10})); got != 2 {
 		t.Fatalf("回环地址不应产生命中，实际 %d 条", got)
 	}
 }
@@ -142,7 +156,7 @@ func TestSettingsValidation(t *testing.T) {
 // 自动封禁只有安全策略一份开关：关闭时命中照常记录但不进入累犯/下发。
 func TestServiceAutoBanSwitch(t *testing.T) {
 	s, bans := newTestService(t)
-	s.SetAutoBanFunc(func() bool { return false })
+	s.SetBanPolicyFunc(func() (bool, bool, uint64) { return false, false, 0 })
 	now := time.Now()
 	s.handle(entry("203.0.113.9", `/search?q=1%27%20OR%201%3D1--`, now))
 	s.flushBans()
@@ -156,8 +170,8 @@ func TestServiceAutoBanSwitch(t *testing.T) {
 		t.Fatal("Stat.autoBan 应反映安全策略开关（关闭）")
 	}
 
-	s.SetAutoBanFunc(func() bool { return true })
-	s.handle(entry("203.0.113.10", `/search?q=1%27%20OR%201%3D1--`, now.Add(time.Second)))
+	s.SetBanPolicyFunc(func() (bool, bool, uint64) { return true, false, 0 })
+	confirmedEntries(s, entry("203.0.113.10", `/search?q=1%27%20OR%201%3D1--`, now.Add(time.Second)))
 	s.flushBans()
 	if len(*bans) != 1 || (*bans)[0].IP != "203.0.113.10" {
 		t.Fatalf("开启后应下发封禁: %+v", *bans)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,18 +56,20 @@ type Service struct {
 	offenses map[string]*offense
 	banned   map[string]time.Time // IP -> 当前封禁到期时刻（未到期不重复升级阶梯）
 	pend     map[string]BanRequest
+	policy   logPolicy
+	evidence map[evidenceKey]observations
 
 	exempt atomic.Pointer[exemptSet]
 
-	// autoBan 唯一自动封禁开关的读侧（boot 注入 security.Service.AutoBanEnabled）。
-	// 为空时退化为「允许下发」：测试/独立使用时由 BanFunc 自行决定。
-	autoBan     atomic.Pointer[autoBanFunc]
-	lastCDNWarn atomic.Int64 // CDN 节点来源告警节流（Unix 秒）
+	readBanPolicy  func() (enabled, scoped bool, epoch uint64)
+	evidencePolicy banPolicy
+	lastCDNWarn    atomic.Int64 // CDN 节点来源告警节流（Unix 秒）
 
 	banFn       func([]BanRequest) (map[string]string, error)
 	retryAt     time.Time
+	retryEpoch  uint64
 	retryDelay  time.Duration
-	inFlight    map[string]bool
+	inFlight    map[string]uint64 // 目标 -> 占用下发位置的策略版本
 	failedSaves atomic.Uint64
 	workers     sync.WaitGroup
 	notifyMu    sync.Mutex
@@ -89,7 +92,7 @@ type exemptSet struct {
 func New(cfg *pkg.Config, lm *logmap.Service, db *gorm.DB) *Service {
 	return &Service{
 		cfg: cfg, lm: lm, db: db, engine: NewEngine(),
-		inFlight: map[string]bool{}, agg: map[string]*Hit{}, aggIDs: map[string]uint{}, offenses: map[string]*offense{},
+		inFlight: map[string]uint64{}, agg: map[string]*Hit{}, aggIDs: map[string]uint{}, offenses: map[string]*offense{},
 		banned: map[string]time.Time{}, pend: map[string]BanRequest{},
 		lastNote: map[string]time.Time{},
 		stop:     make(chan struct{}),
@@ -103,11 +106,11 @@ func (s *Service) SetBanFunc(fn BanFunc) {
 		out := map[string]string{}
 		for _, r := range reqs {
 			if err != nil {
-				out[r.IP] = "failed"
+				out[r.key()] = "failed"
 			} else if n == len(reqs) {
-				out[r.IP] = "submitted"
+				out[r.key()] = "submitted"
 			} else {
-				out[r.IP] = "unknown"
+				out[r.key()] = "unknown"
 			}
 		}
 		return out, err
@@ -117,30 +120,32 @@ func (s *Service) SetBanFunc(fn BanFunc) {
 func (s *Service) SetBanResults(fn func([]BanRequest) (map[string]string, error)) {
 	s.mu.Lock()
 	s.banFn = fn
-	s.inFlight = map[string]bool{}
+	s.inFlight = map[string]uint64{}
 	s.mu.Unlock()
 }
 
-// autoBanFunc 自动封禁开关读取器（返回 false 时不进入累犯/封禁判定）。
-type autoBanFunc func() bool
-
-// SetAutoBanFunc 注入自动封禁总开关（boot 接到 security.Service.AutoBanEnabled）。
-// WAF 不再保存自己的 autoBan 配置，避免 config.json 与 policy.json 两个开关互相矛盾。
-func (s *Service) SetAutoBanFunc(fn func() bool) {
-	if fn == nil {
-		return
-	}
-	f := autoBanFunc(fn)
-	s.autoBan.Store(&f)
+type banPolicy struct {
+	enabled, scoped bool
+	epoch           uint64
 }
 
-func (s *Service) autoBanEnabled() bool {
-	f := s.autoBan.Load()
-	if f == nil {
-		return true
-	}
-	return (*f)()
+// SetBanPolicyFunc 由安全中心提供同一次提交的开关、范围和版本。
+func (s *Service) SetBanPolicyFunc(fn func() (enabled, scoped bool, epoch uint64)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readBanPolicy = fn
 }
+
+// 持有 s.mu。独立使用时仍由 BanFunc 决定是否执行。
+func (s *Service) banPolicy() banPolicy {
+	if s.readBanPolicy == nil {
+		return banPolicy{enabled: true}
+	}
+	enabled, scoped, epoch := s.readBanPolicy()
+	return banPolicy{enabled: enabled, scoped: scoped, epoch: epoch}
+}
+
+func (b BanRequest) key() string { return logmap.SiteIPKey(b.Site, b.IP) }
 
 // SetNotify 注入统一通知回调。
 func (s *Service) SetNotify(fn func(title, body string)) {
@@ -252,16 +257,16 @@ func (s *Service) isExempt(ip string) bool {
 // handle 一条实时访问日志的检测入口。
 func (s *Service) handle(e logmap.Entry) {
 	s.mu.Lock()
-	enabled := s.settings.Enabled
+	enabled, policy, scope := s.settings.Enabled, s.policy, s.banPolicy()
 	s.mu.Unlock()
 	if !enabled || s.isExempt(e.IP) {
 		return
 	}
 	req := Request{
-		IP: e.IP, Country: e.Country, Site: e.Site, Method: e.Method,
+		RequestID: e.RequestID, IP: e.IP, Country: e.Country, Site: e.Site, Method: e.Method,
 		Path: e.Path, UA: e.UA, Referer: e.Referer, Status: e.Status, Time: e.Time,
 	}
-	hits := s.engine.Evaluate(req)
+	hits := s.engine.evaluate(req, policy)
 	if len(hits) == 0 {
 		return
 	}
@@ -270,7 +275,7 @@ func (s *Service) handle(e logmap.Entry) {
 	if pkg.IsCloudflareIP(e.IP) {
 		s.warnCDNSource(e.IP)
 	}
-	s.record(hits)
+	s.record(hits, scope)
 }
 
 // warnCDNSource 10 分钟最多告警一次，避免被扫时日志刷屏。
@@ -285,7 +290,7 @@ func (s *Service) warnCDNSource(ip string) {
 
 // record 命中聚合 → 落库/落盘 → 累犯计数 → 排队封禁。
 // 窗口内合并：内存 agg 累加次数，库里对应行同步更新 count/time（bump），列表与统计口径一致。
-func (s *Service) record(hits []Hit) {
+func (s *Service) record(hits []Hit, captured banPolicy) {
 	type countBump struct {
 		id    uint
 		count int
@@ -294,19 +299,56 @@ func (s *Service) record(hits []Hit) {
 	var fresh []*Hit
 	var freshKeys []string
 	var bumps []countBump
+	var cancelled []uint
 	var bans []BanRequest
 	indexes := map[string]int{}
 	// 唯一开关来自安全策略 policy.autoBan；关闭时命中照常记录，但不进入累犯/下发。
-	autoBan := s.autoBanEnabled()
 	s.mu.Lock()
+	current := s.banPolicy()
+	if s.evidencePolicy != current {
+		clear(s.evidence)
+		s.evidencePolicy = current
+	}
+	// 评估期间若切换过策略，仍记录命中，但不能用新范围解释原请求。
+	autoBan, scoped := current.enabled && captured == current, current.scoped
 	for i := range hits {
 		h := sanitize(hits[i])
 		h.Outcome = "observe"
-		key := h.IP + "|" + h.Site + "|" + h.RuleID + "|" + h.Action + "|" + fmt.Sprint(autoBan)
-		// 合并命中不能无限续期，否则持续命中会掩盖解封后的第一次新违规。
-		until, wasBanned := s.banned[h.IP]
+		key := h.IP + "|" + h.Site + "|" + h.RuleID + "|" + h.Severity + "|" + h.Action + "|" + fmt.Sprint(autoBan)
+		site := ""
+		if scoped {
+			site = strings.ToLower(h.Site)
+		}
+		target := logmap.SiteIPKey(site, h.IP)
+		until, wasBanned := s.banned[target]
 		expired := wasBanned && !h.Time.Before(until)
-		if old, ok := s.agg[key]; ok && !expired && h.Time.Sub(old.Time) <= dedupeWindow && !h.Time.Before(old.Time) {
+		queued, pending := s.pend[target]
+		if pending && queued.BanEpoch != current.epoch {
+			// 不等下一次定时下发；同一目标的新证据不能被合并到已作废的任务。
+			delete(s.pend, target)
+			pending = false
+			if queued.HitID != 0 {
+				cancelled = append(cancelled, queued.HitID)
+			}
+		}
+		flightEpoch, sending := s.inFlight[target]
+		// 判定先于日志聚合；同一请求的多条命中不会跨越阈值，达标的证据独立保留回执。
+		eligible := (!scoped || logmap.KnownSite(site)) && autoBan && h.Action == ActionBlock && s.settings.Enabled && s.settings.BlockMode == ActionBlock
+		if eligible {
+			switch {
+			case wasBanned && !expired:
+				h.Outcome = "existing"
+			case pending || sending && flightEpoch == current.epoch:
+				h.Outcome = "coalesced"
+			case s.confirmed(h):
+				h.Outcome = "pending"
+			}
+		}
+		if h.Outcome != "observe" {
+			h.BanSite = site
+		}
+		key += "|" + h.Outcome + "|" + h.BanSite + "|" + strconv.Itoa(h.Detector) + "|" + h.Location + "|" + h.Param + "|" + strconv.FormatUint(uint64(h.Revision), 10)
+		if old, ok := s.agg[key]; ok && h.Outcome != "pending" && !expired && h.Time.Sub(old.Time) <= dedupeWindow && !h.Time.Before(old.Time) {
 			old.Count++
 			old.Time = h.Time
 			if id := s.aggIDs[key]; id > 0 {
@@ -316,46 +358,41 @@ func (s *Service) record(hits []Hit) {
 		}
 		delete(s.aggIDs, key)
 		if expired {
-			delete(s.banned, h.IP)
+			delete(s.banned, target)
 		}
 		hp := &h
 		s.agg[key] = hp
 		fresh = append(fresh, hp)
 		freshKeys = append(freshKeys, key)
 
-		if hp.Action != ActionBlock || !autoBan {
-			continue
-		}
-		// 已在封禁期内不再重复升级：阶梯只惩罚"解封后再次作恶"的累犯，
-		// 否则一次持续攻击会在几十秒内把自己顶到 24 小时档。
-		if until, ok := s.banned[hp.IP]; ok && h.Time.Before(until) {
-			hp.Outcome = "existing"
-			continue
-		}
-		if _, pending := s.pend[hp.IP]; pending || s.inFlight[hp.IP] {
-			hp.Outcome = "coalesced"
+		if hp.Outcome != "pending" {
 			continue
 		}
 		attempt := 1
-		if off := s.offenses[hp.IP]; off != nil && h.Time.Sub(off.Last) <= time.Duration(s.settings.BanResetHours)*time.Hour {
+		if off := s.offenses[target]; off != nil && h.Time.Sub(off.Last) <= time.Duration(s.settings.BanResetHours)*time.Hour {
 			attempt = off.Count + 1
 		}
 		minutes := s.settings.banMinutes(attempt)
-		hp.Outcome = "pending"
-		s.inFlight[hp.IP] = true
-		indexes[hp.IP] = len(bans)
+		s.inFlight[target] = current.epoch
+		indexes[key] = len(bans)
 		// 封禁原因落库/展示时用当前偏好的规则名（内置规则名在 catalog，旧自定义规则回退原文）。
 		reason := i18n.TOr(i18n.LastSeen(), "waf.rule."+hp.RuleID+".name", nil, hp.RuleName)
-		bans = append(bans, BanRequest{IP: hp.IP, Minutes: minutes, Reason: reason, At: h.Time, Attempt: attempt, RuleID: h.RuleID})
+		b := BanRequest{BanEpoch: current.epoch, Site: site, IP: hp.IP, Minutes: minutes, Reason: reason, At: h.Time, Attempt: attempt, RuleID: h.RuleID}
+		if isBuiltin(h.RuleID) {
+			b.Evidence = evidenceRequired
+			b.Revision = h.Revision
+		}
+		bans = append(bans, b)
 	}
 	s.mu.Unlock()
 
+	s.updateOutcome(cancelled, "cancelled")
 	for i, h := range fresh {
 		if id := s.saveHit(h); id > 0 {
 			s.mu.Lock()
 			s.aggIDs[freshKeys[i]] = id
 			if h.Outcome == "pending" {
-				bans[indexes[h.IP]].HitID = id
+				bans[indexes[freshKeys[i]]].HitID = id
 			}
 			s.mu.Unlock()
 		}
@@ -380,18 +417,18 @@ func (s *Service) mergeBans(bans []BanRequest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, b := range bans {
-		if old, ok := s.pend[b.IP]; ok && old.Minutes >= b.Minutes {
+		if old, ok := s.pend[b.key()]; ok && old.Minutes >= b.Minutes {
 			continue
 		}
-		delete(s.inFlight, b.IP)
-		s.pend[b.IP] = b
+		delete(s.inFlight, b.key())
+		s.pend[b.key()] = b
 	}
 }
 
 // flushBans 每秒批量下发一次封禁：攻击期间逐条下发会把 nginx reload 变成拒绝服务。
 func (s *Service) flushBans() {
 	s.mu.Lock()
-	if len(s.pend) == 0 || s.banFn == nil || nowFunc().Before(s.retryAt) {
+	if len(s.pend) == 0 || s.banFn == nil || nowFunc().Before(s.retryAt) && s.retryEpoch == s.banPolicy().epoch {
 		s.mu.Unlock()
 		return
 	}
@@ -400,9 +437,15 @@ func (s *Service) flushBans() {
 	s.mu.Lock()
 	var bans, skipped []BanRequest
 	results := map[string]string{}
+	current := s.banPolicy()
+	s.retryEpoch = current.epoch
 	for _, b := range s.pend {
-		s.inFlight[b.IP] = true
-		active := s.settings.Enabled && s.settings.BlockMode == ActionBlock && s.autoBanEnabled() && !s.isExempt(b.IP)
+		s.inFlight[b.key()] = b.BanEpoch
+		active := current.enabled && current.epoch == b.BanEpoch && current.scoped == (b.Site != "") &&
+			s.settings.Enabled && s.settings.BlockMode == ActionBlock && !s.isExempt(b.IP)
+		if active && isBuiltin(b.RuleID) {
+			active = !s.policy.unavailable && b.Revision == s.policy.revision && b.Evidence >= evidenceRequired
+		}
 		if active {
 			active = false
 			for _, rule := range s.rules {
@@ -413,7 +456,7 @@ func (s *Service) flushBans() {
 			}
 		}
 		if !active || nowFunc().After(b.At.Add(time.Duration(b.Minutes)*time.Minute)) {
-			results[b.IP] = "cancelled"
+			results[b.key()] = "cancelled"
 			skipped = append(skipped, b)
 			continue
 		}
@@ -428,9 +471,9 @@ func (s *Service) flushBans() {
 		var output map[string]string
 		output, err = banFn(bans)
 		for _, b := range bans {
-			results[b.IP] = output[b.IP]
-			if err != nil && results[b.IP] == "" {
-				results[b.IP] = "failed"
+			results[b.key()] = output[b.key()]
+			if err != nil && results[b.key()] == "" {
+				results[b.key()] = "failed"
 			}
 		}
 	}
@@ -441,6 +484,7 @@ func (s *Service) flushBans() {
 func (s *Service) prune(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneEvidence(now)
 	reset := time.Duration(s.settings.BanResetHours) * time.Hour
 	for ip, off := range s.offenses {
 		if now.Sub(off.Last) > reset {
@@ -546,6 +590,8 @@ func (s *Service) saveHit(h *Hit) uint {
 		return 0
 	}
 	row := model.WafHit{
+		RequestID: h.RequestID, BanSite: h.BanSite, Revision: h.Revision, Detector: h.Detector,
+		Confidence: h.Confidence, Location: h.Location, Param: h.Param,
 		IP: h.IP, Country: h.Country, Site: h.Site, Method: h.Method, Path: h.Path,
 		Snippet: h.Snippet, UA: h.UA, Status: h.Status,
 		RuleID: h.RuleID, RuleName: h.RuleName, Category: h.Category,
@@ -562,6 +608,8 @@ func (s *Service) saveHit(h *Hit) uint {
 // toHit 库行 → API 视图。
 func toHit(r *model.WafHit) Hit {
 	return sanitize(Hit{
+		RequestID: r.RequestID, BanSite: r.BanSite, Revision: r.Revision, Detector: r.Detector,
+		Confidence: r.Confidence, Location: r.Location, Param: r.Param,
 		Time: r.Time, RuleID: r.RuleID, RuleName: r.RuleName, Category: r.Category,
 		Severity: r.Severity, Action: r.Action, Outcome: r.Outcome, Site: r.Site, IP: r.IP, Country: r.Country,
 		Method: r.Method, Path: r.Path, Snippet: r.Snippet, UA: r.UA, Status: r.Status, Count: r.Count,
@@ -570,11 +618,13 @@ func toHit(r *model.WafHit) Hit {
 
 // HitFilter 命中日志查询条件。
 type HitFilter struct {
-	IP       string
-	Category string
-	RuleID   string
-	Site     string
-	Limit    int
+	RequestID, Path string
+	Since           time.Time
+	IP              string
+	Category        string
+	RuleID          string
+	Site            string
+	Limit           int
 }
 
 // Hits 查询命中记录（按时间倒序，SQLite 持久化——重启不丢）。
@@ -586,6 +636,15 @@ func (s *Service) Hits(f HitFilter) []Hit {
 		f.Limit = 100
 	}
 	q := s.db.Model(&model.WafHit{})
+	if f.RequestID != "" {
+		q = q.Where("request_id = ?", f.RequestID)
+	}
+	if f.Path != "" {
+		q = q.Where("instr(path, ?) > 0", f.Path)
+	}
+	if !f.Since.IsZero() {
+		q = q.Where("time >= ?", f.Since)
+	}
 	if f.IP != "" {
 		q = q.Where("ip = ?", f.IP)
 	}
@@ -593,7 +652,11 @@ func (s *Service) Hits(f HitFilter) []Hit {
 		q = q.Where("category = ?", f.Category)
 	}
 	if f.RuleID != "" {
-		q = q.Where("rule_id = ?", f.RuleID)
+		if n, err := strconv.Atoi(f.RuleID); err == nil && n > 0 {
+			q = q.Where("(rule_id = ? OR detector = ?)", f.RuleID, n)
+		} else {
+			q = q.Where("rule_id = ?", f.RuleID)
+		}
 	}
 	if f.Site != "" {
 		q = q.Where("site = ?", f.Site)
@@ -645,13 +708,11 @@ type Stats struct {
 func (s *Service) Stat() Stats {
 	s.mu.Lock()
 	st := Stats{Pending: len(s.pend) + len(s.inFlight), RetryAt: s.retryAt, StoreErrors: s.failedSaves.Load(),
-		Enabled: s.settings.Enabled, BlockMode: s.settings.BlockMode,
+		Enabled: s.settings.Enabled, BlockMode: s.settings.BlockMode, AutoBan: s.banPolicy().enabled,
 		Rules: len(s.rules), ByCat: map[string]int{}, ByAction: map[string]int{},
 		UpdatedAt: s.settings.UpdatedAt,
 	}
 	s.mu.Unlock()
-	// autoBan 报告实际生效值（安全策略唯一开关），避免 waf_stats 与 security_overview 各说各话。
-	st.AutoBan = s.autoBanEnabled()
 	if s.lm != nil {
 		st.Backlog = s.lm.SecurityBacklog()
 	}
@@ -725,6 +786,7 @@ func (s *Service) commit(st Settings, rules []Rule) error {
 		return err
 	}
 	s.settings, s.rules = st, rules
+	clear(s.evidence)
 	s.setExempt(st.Exempt)
 	if warns := s.engine.Rebuild(rules, st.BlockMode); len(warns) > 0 {
 		slog.Warn("waf 规则热加载告警", "warns", warns)
@@ -825,7 +887,10 @@ func (s *Service) Test(req Request) []Hit {
 	if req.IP == "" {
 		req.IP = "127.0.0.1"
 	}
-	return s.engine.Evaluate(req)
+	s.mu.Lock()
+	policy := s.policy
+	s.mu.Unlock()
+	return s.engine.evaluate(req, policy)
 }
 
 // importEvidence 首次启用持久化时，把历史证据文件（hits.1.jsonl 滚动归档 + hits.jsonl）

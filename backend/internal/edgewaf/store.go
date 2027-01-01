@@ -20,23 +20,38 @@ type Store struct {
 }
 
 type Event struct {
-	ID       string    `gorm:"primaryKey" json:"id"`
-	Time     time.Time `gorm:"index" json:"time"`
-	Revision uint      `json:"revision"`
-	Site     string    `gorm:"index" json:"site"`
-	Profile  string    `json:"profile"`
-	IP       string    `json:"ip"`
-	Method   string    `json:"method"`
-	Path     string    `json:"path"`
-	Status   int       `json:"status"`
-	Outcome  string    `json:"outcome"`
-	Reason   string    `json:"reason"`
-	RuleIDs  string    `json:"ruleIds"`
-	Custom   string    `json:"custom"`
-	Rule     int       `json:"rule"`
-	Param    string    `json:"param"`
-	BanUntil time.Time `json:"banUntil"`
-	Review   string    `json:"review"`
+	Phase       string     `json:"phase,omitempty"`
+	Pack        string     `json:"pack,omitempty"`
+	PackVersion int        `json:"packVersion,omitempty"`
+	Risk        int        `json:"risk,omitempty"`
+	Bot         string     `json:"bot,omitempty"`
+	Signals     []string   `gorm:"serializer:json" json:"signals,omitempty"`
+	RequestID   string     `json:"requestId,omitempty" gorm:"index"`
+	Location    string     `json:"location,omitempty"`
+	Mode        string     `json:"mode,omitempty"`
+	Action      string     `json:"action,omitempty"`
+	Confidence  string     `json:"confidence,omitempty"`
+	Severity    string     `json:"severity,omitempty"`
+	LatencyUS   int64      `json:"latencyUS"`
+	Partial     bool       `json:"partial,omitempty"`
+	Evidence    []Evidence `gorm:"serializer:json" json:"evidence,omitempty"`
+	ID          string     `gorm:"primaryKey" json:"id"`
+	Time        time.Time  `gorm:"index" json:"time"`
+	Revision    uint       `json:"revision"`
+	Site        string     `gorm:"index" json:"site"`
+	Profile     string     `json:"profile"`
+	IP          string     `gorm:"index" json:"ip"`
+	Method      string     `json:"method"`
+	Path        string     `json:"path"`
+	Status      int        `json:"status"`
+	Outcome     string     `gorm:"index:idx_pending_receipts,where:outcome = 'requested'" json:"outcome"`
+	Reason      string     `json:"reason"`
+	RuleIDs     string     `json:"ruleIds"`
+	Custom      string     `json:"custom"`
+	Rule        int        `json:"rule"`
+	Param       string     `json:"param"`
+	BanUntil    time.Time  `json:"banUntil"`
+	Review      string     `json:"review"`
 }
 
 type minute struct {
@@ -92,7 +107,7 @@ func Open(data string) (*Store, error) {
 		}
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return tx.AutoMigrate(&Event{}, &minute{}, &Revision{})
+		return tx.AutoMigrate(&Event{}, &minute{}, &Revision{}, &packRelease{})
 	}); err != nil {
 		s.Close()
 		return nil, err
@@ -105,7 +120,17 @@ func (s *Store) Close() {
 	}
 }
 
+type EventFilter struct {
+	Site, IP, Path, Rule, Outcome, RequestID string
+	Review                                   bool
+	Days                                     int
+}
+
 func (s *Store) Events(site string, review bool, days int) ([]Event, error) {
+	return s.SearchEvents(EventFilter{Site: site, Review: review, Days: days})
+}
+func (s *Store) SearchEvents(filter EventFilter) ([]Event, error) {
+	site, review, days := filter.Site, filter.Review, filter.Days
 	if days != 1 && days != 7 && days != 30 {
 		return nil, ErrInvalid
 	}
@@ -115,6 +140,22 @@ func (s *Store) Events(site string, review bool, days int) ([]Event, error) {
 	}
 	if review {
 		q = q.Where("review <> ''")
+	}
+	if filter.RequestID != "" {
+		q = q.Where("request_id = ?", filter.RequestID)
+	}
+	if filter.IP != "" {
+		q = q.Where("ip = ?", filter.IP)
+	}
+	if filter.Outcome != "" {
+		q = q.Where("outcome = ?", filter.Outcome)
+	}
+	if filter.Path != "" {
+		q = q.Where("instr(path, ?) > 0", filter.Path)
+	}
+	if filter.Rule != "" {
+		q = q.Where(`(instr(',' || rule_ids || ',', ',' || ? || ',') > 0 OR custom = ? OR reason = ?
+			OR (pack <> '' AND pack || '@' || pack_version || '/' || custom = ?))`, filter.Rule, filter.Rule, filter.Rule, filter.Rule)
 	}
 	var events []Event
 	err := q.Order("time desc").Limit(300).Find(&events).Error
@@ -200,7 +241,9 @@ func (b *stream) flush(events []Event, acks []receipt) error {
 	counts := map[minute]int64{}
 	var hits []Event
 	for _, ev := range events {
-		counts[minute{Site: ev.Site, At: ev.Time.Truncate(time.Minute).Unix()}]++
+		if ev.Phase != "response" {
+			counts[minute{Site: ev.Site, At: ev.Time.Truncate(time.Minute).Unix()}]++
+		}
 		if ev.Outcome != "allow" {
 			hits = append(hits, ev)
 		}

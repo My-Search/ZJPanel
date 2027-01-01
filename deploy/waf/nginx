@@ -1,3 +1,3 @@
 #!/bin/sh
 # 不改写挂载的 nginx.conf。启动、测试、重载都必须加载同一套 Alpine 模块。
-exec /usr/sbin/nginx -g 'load_module /usr/lib/nginx/modules/ndk_http_module.so; load_module /usr/lib/nginx/modules/ngx_http_lua_module.so;' "$@"
+exec /usr/sbin/nginx -g 'load_module /usr/lib/nginx/modules/ndk_http_module.so; load_module /usr/lib/nginx/modules/ngx_http_lua_module.so; load_module /app/waf/ngx_http_zjp_body_module.so;' "$@"

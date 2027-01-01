@@ -17,13 +17,10 @@
         :message="t('waf.banner.warn', { health: snap.health })"
       />
       <a-alert
-        v-else-if="blockReason"
+        v-else-if="blockReason && tab === 'policy'"
         type="warning" show-icon banner class="banner"
         :message="t('waf.banner.blockReason', { reason: blockReason })"
       >
-        <template #action>
-          <a-button size="small" @click="tab = 'policy'">{{ t('waf.banner.adjustPolicy') }}</a-button>
-        </template>
       </a-alert>
 
       <!-- 指标条：态势与规则数据合成同一行，两个来源共用一套卡片规格 -->
@@ -63,6 +60,7 @@
       <a-tabs :activeKey="tab" class="waf-tabs" @update:activeKey="onTabChange">
         <a-tab-pane key="overview" :tab="t('waf.tab.overview')">
           <div class="tab-body">
+            <WafCoverage :active="tab === 'overview'" @configure="tab = 'edge'" @proxy="openProxy" />
             <a-row :gutter="12">
               <a-col :xs="24" :lg="16">
                 <a-card size="small" :title="t('waf.overview.rpsChart')">
@@ -150,8 +148,9 @@
                     <a-select v-model:value="ipMinutes" style="width: 90px">
                       <a-select-option v-for="o in durationOptions" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
                     </a-select>
-                    <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'))" style="width: 90px">{{ t('waf.action.block') }}</a-button>
+                    <a-button type="primary" danger @click="askBlockIp(ipInput, t('waf.reason.manual'), ipMinutes, manualSite)" style="width: 90px">{{ t('waf.action.block') }}</a-button>
                   </a-input-group>
+                  <a-select v-model:value="manualSite" class="ban-scope" :aria-label="t('edge.banScope')" :options="[{ value: '', label: t('edge.globalScope') }, ...domainNames]" show-search @dropdown-visible-change="(visible: boolean) => visible && ensureLoaded()" />
                 </a-card>
               </a-col>
               <a-col :xs="24" :lg="12">
@@ -165,6 +164,7 @@
                       <template v-if="column.key === 'kind'">
                         <a-tag :color="record.kind === 'country' ? 'blue' : 'default'">{{ record.kind === 'country' ? t('waf.blocked.country') : 'IP' }}</a-tag>
                       </template>
+                      <template v-else-if="column.key === 'value'">{{ record.value }}<div class="dim">{{ record.site || t('edge.globalScope') }}</div></template>
                       <template v-else-if="column.key === 'until'">{{ record.until ? fmtTime(record.until) : t('waf.duration.permanent') }}</template>
                       <template v-else-if="column.key === 'act'">
                         <a-button size="small" type="link" @click="unblock(record)">{{ t('waf.blocked.unblock') }}</a-button>
@@ -266,6 +266,10 @@
                     </div>
                     <a-collapse ghost class="sub-collapse">
                       <a-collapse-panel key="wl" :header="t('waf.enforce.advanced')">
+                        <a-form-item :label="t('edge.siteBan')">
+                          <a-switch v-model:checked="pol.siteAutoBan" />
+                          <div class="dim">{{ t('edge.siteBanHint') }}</div>
+                        </a-form-item>
                         <a-form-item>
                           <template #label>{{ t('waf.enforce.whitelist') }}<HelpTip :text="t('waf.enforce.saveHint')" /></template>
                           <a-textarea v-model:value="whitelistText" :rows="3" placeholder="127.0.0.1&#10;192.168.0.0/16" />
@@ -278,7 +282,7 @@
               </a-col>
             </a-row>
 
-            <a-collapse class="mod-collapse">
+            <a-collapse v-model:activeKey="policyOpen" class="mod-collapse">
               <a-collapse-panel key="realip">
                 <template #header>
                   {{ t('waf.realIp.title') }}
@@ -371,7 +375,8 @@
               </template>
             </a-dropdown>
           </template>
-          <div v-if="logsSub === 'edge'" class="tab-body">
+          <div v-if="logsSub === 'timeline' && tab === 'logs'" class="tab-body"><WafTimeline /></div>
+          <div v-else-if="logsSub === 'edge'" class="tab-body">
             <WafEdgeLogs :active="tab === 'logs' && logsSub === 'edge'" />
           </div>
           <div v-else-if="logsSub === 'hits'" class="tab-body">
@@ -494,6 +499,9 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { Modal, message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import WafInline from '../components/WafInline.vue'
+import WafCoverage from '../components/WafCoverage.vue'
+import WafTimeline from '../components/waf/WafTimeline.vue'
+import { useEdgeWaf } from '../composables/useEdgeWaf'
 import WafEdgeLogs from '../components/WafEdgeLogs.vue'
 import HelpTip from '../shared/ui/HelpTip.vue'
 import { useI18n } from 'vue-i18n'
@@ -520,6 +528,9 @@ const pol = reactive<any>({
 const blocks = reactive<{ blockIps: any[]; blockCountries: any[] }>({ blockIps: [], blockCountries: [] })
 const whitelistText = ref('')
 const realIpFromText = ref('')
+const { domainNames, ensureLoaded } = useEdgeWaf()
+const manualSite = ref(''), policyOpen = ref<string[]>([])
+function openProxy() { tab.value = 'policy'; policyOpen.value = ['realip'] }
 const ipInput = ref('')
 const ipMinutes = ref(60)
 const savingPolicy = ref(false)
@@ -547,20 +558,22 @@ const tab = ref<PageTab>('overview')
 const rpsBox = ref<HTMLElement | null>(null)
 
 // ---- 「防护日志」下拉 Tab：实时防护日志 / 访问日志命中，行为对齐设置里的「Agent运维」 ----
-const logsSub = ref<'' | 'edge' | 'hits'>('')
+const logsSub = ref<'' | 'edge' | 'hits' | 'timeline'>('')
 const logsDropdownOpen = ref(false)
 const logsPages = computed(() => [
+  { key: 'timeline', label: t('edge.timeline') },
   { key: 'edge', label: t('waf.tab.edgeLogs') },
   { key: 'hits', label: t('waf.tab.hits', { n: fmtCount(stats.hits) }) },
 ])
 const logsSubLabel = computed(() => logsPages.value.find(p => p.key === logsSub.value)?.label || '')
-const logsMenuPages = computed(() => logsPages.value.filter(p => p.key !== logsSub.value))
+// 仅在日志页内隐藏当前子页；从策略页返回时仍可直接查看上次的日志和发布状态。
+const logsMenuPages = computed(() => logsPages.value.filter(p => tab.value !== 'logs' || p.key !== logsSub.value))
 const onTabChange = (k: string | number) => {
   if (k === 'logs') { logsDropdownOpen.value = true; return }
   tab.value = String(k) as PageTab
 }
 const onLogsMenuClick = ({ key }: { key: string | number }) => {
-  logsSub.value = String(key) as 'edge' | 'hits'
+  logsSub.value = String(key) as 'edge' | 'hits' | 'timeline'
   tab.value = 'logs'
   logsDropdownOpen.value = false
 }
@@ -626,7 +639,7 @@ const countryCols = computed(() => [
 ])
 const blockCols = computed(() => [
   { title: t('waf.column.kind'), key: 'kind', width: 72 },
-  { title: t('waf.column.value'), dataIndex: 'value', ellipsis: true },
+  { title: t('waf.column.value'), key: 'value', dataIndex: 'value', ellipsis: true },
   { title: t('waf.column.until'), key: 'until', width: 150 },
   { title: '', key: 'act', width: 60 },
 ])
@@ -690,7 +703,7 @@ const pipeline = computed(() => {
 const blockedRows = computed(() => {
   const rows: any[] = []
   const norm = (t: any) => (t && !String(t).startsWith('0001') ? t : '')
-  for (const b of blocks.blockIps || []) rows.push({ key: 'ip:' + b.value, kind: 'ip', value: b.value, until: norm(b.until), reason: b.reason })
+  for (const b of blocks.blockIps || []) rows.push({ key: 'ip:' + (b.site || '') + ':' + b.value, site: b.site, kind: 'ip', value: b.value, until: norm(b.until), reason: b.reason })
   for (const b of blocks.blockCountries || []) rows.push({ key: 'cc:' + b.value, kind: 'country', value: b.value, until: norm(b.until), reason: b.reason })
   return rows
 })
@@ -754,7 +767,7 @@ const loadPolicy = async (withDraft = false) => {
   const p = await getQuiet<any>('/api/security/policy')
   applyBlocks(p)
   Object.assign(pol, {
-    enabled: p.enabled, observe: p.observe, autoBan: p.autoBan,
+    enabled: p.enabled, observe: p.observe, autoBan: p.autoBan, siteAutoBan: !!p.siteAutoBan,
     ccEnabled: p.ccEnabled, ccRate: p.ccRate, ccBurst: p.ccBurst, status: p.status,
     realIpEnabled: p.realIpEnabled !== false, realIpHeader: p.realIpHeader || 'CF-Connecting-IP',
     realIpFrom: p.realIpFrom || [],
@@ -872,22 +885,22 @@ watch([tab, logsSub], ([key, sub]) => {
 })
 
 // ---- 处置动作 ----
-const askBlockIp = async (ip: string, reason: string, minutes = ipMinutes.value) => {
+const askBlockIp = async (ip: string, reason: string, minutes = ipMinutes.value, site = '') => {
   if (!ip) { message.warning(t('waf.toast.ipRequired')); return }
   let warn = ''
   try {
-    const r = await post<any>('/api/security/dryrun', { kind: 'ip', value: ip })
+    const r = await post<any>('/api/security/dryrun', { kind: 'ip', value: ip, site })
     warn = t('edge.dryrun', { requests: r.requests, ips: r.ips, pct: Number(r.okPct).toFixed(1) }) + ' ' + (r.warning || '')
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('waf.toast.dryrunFailed')); return
   }
   const duration = minutes ? t('waf.duration.minutes', { n: minutes }) : t('waf.duration.permanent')
   Modal.confirm({
-    title: t('waf.modal.blockIpTitle', { ip }),
+    title: t('waf.modal.blockIpTitle', { ip }) + ' · ' + (site || t('edge.globalScope')),
     content: (warn ? t('waf.modal.dryrunWarning', { warning: warn }) : '') + t('waf.modal.blockIpContent', { duration }),
     okText: t('waf.modal.confirmBlock'), okType: 'danger', cancelText: t('common.cancel'),
     onOk: async () => {
-      await post('/api/security/block/ip', { value: ip, minutes, reason })
+      await post('/api/security/block/ip', { value: ip, minutes, reason, site })
       message.success(t('waf.toast.blocked'))
       ipInput.value = ''
       await refreshBlocks()
@@ -921,7 +934,7 @@ const askBlockCountry = async (code: string) => {
 
 const unblock = async (row: any) => {
   const url = row.kind === 'country' ? '/api/security/unblock/country' : '/api/security/unblock/ip'
-  await post(url, { value: row.value })
+  await post(url, { value: row.value, site: row.site })
   message.success(t('waf.toast.unblocked'))
   await refreshBlocks()
 }
@@ -1031,6 +1044,7 @@ const runTest = async () => {
 <style scoped>
 .waf-page { display: flex; flex-direction: column; gap: 12px; }
 .banner { margin-bottom: 0; }
+.ban-scope { width: 100%; margin-top: 10px; }
 /* 指标卡沿用主机页规格：全站同一套字号/高度，合并后两侧数据看起来是一套系统 */
 .stat { height: 86px; }
 .stat-label { font-size: 12px; color: var(--color-slate); }

@@ -97,18 +97,25 @@ func (s *Service) settle(bans []BanRequest, results map[string]string, err error
 		s.retryAt = time.Time{}
 	}
 	updates := map[string][]uint{}
+	current := s.banPolicy()
 	for _, b := range bans {
-		delete(s.inFlight, b.IP)
-		status := results[b.IP]
+		if s.inFlight[b.key()] == b.BanEpoch {
+			delete(s.inFlight, b.key())
+		}
+		status := results[b.key()]
+		if status == "failed" && b.BanEpoch != current.epoch {
+			// 旧下发返回时，同一目标可能已有新任务，不能把旧任务写回重试队列。
+			status = "cancelled"
+		}
 		if status == "" {
 			status = "unknown"
 		}
 		switch status {
 		case "applied", "submitted", "configured":
-			s.offenses[b.IP] = &offense{Count: b.Attempt, Last: b.At}
-			s.banned[b.IP] = b.At.Add(time.Duration(b.Minutes) * time.Minute)
+			s.offenses[b.key()] = &offense{Count: b.Attempt, Last: b.At}
+			s.banned[b.key()] = b.At.Add(time.Duration(b.Minutes) * time.Minute)
 		case "failed":
-			s.pend[b.IP] = b
+			s.pend[b.key()] = b
 		}
 		if b.HitID != 0 {
 			updates[status] = append(updates[status], b.HitID)
@@ -116,9 +123,16 @@ func (s *Service) settle(bans []BanRequest, results map[string]string, err error
 	}
 	s.mu.Unlock()
 	for status, ids := range updates {
-		if err := s.db.Model(&model.WafHit{}).Where("id IN ?", ids).Update("outcome", status).Error; err != nil {
-			s.failedSaves.Add(1)
-		}
+		s.updateOutcome(ids, status)
 	}
 	s.saveBans()
+}
+
+func (s *Service) updateOutcome(ids []uint, status string) {
+	if len(ids) == 0 {
+		return
+	}
+	if err := s.db.Model(&model.WafHit{}).Where("id IN ?", ids).Update("outcome", status).Error; err != nil {
+		s.failedSaves.Add(1)
+	}
 }

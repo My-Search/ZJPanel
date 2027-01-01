@@ -34,6 +34,20 @@ function scheduleSave(delay = 600) {
   saveTimer = setTimeout(() => { saveTimer = undefined; void saveNow() }, delay)
 }
 
+// 简单开关和高级编辑共用同一个乐观锁与发布通道。只有成功的快照能替换已发布配置。
+async function publish(target: EdgeView, snapshot: Policy) {
+  const res = await put<{ revision: number }>(edgeURL + '/policy', { revision: target.revision, config: snapshot }, { silent: true, timeout: 90000 })
+  target.revision = res.revision
+  target.config = clone(snapshot)
+  target.history = [{ id: res.revision, createdAt: new Date().toISOString() }, ...target.history].slice(0, 50)
+  if (health.value) {
+    health.value.revision = res.revision
+    healthUnknown.value = true
+    void get<EdgeHealth>(edgeURL + '/health', undefined, { silent: true }).then(h => {
+      if (target === view.value && h.revision === target.revision) { health.value = h; healthUnknown.value = false }
+    }).catch(() => { /* 下一次轮询重试 */ })
+  }
+}
 async function saveNow() {
   const target = view.value
   const current = draft.value
@@ -44,10 +58,7 @@ async function saveNow() {
   saveFailed.value = false
   const snapshot = clone(current)
   try {
-    const res = await put<{ revision: number }>(edgeURL + '/policy', { revision: target.revision, config: snapshot }, { silent: true, timeout: 90000 })
-    target.revision = res.revision
-    target.config = clone(snapshot)
-    if (health.value) health.value.revision = res.revision
+    await publish(target, snapshot)
   } catch (err) {
     if (isAxiosError(err) && err.response?.status === 409) conflict.value = true
     else saveFailed.value = true
@@ -97,22 +108,39 @@ export function useEdgeWaf() {
   const domainNames = computed(() => domains.value.map(value => ({ value, label: value })))
 
   function markChanged() {
-    if (!view.value || !draft.value) return
-    if (samePolicy(draft.value, view.value.config)) { saveFailed.value = false; return }
-    if (conflict.value) return
+    if (!view.value || !draft.value || conflict.value) return
+    // 在途请求返回前，用户可能撤回某项修改，草稿要和发布后的配置再比一次。
+    if (saving.value) { saveAgain = true; return }
     saveFailed.value = false
-    scheduleSave()
+    if (!samePolicy(draft.value, view.value.config)) scheduleSave()
+  }
+
+  async function publishDraft(value: Policy, revision: number): Promise<'ok' | 'invalid' | 'stale' | 'failed'> {
+    const target = view.value
+    if (!target || saving.value || dirty.value || stale.value || target.revision !== revision) return 'stale'
+    saving.value = true
+    try {
+      const snapshot = clone(value)
+      await publish(target, snapshot)
+      adopt(snapshot)
+      saveFailed.value = false
+      return 'ok'
+    } catch (err) {
+      if (isAxiosError(err) && err.response?.status === 409) { conflict.value = true; return 'stale' }
+      if (isAxiosError(err) && err.response?.status === 400) return 'invalid'
+      return 'failed'
+    } finally { saving.value = false }
   }
 
   function addException(x?: Exception) {
-    if (x && draft.value?.exceptions.some(e => e.site === x.site && e.method === x.method && e.path === x.path && e.rule === x.rule && e.arg === x.arg)) {
+    if (x && draft.value?.exceptions.some(e => e.site === x.site && e.method === x.method && e.path === x.path && e.rule === x.rule && e.arg === x.arg && (e.location || '') === (x.location || '') && (!e.expires || e.expires * 1000 > Date.now()))) {
       advancedOpen.value = ['exceptions']
       message.info(t('edge.exceptionExists'))
       return
     }
     draft.value?.exceptions.push(x || { site: domains.value[0] || '', method: 'POST', path: '/', arg: '', rule: 910200 })
     advancedOpen.value = ['exceptions']
-    if (x) message.success(t('edge.exceptionAdded'))
+    if (x) message.info(t('edge.exceptionAdded'))
     markChanged()
   }
 
@@ -142,6 +170,6 @@ export function useEdgeWaf() {
   return {
     busy, saving, saveFailed, view, health, healthUnknown, conflict, draft, advancedOpen,
     stale, healthLevel, healthColor, healthShort, healthMessage, options, profile, dirty, active, domains, domainNames,
-    markChanged, addException, load, ensureLoaded, replaceDraft, reload, cancelPendingSave,
+    markChanged, publishDraft, addException, load, ensureLoaded, replaceDraft, reload, cancelPendingSave,
   }
 }

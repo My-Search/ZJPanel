@@ -31,16 +31,17 @@ const maxMMDBBytes = 128 << 20 // GeoIP mmdb 最大允许 128MB
 // GeoIP 聚合国家/站点维度，环形窗口保存最近请求，SSE 逐条推送实时请求流。
 
 type Entry struct {
-	IP      string  `json:"ip"`
-	Country string  `json:"country"`
-	City    string  `json:"city,omitempty"` // 城市英文名（City 库有记录时；Country 库为空）
-	Lat     float64 `json:"lat,omitempty"`
-	Lon     float64 `json:"lon,omitempty"`
-	Site    string  `json:"site"`
-	Status  int     `json:"status"`
-	Bytes   uint64  `json:"bytes"`
-	Method  string  `json:"method"`
-	Path    string  `json:"path"`
+	RequestID string  `json:"-"`
+	IP        string  `json:"ip"`
+	Country   string  `json:"country"`
+	City      string  `json:"city,omitempty"` // 城市英文名（City 库有记录时；Country 库为空）
+	Lat       float64 `json:"lat,omitempty"`
+	Lon       float64 `json:"lon,omitempty"`
+	Site      string  `json:"site"`
+	Status    int     `json:"status"`
+	Bytes     uint64  `json:"bytes"`
+	Method    string  `json:"method"`
+	Path      string  `json:"path"`
 	// UA/Referer 仅用于「悬停流向 → 请求详情」：SSE detail=1 的订阅者才下发，
 	// 普通摘要（仪表盘/轮询）剔除，避免每个连接都背负 UA 全长流量。
 	UA      string    `json:"ua,omitempty"`
@@ -569,7 +570,30 @@ func plainLogFields(line string, fields *[10]string) bool {
 	return ok && word(fields[9])
 }
 
+const fallbackSite = "default"
+
+// KnownSite 排除旧 combined 日志和默认虚拟主机的占位符，不能据此跨站累计封禁证据。
+func KnownSite(site string) bool {
+	return site != "" && site != "-" && site != "_" && site != fallbackSite
+}
+
+// SiteIPKey 是封禁证据、重试、累犯和执行回执的共同分区。空站点只表示明确选择了全局范围。
+func SiteIPKey(site, ip string) string {
+	if site == "" {
+		return ip
+	}
+	return strings.ToLower(site) + "|" + ip
+}
+
+var requestIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 func parseLine(line string) (Entry, bool) {
+	var rid string
+	// 只识别 nginx 在 srv 后生成的固定长度尾字段，兼容未修改的自管格式。
+	if i := len(line) - 37; i > 0 && line[i:i+5] == " rid=" && requestIDPattern.MatchString(line[i+5:]) {
+		rid = line[i+5:]
+		line = line[:i]
+	}
 	var fields [10]string
 	m := fields[:]
 	if !plainLogFields(line, &fields) {
@@ -578,7 +602,7 @@ func parseLine(line string) (Entry, bool) {
 			return Entry{}, false
 		}
 	}
-	e := Entry{IP: m[1], Method: "", Path: ""}
+	e := Entry{RequestID: rid, IP: m[1], Method: "", Path: ""}
 	// request: "GET /path HTTP/1.1"
 	if method, rest, ok := strings.Cut(logUnescape(m[4]), " "); ok {
 		e.Method = method
@@ -600,7 +624,7 @@ func parseLine(line string) (Entry, bool) {
 	if m[9] != "" {
 		e.Site = m[9]
 	} else {
-		e.Site = "default"
+		e.Site = fallbackSite
 	}
 	// 解析失败以零值告诉扫描器使用当前时间，不能将其当成历史记录跳过。
 	e.Time, _ = time.Parse("02/Jan/2006:15:04:05 -0700", m[3])

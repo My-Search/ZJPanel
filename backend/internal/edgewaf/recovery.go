@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gorm.io/gorm"
 	"zjpanel/backend/internal/nginx"
@@ -43,6 +44,41 @@ func (f generatedFiles) write(conf, inc string) error {
 	return replaceConfig(f.inc, inc)
 }
 
+// 正常升级时没有中断标记，但挂载的旧 include 缺少预读指令。只在 Nginx
+// 冷启动前升级与已提交版本完全一致的自动生成文件，不改自管配置和策略版本。
+func (m *Manager) upgradePreread() error {
+	path := policyFiles(m.cfg.NginxPrefix).inc
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil
+	}
+	old, err := os.ReadFile(path)
+	if err != nil || !strings.HasPrefix(string(old), "set $zjp_waf_revision ") {
+		return err
+	}
+	id, c, err := m.current()
+	if err != nil || id == 0 {
+		return err
+	}
+	if err := c.validate(); err != nil {
+		return err
+	}
+	_, inc, err := render(c, id, m.cfg.WAFSocket, m.cfg.AppDir)
+	if err != nil {
+		return err
+	}
+	if legacy, ok := strings.CutPrefix(inc, prereadDirective); ok && legacy == string(old) {
+		return replaceConfig(path, inc)
+	}
+	return nil
+}
+
 // RecoverPending 仅在启动时运行。未提交的候选行是中断标记，不用时间戳或探针猜测是否批准。
 // 容器冷启动尚无 Nginx；只重启面板时则必须重载并核对旧版本后再清掉标记。
 func (m *Manager) RecoverPending() error {
@@ -54,6 +90,9 @@ func (m *Manager) RecoverPending() error {
 	var pending Revision
 	err := m.db.Select("id").Where("published = ?", false).Last(&pending).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if m.ng == nil {
+			return m.upgradePreread()
+		}
 		return nil
 	}
 	if err != nil {
@@ -67,7 +106,10 @@ func (m *Manager) RecoverPending() error {
 		return err
 	}
 	if pending.ID < id {
-		return clean() // 后续已有成功发布，不修改当前配置。
+		if err := clean(); err != nil || m.ng != nil {
+			return err
+		}
+		return m.upgradePreread()
 	}
 	files := policyFiles(m.cfg.NginxPrefix)
 	restore := func() error {

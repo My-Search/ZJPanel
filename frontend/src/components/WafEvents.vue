@@ -16,7 +16,7 @@
     <a-table-column key="time" :title="t('waf.column.time')"><template #default="{record}">{{ fmtDateTime(record.time) }}<div class="dim">#{{ record.revision }} · {{ record.profile }}</div></template></a-table-column>
     <a-table-column key="source" :title="t('waf.column.source')"><template #default="{record}">{{ record.ip }}<div class="dim">{{ record.site }}</div></template></a-table-column>
     <a-table-column key="path" :title="t('waf.column.request')" :width="220"><template #default="{record}"><div class="path">{{ record.method }} {{ record.path }}</div></template></a-table-column>
-    <a-table-column key="reason" :title="t('waf.column.rule')"><template #default="{record}">{{ t('edge.reason.'+record.reason) }}<div class="dim">{{ record.custom || record.ruleIds }}</div></template></a-table-column>
+    <a-table-column key="reason" :title="t('waf.column.rule')"><template #default="{record}">{{ t('edge.reason.'+record.reason) }}<div class="dim">{{ customRule(record) || record.ruleIds }}</div></template></a-table-column>
     <a-table-column key="result" :title="t('waf.column.disposal')"><template #default="{record}">{{ t('edge.result.' + record.outcome) }} {{ record.status || '' }}</template></a-table-column>
     <a-table-column key="review" :title="t('waf.column.action')" :width="150"><template #default="{record}">
       <a-space :size="4" wrap>
@@ -27,18 +27,31 @@
   </a-table>
   <a-modal :open="!!selected" :title="t('edge.details')" :footer="null" @cancel="selected = undefined">
     <template v-if="selected">
+      <a-alert v-if="selected.partial" type="warning" show-icon :message="t(selected.phase === 'response' ? 'edge.responsePartial' : 'edge.partialEvent')" />
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item label="ID">{{ selected.id }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.requestId" label="Request ID"><span class="path">{{ selected.requestId }}</span></a-descriptions-item>
+        <a-descriptions-item v-if="selected.mode" :label="t('edge.mode')">{{ t('edge.' + selected.mode) }} · #{{ selected.revision }}</a-descriptions-item>
+        <a-descriptions-item :label="t('waf.column.disposal')">{{ selected.action ? t('edge.actions.' + selected.action) + ' · ' : '' }}{{ t('edge.result.' + selected.outcome) }} {{ selected.status || '' }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.confidence" :label="t('edge.confidence')">{{ t('edge.level.' + selected.confidence) }} · {{ t('edge.level.' + selected.severity) }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.latencyUS != null" :label="t('edge.cost')">{{ selected.latencyUS }} μs</a-descriptions-item>
         <a-descriptions-item :label="t('edge.site')">{{ selected.site }} · {{ selected.ip }}</a-descriptions-item>
         <a-descriptions-item :label="t('waf.column.request')"><span class="path">{{ selected.method }} {{ selected.path }}</span></a-descriptions-item>
-        <a-descriptions-item :label="t('edge.ruleId')">{{ selected.ruleIds || '—' }}</a-descriptions-item>
-        <a-descriptions-item :label="t('edge.arg')">{{ selected.param || '—' }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.custom" :label="t('edge.access')">{{ customRule(selected) }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.phase === 'response'" :label="t('edge.reason.response')">
+          <div v-for="signal in selected.signals" :key="signal">{{ t('edge.responseSignals.' + signal) }}</div>
+        </a-descriptions-item>
+        <a-descriptions-item v-else :label="t('edge.ruleId')">{{ selected.ruleIds || '—' }}</a-descriptions-item>
+        <a-descriptions-item :label="t('edge.arg')">{{ selected.location ? t('edge.loc.' + selected.location) + ' · ' : '' }}{{ selected.param || '—' }}</a-descriptions-item>
+        <a-descriptions-item v-if="selected.evidence?.length" :label="t('edge.evidence')">
+          <div v-for="(v, index) in selected.evidence" :key="index" class="path">{{ v.rule }} · {{ t('edge.loc.' + v.location) }} {{ v.param }} · {{ t(v.weak ? 'edge.level.low' : 'edge.level.high') }}</div>
+        </a-descriptions-item>
         <a-descriptions-item v-if="selected.banUntil && !selected.banUntil.startsWith('0001')" :label="t('edge.until')">{{ fmtDateTime(selected.banUntil) }}</a-descriptions-item>
       </a-descriptions>
       <a-textarea v-model:value="reason" :rows="3" :maxlength="160" :placeholder="t('edge.reviewHint')" />
       <a-space wrap style="margin-top:12px">
         <a-button type="primary" :loading="saving" :disabled="reason.trim() === selected.review" @click="save">{{ t('common.save') }}</a-button>
-        <a-button v-if="selected.review && selected.rule && selected.param" @click="propose">{{ t('edge.propose') }}</a-button>
+        <a-button v-if="selected.review && canExcept(selected)" @click="propose">{{ t('edge.propose') }}</a-button>
       </a-space>
     </template>
   </a-modal>
@@ -49,7 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, put } from '../api'
 import { fmtDateTime, fmtNumber } from '../utils/format'
-import { edgeURL, download, type EdgeEvent, type Exception } from './edgeWaf'
+import { customRule, edgeURL, download, locations, type EdgeEvent, type Exception } from './edgeWaf'
 import HelpTip from '../shared/ui/HelpTip.vue'
 const props = defineProps<{ domains: string[]; onlyReviews: boolean }>()
 const emit = defineEmits<{ exception: [value: Exception] }>()
@@ -83,8 +96,8 @@ async function markFalsePositive(event: EdgeEvent) {
     const note = t('edge.falsePositiveNote')
     await put(`${edgeURL}/events/${event.id}/review`, { reason: note })
     event.review = note
-    if (event.rule && event.param) {
-      emit('exception', { site: event.site, method: event.method, path: event.path, rule: event.rule, arg: event.param })
+    if (canExcept(event)) {
+      proposeFor(event)
     } else {
       message.info(t('edge.reviewNoException'))
       await load()
@@ -106,9 +119,15 @@ async function save() {
 }
 function propose() {
   if (!selected.value) return
-  const { site, path, method, rule, param } = selected.value
+  proposeFor(selected.value)
   selected.value = undefined
-  emit('exception', { site, path, method, rule, arg: param })
+}
+function canExcept(e: EdgeEvent) {
+  return !!(e.rule && e.param && (!e.location || locations.includes(e.location)) && /^\/[A-Za-z0-9_./~-]{0,255}$/.test(e.path))
+}
+function proposeFor(event: EdgeEvent) {
+  const { site, path, method, rule, param, location } = event
+  emit('exception', { site, path, method, rule, arg: param, ...(location ? { location } : {}) })
 }
 watch([site, days, () => props.onlyReviews], load, { immediate: true })
 </script>

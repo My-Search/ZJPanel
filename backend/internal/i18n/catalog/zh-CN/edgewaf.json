@@ -1,13 +1,15 @@
 {
   "waf.edge.invalid": "策略参数无效，请检查防护配置、站点、路径、例外和访问规则。地区和 ASN 条件分别需要本地 Country 和 ASN 库。",
   "notify.waf.edge.title": "WAF 实时防护健康检查",
-  "notify.waf.edge.degraded": "连续两次无法确认当前策略正常运行，请检查 Nginx 版本探针、判定进程和事件库。",
+  "notify.waf.edge.degraded": "连续两次无法确认当前策略正常运行，或检测过程中出现事件/回执丢失，请检查 Nginx 版本探针、判定进程和事件库。",
   "notify.waf.edge.recovered": "已重新确认当前实时防护配置与运行状态一致。",
   "waf.edge.offline": "实时防护未接入或判定进程不可用，当前版本未变更。",
+  "waf.edge.packVersion": "该规则包版本已发布，修改内容后请使用新版本号。",
   "waf.edge.stale": "其他操作已更新策略，请刷新页面后重试。",
   "waf.edge.deploy": "Nginx 配置或版本验证失败，未确认发布。请核对运行版本。",
   "waf.edge.storage": "实时防护数据不可用，请检查事件库和服务日志。",
   "audit.action.waf.edge.publish": "发布实时 WAF 策略",
+  "audit.action.waf.edge.pack": "保存 WAF 规则集版本",
   "audit.action.waf.edge.review": "更新 WAF 误报标记",
   "notify.waf.delivery.title": "WAF 自动封禁下发失败",
   "notify.waf.delivery.body": "有 {count} 个来源等待重试，请检查 Nginx 配置及面板日志。"

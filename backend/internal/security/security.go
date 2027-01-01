@@ -96,21 +96,22 @@ type siteTick struct {
 	e5    int64
 }
 
+type siteClient struct{ site, ip string }
+type requestCounts struct{ total, ok int64 }
+
 type bucket struct {
 	t              time.Time
 	total          int64
 	s2, s3, s4, s5 int64
 	bytes          uint64
 	ips            map[string]int64
-	okIPs          map[string]int64
+	siteRequests   map[siteClient]requestCounts
 	countries      map[string]int64
 	okCountries    map[string]int64
-	countryIPs     map[string]int64 // 国家 -> 桶内独立 IP 数（dry-run 估算用）
 	paths          map[string]int64
 	uas            map[string]int64
 	sites          map[string]*siteTick
-	sensitive      map[string]int64  // ip -> 敏感路径命中次数
-	loginFail      map[string]int64  // ip -> 登录接口 401/403 次数
+	behavior       map[siteClient]*behaviorSample
 	ipCountry      map[string]string // ip -> 国家（每桶首见）
 	ipSite         map[string]string // ip -> 站点（每桶首见）
 	ipPath         map[string]string // ip -> 最近命中的敏感路径
@@ -120,9 +121,9 @@ type bucket struct {
 func newBucket(t time.Time) *bucket {
 	return &bucket{
 		t:   t,
-		ips: map[string]int64{}, okIPs: map[string]int64{}, countries: map[string]int64{}, okCountries: map[string]int64{}, countryIPs: map[string]int64{},
+		ips: map[string]int64{}, siteRequests: map[siteClient]requestCounts{}, countries: map[string]int64{}, okCountries: map[string]int64{},
 		paths: map[string]int64{}, uas: map[string]int64{}, sites: map[string]*siteTick{},
-		sensitive: map[string]int64{}, loginFail: map[string]int64{},
+		behavior:  map[siteClient]*behaviorSample{},
 		ipCountry: map[string]string{}, ipSite: map[string]string{},
 		ipPath: map[string]string{}, ipUA: map[string]string{},
 	}
@@ -155,13 +156,13 @@ type Service struct {
 	attackMu   sync.Mutex
 	lastAttack map[string]time.Time
 
-	polMu         sync.Mutex
-	pol           *Policy
+	// 已发布策略只读。一次原子读取同时取得开关、作用范围和版本。
+	pol           atomic.Pointer[Policy]
 	cidrMu        sync.Mutex
 	cidrCache     map[string]cidrEntry
 	applyMu       sync.Mutex
 	migrated      bool      // 仅在首次成功下发前扫描存量站点，新站点由 site 写入 include
-	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 polMu 保护）
+	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 applyMu 保护）
 
 	// 请求地图「地区屏蔽」真实拦截：由 logmap.SetMaskEnforcer 注入。
 	// block 模式 = 这些国家全部拦截；allow 模式 = 只放行这些国家（default 拦截）。
@@ -169,9 +170,6 @@ type Service struct {
 	maskMode      string
 	maskCountries []string
 	maskWarning   string // 未生效原因（GeoIP 缺失等），供 UI 提示
-
-	// autoBanOn 自动封禁总开关的原子视图：WAF 热路径逐条查询，不能每次抢策略锁。
-	autoBanOn atomic.Bool
 
 	// trusted 本机回环 + 白名单来源：完全跳过秒级聚合与攻击判定
 	//（面板自身/站点探测/同机运维不应被判定为 CC、爆破或扫描）。
@@ -198,19 +196,24 @@ func New(cfg *pkg.Config, lm *logmap.Service, ng *nginx.Service, hub *ws.Hub, ev
 		cidrCache:  map[string]cidrEntry{},
 		lastNotify: map[string]time.Time{},
 		lastAttack: map[string]time.Time{},
-		pol:        pol,
 		view:       policyViewOf(pol),
 		stop:       make(chan struct{}),
 	}
 	s.setTrusted(pol.Whitelist)
 	s.setProtected(pol.RealIPFrom)
-	s.autoBanOn.Store(pol.AutoBan)
+	s.pol.Store(pol)
 	s.view = s.withRealIPSupport(s.view)
 	return s
 }
 
-// AutoBanEnabled 自动封禁总开关（WAF 与扫描/爆破检测共用 policy.autoBan 这一份配置）。
-func (s *Service) AutoBanEnabled() bool { return s.autoBanOn.Load() }
+// BanPolicy 供日志检测读取同一次发布的自动封禁设置。
+func (s *Service) BanPolicy() (enabled, scoped bool, epoch uint64) {
+	p := s.pol.Load()
+	if p == nil {
+		return false, false, 0
+	}
+	return p.AutoBan, p.SiteAutoBan, p.BanEpoch
+}
 
 // SetNotify 注入统一通知回调（P2：严重事件自动告警）。
 func (s *Service) SetNotify(fn func(title, body string)) {
@@ -344,10 +347,14 @@ func (s *Service) ingest(e logmap.Entry) {
 	}
 	b.ips[ip]++
 	b.countries[country]++
+	key := siteClient{site, ip}
+	counts := b.siteRequests[key]
+	counts.total++
 	if e.Status >= 200 && e.Status < 300 {
-		b.okIPs[ip]++
+		counts.ok++
 		b.okCountries[country]++
 	}
+	b.siteRequests[key] = counts
 	b.paths[path]++
 	if e.UA != "" {
 		b.uas[e.UA]++
@@ -366,18 +373,11 @@ func (s *Service) ingest(e logmap.Entry) {
 	if _, ok := b.ipCountry[ip]; !ok {
 		b.ipCountry[ip] = country
 		b.ipSite[ip] = site
-		b.countryIPs[country]++
 		if e.UA != "" {
 			b.ipUA[ip] = e.UA
 		}
 	}
-	if isSensitivePath(path) {
-		b.sensitive[ip]++
-		b.ipPath[ip] = path
-	}
-	if isLoginPath(path) && (e.Status == 401 || e.Status == 403) {
-		b.loginFail[ip]++
-	}
+	b.recordBehavior(site, ip, e.Method, path, e.Status, s.view.AutoBan, s.view.banEpoch)
 }
 
 // tick 每秒：滚动窗口 → 规则判定 → 快照推送 → 断联快照落盘 → 到期策略回收。
@@ -467,8 +467,7 @@ type win struct {
 	paths          map[string]int64
 	uas            map[string]int64
 	sites          map[string]*siteTick
-	sensitive      map[string]int64
-	loginFail      map[string]int64
+	behavior       map[siteClient]*behaviorWindow
 	ipCountry      map[string]string
 	ipSite         map[string]string
 	ipPath         map[string]string
@@ -479,7 +478,7 @@ func (s *Service) window(now time.Time) *win {
 	w := &win{
 		ips: map[string]int64{}, ip10: map[string]int64{}, countries: map[string]int64{},
 		okCountries: map[string]int64{}, paths: map[string]int64{}, uas: map[string]int64{},
-		sites: map[string]*siteTick{}, sensitive: map[string]int64{}, loginFail: map[string]int64{},
+		sites: map[string]*siteTick{}, behavior: map[siteClient]*behaviorWindow{},
 		ipCountry: map[string]string{}, ipSite: map[string]string{}, ipPath: map[string]string{}, ipUA: map[string]string{},
 	}
 	t10 := now.Add(-10 * time.Second)
@@ -506,8 +505,7 @@ func (s *Service) window(now time.Time) *win {
 		mergeInt(w.okCountries, b.okCountries)
 		mergeInt(w.paths, b.paths)
 		mergeInt(w.uas, b.uas)
-		mergeInt(w.sensitive, b.sensitive)
-		mergeInt(w.loginFail, b.loginFail)
+		w.mergeBehavior(b, s.view.banEpoch)
 		for site, st := range b.sites {
 			dst := w.sites[site]
 			if dst == nil {
@@ -550,35 +548,15 @@ func mergeInt(dst, src map[string]int64) {
 }
 
 type autoBan struct {
-	IP     string
-	Reason string
+	BanEpoch uint64
+	Site     string
+	IP       string
+	Reason   string
 }
 
 // detect 五类特征分开判定：处置方式不同，绝不用一个绝对阈值概括全部。
 func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
-	var bans []autoBan
-
-	for ip, c := range w.sensitive {
-		if c < 5 {
-			continue
-		}
-		s.emit("扫描探测", "warn", w.ipSite[ip], ip, w.ipCountry[ip], w.ipPath[ip], w.ipUA[ip],
-			i18n.L("security.detail.sensitive", map[string]any{"n": c}), int(c), now)
-		if c >= 20 && s.view.AutoBan {
-			bans = append(bans, autoBan{IP: ip, Reason: i18n.L("security.ban.sensitive_path", nil)})
-		}
-	}
-
-	for ip, c := range w.loginFail {
-		if c < 8 {
-			continue
-		}
-		s.emit("暴力破解", "critical", w.ipSite[ip], ip, w.ipCountry[ip], w.ipPath[ip], w.ipUA[ip],
-			i18n.L("security.detail.login_fail", map[string]any{"n": c}), int(c), now)
-		if c >= 20 && s.view.AutoBan {
-			bans = append(bans, autoBan{IP: ip, Reason: i18n.L("security.ban.login_bruteforce", nil)})
-		}
-	}
+	bans := s.behaviorBans(w, now)
 
 	// CC 攻击：10s 窗口内请求数达到「速率阈值(r/s) × 10」才算突发；阈值走策略配置（默认 20 r/s）。
 	ccReq := s.ccThreshold() * 10
@@ -650,20 +628,21 @@ func (s *Service) detect(w *win, l4 L4Stat, now time.Time) []autoBan {
 }
 
 func dedupBans(in []autoBan) []autoBan {
-	seen := map[string]bool{}
+	seen := map[siteClient]bool{}
 	out := in[:0]
 	for _, b := range in {
-		if seen[b.IP] {
+		target := siteClient{b.Site, b.IP}
+		if seen[target] {
 			continue
 		}
-		seen[b.IP] = true
+		seen[target] = true
 		out = append(out, b)
 	}
 	return out
 }
 
 func (s *Service) emit(kind, sev, site, ip, country, path, ua, detail string, count int, now time.Time) {
-	key := kind + "|" + ip + "|" + country
+	key := kind + "|" + site + "|" + ip + "|" + country
 	cool := 120 * time.Second
 	if sev == "critical" {
 		cool = 60 * time.Second
@@ -872,34 +851,6 @@ func topK(m map[string]int64, n int) []KV {
 		out = append(out, KV{Name: p.k, Count: p.v, Pct: pct})
 	}
 	return out
-}
-
-func isSensitivePath(p string) bool {
-	lp := strings.ToLower(p)
-	// /api/ 是应用代码路由，不是静态泄漏面：面板自身前端轮询 /api/backup/* 会命中
-	// 下面的 "/backup"，把管理员自己的正常操作记成「扫描探测」甚至自动封禁。
-	// API 上的注入/命令执行等攻击由 WAF 内容规则负责，不靠路径猜。
-	if strings.HasPrefix(lp, "/api/") {
-		return false
-	}
-	for _, s := range sensitivePaths {
-		if strings.Contains(lp, s) {
-			return true
-		}
-	}
-	return false
-}
-
-var sensitivePaths = []string{
-	"/.env", "/.git", "/.aws", "/wp-admin", "/wp-login", "/phpmyadmin",
-	"/xmlrpc.php", "/actuator", "/config.php", "/backup", "/.svn", "/vendor/",
-	"/cgi-bin/", "/admin.php", "/db.php", "/.DS_Store",
-}
-
-func isLoginPath(p string) bool {
-	lp := strings.ToLower(p)
-	return strings.Contains(lp, "login") || strings.Contains(lp, "signin") ||
-		strings.HasSuffix(lp, "/admin") || strings.Contains(lp, "auth")
 }
 
 // Latest 返回最近一次快照（HTTP 轮询兜底，WebSocket 断线时也不至于空白）。
