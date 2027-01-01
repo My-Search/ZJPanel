@@ -6,7 +6,9 @@ import (
 )
 
 func TestDrainFinishesRunningAndSkipsQueue(t *testing.T) {
-	p, r := newPolicyPlugin(t, Hook{ID: "h", OnBusy: busyQueue})
+	h := defaultHook("h")
+	h.OnBusy = busyQueue
+	p, r := newPolicyPlugin(t, h)
 	first, err := p.startRun("h")
 	if err != nil {
 		t.Fatal(err)

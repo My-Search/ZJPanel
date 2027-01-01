@@ -81,11 +81,13 @@ func TestSplitUTF8(t *testing.T) {
 func TestRunStreamSSE(t *testing.T) {
 	p := New().(*Plugin)
 	run := &liveRun{
-		RunID: "r1", HookID: "h", StartAt: "2026-01-01 00:00:00",
-		status: "running", subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+		RunID: "r1", HookID: "h", StartAt: "2026-01-01 00:00:00", successMode: successAll,
+		status: statusRunning, subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
 	}
+	tr := &liveTask{run: run, Task: Task{ID: "t1", Name: "demo"}, status: statusRunning, started: time.Now()}
+	run.tasks = []*liveTask{tr}
 	p.runs[run.RunID] = run
-	p.appendOut(run, []byte("hello "))
+	p.appendTaskOut(tr, []byte("hello "))
 
 	req := httptest.NewRequest(http.MethodGet, "/runs/r1/stream", nil)
 	req.Header.Set("X-Plugin-Path", "/runs/r1/stream")
@@ -97,8 +99,9 @@ func TestRunStreamSSE(t *testing.T) {
 	}()
 
 	time.Sleep(50 * time.Millisecond)
-	p.appendOut(run, []byte("世界"))
-	p.finishRun(run, "success", 0)
+	p.appendTaskOut(tr, []byte("世界"))
+	p.finishTask(run, tr, statusSuccess, 0)
+	p.finalizeRun(run)
 
 	select {
 	case <-finished:
@@ -109,7 +112,7 @@ func TestRunStreamSSE(t *testing.T) {
 		t.Fatalf("Content-Type 应为 text/event-stream，got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`"type":"out"`, "hello", "世界", `"type":"done"`, `"exitCode":0`} {
+	for _, want := range []string{`"type":"out"`, `"taskId":"t1"`, "hello", "世界", `"type":"task"`, `"type":"done"`, `"exitCode":0`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("SSE 响应缺少 %q：%s", want, body)
 		}
@@ -119,12 +122,13 @@ func TestRunStreamSSE(t *testing.T) {
 func TestApiLogsIncludesRunning(t *testing.T) {
 	p := New().(*Plugin)
 	run := &liveRun{
-		RunID: "r2", HookID: "h", StartAt: "2026-01-01 00:00:00",
+		RunID: "r2", HookID: "h", StartAt: "2026-01-01 00:00:00", successMode: successAll,
 		status: "running", subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+		tasks: []*liveTask{{Task: Task{ID: "t1"}, status: "running"}},
 	}
 	p.runs[run.RunID] = run
 	p.runOrder = []string{run.RunID}
-	p.logs["h"] = []RunLog{{RunID: "r0", HookID: "h", StartAt: "2026-01-01 00:00:00", Status: "success", Output: "done"}}
+	p.logs["h"] = []RunLog{{RunID: "r0", HookID: "h", StartAt: "2026-01-01 00:00:00", Status: "success", Tasks: []TaskRun{{TaskID: "t1", Status: "success", ExitCode: 0, Output: "done"}}}}
 
 	req := httptest.NewRequest(http.MethodGet, "/logs/h", nil)
 	req.Header.Set("X-Plugin-Path", "/logs/h")

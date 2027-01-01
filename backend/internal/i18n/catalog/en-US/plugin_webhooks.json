@@ -1,6 +1,10 @@
 {
   "plugin.webhooks.error.hook_id_invalid": "ID can only contain lowercase letters, digits and hyphens",
-  "plugin.webhooks.error.project_path_deploy_required": "Project path and deploy command are required",
+  "plugin.webhooks.error.task_count": "Tasks must be between 1 and {max}",
+  "plugin.webhooks.error.task_required": "Project path and deploy command are required for task #{n}",
+  "plugin.webhooks.error.task_invalid": "Invalid task identifier",
+  "plugin.webhooks.error.task_duplicate": "Task identifiers must be unique",
+  "plugin.webhooks.error.hook_no_tasks": "Hook has no executable tasks: {id}",
   "plugin.webhooks.error.run_record_not_found": "Execution record does not exist or has expired",
   "plugin.webhooks.error.stream_unsupported": "Streaming is not supported for this connection",
   "plugin.webhooks.error.hook_not_found_or_disabled": "Hook does not exist or is not enabled",
@@ -12,6 +16,7 @@
   "plugin.webhooks.notify.hook_success": "Webhook succeeded: {hookId}",
   "plugin.webhooks.notify.hook_failure": "Webhook failed: {hookId} ({status}, exit {exitCode})",
   "plugin.webhooks.notify.local_machine": "Local machine",
+  "plugin.webhooks.notify.canceled_by_sibling": "[Panel] Another task in this run failed; this task was terminated",
   "plugin.webhooks.notify.stopped_by_user": "[Panel] Stopped manually",
   "plugin.webhooks.notify.stopped_from_queue": "[Panel] Removed from queue",
   "plugin.webhooks.notify.interrupted": "[Panel] Interrupted by a newer trigger",
@@ -21,5 +26,5 @@
   "plugin.webhooks.notify.skipped_queue_full": "[Panel] The queue is full (max {max}); the trigger was ignored by the \"skip\" policy",
   "plugin.webhooks.notify.timeout": "[Panel] Execution timed out and was interrupted: {detail}",
   "plugin.webhooks.notify.exec_failed": "[Panel] Execution failed: {detail}",
-  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\nTime: {startAt}\nTarget: {target}\nExit code: {exitCode}\n\n--- Output ---\n{output}"
+  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\nTime: {startAt}\nExit code: {exitCode}\n\n--- Task results ---\n{output}"
 }

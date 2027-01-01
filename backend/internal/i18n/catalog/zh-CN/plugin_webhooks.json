@@ -1,6 +1,10 @@
 {
   "plugin.webhooks.error.hook_id_invalid": "ID 只能含小写字母/数字/短横线",
-  "plugin.webhooks.error.project_path_deploy_required": "项目路径与部署命令必填",
+  "plugin.webhooks.error.task_count": "任务数量必须为 1 到 {max} 个",
+  "plugin.webhooks.error.task_required": "任务 #{n} 的项目路径与部署命令必填",
+  "plugin.webhooks.error.task_invalid": "任务标识格式不合法",
+  "plugin.webhooks.error.task_duplicate": "任务标识不能重复",
+  "plugin.webhooks.error.hook_no_tasks": "Hook 没有可执行任务: {id}",
   "plugin.webhooks.error.run_record_not_found": "执行记录不存在或已过期",
   "plugin.webhooks.error.stream_unsupported": "当前连接不支持流式输出",
   "plugin.webhooks.error.hook_not_found_or_disabled": "Hook 不存在或未启用",
@@ -12,6 +16,7 @@
   "plugin.webhooks.notify.hook_success": "Webhook 成功: {hookId}",
   "plugin.webhooks.notify.hook_failure": "Webhook 失败: {hookId}（{status}，exit {exitCode}）",
   "plugin.webhooks.notify.local_machine": "本机",
+  "plugin.webhooks.notify.canceled_by_sibling": "[面板] 同组其它任务失败，已终止本任务",
   "plugin.webhooks.notify.stopped_by_user": "[面板] 已被手动停止",
   "plugin.webhooks.notify.stopped_from_queue": "[面板] 已取消排队",
   "plugin.webhooks.notify.interrupted": "[面板] 已被新的触发打断",
@@ -21,5 +26,5 @@
   "plugin.webhooks.notify.skipped_queue_full": "[面板] 排队已满（最多 {max} 个），本次触发按「跳过」策略忽略",
   "plugin.webhooks.notify.timeout": "[面板] 执行超时，已中断: {detail}",
   "plugin.webhooks.notify.exec_failed": "[面板] 执行失败: {detail}",
-  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\n时间: {startAt}\n执行目标: {target}\n退出码: {exitCode}\n\n--- 输出 ---\n{output}"
+  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\n时间: {startAt}\n退出码: {exitCode}\n\n--- 任务结果 ---\n{output}"
 }

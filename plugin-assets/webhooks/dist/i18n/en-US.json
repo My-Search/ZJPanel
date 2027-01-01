@@ -8,7 +8,8 @@
       "githubAfter": "POST to the receiving URL below and set Secret to each Hook's secret;",
       "verify": "Push events are automatically verified against X-Hub-Signature before the deploy command runs. The legacy /opt/webhook service (port 9000) can be migrated here.",
       "target": "The execution target can be the panel host or a host on the Hosts page (SSH credentials configured, or Agent online); once bound, commands run on that host in a login shell environment (same as opening a terminal manually). When the Agent is online it is preferred, so changing the host password or SSH key does not affect hooks.",
-      "live": "Watch output live while a hook runs; history is recorded automatically when it finishes."
+      "live": "Watch output live while a hook runs; history is recorded automatically when it finishes.",
+      "parallel": "Each Hook can contain multiple parallel tasks; choose All must succeed (any failure terminates the others) or Run independently."
     },
     "empty": "No hooks yet. Click New Hook in the top right to create your first one.",
     "enabledOn": "Enabled",
@@ -21,11 +22,10 @@
     "edit": "Edit",
     "delete": "Delete",
     "meta": {
-      "project": "Project: ",
-      "command": "Command: ",
-      "target": "Target: ",
       "notify": "Notification: ",
-      "onBusy": "Concurrency: "
+      "onBusy": "Concurrency: ",
+      "tasks": "Tasks: ",
+      "successMode": "Success rule: "
     },
     "copySecret": "Copy Secret",
     "copyUrl": "Copy URL",
@@ -60,7 +60,16 @@
       "failed": "Failed",
       "timeout": "Timeout",
       "stopped": "Stopped",
+      "canceled": "Canceled",
       "skipped": "Skipped"
+    },
+    "successMode": {
+      "all": "All must succeed (any failure terminates the others)",
+      "independent": "Run independently"
+    },
+    "successModeShort": {
+      "all": "All must succeed",
+      "independent": "Independent"
     },
     "onBusy": {
       "replace": "Interrupt the running execution (default)",
@@ -83,10 +92,23 @@
       "targetLabel": "Execution target (linked host)",
       "targetLocal": "Panel host (panel runtime)",
       "targetReselect": "{name}, please choose again",
+      "tasksLabel": "Parallel tasks",
+      "tasksHelp": "All tasks start in parallel on each trigger, up to 16 tasks.",
+      "tasksEmpty": "No tasks configured",
+      "addTask": "+ Add task",
+      "removeTask": "Remove task",
+      "taskIndex": "Task #{n}",
+      "taskName": "Task name (optional)",
+      "taskNamePlaceholder": "e.g. Build frontend",
+      "tasksMax": "At most {max} tasks are allowed",
+      "minTask": "Keep at least 1 task",
+      "taskIncomplete": "Project path and deploy command are required for task #{n}",
+      "successModeLabel": "Task success condition",
+      "successModeHelp": "All must succeed: when any task fails, all other running tasks are terminated immediately; Independent: all tasks run to completion and keep their own results.",
       "secretLabel": "Secret (leave blank to auto-generate; when editing, blank keeps the current value)",
       "secretPlaceholder": "Auto-generated",
       "onBusyLabel": "When an execution is already running, a new trigger should",
-      "onBusyHelp": "Interrupt: stop the running deploy and start the new one after it exits (default); Skip: ignore this trigger; Queue: run one after another (up to 20 per hook, extra triggers are skipped).",
+      "onBusyHelp": "Interrupt: stop the running task group and start the new one after it exits (default); Skip: ignore this trigger; Queue: run one after another (up to 20 per hook, extra triggers are skipped).",
       "enabled": "Enabled",
       "cancel": "Cancel",
       "save": "Save"
@@ -94,7 +116,7 @@
     "log": {
       "title": "Execution log",
       "titleName": "Execution log · {id}",
-      "metaTarget": "Target {target}",
+      "metaMode": "Success rule: {mode}",
       "metaStart": "Started {time}",
       "duration": "Took {duration}",
       "runningFor": "Running for {duration}",
@@ -115,13 +137,15 @@
     },
     "logs": {
       "time": "Time",
-      "target": "Target",
-      "exitCode": "Exit code",
+      "status": "Status",
+      "tasks": "Tasks",
       "duration": "Duration",
       "actions": "Actions",
       "empty": "No executions yet",
       "live": "View live",
-      "view": "View output"
+      "view": "View output",
+      "tasksCount": "{n} tasks",
+      "tasksSummary": "{ok}/{total} succeeded"
     },
     "toast": {
       "triggered": "Execution triggered",

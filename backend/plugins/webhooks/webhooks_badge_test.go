@@ -49,14 +49,15 @@ func TestMenuBadgeTracksRunningRuns(t *testing.T) {
 	}
 }
 
-// finishRun 收尾时也要刷新角标（执行结束 → 数字减少）。
+// finalizeRun 收尾时也要刷新角标（执行结束 → 数字减少）。
 func TestFinishRunClearsBadge(t *testing.T) {
 	p := New().(*Plugin)
 	bc := &badgeCtx{}
 	p.ctx = bc
 	run := &liveRun{
-		RunID: "r", HookID: "h", started: time.Now(), status: "running",
+		RunID: "r", HookID: "h", started: time.Now(), status: statusRunning, successMode: successAll,
 		subs: map[chan struct{}]struct{}{}, done: make(chan struct{}),
+		tasks: []*liveTask{{Task: Task{ID: "t1"}, status: statusSuccess, exitCode: 0, closed: true}},
 	}
 	p.runs[run.RunID] = run
 	p.runOrder = []string{run.RunID}
@@ -64,7 +65,7 @@ func TestFinishRunClearsBadge(t *testing.T) {
 	if got := bc.last(); got != 1 {
 		t.Fatalf("执行中角标应为 1，got %d", got)
 	}
-	p.finishRun(run, "success", 0)
+	p.finalizeRun(run)
 	if got := bc.last(); got != 0 {
 		t.Fatalf("结束后角标应清零，got %d", got)
 	}

@@ -15,7 +15,6 @@
         <HelpTip :text="healthMessage" />
         <a-tag v-if="props.active && saving" color="processing" class="pipe-tag">{{ t('edge.saving') }}</a-tag>
         <a-tag v-else-if="props.active && saveFailed" color="error" class="pipe-tag">{{ t('edge.saveFailed') }}</a-tag>
-        <a-button size="small" class="push" :disabled="saving || dirty || stale" @click="managing = true">{{ t('edge.manage') }}</a-button>
         <a-button size="small" @click="reload">{{ t('common.refresh') }}</a-button>
       </div>
       <a-alert v-if="props.active && stale" show-icon type="warning" :message="t('edge.stale')" />
@@ -82,6 +81,10 @@
           </div>
         </a-collapse-panel>
       </a-collapse>
+
+      <div class="edge-foot">
+        <a-button size="small" :disabled="saving || dirty || stale" @click="managing = true">{{ t('edge.manage') }}</a-button>
+      </div>
 
       <PolicyEditor v-if="managing" @close="managing = false" />
     </section>
@@ -169,7 +172,7 @@ watch(() => props.active, on => {
 .pipe-node.off { color: var(--color-slate); }
 .pipe-arrow { color: var(--color-slate); }
 .pipe-tag { margin: 0; }
-.push { margin-inline-start: auto; }
+.edge-foot { display: flex; justify-content: flex-end; padding-top: 2px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 14px; }
 .form-grid .ant-input-number, .form-grid .ant-select { width: 100%; }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
@@ -177,7 +180,6 @@ watch(() => props.active, on => {
 .detail-collapse { background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-cards); }
 .tools > label { font-size: 13px; color: var(--color-slate); }
 .tools > .ant-input, .tools > .ant-select { width: 165px; max-width: 100%; }
-.tools .push { margin-inline-start: auto; }
 .dim { font-size: 12px; color: var(--color-slate); overflow-wrap: anywhere; }
 .detect-note { margin-top: 8px; line-height: 1.6; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }

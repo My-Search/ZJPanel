@@ -8,7 +8,8 @@
       "githubAfter": "POST 到下方接收 URL，Secret 填各 Hook 的密钥；",
       "verify": "推送事件将自动校验 X-Hub-Signature 后执行部署命令。旧 /opt/webhook 服务（9000 端口）可迁移至此。",
       "target": "执行位置可选面板本机或「主机」页里的主机（配置了 SSH 凭据，或 Agent 在线即可）；绑定后命令在该主机上以登录 shell 环境执行（与手动开终端一致），Agent 在线时优先走 Agent 通道，不受主机改密码/换密钥影响。",
-      "live": "执行中可实时查看输出，完成后自动落历史记录。"
+      "live": "执行中可实时查看输出，完成后自动落历史记录。",
+      "parallel": "每个 Hook 可配置多个并行任务；可选择「全部成功」（任一失败终止其余任务）或「各自独立执行」。"
     },
     "empty": "还没有 Hook，点右上角「新建 Hook」创建第一个",
     "enabledOn": "已启用",
@@ -21,11 +22,10 @@
     "edit": "编辑",
     "delete": "删除",
     "meta": {
-      "project": "项目：",
-      "command": "命令：",
-      "target": "执行位置：",
       "notify": "通知：",
-      "onBusy": "并发："
+      "onBusy": "并发：",
+      "tasks": "并行任务：",
+      "successMode": "成功条件："
     },
     "copySecret": "复制 Secret",
     "copyUrl": "复制 URL",
@@ -60,7 +60,16 @@
       "failed": "失败",
       "timeout": "超时",
       "stopped": "已停止",
+      "canceled": "已终止",
       "skipped": "已跳过"
+    },
+    "successMode": {
+      "all": "全部成功（任一失败终止其余）",
+      "independent": "各自独立执行"
+    },
+    "successModeShort": {
+      "all": "全部成功",
+      "independent": "各自执行"
     },
     "onBusy": {
       "replace": "打断当前执行（默认）",
@@ -83,10 +92,23 @@
       "targetLabel": "执行位置（关联主机）",
       "targetLocal": "本机（面板执行环境）",
       "targetReselect": "{name}，请重新选择",
+      "tasksLabel": "并行任务",
+      "tasksHelp": "一次触发时并行启动所有任务，最多 16 个。",
+      "tasksEmpty": "未配置任务",
+      "addTask": "+ 添加任务",
+      "removeTask": "删除任务",
+      "taskIndex": "任务 #{n}",
+      "taskName": "任务名称（可选）",
+      "taskNamePlaceholder": "如：构建前端",
+      "tasksMax": "最多只能添加 {max} 个任务",
+      "minTask": "至少保留 1 个任务",
+      "taskIncomplete": "任务 #{n} 的项目路径与部署命令必填",
+      "successModeLabel": "任务成功条件",
+      "successModeHelp": "全部成功：任一任务失败时立即终止其它正在运行的任务；各自独立：所有任务都会执行完并分别展示结果。",
       "secretLabel": "Secret（留空自动生成；编辑留空沿用旧值）",
       "secretPlaceholder": "自动生成",
       "onBusyLabel": "已有执行进行中时，后来的触发",
-      "onBusyHelp": "打断：先停掉正在跑的部署，等它退出再执行新的（默认）；跳过：忽略本次触发；排队：一个接一个按顺序执行（每 Hook 最多排 20 个，超出按跳过处理）。",
+      "onBusyHelp": "打断：先停掉正在跑的整组任务，等它退出再执行新的（默认）；跳过：忽略本次触发；排队：一个接一个按顺序执行（每 Hook 最多排 20 个，超出按跳过处理）。",
       "enabled": "启用",
       "cancel": "取消",
       "save": "保存"
@@ -94,7 +116,7 @@
     "log": {
       "title": "执行日志",
       "titleName": "执行日志 · {id}",
-      "metaTarget": "目标 {target}",
+      "metaMode": "成功条件：{mode}",
       "metaStart": "开始 {time}",
       "duration": "用时 {duration}",
       "runningFor": "已运行 {duration}",
@@ -115,13 +137,15 @@
     },
     "logs": {
       "time": "时间",
-      "target": "目标",
-      "exitCode": "退出码",
+      "status": "状态",
+      "tasks": "任务",
       "duration": "用时",
       "actions": "操作",
       "empty": "暂无执行记录",
       "live": "实时查看",
-      "view": "查看输出"
+      "view": "查看输出",
+      "tasksCount": "{n} 个任务",
+      "tasksSummary": "{ok}/{total} 成功"
     },
     "toast": {
       "triggered": "已触发执行",
