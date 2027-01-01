@@ -5,11 +5,10 @@
 
 ---
 
-## Coraza 与 OWASP Core Rule Set（WAF）
+## libinjection-go（WAF 参数检测）
 
-- [Coraza v3.9.0](https://github.com/corazawaf/coraza) — Copyright 2021 Juan Pablo Tosso。判定引擎，Apache License 2.0。
-- [coraza-coreruleset v4.25.0](https://github.com/corazawaf/coraza-coreruleset) 与 [OWASP CRS](https://coreruleset.org/) — Copyright 2025 OWASP CRS project。内嵌规则与推荐配置，Apache License 2.0。
-- 发行镜像 `/app/licenses/waf/` 携带以上三个组件的原始许可文本。管理员另行安装的规则包以对应发行方许可为准。
+- [libinjection-go v0.3.7](https://github.com/corazawaf/libinjection-go) — Copyright 2022-Present Coraza。SQL 注入与 XSS 词法检测库，BSD-3-Clause。
+- 发行镜像 `/app/licenses/waf/libinjection.txt` 携带其原始许可文本。
 - Alpine `nginx-mod-http-lua` 使用 [lua-nginx-module](https://github.com/openresty/lua-nginx-module)（BSD-2-Clause），由发行版包管理器安装。
 
 ## Wintun（Windows TUN 驱动）

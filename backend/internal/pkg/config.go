@@ -17,7 +17,7 @@ type Config struct {
 	NginxLogsDir     string   // nginx 日志目录
 	NginxHTMLDir     string   // nginx 默认页目录
 	NginxBin         string   // nginx 可执行文件（默认 "nginx"，走 PATH）
-	WAFSocket        string   // 独立 Coraza worker 的本机 socket；未配置时保留日志检测模式
+	WAFSocket        string   // 独立 WAF 判定进程的本机 socket；未配置时保留日志检测模式
 	ComposeRoot      string   // docker-compose 项目扫描根目录
 	UpdateURL        string   // 版本清单 URL（检查更新）
 	DeployDir        string   // 面板自身 compose 部署目录（宿主机路径），容器自更新据此改写镜像 tag

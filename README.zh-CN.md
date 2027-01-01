@@ -43,7 +43,7 @@ Go + Vue 3 编写的自托管服务器面板：**nginx 站点管理、SSL 自动
 | **Docker** | 容器 / 镜像 / 网络 / 卷管理，日志跟随、exec 终端、镜像拉取进度 |
 | **证书** | certd 式管线：申请 → 部署 → cron 续期；证书仓库与运行日志实时展示 |
 | **请求地图** | access log 增量解析 + GeoLite2 城市级聚合 + 实时地图；可选真实拦截指定地区/国家 |
-| **[WAF 实时防护](docs/design-waf.md)** | Nginx 在回源前通过独立 Coraza 进程执行 OWASP CRS，支持分站点/路径模板、请求体检查、CC 与访问规则、参数级例外和版本回退。默认关闭，建议先观察；只有 Nginx 回执确认才计为拒绝 |
+| **[WAF 实时防护](docs/design-waf.md)** | Nginx 在回源前通过独立判定进程执行高置信精确检测：危险方法、路径穿越、敏感文件、查询/表单 SQL 注入与 XSS、命令注入、文件包含、WebShell 和畸形 JSON；不扫描 JSON 正文，避免误杀聊天、代码和文章内容。支持 CC、访问规则、参数级例外和版本回退。默认关闭，建议先观察；只有 Nginx 回执确认才计为拒绝 |
 | **WAF 日志与封禁** | 日志聚合、libinjection 辅助检测、扫描 / 爆破 / 地区突变与 L4 指标；脱敏命中、累犯阶梯封禁、IP 与国家封禁预演、全局 CC 限速。日志分析只能影响后续请求 |
 | **监控** | 主机概览实时指标（CPU / 内存 / 磁盘 / 网络）+ 趋势监控（每 15 秒落一行，默认看最近 15 分钟）；进程列表（htop 风格，按 CPU / 内存 / 网速 / 磁盘速度排序、可搜索）在主机详情的「进程」页，含每进程上下行网速（Linux inet_diag / Windows ETW / macOS nettop）与磁盘读写速度 |
 | **数据库** | 内置插件：MySQL/MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、Redis、MongoDB —— 库表浏览、DDL、行级编辑、SQL 控制台 |

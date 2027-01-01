@@ -50,13 +50,10 @@ COPY backend/go.mod backend/go.sum ./
 ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 RUN go mod download
-# 根据 go.mod 解析实际构建版本，随二进制分发引擎、适配包及上游规则的许可。
+# 精确检测依赖的 libinjection-go 许可随二进制分发。
 RUN set -eu; mkdir -p /out/licenses/waf; \
-    coraza=$(go list -m -f '{{.Dir}}' github.com/corazawaf/coraza/v3); \
-    crs=$(go list -m -f '{{.Dir}}' github.com/corazawaf/coraza-coreruleset/v4); \
-    cp "$coraza/LICENSE" /out/licenses/waf/Coraza.txt; \
-    cp "$crs/LICENSE" /out/licenses/waf/Coraza-CRS.txt; \
-    cp "$crs/rules/LICENSE" /out/licenses/waf/OWASP-CRS.txt
+    libinjection=$(go list -m -f '{{.Dir}}' github.com/corazawaf/libinjection-go); \
+    cp "$libinjection/LICENSE" /out/licenses/waf/libinjection.txt
 COPY backend/ ./
 # 用前端产物覆盖占位 dist（跨阶段必须用 COPY --from，RUN 内看不到 fe 阶段文件）
 RUN rm -rf internal/http/dist

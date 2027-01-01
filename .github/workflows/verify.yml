@@ -172,5 +172,5 @@ jobs:
           CGO_ENABLED: "0"
         run: go test ./... -count=1
 
-      - name: WAF · Nginx, Lua, Coraza and upstream isolation
+      - name: WAF · Nginx, Lua, precise detection and upstream isolation
         run: sh scripts/test-waf.sh
