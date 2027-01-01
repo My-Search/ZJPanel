@@ -1,14 +1,7 @@
 package edgewaf
 
 import (
-	"archive/zip"
-	"bytes"
-	"crypto/sha256"
-	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,53 +10,16 @@ import (
 	"zjpanel/backend/internal/logmap"
 )
 
-// 用无害的文案标记模拟参数误报，以真实 SecLang 执行验证例外边界。
-func fixtureBundle(t *testing.T, dir string) string {
-	t.Helper()
-	var buf bytes.Buffer
-	z := zip.NewWriter(&buf)
-	for name, content := range map[string]string{
-		"crs-setup.conf.example":                     "# fixture\n",
-		"rules/REQUEST-949-BLOCKING-EVALUATION.conf": `SecRule ARGS "@streq example-title" "id:941100,phase:2,log,deny,status:403,msg:'fixture'"` + "\n",
-	} {
-		w, err := z.Create("crs-fixture/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = w.Write([]byte(content)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
-	if err := os.MkdirAll(filepath.Join(dir, "rules"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "rules", digest+".zip"), buf.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return digest
-}
-
-func TestOfflineRuleVersionAndExactException(t *testing.T) {
-	dir := t.TempDir()
-	digest := fixtureBundle(t, dir)
-	if versions := bundles(dir); len(versions) != 1 || versions[0] != digest {
-		t.Fatal(versions)
-	}
+func TestExactExceptionBoundary(t *testing.T) {
 	c := policy()
-	p := c.Profiles["live"]
-	p.Bundle = digest
-	c.Profiles["live"] = p
 	c.Sites["b.example.org"] = "live"
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "title"}}
-	engine, err := Compile(dir, c)
+	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", RuleSQLi, "title"}}
+	engine, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
+	payload := "1%27+OR+%271%27%3D%271"
 	for _, v := range []struct {
 		site, path, method, arg string
 		code                    int
@@ -79,17 +35,11 @@ func TestOfflineRuleVersionAndExactException(t *testing.T) {
 		q.Headers.Set("Host", v.site)
 		q.Method = v.method
 		q.Path = v.path
-		q.URI = q.Path + "?" + v.arg + "=example-title"
+		q.URI = q.Path + "?" + v.arg + "=" + payload
 		d := engine.Evaluate(q, time.Now())
-		if d.Code != v.code || v.code > 0 && (d.Event.Param != v.arg || d.Event.Rule != 941100) {
+		if d.Code != v.code || v.code > 0 && (d.Event.Param != v.arg || d.Event.Rule != RuleSQLi) {
 			t.Fatalf("%+v: %+v", v, d.Event)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "rules", digest+".zip"), []byte("changed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = Compile(dir, c); !errors.Is(err, ErrBundle) {
-		t.Fatal("modified offline rules accepted", err)
 	}
 }
 
@@ -177,9 +127,24 @@ func TestConcurrentFirstOpenAndValidation(t *testing.T) {
 		t.Fatal("invalid country code accepted")
 	}
 	c = policy()
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "two args"}}
+	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", RuleSQLi, "two args"}}
 	if c.validate() == nil {
 		t.Fatal("ambiguous exception accepted")
+	}
+	// 例外只能引用真实存在的精确检测规则，不能写入任意 CRS 编号。
+	c = policy()
+	c.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "title"}}
+	if c.validate() == nil {
+		t.Fatal("unknown detector rule accepted")
+	}
+	// 旧 CRS 例外在读取/编译时丢弃，不能阻塞升级后的首次启动。
+	legacy := policy()
+	legacy.Exceptions = []Exception{{"a.example.org", "/editor", "GET", 941100, "title"}}
+	if _, err := Compile(t.TempDir(), legacy); err != nil {
+		t.Fatal("legacy exception blocked compile", err)
+	}
+	if len(legacy.Exceptions) != 1 {
+		t.Fatal("Compile mutated caller config")
 	}
 	if _, _, err := render(policy(), 2, "/run/waf.sock", strings.Repeat("x", 50)); err == nil {
 		t.Fatal("relative path accepted")

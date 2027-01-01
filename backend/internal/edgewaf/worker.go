@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -169,11 +168,7 @@ func (w *worker) handle(conn net.Conn) {
 		w.stream.failures.Add(1)
 		slog.Warn("WAF 无法加载规则版本", "id", n, "err", err)
 		if cmd == "warm" {
-			if errors.Is(err, ErrInvalid) {
-				fmt.Fprintln(conn, "invalid")
-			} else {
-				fmt.Fprintln(conn, "bundle")
-			}
+			fmt.Fprintln(conn, "invalid")
 		}
 		return
 	}

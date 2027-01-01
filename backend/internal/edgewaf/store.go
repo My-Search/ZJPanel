@@ -31,7 +31,6 @@ type Event struct {
 	Status   int       `json:"status"`
 	Outcome  string    `json:"outcome"`
 	Reason   string    `json:"reason"`
-	Score    int       `json:"score"`
 	RuleIDs  string    `json:"ruleIds"`
 	Custom   string    `json:"custom"`
 	Rule     int       `json:"rule"`

@@ -110,7 +110,7 @@ export function useEdgeWaf() {
       message.info(t('edge.exceptionExists'))
       return
     }
-    draft.value?.exceptions.push(x || { site: domains.value[0] || '', method: 'POST', path: '/', arg: '', rule: 941100 })
+    draft.value?.exceptions.push(x || { site: domains.value[0] || '', method: 'POST', path: '/', arg: '', rule: 910200 })
     advancedOpen.value = ['exceptions']
     if (x) message.success(t('edge.exceptionAdded'))
     markChanged()

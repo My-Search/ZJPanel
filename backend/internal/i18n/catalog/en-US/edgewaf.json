@@ -1,11 +1,10 @@
 {
-  "waf.edge.invalid": "Invalid profile, site, path, exception or access rule. Region and ASN conditions need local Country and ASN databases.",
+  "waf.edge.invalid": "Invalid protection profile, site, path, exception or access rule. Region and ASN conditions need local Country and ASN databases.",
   "notify.waf.edge.title": "Inline WAF health check",
   "notify.waf.edge.degraded": "Two consecutive checks could not confirm policy health. Check the Nginx revision probe, worker and event store.",
   "notify.waf.edge.recovered": "The running inline configuration matches the published policy again.",
   "waf.edge.offline": "The inline integration or worker is unavailable. The current revision was not changed.",
-  "waf.edge.stale": "A newer policy was published. Export your draft, refresh and merge the changes.",
-  "waf.edge.bundle": "Ruleset validation or warm-up failed. Check the bundle digest and worker logs.",
+  "waf.edge.stale": "A newer policy was published. Refresh the page and try again.",
   "waf.edge.deploy": "Nginx configuration or revision verification failed. Check the running revision before proceeding.",
   "waf.edge.storage": "Inline WAF data is unavailable. Check the event store and service logs.",
   "audit.action.waf.edge.publish": "Published inline WAF policy",

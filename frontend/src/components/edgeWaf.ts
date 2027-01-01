@@ -1,7 +1,5 @@
 export interface Profile {
   mode: 'off' | 'observe' | 'block'
-  level: number
-  threshold: number
   bodyKB: number
   files: number
   fileKB: number
@@ -11,7 +9,6 @@ export interface Profile {
   adaptive: boolean
   onLimit: string
   banSeconds: number
-  bundle: string
 }
 export interface AccessRule {
   name: string; group: string; priority: number; site: string; prefix: string; method: string
@@ -33,12 +30,12 @@ export interface EdgeHealth {
 }
 export interface EdgeView extends EdgeHealth {
   config: Policy
-  bundled: string; bundles: string[]; history: { id: number; createdAt: string }[]
+  history: { id: number; createdAt: string }[]
   sites: { domain: string; enabled: boolean; maintenance: boolean }[]
 }
 export interface EdgeEvent {
   id: string; site: string; ip: string; time: string; path: string; method: string; param: string
-  ruleIds: string; rule: number; profile: string; revision: number; review: string; score: number
+  ruleIds: string; rule: number; profile: string; revision: number; review: string
   custom: string; outcome: string; reason: string; status: number; banUntil: string
 }
 export const edgeURL = '/api/waf/edge'

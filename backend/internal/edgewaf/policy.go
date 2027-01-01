@@ -4,25 +4,21 @@ package edgewaf
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
 )
 
-const Bundled = "4.25.0"
-
 var (
 	ErrInvalid = errors.New("invalid policy")
 	ErrOffline = errors.New("worker unavailable")
 	ErrStale   = errors.New("revision conflict")
 	ErrDeploy  = errors.New("deployment failed")
-	ErrBundle  = errors.New("invalid ruleset")
 	nameOK     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 	siteOK     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 	pathOK     = regexp.MustCompile(`^/[A-Za-z0-9_./~-]{0,255}$`)
-	argOK      = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,80}$`)
+	argOK      = regexp.MustCompile(`^[a-zA-Z0-9_.-]{0,80}$`)
 	methodOK   = regexp.MustCompile(`^[A-Z]{3,16}$`)
 )
 
@@ -38,8 +34,6 @@ type Config struct {
 
 type Profile struct {
 	Mode       string   `json:"mode"` // off / observe / block
-	Level      int      `json:"level"`
-	Threshold  int      `json:"threshold"`
 	BodyKB     int      `json:"bodyKB"`
 	Files      int      `json:"files"` // -1 不额外限制，0 禁止文件
 	FileKB     int      `json:"fileKB"`
@@ -49,7 +43,6 @@ type Profile struct {
 	Adaptive   bool     `json:"adaptive"`
 	OnLimit    string   `json:"onLimit"` // log / limit / challenge / ban
 	BanSeconds int      `json:"banSeconds"`
-	Bundle     string   `json:"bundle"` // 空使用内置，否则为本机管理员安装的包摘要
 }
 
 type Route struct {
@@ -87,22 +80,11 @@ type Rule struct {
 }
 
 func Defaults() Config {
-	p := Profile{Mode: "observe", Level: 1, Threshold: 5, BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}}
+	p := Profile{Mode: "observe", BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}}
 	c := Config{Default: "off", Profiles: map[string]Profile{"standard": p}, Sites: map[string]string{}, Routes: []Route{}, Exceptions: []Exception{}, Rules: []Rule{}, Groups: map[string][]string{}}
 	off := p
 	off.Mode = "off"
 	c.Profiles["off"] = off
-	for _, v := range []struct {
-		name                              string
-		level, threshold, kb, files, rate int
-	}{
-		{"static", 1, 5, 64, 0, 0}, {"wordpress", 1, 8, 8192, 8, 0}, {"api", 1, 5, 2048, 0, 100},
-		{"admin", 2, 5, 1024, 1, 15}, {"files", 1, 8, 16384, 10, 0}, {"shop", 1, 5, 2048, 4, 50}, {"strict", 3, 5, 1024, 0, 10},
-	} {
-		q := p
-		q.Level, q.Threshold, q.BodyKB, q.Files, q.Rate = v.level, v.threshold, v.kb, v.files, v.rate
-		c.Profiles[v.name] = q
-	}
 	return c
 }
 
@@ -118,7 +100,7 @@ func (c Config) validate() error {
 		return ErrInvalid
 	}
 	for name, p := range c.Profiles {
-		if !nameOK.MatchString(name) || (p.Mode != "off" && p.Mode != "block" && p.Mode != "observe") || p.Level < 1 || p.Level > 4 || p.Threshold < 1 || p.Threshold > 100 || p.BodyKB < 1 || p.BodyKB > 16384 || p.FileKB < 0 || p.FileKB > 16384 || p.Files < -1 || p.Files > 256 || p.Rate < 0 || p.Rate > 100000 || p.Burst < 0 || p.Burst > 100000 || p.BanSeconds < 1 || p.BanSeconds > 86400 || len(p.Extensions) > 128 {
+		if !nameOK.MatchString(name) || (p.Mode != "off" && p.Mode != "block" && p.Mode != "observe") || p.BodyKB < 1 || p.BodyKB > 16384 || p.FileKB < 0 || p.FileKB > 16384 || p.Files < -1 || p.Files > 256 || p.Rate < 0 || p.Rate > 100000 || p.Burst < 0 || p.Burst > 100000 || p.BanSeconds < 1 || p.BanSeconds > 86400 || len(p.Extensions) > 128 {
 			return ErrInvalid
 		}
 		switch p.OnLimit {
@@ -130,9 +112,6 @@ func (c Config) validate() error {
 			if !nameOK.MatchString(ext) {
 				return ErrInvalid
 			}
-		}
-		if p.Bundle != "" && !digestOK.MatchString(p.Bundle) {
-			return ErrBundle
 		}
 	}
 	validSite := func(s string) bool {
@@ -152,7 +131,7 @@ func (c Config) validate() error {
 		seen[key] = true
 	}
 	for _, x := range c.Exceptions {
-		if !validSite(x.Site) || !pathOK.MatchString(x.Path) || !methodOK.MatchString(x.Method) || !argOK.MatchString(x.Arg) || x.Rule < 910000 || x.Rule >= 949000 {
+		if !validSite(x.Site) || !pathOK.MatchString(x.Path) || !methodOK.MatchString(x.Method) || !argOK.MatchString(x.Arg) || !knownRule(x.Rule) {
 			return ErrInvalid
 		}
 	}
@@ -219,20 +198,6 @@ func (c Config) resolve(site, path, method string) (string, string) {
 		}
 	}
 	return name, scope
-}
-
-// 不将任意业务值拼进 SecLang；只允许受限字符集、固定范围的规则编号和参数名。
-func (c Config) directives(p Profile) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "SecRuleEngine On\nSecAuditEngine Off\nSecResponseBodyAccess Off\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\n", p.BodyKB*1024, min(131072, p.BodyKB*1024))
-	fmt.Fprintf(&b, `SecAction "id:11000,phase:1,pass,nolog,setvar:tx.blocking_paranoia_level=%d,setvar:tx.detection_paranoia_level=%d,setvar:tx.inbound_anomaly_score_threshold=%d"`+"\n", p.Level, p.Level, p.Threshold)
-	for i, x := range c.Exceptions {
-		fmt.Fprintf(&b, `SecRule SERVER_NAME "@streq %s" "id:%d,phase:1,pass,nolog,chain"
-SecRule REQUEST_METHOD "@streq %s" "chain"
-SecRule REQUEST_FILENAME "@streq %s" "ctl:ruleRemoveTargetById=%d;ARGS:%s"
-`, x.Site, 11100+i, x.Method, x.Path, x.Rule, x.Arg)
-	}
-	return b.String()
 }
 
 // 同一优先级同时用于 Nginx 离线分流和在线引擎。长前缀优先，同长度具体方法优先。

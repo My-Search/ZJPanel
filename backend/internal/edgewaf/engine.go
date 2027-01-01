@@ -21,8 +21,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/corazawaf/coraza/v3"
-	"github.com/corazawaf/coraza/v3/types/variables"
 	"github.com/oschwald/maxminddb-golang"
 )
 
@@ -49,7 +47,6 @@ type compiledRule struct {
 
 type Engine struct {
 	config  Config
-	engines map[string]coraza.WAF
 	rules   []compiledRule
 	asn     *maxminddb.Reader
 	country *maxminddb.Reader
@@ -58,36 +55,13 @@ type Engine struct {
 }
 
 func Compile(dir string, c Config) (*Engine, error) {
+	c.dropLegacyExceptions()
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	e := &Engine{config: c, engines: map[string]coraza.WAF{}}
+	e := &Engine{config: c}
 	if _, err := rand.Read(e.key[:]); err != nil {
 		return nil, err
-	}
-	cache := map[string]coraza.WAF{}
-	for _, name := range c.activeProfiles() {
-		p := c.Profiles[name]
-		directives := c.directives(p)
-		key := p.Bundle + directives
-		if cached := cache[key]; cached != nil {
-			e.engines[name] = cached
-			continue
-		}
-		// 限制不同 CRS 实例数，避免策略组合导致单次发布占用过多内存。
-		if len(cache) >= 8 {
-			return nil, ErrInvalid
-		}
-		root, err := rulesFS(dir, p.Bundle)
-		if err != nil {
-			return nil, err
-		}
-		w, err := coraza.NewWAF(coraza.NewWAFConfig().WithRootFS(root).WithDirectives("Include @coraza.conf-recommended\nInclude @crs-setup.conf.example\n" + directives + "Include @owasp_crs/*.conf\n"))
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrBundle, err)
-		}
-		cache[key] = w
-		e.engines[name] = w
 	}
 	for _, r := range c.Rules {
 		if r.Disabled {
@@ -210,7 +184,7 @@ func (r compiledRule) matches(q Request, src sourceInfo, now time.Time) bool {
 }
 
 // 只根据本机回传的 server_name 选择策略，不信任客户端 Host。GET 验证仅证明浏览器可交互，
-// 不对 API/POST 进行跳转，也不豁免后续 CRS 检查。
+// 不对 API/POST 进行跳转，也不豁免后续精确检测。
 func (e *Engine) proof(q Request, period int64) string {
 	h := hmac.New(sha256.New, e.key[:])
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d", q.Site, q.IP, q.Headers.Get("User-Agent"), period)
@@ -303,62 +277,27 @@ func (e *Engine) Evaluate(q Request, now time.Time) Decision {
 	if reason := inspectFiles(q, p); reason != "" {
 		return finish("deny", reason)
 	}
-	tx := e.engines[name].NewTransaction()
-	defer tx.Close()
-	tx.ProcessConnection(q.IP, q.Port, q.ServerIP, q.ServerPort)
-	tx.ProcessURI(q.URI, q.Method, q.Protocol)
-	tx.SetServerName(q.Site)
-	for k, values := range q.Headers {
-		for _, v := range values {
-			tx.AddRequestHeader(k, v)
-		}
-	}
-	intr := tx.ProcessRequestHeaders()
-	if intr == nil && len(q.Body) > 0 {
-		var err error
-		intr, _, err = tx.WriteRequestBody(q.Body)
-		if err != nil {
-			return finish("deny", "parse")
-		}
-	}
-	if intr == nil {
-		var err error
-		intr, err = tx.ProcessRequestBody()
-		if err != nil {
-			return finish("deny", "parse")
-		}
-	}
-	for _, match := range tx.MatchedRules() {
-		id := match.Rule().ID()
-		// MatchedRules 还包含初始化、变量赋值、跳过未启用 PL 等 nolog 控制规则。
-		// Coraza v3 的具体匹配结果提供 Log()，公共接口到 v4 才会声明它。
-		logged, ok := match.(interface{ Log() bool })
-		if id == 0 || (intr == nil || intr.RuleID != id) && (!ok || !logged.Log()) {
+	for _, h := range inspectRequest(q) {
+		if e.config.excepted(q, h) {
 			continue
 		}
-		if len(ev.RuleIDs) < 512 {
-			ev.RuleIDs += strconv.Itoa(id) + ","
+		if h.Rule != 0 {
+			ev.RuleIDs = strconv.Itoa(h.Rule)
+			ev.Rule = h.Rule
+			ev.Param = h.Param
 		}
-		for _, data := range match.MatchedDatas() {
-			if id == 949110 {
-				if n, err := strconv.Atoi(data.Value()); err == nil {
-					ev.Score = n
-				}
-			}
-			if ev.Param == "" && id >= 910000 && id < 949000 && (data.Variable() == variables.Args || data.Variable() == variables.ArgsGet || data.Variable() == variables.ArgsPost) && argOK.MatchString(data.Key()) {
-				ev.Param = data.Key()
-				ev.Rule = id
-			}
-		}
-	}
-	ev.RuleIDs = strings.TrimSuffix(ev.RuleIDs, ",")
-	if intr != nil {
-		return finish("deny", "crs")
-	}
-	if ev.RuleIDs != "" && ev.Reason == "" {
-		return finish("log", "crs")
+		return finish("deny", h.Reason)
 	}
 	return Decision{Event: ev}
+}
+
+func (c Config) excepted(q Request, h Hit) bool {
+	for _, x := range c.Exceptions {
+		if x.Site == q.Site && x.Method == strings.ToUpper(q.Method) && x.Path == q.Path && x.Rule == h.Rule && x.Arg == h.Param {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectFiles(q Request, p Profile) string {

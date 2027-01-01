@@ -17,8 +17,6 @@ func edgeError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, edgewaf.ErrOffline):
 		status, key = 503, "offline"
-	case errors.Is(err, edgewaf.ErrBundle):
-		status, key = 400, "bundle"
 	case errors.Is(err, edgewaf.ErrStale):
 		status, key = 409, "stale"
 	case errors.Is(err, edgewaf.ErrInvalid):

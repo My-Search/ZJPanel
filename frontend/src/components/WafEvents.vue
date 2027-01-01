@@ -31,8 +31,7 @@
         <a-descriptions-item label="ID">{{ selected.id }}</a-descriptions-item>
         <a-descriptions-item :label="t('edge.site')">{{ selected.site }} · {{ selected.ip }}</a-descriptions-item>
         <a-descriptions-item :label="t('waf.column.request')"><span class="path">{{ selected.method }} {{ selected.path }}</span></a-descriptions-item>
-        <a-descriptions-item :label="t('edge.score')">{{ selected.score || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="CRS ID">{{ selected.ruleIds || '—' }}</a-descriptions-item>
+        <a-descriptions-item :label="t('edge.ruleId')">{{ selected.ruleIds || '—' }}</a-descriptions-item>
         <a-descriptions-item :label="t('edge.arg')">{{ selected.param || '—' }}</a-descriptions-item>
         <a-descriptions-item v-if="selected.banUntil && !selected.banUntil.startsWith('0001')" :label="t('edge.until')">{{ fmtDateTime(selected.banUntil) }}</a-descriptions-item>
       </a-descriptions>

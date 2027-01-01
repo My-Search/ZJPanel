@@ -38,8 +38,6 @@ type View struct {
 	Health
 	Config  Config                `json:"config"`
 	History []Revision            `json:"history"`
-	Bundled string                `json:"bundled"`
-	Bundles []string              `json:"bundles"`
 	Sites   []nginx.SiteFileState `json:"sites"`
 }
 
@@ -54,6 +52,7 @@ func (s *Store) current() (uint, Config, error) {
 	}
 	var c Config
 	err = json.Unmarshal(r.Data, &c)
+	c.dropLegacyExceptions()
 	return r.ID, c, err
 }
 func (s *Store) Version(id uint) (Config, error) {
@@ -66,7 +65,20 @@ func (s *Store) Version(id uint) (Config, error) {
 		return c, ErrInvalid
 	}
 	err := json.Unmarshal(r.Data, &c)
+	c.dropLegacyExceptions()
 	return c, err
+}
+
+// 旧版本发布的 CRS 规则例外已不对应任何精确检测规则；保留会让下一次自动保存校验失败，
+// 因此读取时丢弃，下一次发布自然清理。
+func (c *Config) dropLegacyExceptions() {
+	kept := make([]Exception, 0, len(c.Exceptions))
+	for _, x := range c.Exceptions {
+		if knownRule(x.Rule) {
+			kept = append(kept, x)
+		}
+	}
+	c.Exceptions = kept
 }
 
 func command(socket, cmd string, timeout time.Duration) (string, error) {
@@ -95,7 +107,7 @@ func (m *Manager) warm(id uint) error {
 	case "invalid":
 		return ErrInvalid
 	default:
-		return ErrBundle
+		return ErrDeploy
 	}
 }
 
@@ -116,8 +128,6 @@ func (m *Manager) View() (View, error) {
 	if err = m.db.Select("id, created_at").Where("published = ?", true).Order("id desc").Limit(50).Find(&v.History).Error; err != nil {
 		return v, err
 	}
-	v.Bundled = Bundled
-	v.Bundles = bundles(m.dir)
 	v.Health = m.health(v.Revision, v.Config)
 	return v, nil
 }

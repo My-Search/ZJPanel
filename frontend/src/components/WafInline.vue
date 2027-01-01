@@ -32,13 +32,8 @@
               <a-form-item :label="t('edge.mode')">
                 <a-select v-model:value="profile.mode" :options="options(['off','observe','block'])" />
               </a-form-item>
-              <a-form-item :label="t('edge.level')">
-                <a-select v-model:value="profile.level" :options="[1,2,3,4].map(value => ({ value, label: t('edge.level'+value) }))" />
-              </a-form-item>
-              <a-form-item :label="t('edge.threshold')">
-                <a-input-number v-model:value="profile.threshold" :min="1" :max="100" />
-              </a-form-item>
             </a-form>
+            <div v-if="profile" class="dim detect-note">{{ t('edge.detectSummary') }}</div>
           </a-card>
         </a-col>
         <a-col :xs="24" :lg="12">
@@ -69,7 +64,7 @@
             <a-select v-model:value="x.site" :options="domainNames" show-search />
             <a-input v-model:value="x.method" placeholder="POST" />
             <a-input v-model:value="x.path" :placeholder="t('edge.path')" />
-            <a-input-number v-model:value="x.rule" :min="910000" :max="948999" placeholder="CRS ID" />
+            <a-input-number v-model:value="x.rule" :min="910100" :max="910240" :placeholder="t('edge.ruleId')" />
             <a-input v-model:value="x.arg" :placeholder="t('edge.arg')" />
             <a-button danger type="text" @click="draft.exceptions.splice(i, 1)">{{ t('common.remove') }}</a-button>
           </div>
@@ -151,6 +146,7 @@ watch(() => props.active, on => {
 .tools > .ant-input, .tools > .ant-select { width: 165px; max-width: 100%; }
 .tools .push { margin-inline-start: auto; }
 .dim { font-size: 12px; color: var(--color-slate); overflow-wrap: anywhere; }
+.detect-note { margin-top: 8px; line-height: 1.6; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 @media (max-width: 767px) {
   .tools > .ant-input, .tools > .ant-select { width: 100%; }

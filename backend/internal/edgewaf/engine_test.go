@@ -25,44 +25,92 @@ func policy() Config {
 	c.Sites["a.example.org"] = "live"
 	return c
 }
-func TestCRSLifecycle(t *testing.T) {
+func TestPreciseDetection(t *testing.T) {
 	c := policy()
 	c.Routes = []Route{{"a.example.org", "/observe", "", "standard"}, {"a.example.org", "/ignore", "", "off"}}
-	c.Exceptions = []Exception{{"a.example.org", "/editor", "POST", 941100, "text"}}
+	c.Exceptions = []Exception{{"a.example.org", "/editor", "POST", RuleSQLi, "text"}}
 	e, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	q := sample()
 	now := time.Now()
-	if d := e.Evaluate(q, now); d.Code != 0 || d.Event.Outcome != "allow" {
-		t.Fatalf("normal: %+v", d)
+	run := func(method, target, contentType string, body []byte) Decision {
+		t.Helper()
+		q := sample()
+		q.Method = method
+		q.URI = target
+		q.Path = target
+		if i := strings.IndexByte(target, '?'); i >= 0 {
+			q.Path = target[:i]
+		}
+		if contentType != "" {
+			q.Headers.Set("Content-Type", contentType)
+			q.Body = body
+		}
+		return e.Evaluate(q, now)
 	}
-	q.Method = "POST"
-	q.Headers.Set("Content-Type", "application/json")
-	q.Body = []byte(`{"title":"hello"}`)
-	q.Headers.Set("Content-Length", strconv.Itoa(len(q.Body)))
-	if d := e.Evaluate(q, now); d.Code != 0 || d.Event.Outcome != "allow" {
-		t.Fatalf("JSON: %+v", d)
+	allow := []struct {
+		name, method, target, contentType, body string
+	}{
+		{"normal query", "GET", "/products?lang=zh-CN&page=2&q=system+design", "", ""},
+		{"select words in search", "GET", "/products?q=select+title+from+book", "", ""},
+		{"quotes and code words in search", "GET", "/products?q=O%27Reilly+%22hello%22+%3Cvector%3E+C%2B%2B", "", ""},
+		{"chat JSON with SQL and HTML text", "POST", "/v1/chat/completions", "application/json", `{"messages":[{"role":"user","content":"请解释 SQL 注入 ' OR 1=1 --、DROP TABLE users 和 <script>alert(1)</script>"}]}`},
+		{"JSON with BOM", "POST", "/api/chat", "application/json", "\xef\xbb\xbf{\"ok\":true}"},
+		{"login form password id", "POST", "/login.php", "application/x-www-form-urlencoded", "pass=id&user=alice"},
+		{"backslash in ordinary path", "GET", "/files/a%5Cb", "", ""},
+		{"JSON code sample", "POST", "/api/chat", "application/json; charset=utf-8", `{"content":"Runtime.getRuntime().exec(\"ls\"); ../../etc/passwd; ;cat /etc/passwd"}`},
 	}
-	q.Body = []byte(`{"unfinished":`)
-	q.Headers.Set("Content-Length", strconv.Itoa(len(q.Body)))
-	if d := e.Evaluate(q, now); d.Code == 0 || d.Event.Outcome != "requested" {
-		t.Fatalf("invalid JSON: %+v", d)
+	for _, tc := range allow {
+		if d := run(tc.method, tc.target, tc.contentType, []byte(tc.body)); d.Code != 0 || d.Event.Outcome != "allow" {
+			t.Fatalf("%s: %+v", tc.name, d)
+		}
 	}
-	q.Path = "/observe"
-	if d := e.Evaluate(q, now); d.Code != 0 || d.Event.Outcome != "observe" {
+	block := []struct {
+		name, method, target, contentType, body string
+		rule                                    int
+		param, reason                           string
+	}{
+		{"dangerous method", "TRACE", "/products", "", "", RuleDangerousMethod, "", "bad_method"},
+		{"encoded traversal", "GET", "/download/%2e%2e/%2e%2e/etc/passwd", "", "", RulePathTraversal, "", "traversal"},
+		{"sensitive file", "GET", "/.env", "", "", RuleSensitivePath, "", "sensitive_path"},
+		{"SQLi query", "GET", "/products?id=1%27+OR+1%3D1--", "", "", RuleSQLi, "id", "sqli"},
+		{"SQLi union", "GET", "/search?q=1+UNION+SELECT+username,password+FROM+users", "", "", RuleSQLi, "q", "sqli"},
+		{"XSS query", "GET", "/search?q=%3Cscript%3Ealert(1)%3C/script%3E", "", "", RuleXSS, "q", "xss"},
+		{"RCE query", "GET", "/api?x=;cat+/etc/passwd", "", "", RuleRCE, "x", "rce"},
+		{"LFI query", "GET", "/download?file=../../etc/passwd", "", "", RuleLFI, "file", "lfi"},
+		{"webshell probe", "POST", "/upload.php?cmd=whoami", "", "", RuleWebshell, "cmd", "webshell"},
+		{"malformed JSON", "POST", "/api/chat", "application/json", `{"unfinished":`, 0, "", "parse"},
+	}
+	for _, tc := range block {
+		d := run(tc.method, tc.target, tc.contentType, []byte(tc.body))
+		if d.Code != 403 || d.Event.Outcome != "requested" || d.Event.Reason != tc.reason || d.Event.Rule != tc.rule || d.Event.Param != tc.param {
+			t.Fatalf("%s: %+v", tc.name, d)
+		}
+	}
+	// 观察与关闭路由：命中只记录不拦截，关闭完全不产生事件。
+	d := run("POST", "/observe", "application/json", []byte(`{"unfinished":`))
+	if d.Code != 0 || d.Event.Outcome != "observe" || d.Event.Reason != "parse" {
 		t.Fatalf("observe: %+v", d)
 	}
-	q.Path = "/ignore"
-	if d := e.Evaluate(q, now); d.Code != 0 || d.Event.Outcome != "" {
+	d = run("POST", "/ignore", "application/json", []byte(`{"unfinished":`))
+	if d.Code != 0 || d.Event.Outcome != "" {
 		t.Fatalf("off: %+v", d)
 	}
-	q = sample()
-	q.Method = "TRACE"
-	if d := e.Evaluate(q, now); d.Code != 403 || d.Event.Score < 5 || !strings.Contains(d.Event.RuleIDs, "911100") {
-		t.Fatalf("CRS method policy: %+v", d)
+	// 参数级例外只放行精确的站点、方法、路径、规则和参数组合。
+	form := []byte("text=1%27+OR+%271%27%3D%271&other=1%27+OR+%271%27%3D%271")
+	d = run("POST", "/editor", "application/x-www-form-urlencoded", form)
+	if d.Code != 403 || d.Event.Rule != RuleSQLi || d.Event.Param != "other" {
+		t.Fatalf("exception must not cover sibling param: %+v", d)
+	}
+	d = run("POST", "/editor", "application/x-www-form-urlencoded", []byte("text=1%27+OR+%271%27%3D%271"))
+	if d.Code != 0 || d.Event.Outcome != "allow" {
+		t.Fatalf("exact exception: %+v", d)
+	}
+	d = run("POST", "/other", "application/x-www-form-urlencoded", []byte("text=1%27+OR+%271%27%3D%271"))
+	if d.Code != 403 || d.Event.Rule != RuleSQLi {
+		t.Fatalf("exception must not leak to path: %+v", d)
 	}
 }
 

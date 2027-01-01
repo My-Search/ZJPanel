@@ -2,15 +2,15 @@ import { expect, test } from '@playwright/test'
 
 const site = 'docs.example.org'
 const standard = {
-  mode: 'observe', level: 1, threshold: 5, bodyKB: 1024, fileKB: 0, files: -1, extensions: [],
-  rate: 0, burst: 15, banSeconds: 60, onLimit: 'limit', adaptive: false, bundle: '',
+  mode: 'observe', bodyKB: 1024, fileKB: 0, files: -1, extensions: [],
+  rate: 0, burst: 15, banSeconds: 60, onLimit: 'limit', adaptive: false,
 }
 const config = {
   default: 'standard', profiles: { standard }, sites: {},
   routes: [], groups: {}, rules: [], exceptions: [],
 }
 const state = {
-  config, revision: 2, running: 2, ready: true, active: true, configured: true, bundled: '4.25.0', bundles: [], sites: [{ domain: site }],
+  config, revision: 2, running: 2, ready: true, active: true, configured: true, sites: [{ domain: site }],
   worker: { online: true, queue: 0, errors: 0, lastMicros: 122 }, history: [],
 }
 const api: Record<string, unknown> = {
@@ -29,8 +29,8 @@ for (const width of [1366, 390]) {
     let revision = 2
     let conflictNext = false
     const event = {
-      id: 'demo', site, ruleIds: '941100,949110', rule: 941100, param: 'title', path: '/demo', method: 'POST',
-      ip: '192.0.2.1', time: '2026-11-01T00:00:00Z', profile: 'standard', revision: 2, reason: 'crs',
+      id: 'demo', site, ruleIds: '910200', rule: 910200, param: 'title', path: '/demo', method: 'POST',
+      ip: '192.0.2.1', time: '2026-11-01T00:00:00Z', profile: 'standard', revision: 2, reason: 'sqli',
       outcome: 'requested', status: 403, review: '',
     }
     page.on('pageerror', e => errors.push(e.message))
@@ -73,12 +73,12 @@ for (const width of [1366, 390]) {
     await expect(page.getByText('运行明细')).toHaveCount(0)
     // 规则例外默认收纳
     await expect(page.getByPlaceholder('参数名')).toHaveCount(0)
-    // 改阈值后自动保存生效（无发布按钮）
-    const threshold = page.locator('.ant-input-number-input').first()
-    await threshold.fill('6')
+    // 改 CC 限速后自动保存生效（无发布按钮）
+    const rate = page.locator('.ant-input-number-input').first()
+    await rate.fill('10')
     await expect.poll(() => writes.length).toBe(1)
     expect(writes[0].revision).toBe(2)
-    expect(Number(writes[0].config.profiles.standard.threshold)).toBe(6)
+    expect(Number(writes[0].config.profiles.standard.rate)).toBe(10)
     expect(writes[0].config.exceptions).toEqual([])
     expect(writes[0].config.days).toBeUndefined()
     // 「防护日志」是下拉 Tab：实时防护日志里直接标记误报
@@ -91,17 +91,17 @@ for (const width of [1366, 390]) {
     // 例外落在同一份配置上并自动保存
     await expect.poll(() => writes.length).toBe(2)
     expect(writes[1].revision).toBe(3)
-    expect(writes[1].config.exceptions).toEqual([{ site, method: 'POST', path: '/demo', rule: 941100, arg: 'title' }])
+    expect(writes[1].config.exceptions).toEqual([{ site, method: 'POST', path: '/demo', rule: 910200, arg: 'title' }])
     await page.getByRole('tab', { name: '实时防护', exact: true }).click()
     await expect(page.getByText('参数级例外 (1)')).toBeVisible()
     await expect(page.getByPlaceholder('参数名')).toHaveValue('title')
     await expect(page.getByPlaceholder('精确路径')).toHaveValue('/demo')
     // 另一窗口抢先发布：自动保存冲突时提示刷新并保留当前修改
     conflictNext = true
-    await threshold.fill('7')
+    await rate.fill('11')
     await expect.poll(() => writes.length).toBe(3)
     await expect(page.getByText(/已有新策略发布/)).toBeVisible()
-    await expect(threshold).toHaveValue('7')
+    await expect(rate).toHaveValue('11')
     expect(errors).toEqual([])
   })
 }
