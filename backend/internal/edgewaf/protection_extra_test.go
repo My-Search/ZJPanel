@@ -359,7 +359,7 @@ func TestChallengeProof(t *testing.T) {
 	q.URI = "/verify"
 	q.Path = "/verify"
 	d := e.Evaluate(q, now)
-	if d.Code != 429 || d.Proof == "" || d.Event.Reason != "custom" {
+	if d.Code != 403 || d.Mitigation != "challenge" || d.Proof == "" || d.Event.Reason != "custom" {
 		t.Fatalf("challenge response: %+v", d)
 	}
 	token := d.Proof

@@ -152,6 +152,7 @@ func (e *Engine) solve(q Request, now time.Time) string {
 		return ""
 	}
 	e.captchas.cleared(binding)
+	e.clearVerification(q)
 	return e.captchaCookie(q, now.Unix()/300)
 }
 
@@ -191,6 +192,7 @@ func (e *Engine) solveChallenge(q Request, now time.Time, value string) string {
 	if !valid || fnv1a32(token+":"+nonce)&(1<<challengeBits-1) != 0 {
 		return ""
 	}
+	e.clearVerification(q)
 	return token
 }
 

@@ -202,7 +202,7 @@ http {
 	send(a, "/normal", "", 200)
 	send(a, "/closed", "", 403)
 	send(b, "/closed", "", 200)
-	send(a, "/verify", "", 429)
+	send(a, "/verify", "", 403)
 	send(a, "/normal", `{"field":"`+strings.Repeat("a", 10000)+`"}`, 200)
 	send(a, "/normal", `{"unfinished":`, 403)
 	send(a, "/mixed", `{"unfinished":`, 200)
@@ -469,12 +469,28 @@ http {
 			t.Fatal(err)
 		}
 		if path == "/human" {
-			if resp.StatusCode != 429 || reached.Load() != before || !strings.Contains(string(data), "data:image/png;base64,") {
-				t.Fatalf("captcha: status=%d bytes=%d", resp.StatusCode, len(data))
+			if resp.StatusCode != 403 || resp.Header.Get("X-Zjp-Mitigated") != "captcha" || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") ||
+				reached.Load() != before || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "ZJPanel") {
+				t.Fatalf("captcha: status=%d headers=%v bytes=%d", resp.StatusCode, resp.Header, len(data))
 			}
 		} else if resp.StatusCode != 200 || reached.Load() != before+1 || string(data) != "SQLSTATE[12345]" || resp.Header.Get("Set-Cookie") != "theme=blue; Path=/" || !slices.Equal(resp.Header.Values("X-Content-Type-Options"), []string{"nosniff", "nosniff"}) {
 			t.Fatal("response changed")
 		}
+	}
+	req, _ := http.NewRequest("GET", "http://127.0.0.1:8080/human", nil)
+	req.Host = a
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 403 || !strings.Contains(string(data), `<html lang="en">`) || !strings.Contains(string(data), "Verify you are human") {
+		t.Fatalf("captcha language negotiation: status=%d lang-en=%t", resp.StatusCode, strings.Contains(string(data), `<html lang="en">`))
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(30 * time.Millisecond) {
 		var events []Event
@@ -563,6 +579,83 @@ http {
 	}
 	if health, err := manager.Health(); err != nil || !health.Ready || health.Revision != lastID {
 		t.Fatalf("location health: %+v %v", health, err)
+	}
+	// CC 超限的交互验证对任何请求类型返回 403 验证页与明确响应头；验证通过前持续要求验证。
+	cc := liveB
+	cc.Profiles = maps.Clone(liveB.Profiles)
+	liveCC := cc.Profiles["live"]
+	liveCC.Rate, liveCC.Burst, liveCC.OnLimit = 1, 0, "challenge"
+	cc.Profiles["live"] = liveCC
+	lastID, err = manager.Publish(lastID, cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ccGet := func(path, accept string, headers map[string]string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = a
+		req.Header.Set("Accept", accept)
+		req.Header.Set("X-Real-IP", "192.0.2.3")
+		req.Header.Set("User-Agent", "ZJPanelChallengeTest/1.0")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(data)
+	}
+	if resp, _ := ccGet("/normal", "text/html", nil); resp.StatusCode != 200 {
+		t.Fatalf("CC first request: %d", resp.StatusCode)
+	}
+	resp, body := ccGet("/normal?over=1", "application/json", nil)
+	if resp.StatusCode != 403 || resp.Header.Get("X-Zjp-Mitigated") != "challenge" ||
+		!strings.Contains(resp.Header.Get("Content-Type"), "text/html") || !strings.Contains(body, "ZJPanel") || !strings.Contains(body, "<svg") {
+		t.Fatalf("CC over-limit page: status=%d headers=%v bytes=%d", resp.StatusCode, resp.Header, len(body))
+	}
+	const marker = "var token = '"
+	startPos := strings.Index(body, marker)
+	if startPos < 0 {
+		t.Fatal("challenge token missing from page")
+	}
+	rest := body[startPos+len(marker):]
+	tokenEnd := strings.IndexByte(rest, '\'')
+	if tokenEnd <= 0 {
+		t.Fatal("challenge token truncated")
+	}
+	token := rest[:tokenEnd]
+	// 等待令牌桶恢复后仍必须持续要求验证，证明待验证状态已生效。
+	time.Sleep(1100 * time.Millisecond)
+	if resp, body := ccGet("/normal", "application/json", nil); resp.StatusCode != 403 || resp.Header.Get("X-Zjp-Mitigated") != "challenge" || !strings.Contains(body, "ZJPanel") {
+		t.Fatalf("pending challenge lost: status=%d headers=%v", resp.StatusCode, resp.Header)
+	}
+	var valid string
+	for nonce := uint64(0); nonce < 1<<24; nonce++ {
+		value := token + ":" + strconv.FormatUint(nonce, 10)
+		if fnv1a32(value)&(1<<challengeBits-1) == 0 {
+			valid = value
+			break
+		}
+	}
+	resp, _ = ccGet("/normal", "text/html", map[string]string{"X-Zjp-Challenge": valid})
+	if resp.StatusCode != 204 {
+		t.Fatalf("challenge solve: status=%d", resp.StatusCode)
+	}
+	cookie := strings.SplitN(resp.Header.Get("Set-Cookie"), ";", 2)[0]
+	if !strings.HasPrefix(cookie, "zjp_verified=") {
+		t.Fatalf("challenge cookie missing: %q", resp.Header.Get("Set-Cookie"))
+	}
+	if resp, _ := ccGet("/normal", "text/html", map[string]string{"Cookie": cookie}); resp.StatusCode != 200 {
+		t.Fatalf("verified request rejected: %d", resp.StatusCode)
 	}
 	if _, err := manager.Publish(lastID, Defaults()); err != nil {
 		t.Fatal(err)

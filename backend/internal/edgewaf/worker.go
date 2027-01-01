@@ -319,12 +319,19 @@ func (w *worker) handle(conn net.Conn) {
 		d.Event.ID = rand.Text()
 	}
 	w.enqueue(d.Event)
-	if d.Captcha != "" {
-		fmt.Fprintln(conn, "captcha", d.Event.ID, d.Captcha)
+	if d.Mitigation != "" {
+		payload := d.Proof
+		if d.Mitigation == "captcha" {
+			payload = d.Captcha
+		}
+		if payload == "" {
+			payload = "-"
+		}
+		fmt.Fprintln(conn, "verify", d.Mitigation, d.Event.ID, payload)
 	} else if d.Code == 0 && (p.ResponseHeaders || p.ResponseKB > 0) {
 		fmt.Fprintln(conn, p.scanDirective())
 	} else {
-		fmt.Fprintf(conn, "%d %s %s\n", d.Code, d.Event.ID, d.Proof)
+		fmt.Fprintf(conn, "%d %s\n", d.Code, d.Event.ID)
 	}
 }
 

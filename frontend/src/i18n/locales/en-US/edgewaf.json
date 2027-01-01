@@ -24,7 +24,7 @@
     "limit": "Rate limit (429)",
     "challenge": "Browser interaction",
     "ban": "Temporary ban",
-    "rateHint": "Counted per site, path policy and source IP. Challenge only applies to HTML GET; others return 429.",
+    "rateHint": "Counted per site, path policy and source IP. Browser and image verification return a 403 challenge page for every request type and keep requiring verification for that policy until passed.",
     "all": "All",
     "exceptions": "Exceptions",
     "exact": "Argument exceptions",

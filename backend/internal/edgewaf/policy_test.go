@@ -75,14 +75,14 @@ func TestAccessOrderChallengeRateAndPreview(t *testing.T) {
 	}
 	q.IP = "192.0.2.2"
 	d := e.Evaluate(q, now)
-	if d.Code != 429 || d.Proof == "" {
+	if d.Code != 403 || d.Mitigation != "challenge" || d.Proof == "" {
 		t.Fatal("expected interactive challenge")
 	}
 	q.Headers.Set("Cookie", (&http.Cookie{Name: "zjp_verified", Value: d.Proof}).String())
 	if d = e.Evaluate(q, now); d.Code != 0 {
 		t.Fatal("verified request not released")
 	}
-	if d = e.Evaluate(q, now.Add(11*time.Minute)); d.Code != 429 {
+	if d = e.Evaluate(q, now.Add(11*time.Minute)); d.Code != 403 || d.Mitigation != "challenge" {
 		t.Fatal("expired proof accepted")
 	}
 	q = sample()

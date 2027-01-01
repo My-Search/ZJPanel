@@ -33,6 +33,7 @@ type Request struct {
 type Decision struct {
 	BodyInspected bool
 	Code          int
+	Mitigation    string
 	Proof         string
 	Captcha       string
 	Event         Event
@@ -58,6 +59,7 @@ type Engine struct {
 	groups         map[string][]netip.Prefix
 	bots           botWindow
 	captchas       captchaStore
+	verifications  verificationStore
 	captchaEnabled bool
 	reputation     reputationStore
 	key            [32]byte
@@ -232,8 +234,8 @@ func (r compiledRule) matches(q Request, src sourceInfo, now time.Time) bool {
 	return false
 }
 
-// 只根据本机回传的 server_name 选择策略，不信任客户端 Host。GET 验证仅证明浏览器可交互，
-// 不对 API/POST 进行跳转，也不豁免后续精确检测。
+// 只根据本机回传的 server_name 选择策略，不信任客户端 Host。交互验证仅证明浏览器可交互，
+// 不豁免后续精确检测；所有请求类型由验证页处理，不按方法或 Accept 分流。
 func (e *Engine) proof(q Request, period int64) string {
 	h := hmac.New(sha256.New, e.key[:])
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d", q.Site, q.IP, q.Headers.Get("User-Agent"), period)
@@ -287,15 +289,11 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 		}
 		switch action {
 		case "captcha":
-			d.Code = 429
-			if q.Method == "GET" && strings.Contains(q.Headers.Get("Accept"), "text/html") {
-				d.Captcha = e.newCaptcha(q, now)
-			}
+			d.Code, d.Mitigation = 403, "captcha"
+			d.Captcha = e.newCaptcha(q, now)
 		case "challenge":
-			d.Code = 429
-			if q.Method == "GET" && strings.Contains(q.Headers.Get("Accept"), "text/html") {
-				d.Proof = e.checkBrowser(q, now)
-			}
+			d.Code, d.Mitigation = 403, "challenge"
+			d.Proof = e.checkBrowser(q, now)
 		case "limit":
 			d.Code = 429
 		case "ban":
@@ -322,6 +320,15 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 		ev.BanUntil = until
 		return finish("deny", "temporary_ban")
 	}
+	verification := e.verificationKey(q, name)
+	if action := e.verifications.action(verification, now); action != "" {
+		if p.Mode == "block" && e.needsProof(action, q, now) {
+			if d := finish(action, "rate"); d.Code != 0 {
+				return d
+			}
+		}
+		e.verifications.clear(verification)
+	}
 	if e.userLimited(q, p, group, now) {
 		action := "limit"
 		if p.OnLimit == "log" {
@@ -334,6 +341,9 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 	if limited && e.needsProof(p.OnLimit, q, now) {
 		d := finish(p.OnLimit, "rate")
 		if d.Code != 0 {
+			if d.Mitigation != "" {
+				e.verifications.set(verification, d.Mitigation, now)
+			}
 			return d
 		}
 	}
