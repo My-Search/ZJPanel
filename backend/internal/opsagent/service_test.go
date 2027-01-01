@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -144,8 +143,16 @@ func TestNestedCallToolGating(t *testing.T) {
 	if got := s.dispatch(context.Background(), sess, llmCall("c2", mcp.CallToolName, `{"name":"demo_read"}`)); got != `{"ok":true}` {
 		t.Fatalf("call_tool 调只读工具应成功，实际: %s", got)
 	}
-	if got := s.dispatch(context.Background(), sess, llmCall("c3", "demo_read", `{}`)); !strings.Contains(got, "收纳组") {
-		t.Fatalf("直调收纳组工具应返回引导，实际: %s", got)
+	if got := s.dispatch(context.Background(), sess, llmCall("c3", "demo_read", `{}`)); got != `{"ok":true}` {
+		t.Fatalf("直调收纳组只读工具应成功执行，实际: %s", got)
+	}
+	if got := s.dispatch(context.Background(), sess, llmCall("c4", "demo_write", `{}`)); got != observeBlocked {
+		t.Fatalf("observe 模式直调收纳组写工具也应被拦截，实际: %s", got)
+	}
+	for _, tool := range s.buildToolset(ModeAuto, false, false) {
+		if tool.Group != "" {
+			t.Fatalf("初始工具表不应包含收纳组工具: %s", tool.Name)
+		}
 	}
 }
 

@@ -151,7 +151,8 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 		fmt.Fprintf(&b, "- 站点（%d 个）：%s\n", len(siteDomains), strings.Join(siteDomains, ", "))
 	}
 
-	b.WriteString("\n# 域级运维工具（核心）\n")
+	b.WriteString("\n# 域级运维工具（默认收纳在工具组，按需使用）\n")
+	b.WriteString("以下大型域工具不在初始工具列表中，各自收纳在对应工具组里（组 key：app、site、cert、host、firewall、backup、portforward、mesh；实时防护精细策略在 waf 组，主机主动防御精细策略在 host_defense 组）。需要哪类能力时，先用 expand_tools({group: \"<组 key>\"}) 查看完整参数定义（省略 group 可列出全部收纳组），再按工具名直接调用或经 call_tool 调用；已知 action 与参数时也可直接调用，权限与确认门控完全相同。\n")
 	b.WriteString("- app_admin：应用（compose）域。list/scan 看应用（list 返回每条应用的关联网站 sites/siteCount、声明 hasDecl/declSiteCount）；import 导入应用并建站；add_site 给已有应用再加网站；adoptable/adopt 把已有网站关联到应用（不新建站点）；port_suggestions 看哪些发布端口还没有站点；decl 读声明文件；import_decl/sync_decl/write_decl 维护 zjpanel.json；refresh 重解析上游；action 启停（异步 job）；delete/restore 删除与恢复。\n")
 	b.WriteString("- 应用部署收尾（可选）：用 host_exec 手工部署 compose 项目（目录里 docker compose up）后，面板不会自动归属网站（需要处理时先 app_admin action=scan 同步记录）。\n")
 	b.WriteString("  · 是否建站/关联由用户决定：需要对外提供域名时，用 app_admin action=list 核对 siteCount，面板已有站点用 action=adoptable 找候选再 action=adopt，新建则用 action=import（新项目）或 action=add_site（已有项目）；不需要对外访问（纯内部服务）则无需处理。\n")
@@ -169,7 +170,7 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
 	b.WriteString("- cancel：终止后台命令/子代理。targets 同 await；不需要后台结果时必须显式终止，不能让任务悬空。\n")
 	b.WriteString("- host_exec：在主机上执行命令，三条通道自动选（Agent 托管主机由 Agent 本机执行、内置本机在面板进程内执行、其余主机走 SSH），对模型没有区别，也不需要先确认主机有没有 SSH 凭据。默认前台阻塞等待 60 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止；编译、镜像构建、全量测试等预计耗时的命令转后台后，await 时记得设置足够大的 timeoutSec（最大 600）减少轮询。需要指定解释器时传 shell=sh/bash/cmd/powershell，省略即目标平台默认。\n")
-	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具 + action。\n")
+	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具（组内工具）+ action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 
 	// 插件工具收纳组由注册表实时生成，新增/停用插件后 expand_tools 无参调用即可刷新。

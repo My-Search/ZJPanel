@@ -13,6 +13,7 @@ import (
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/llm"
+	"zjpanel/backend/internal/mcp"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/paneltz"
 )
@@ -126,7 +127,7 @@ func (s *Service) buildSubAgentToolset(typ string) []agentTool {
 		if strings.Contains(lower, "notify") || strings.HasPrefix(t.Name, "extmcp_") {
 			continue
 		}
-		if typ == SubAgentExplore && !subAgentExploreTool(t.Name) {
+		if typ == SubAgentExplore && !subAgentExploreTool(t.Name) && t.Name != mcp.ExpandToolsName && t.Name != mcp.CallToolName {
 			continue
 		}
 		out = append(out, t)
@@ -144,6 +145,12 @@ func subAgentExploreTool(name string) bool {
 }
 
 func (s *Service) subAgentToolAllowed(typ, name string) bool {
+	if name == mcp.ExpandToolsName || name == mcp.CallToolName {
+		return true
+	}
+	if typ == SubAgentExplore && subAgentExploreTool(name) {
+		return true
+	}
 	for _, t := range s.buildSubAgentToolset(typ) {
 		if t.Name == name {
 			return true

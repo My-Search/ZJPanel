@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"zjpanel/backend/internal/mcp"
@@ -69,14 +70,24 @@ func TestExternalMCPExposesBuiltinToolsExceptInteractiveOnes(t *testing.T) {
 	}
 	for _, want := range append([]string{
 		mcp.ExpandToolsName, mcp.CallToolName,
-		"app_admin", "site_admin", "cert_admin", "host_admin",
-		"firewall_admin", "backup_admin", "portforward_admin", "mesh_admin",
 		"read_file", "write_file", "edit_file", "panel_info",
-		"list_sites", // 旧工具仍保留在 /mcp 供外部兼容
+		"list_sites",
 	}, externalBuiltinToolNames...) {
 		if !visible[want] {
 			t.Errorf("外部 /mcp tools/list 缺少应可见工具: %s", want)
 		}
+	}
+	for _, grouped := range []string{
+		"app_admin", "site_admin", "cert_admin", "host_admin",
+		"firewall_admin", "backup_admin", "portforward_admin", "mesh_admin",
+	} {
+		if visible[grouped] {
+			t.Errorf("大型域工具应收纳进工具组，不应直接出现在 tools/list: %s", grouped)
+		}
+	}
+	siteExpand, err := reg.Get(mcp.ExpandToolsName).Handler(map[string]any{"group": "site"})
+	if err != nil || !strings.Contains(siteExpand, "site_admin") {
+		t.Fatalf("expand_tools(site) 应返回 site_admin 定义: err=%v body=%s", err, siteExpand)
 	}
 
 	// 3) expand_tools(group=all) 的展开清单覆盖全部已注册工具：内置能力带 inputSchema，

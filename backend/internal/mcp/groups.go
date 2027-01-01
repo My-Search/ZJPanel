@@ -99,10 +99,10 @@ func BuildGroupPrompt(reg *Registry) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("## 插件工具（默认收纳）\n")
-	b.WriteString("核心工具已直接出现在工具列表中，可直接调用，无需展开。只有插件工具需要先展开取定义：\n")
-	b.WriteString("1. 需要插件能力时，调用 expand_tools({ group: \"plugin:<插件ID>\" }) 取得该插件全部工具的名称、说明与参数 schema；\n")
-	b.WriteString("2. 再用 call_tool({ name: \"<插件ID>_<工具名>\", arguments: {...} }) 调用。\n")
+	b.WriteString("## 收纳工具组（默认收起，按需展开）\n")
+	b.WriteString("核心工具已直接出现在工具列表中，可直接调用。以下收纳组（插件组或系统功能组）需要先展开取定义：\n")
+	b.WriteString("1. 需要该组能力时，调用 expand_tools({ group: \"<下方组 key，如 plugin:<插件ID> 或 waf>\" }) 取得组内全部工具的名称、说明与参数 schema；\n")
+	b.WriteString("2. 再用 call_tool({ name: \"<完整工具名>\", arguments: {...} }) 调用。\n")
 	b.WriteString("当前收纳组：\n")
 	for _, g := range groups {
 		label := g.Label

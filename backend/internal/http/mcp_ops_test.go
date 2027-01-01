@@ -24,6 +24,9 @@ func TestMCPDomainToolsRegistered(t *testing.T) {
 		if tool.Legacy {
 			t.Fatalf("新域工具不应标记 Legacy: %s", name)
 		}
+		if tool.Group == "" || tool.GroupLabel == "" || tool.GroupSummary == "" {
+			t.Fatalf("大型域工具应配置收纳组 Group/Label/Summary: %s", name)
+		}
 	}
 
 	// 旧工具保留 /mcp 兼容，但内置 Agent 不再注入。

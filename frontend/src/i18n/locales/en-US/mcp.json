@@ -27,7 +27,7 @@
     },
     "tools": {
       "title": "Tool list",
-      "legacyNotice": "Core capabilities are consolidated into domain-level tools (action parameter). Call expand_tools(group=\"all\") to get the full tool list including plugin tools, then call_tool or invoke core tools directly.",
+      "legacyNotice": "Groups are collapsed by default. Click a group header to expand its tools, or search to auto-expand matches. Agents call expand_tools(group=\"<key>\") on demand, then invoke tools directly or via call_tool.",
       "owner": {
         "core": "Core",
         "plugin": "Plugin {owner}"
@@ -50,7 +50,17 @@
         "category": "Category",
         "actions": "Actions",
         "description": "Description"
-      }
+      },
+      "coreTitle": "Always-visible tools",
+      "coreHint": "These base tools appear directly in the initial agent toolset and /mcp tools/list, and can be called directly.",
+      "groupedTitle": "Collapsed tool groups (all collapsed by default)",
+      "searchPlaceholder": "Search group, tool, action, or description",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all",
+      "groupTagPlugin": "Plugin group",
+      "groupTagFeature": "Feature group",
+      "toolCount": "{count} tools",
+      "legacyTitle": "Legacy compatibility tools (collapsed by default)"
     },
     "groups": {
       "title": "Expandable tool groups",
@@ -69,7 +79,8 @@
       "toolName": "Tool name",
       "usagePrefix": "Call",
       "usageThen": "for all tool definitions, then",
-      "usageSuffix": "to invoke."
+      "usageSuffix": "to invoke.",
+      "groupKeyPlaceholder": "group key, e.g. site or plugin:cloudflare"
     }
   }
 }

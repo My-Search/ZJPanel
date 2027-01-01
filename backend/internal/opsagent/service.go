@@ -2069,7 +2069,7 @@ func (s *Service) execCall(id uint, sess *model.OpsAgentSession, ctx context.Con
 			args = innerArgs
 		}
 	}
-	spec, known := mcp.ResolveActionSpec(confirmTool.Actions, confirmTool.Mutating, confirmAction)
+	spec, known := mcp.ResolveToolActionSpec(confirmTool.Actions, confirmTool.Mutating, confirmTool.Destructive, confirmAction)
 	write := known && (spec.Mutating || spec.Destructive) && sess.DefenseMode != ModeObserve
 	if isBackgroundSession(sess) && !run.guard.allow(call, write) {
 		s.stopBudget(id)

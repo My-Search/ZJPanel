@@ -19,17 +19,18 @@ import (
 
 // agentTool 统一的工具表示：MCP 注册表工具 + 内建工具（记忆 / SSH 执行）+ 外部 MCP 工具。
 type agentTool struct {
-	Name     string
-	Desc     string
-	Schema   map[string]any
-	Mutating bool
-	Actions  map[string]mcp.ActionSpec
-	Category string
-	Group    string // 收纳组 key（plugin:<id>）；空 = 核心工具
-	Legacy   bool
-	Builtin  bool   // memory_* / host_exec
-	Source   string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
-	Server   string // 外部工具所属 Server（Source=ext）
+	Name        string
+	Desc        string
+	Schema      map[string]any
+	Mutating    bool
+	Destructive bool
+	Actions     map[string]mcp.ActionSpec
+	Category    string
+	Group       string // 收纳组 key（plugin:<id>）；空 = 核心工具
+	Legacy      bool
+	Builtin     bool   // memory_* / host_exec
+	Source      string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
+	Server      string // 外部工具所属 Server（Source=ext）
 }
 
 // observeBlocked observe 模式下对处置工具的拦截文案。
@@ -51,7 +52,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 			continue // 内建能力的对外 MCP 注册项；内置 Agent 用下面追加的会话级实现
 		}
 		if t.Group != "" {
-			continue // 插件工具按 plugin:<id> 组收纳，经 expand_tools / call_tool 按需使用
+			continue
 		}
 		if mode == ModeObserve {
 			if len(t.Actions) == 0 && t.Mutating {
@@ -63,7 +64,7 @@ func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTo
 		}
 		out = append(out, agentTool{
 			Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema),
-			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Source: "panel",
+			Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Source: "panel",
 		})
 	}
 	if s.ext != nil {
@@ -324,11 +325,6 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 	if tool.Legacy {
 		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
 	}
-	// 内置 Agent 不直接调用收纳组工具：工具表里已无这些名字，直调只可能是模型幻觉。
-	if tool.Group != "" {
-		return toolOutcome{Text: "该工具属于收纳组 " + tool.Group + "，请先调用 " +
-			mcp.ExpandToolsName + " 展开，再用 " + mcp.CallToolName + " 调用"}
-	}
 	return s.executePanelTool(ctx, sess, tool, toolArgs, "")
 }
 
@@ -353,7 +349,7 @@ func (s *Service) executePanelTool(ctx context.Context, sess *model.OpsAgentSess
 	if len(tool.Actions) > 0 {
 		action, _ = args["action"].(string)
 	}
-	spec, ok := mcp.ResolveActionSpec(tool.Actions, tool.Mutating, action)
+	spec, ok := mcp.ResolveToolActionSpec(tool.Actions, tool.Mutating, tool.Destructive, action)
 	if !ok {
 		return toolOutcome{Failed: true, Text: "错误: 未知 action " + action + "；可用动作见工具描述"}
 	}
@@ -485,7 +481,7 @@ func needsConfirm(mode string, t agentTool, action string) bool {
 	if mode != ModeConfirm {
 		return false
 	}
-	spec, ok := mcp.ResolveActionSpec(t.Actions, t.Mutating, action)
+	spec, ok := mcp.ResolveToolActionSpec(t.Actions, t.Mutating, t.Destructive, action)
 	if !ok {
 		return true // 未知动作先挂起，避免直接执行
 	}
@@ -505,7 +501,7 @@ func lookupTool(s *Service, name string) *agentTool {
 func agentToolOf(t *mcp.Tool) agentTool {
 	return agentTool{
 		Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema),
-		Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy,
+		Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy,
 		Source: "panel", Group: t.Group,
 	}
 }
@@ -532,7 +528,7 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		}
 		out = append(out, agentTool{
 			Name: t.Name, Desc: t.Description, Schema: t.InputSchema,
-			Mutating: t.Mutating, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
+			Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
 			Group: t.Group,
 		})
 	}

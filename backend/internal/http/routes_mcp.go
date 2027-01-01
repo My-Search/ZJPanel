@@ -1324,6 +1324,8 @@ func (s *Server) registerMCPTools() {
 	mcp.RegisterMetaTools(s.MCPReg)
 	s.markLegacyMCPTools()
 	s.registerMCPOpsTools()
+	s.registerWafMCPTools()
+	s.registerHostDefenseMCPTools()
 	// 内置运维 Agent 能力（记忆/知识库/子代理/host_exec/外部 MCP 管理）以无会话方式
 	// 注册给外部 /mcp 使用；todo_write / ask_user 是会话交互专用，不在此列。
 	if s.OpsAgent != nil {

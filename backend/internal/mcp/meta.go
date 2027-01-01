@@ -25,15 +25,14 @@ func MetaToolNames() []string {
 func RegisterMetaTools(reg *Registry) {
 	_ = reg.Register(&Tool{
 		Name: ExpandToolsName,
-		Description: "展开插件工具组：group=plugin:<插件ID> 返回组内工具的名称、说明与输入 schema。" +
-			"核心工具已直接出现在 tools/list 中，可直接调用，无需展开；没有插件工具时不要调用本工具。" +
-			"group 省略时仅列出当前已启用的插件组（group=core/all 仍兼容显式展开）。",
+		Description: "展开收纳的工具组：group 为组 key（插件组如 plugin:<插件ID>，或系统功能组如 waf），返回组内工具的名称、说明与输入 schema。" +
+			"核心工具已直接出现在 tools/list 中，可直接调用，无需展开。group 省略时列出当前全部可展开的收纳组（group=all 展开全部）。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"group": map[string]any{
 					"type":        "string",
-					"description": "插件组 key（plugin:<插件ID>）；省略则列出当前已启用的插件组。core/all 仅用于兼容显式展开",
+					"description": "收纳组 key（如 plugin:<插件ID> 或 waf）；省略则列出当前全部收纳组",
 				},
 			},
 			"additionalProperties": false,
@@ -46,16 +45,14 @@ func RegisterMetaTools(reg *Registry) {
 	})
 
 	_ = reg.Register(&Tool{
-		Name: CallToolName,
-		Description: "调用经 expand_tools 展开的插件工具（plugin:* 收纳组）。" +
-			"name 为插件工具完整名（如 cloudflare_create_dns_record），arguments 为参数对象。" +
-			"核心工具已直接出现在 tools/list 中，请直接调用，不要经 call_tool 中转。",
+		Name:        CallToolName,
+		Description: "调用经 expand_tools 展开的收纳组工具（如 plugin:* 插件组或 waf 功能组）。name 为完整工具名，arguments 为参数对象。核心工具已直接出现在 tools/list 中，请直接调用，不要经 call_tool 中转。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"name": map[string]any{
 					"type":        "string",
-					"description": "插件工具名（先用 expand_tools 取得定义）；核心工具直接调用，无需传到这里",
+					"description": "收纳组内工具完整名（先用 expand_tools 取得定义）",
 				},
 				"arguments": map[string]any{
 					"type":        "object",
@@ -99,7 +96,7 @@ func ResolveNested(reg *Registry, args map[string]any) (*Tool, map[string]any, e
 	}
 	t, resolved := reg.Resolve(name, inner)
 	if t == nil {
-		return nil, nil, fmt.Errorf("工具不存在: %s（核心工具见 tools/list；插件工具先调用 %s 展开）", name, ExpandToolsName)
+		return nil, nil, fmt.Errorf("工具不存在: %s（核心工具见 tools/list；收纳组工具先调用 %s 展开）", name, ExpandToolsName)
 	}
 	if t.Nested != nil {
 		return nil, nil, fmt.Errorf("不支持嵌套调用 %s", name)
@@ -115,7 +112,7 @@ func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 	group = strings.TrimSpace(group)
 	if group == "" {
 		groups := reg.GroupsLocalized(loc)
-		hint := "Use expand_tools({group:\"plugin:<plugin ID>\"}) for a plugin group, then call_tool. Core tools are already visible in tools/list and need no expansion."
+		hint := "Use expand_tools({group:\"<group key>\"}) with a group key from groups (plugin:<id> or waf), then call_tool. Directly visible tools need no expansion."
 		if len(groups) == 0 {
 			hint = "No plugin tool groups are enabled; core tools are already visible in tools/list and need no expansion."
 		}
@@ -142,7 +139,7 @@ func expandToolsHandler(reg *Registry, args map[string]any) (string, error) {
 				"ok":     false,
 				"error":  "Unknown tool group: " + group,
 				"groups": reg.GroupsLocalized(loc),
-				"hint":   "group must be a plugin group key from groups (e.g. plugin:cloudflare); core tools are already in tools/list. group=\"core\" / \"all\" remain accepted only for explicit expansion.",
+				"hint":   "group must be a group key from groups (e.g. plugin:cloudflare or waf); directly visible tools need no expansion.",
 			}), nil
 		}
 		label, summary = groupMeta(reg, group, loc)

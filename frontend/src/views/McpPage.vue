@@ -31,52 +31,49 @@
       </a-table>
     </a-card>
 
-    <a-card :title="t('mcp.tools.title')" size="small" style="margin-bottom: 12px">
-      <a-alert type="info" show-icon style="margin-bottom: 12px"
-        :message="t('mcp.tools.legacyNotice')" />
-      <a-table :data-source="tools" :columns="toolCols" size="small" row-key="name" :pagination="false" :scroll="{ x: 1000 }">
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'owner'">
-            <a-tag :color="record.owner === 'core' ? 'blue' : 'purple'">{{ record.owner === 'core' ? t('mcp.tools.owner.core') : t('mcp.tools.owner.plugin', { owner: record.owner }) }}</a-tag>
-          </template>
-          <template v-else-if="column.key === 'group'">
-            <a-tag v-if="record.group" color="orange">{{ record.group }}</a-tag>
-            <a-tag v-else color="default">{{ t('mcp.tools.group.alwaysVisible') }}</a-tag>
-          </template>
-          <template v-else-if="column.key === 'category'">
-            <a-tag>{{ record.category || t('mcp.tools.categoryDefault') }}</a-tag>
-            <a-tag v-if="record.legacy" color="default">legacy</a-tag>
-          </template>
-          <template v-else-if="column.key === 'actions'">
-            <span v-if="record.actions && Object.keys(record.actions).length">
-              {{ t('mcp.tools.actionCount', { count: Object.keys(record.actions).length }) }}
-              <a-popover :title="t('mcp.tools.risk.popover')">
-                <template #content>
-                  <div v-for="(spec, name) in record.actions" :key="name" style="max-width: 360px">
-                    <b>{{ name }}</b>
-                    <a-tag v-if="spec.destructive" color="red" style="margin-left: 4px">{{ t('mcp.tools.risk.danger') }}</a-tag>
-                    <a-tag v-else-if="spec.mutating" color="orange" style="margin-left: 4px">{{ t('mcp.tools.risk.write') }}</a-tag>
-                    <a-tag v-else color="green" style="margin-left: 4px">{{ t('mcp.tools.risk.read') }}</a-tag>
-                    <span v-if="spec.desc" style="color: #888"> {{ spec.desc }}</span>
-                  </div>
-                </template>
-                {{ t('common.details') }}
-              </a-popover>
-            </span>
-            <span v-else>—</span>
-          </template>
-        </template>
-      </a-table>
+    <a-card size="small" style="margin-bottom: 12px" class="core-tools-card">
+      <template #title>{{ t('mcp.tools.coreTitle') }} <a-tag color="blue" class="title-tag">{{ coreTools.length }}</a-tag></template>
+      <p class="dim-hint">{{ t('mcp.tools.coreHint') }}</p>
+      <McpToolTable :tools="coreTools" />
     </a-card>
 
-    <a-card v-if="groups.length" :title="t('mcp.groups.title')" size="small" style="margin-bottom: 12px">
-      <a-alert type="info" show-icon style="margin-bottom: 12px"
-        :message="t('mcp.groups.notice')" />
-      <a-table :data-source="groups" :columns="groupCols" size="small" row-key="key" :pagination="false">
-        <template #bodyCell="{ column }">
-          <template v-if="column.key === 'state'"><a-tag color="blue">expand_tools</a-tag></template>
-        </template>
-      </a-table>
+    <a-card size="small" style="margin-bottom: 12px" class="grouped-tools-card">
+      <template #title>{{ t('mcp.tools.groupedTitle') }} <a-tag color="default" class="title-tag">{{ groups.length }}</a-tag></template>
+      <template #extra>
+        <div class="group-tools-bar">
+          <a-input v-model:value="keyword" size="small" allow-clear :placeholder="t('mcp.tools.searchPlaceholder')" class="search-input" />
+          <a-button size="small" @click="expandAll">{{ t('mcp.tools.expandAll') }}</a-button>
+          <a-button size="small" @click="collapseAll">{{ t('mcp.tools.collapseAll') }}</a-button>
+        </div>
+      </template>
+      <a-alert type="info" show-icon style="margin-bottom: 12px" :message="t('mcp.tools.legacyNotice')" />
+      <a-empty v-if="!visibleGroups.length" :description="t('common.empty')" />
+      <a-collapse v-else v-model:activeKey="expandedGroups" class="groups-collapse">
+        <a-collapse-panel v-for="g in visibleGroups" :key="g.key" :class="['tool-group-panel', 'group-key-' + g.key]">
+          <template #header>
+            <div class="group-head">
+              <strong class="group-label">{{ g.label }}</strong>
+              <code class="group-key">{{ g.key }}</code>
+              <a-tag :color="g.kind === 'plugin' ? 'purple' : 'blue'">{{ t(g.kind === 'plugin' ? 'mcp.tools.groupTagPlugin' : 'mcp.tools.groupTagFeature') }}</a-tag>
+              <span class="dim-hint">{{ t('mcp.tools.toolCount', { count: g.tools.length }) }}</span>
+            </div>
+          </template>
+          <p v-if="g.summary" class="group-summary">{{ g.summary }}</p>
+          <div class="group-call-hint"><code>expand_tools({ "group": "{{ g.key }}" })</code></div>
+          <McpToolTable :tools="g.tools" />
+        </a-collapse-panel>
+      </a-collapse>
+    </a-card>
+
+    <a-card v-if="legacyTools.length" size="small" style="margin-bottom: 12px" class="legacy-tools-card" :body-style="{ padding: '8px 12px' }">
+      <a-collapse v-model:activeKey="legacyOpen" class="legacy-collapse">
+        <a-collapse-panel key="legacy">
+          <template #header>
+            <span>{{ t('mcp.tools.legacyTitle') }}（{{ legacyTools.length }}）</span>
+          </template>
+          <McpToolTable :tools="legacyTools" />
+        </a-collapse-panel>
+      </a-collapse>
     </a-card>
 
     <a-card :title="t('mcp.quick.title')" size="small">
@@ -89,7 +86,7 @@
   }
 }</pre>
       <a-typography-paragraph style="margin-top: 12px; margin-bottom: 0">
-        {{ t('mcp.quick.usagePrefix') }} <code>expand_tools({ "group": "all" })</code> {{ t('mcp.quick.usageThen') }}
+        {{ t('mcp.quick.usagePrefix') }} <code>expand_tools({ "group": "&lt;{{ t('mcp.quick.groupKeyPlaceholder') }}&gt;" })</code> {{ t('mcp.quick.usageThen') }}
         <code>call_tool({ "name": "&lt;{{ t('mcp.quick.toolName') }}&gt;", "arguments": { ... } })</code> {{ t('mcp.quick.usageSuffix') }}
       </a-typography-paragraph>
     </a-card>
@@ -98,11 +95,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { get, post, del } from '../api'
 import { fmtDateTime } from '../utils/format'
+import McpToolTable from '../components/McpToolTable.vue'
 
 const { t } = useI18n()
 
@@ -110,7 +108,72 @@ const keys = ref<any[]>([])
 const tools = ref<any[]>([])
 const newKey = ref('')
 const newScope = ref('read')
+const keyword = ref('')
+const expandedGroups = ref<string[]>([])
+const legacyOpen = ref<string[]>([])
 const origin = location.origin
+
+const coreTools = computed(() => tools.value.filter(x => !x.group && !x.legacy))
+const legacyTools = computed(() => tools.value.filter(x => !x.group && x.legacy))
+
+interface ToolGroup {
+  key: string
+  label: string
+  summary: string
+  kind: 'plugin' | 'feature'
+  tools: any[]
+}
+
+const allGroups = computed<ToolGroup[]>(() => {
+  const byKey = new Map<string, ToolGroup>()
+  for (const tool of tools.value) {
+    if (!tool.group) continue
+    const key = String(tool.group)
+    let g = byKey.get(key)
+    if (!g) {
+      g = {
+        key,
+        label: tool.groupLabel || key,
+        summary: tool.groupSummary || '',
+        kind: key.startsWith('plugin:') ? 'plugin' : 'feature',
+        tools: [],
+      }
+      byKey.set(key, g)
+    }
+    g.tools.push(tool)
+    if (!g.label && tool.groupLabel) g.label = tool.groupLabel
+    if (!g.summary && tool.groupSummary) g.summary = tool.groupSummary
+  }
+  return [...byKey.values()].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'feature' ? -1 : 1
+    return a.key.localeCompare(b.key)
+  })
+})
+
+function toolMatches(tool: any, q: string) {
+  const actions = tool.actions ? Object.keys(tool.actions).join(' ') : ''
+  return `${tool.name} ${tool.description || ''} ${tool.category || ''} ${actions}`.toLowerCase().includes(q)
+}
+
+const groups = allGroups
+const visibleGroups = computed<ToolGroup[]>(() => {
+  const q = keyword.value.trim().toLowerCase()
+  if (!q) return allGroups.value
+  const out: ToolGroup[] = []
+  for (const g of allGroups.value) {
+    const groupHit = `${g.key} ${g.label} ${g.summary}`.toLowerCase().includes(q)
+    const matchedTools = groupHit ? g.tools : g.tools.filter(t => toolMatches(t, q))
+    if (matchedTools.length) out.push({ ...g, tools: matchedTools })
+  }
+  return out
+})
+
+watch(keyword, v => {
+  if (v.trim()) expandedGroups.value = visibleGroups.value.map(g => g.key)
+})
+
+function expandAll() { expandedGroups.value = visibleGroups.value.map(g => g.key) }
+function collapseAll() { expandedGroups.value = [] }
 
 const keyCols = computed(() => [
   { title: t('common.name'), dataIndex: 'name', key: 'name', width: 160 },
@@ -120,45 +183,8 @@ const keyCols = computed(() => [
   { title: t('mcp.keys.lastUsed'), dataIndex: 'lastUsedAt', key: 'lastUsedAt', width: 170, customRender: (o: any) => o.value ? fmtDateTime(o.value, { hour12: false }) : t('mcp.keys.neverUsed') },
   { title: t('common.actions'), key: 'action', width: 80 },
 ])
-const toolCols = computed(() => [
-  { title: t('mcp.tools.col.name'), dataIndex: 'name', key: 'name', width: 200 },
-  { title: t('mcp.tools.col.group'), key: 'group', width: 190 },
-  { title: t('mcp.tools.col.owner'), key: 'owner', width: 100 },
-  { title: t('mcp.tools.col.category'), key: 'category', width: 130 },
-  { title: t('mcp.tools.col.actions'), key: 'actions', width: 110 },
-  { title: t('mcp.tools.col.description'), dataIndex: 'description', key: 'description' },
-])
-const groupCols = computed(() => [
-  { title: t('mcp.groups.col.key'), dataIndex: 'key', key: 'key', width: 240 },
-  { title: t('mcp.groups.col.plugin'), dataIndex: 'label', key: 'label', width: 180 },
-  { title: t('mcp.groups.col.toolCount'), dataIndex: 'toolCount', key: 'toolCount', width: 90 },
-  { title: t('mcp.groups.col.state'), key: 'state', width: 90 },
-  { title: t('mcp.groups.col.summary'), dataIndex: 'summary', key: 'summary' },
-])
-
-// 前端从全量工具目录归并组清单（/api/mcp/tools 仍返回全量，包含收纳组工具）。
-const groups = computed(() => {
-  const byKey = new Map<string, any>()
-  const coreCount = tools.value.filter((t: any) => !t.group).length
-  if (coreCount) {
-    byKey.set('core', { key: 'core', label: 'Core', summary: '', toolCount: coreCount })
-  }
-  for (const t of tools.value) {
-    if (!t.group) continue
-    const g = byKey.get(t.group) || {
-      key: t.group,
-      label: t.groupLabel || t.group,
-      summary: t.groupSummary || '',
-      toolCount: 0,
-    }
-    g.toolCount++
-    byKey.set(t.group, g)
-  }
-  return [...byKey.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)))
-})
 
 const loading = ref(false)
-
 const load = async () => {
   loading.value = true
   try {
@@ -179,8 +205,25 @@ onActivated(load)
 </script>
 
 <style scoped>
+.title-tag { margin-left: 6px; vertical-align: middle; }
+.dim-hint { font-size: 12px; color: var(--color-slate); }
+p.dim-hint { margin: 0 0 10px; }
+.group-tools-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.search-input { width: 220px; }
+.groups-collapse { background: transparent; }
+.groups-collapse :deep(.ant-collapse-header) { align-items: center !important; }
+.group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.group-label { color: var(--color-ink); }
+.group-key { font-size: 12px; color: var(--color-slate); }
+.group-summary { margin: 0 0 6px; font-size: 12px; color: var(--color-slate); }
+.group-call-hint { margin: 0 0 10px; font-size: 12px; }
+.legacy-collapse { background: transparent; border: 0; }
+.legacy-collapse :deep(.ant-collapse-content-box) { padding: 4px 0 0; }
 @media (max-width: 767px) {
-  /* 快速接入 JSON 在窄屏缩小字号，尽量一屏看到完整结构 */
   .code-block { padding: 8px; font-size: 11px; line-height: 1.5; }
+  .search-input { width: 100%; }
+  .grouped-tools-card :deep(.ant-card-head-wrapper) { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .grouped-tools-card :deep(.ant-card-extra) { margin-left: 0; width: 100%; }
+  .group-tools-bar { width: 100%; }
 }
 </style>

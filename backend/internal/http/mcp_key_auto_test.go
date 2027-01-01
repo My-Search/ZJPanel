@@ -237,11 +237,15 @@ func TestMCPExternalExposesBuiltinToolsAndDisposes(t *testing.T) {
 	}
 	for _, want := range append([]string{
 		mcp.ExpandToolsName, mcp.CallToolName,
-		"app_admin", "site_admin", "host_admin", "firewall_admin",
 		"read_file", "demo_admin",
 	}, externalBuiltinToolNames...) {
 		if !names[want] {
 			t.Errorf("/mcp tools/list 缺少应可见工具: %s", want)
+		}
+	}
+	for _, grouped := range []string{"app_admin", "site_admin", "host_admin", "firewall_admin"} {
+		if names[grouped] {
+			t.Errorf("大型域工具应收纳进组，不应出现在 /mcp tools/list: %s", grouped)
 		}
 	}
 	for _, forbidden := range agentOnlyToolNames {
@@ -303,6 +307,11 @@ func TestMCPExternalExposesBuiltinToolsAndDisposes(t *testing.T) {
 	}
 	if !foundPlugin {
 		t.Fatalf("expand_tools() 应列出启用的插件组 plugin:browser: %s", text)
+	}
+
+	_, siteText := h.callTool(key, mcp.ExpandToolsName, map[string]any{"group": "site"})
+	if !strings.Contains(siteText, "site_admin") {
+		t.Fatalf("expand_tools(site) 应返回收纳组内的 site_admin: %s", siteText)
 	}
 
 	// 2.3) expand_tools(group=plugin:browser)：拿到插件工具的名称 / 说明 / 输入 schema。

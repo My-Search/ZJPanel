@@ -27,7 +27,7 @@
     },
     "tools": {
       "title": "工具清单",
-      "legacyNotice": "核心能力收敛为域级工具（action 参数选择动作）。调用 expand_tools(group=\"all\") 可一次取得含插件工具在内的全部工具定义，再用 call_tool 调用或按名直接调用核心工具。",
+      "legacyNotice": "工具组默认收起，点击组标题展开查看组内工具，或在右上搜索自动展开匹配项。Agent 调用 expand_tools(group=\"<组key>\") 按需展开后，按工具名直调或用 call_tool 调用。",
       "owner": {
         "core": "核心",
         "plugin": "插件 {owner}"
@@ -50,7 +50,17 @@
         "category": "分类",
         "actions": "动作",
         "description": "说明"
-      }
+      },
+      "coreTitle": "常驻工具（默认可见）",
+      "coreHint": "这些基础工具直接出现在 Agent 初始工具表与 /mcp tools/list 中，可直接调用。",
+      "groupedTitle": "收纳工具组（默认全部收起，点击展开）",
+      "searchPlaceholder": "搜索组、工具名、动作或说明",
+      "expandAll": "全部展开",
+      "collapseAll": "全部收起",
+      "groupTagPlugin": "插件组",
+      "groupTagFeature": "功能组",
+      "toolCount": "{count} 个工具",
+      "legacyTitle": "旧版兼容工具（Legacy，默认收起）"
     },
     "groups": {
       "title": "可展开工具组",
@@ -69,7 +79,8 @@
       "toolName": "工具名",
       "usagePrefix": "先调用",
       "usageThen": "一次取得全部工具定义，再用",
-      "usageSuffix": "调用。"
+      "usageSuffix": "调用。",
+      "groupKeyPlaceholder": "组 key，如 site 或 plugin:cloudflare"
     }
   }
 }

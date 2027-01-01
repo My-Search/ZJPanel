@@ -38,6 +38,7 @@ type Tool struct {
 	CtxHandler     func(ctx context.Context, args map[string]any) (string, error)
 	CtxRichHandler func(ctx context.Context, args map[string]any) (*ToolResult, error)
 	Owner          string // core | pluginId
+	Destructive    bool
 	// Mutating 标记处置类（改变系统状态）的工具：AI 运维智能体在「仅观察」模式下
 	// 从工具表剔除、在「执行前确认」模式下拦截挂起（确认后才执行）。普通 MCP 调用不受影响。
 	Mutating bool
@@ -51,7 +52,7 @@ type Tool struct {
 	// 无会话对外入口：外部 /mcp 客户端直接可见可用；内置 Agent 自身仍用会话级实现，
 	// 组装工具表时跳过这些注册项，避免与内建工具重名。
 	AgentBuiltin bool
-	// Group 收纳组 key（如 plugin:cloudflare）。空表示核心工具，始终出现在 tools/list；
+	// Group 收纳组 key（如 plugin:cloudflare 或功能组 waf）。空表示核心工具，始终出现在 tools/list；
 	// 组内工具默认收纳（不在 tools/list 中出现），仍需经统一元工具按需展开后调用。
 	Group        string
 	GroupLabel   string // 组展示名（插件名）
@@ -76,7 +77,17 @@ func (t *Tool) ActionName(args map[string]any) string {
 
 // ActionSpecFor 返回某个 action 的风险定义；域工具必须命中，未知 action 直接拒绝。
 func (t *Tool) ActionSpecFor(action string) (ActionSpec, bool) {
-	return ResolveActionSpec(t.Actions, t.Mutating, action)
+	return ResolveToolActionSpec(t.Actions, t.Mutating, t.Destructive, action)
+}
+
+func ResolveToolActionSpec(actions map[string]ActionSpec, mutating, destructive bool, action string) (ActionSpec, bool) {
+	spec, ok := ResolveActionSpec(actions, mutating, action)
+	if ok && destructive {
+		spec.Mutating = true
+		spec.Destructive = true
+		spec.Scope = "admin"
+	}
+	return spec, ok
 }
 
 // ResolveActionSpec 供 MCP Server 与内置 Agent 共用同一套动作风险解析。
@@ -110,7 +121,7 @@ func scopeFor(mutating bool) string {
 // IsReadOnly 工具是否完全只读（用于 tools/list annotations）。
 // 嵌套调用工具（call_tool）本身不能声明为只读：目标动作可能是写操作。
 func (t *Tool) IsReadOnly() bool {
-	if t.Nested != nil {
+	if t.Nested != nil || t.Destructive {
 		return false
 	}
 	if len(t.Actions) == 0 {
@@ -126,6 +137,9 @@ func (t *Tool) IsReadOnly() bool {
 
 // HasDestructive 工具是否含危险动作。
 func (t *Tool) HasDestructive() bool {
+	if t.Destructive {
+		return true
+	}
 	if len(t.Actions) == 0 {
 		return false
 	}

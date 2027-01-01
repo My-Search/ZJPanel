@@ -64,13 +64,30 @@ func (s *Server) regDomainTool(name, category, summary string, props map[string]
 		"enum":        names,
 		"description": "动作名，见工具描述",
 	}
+	groupSummary := summary
+	if category == "host" {
+		groupSummary += "（精细主动防御策略/事件复核/处置隔离见 host_defense 组）"
+	} else if category == "firewall" {
+		groupSummary += "（实时防护 WAF 精细策略与误报处置见 waf 组）"
+	}
+	groupLabels := map[string]string{
+		"app": "应用运维", "site": "网站运维", "cert": "证书运维", "host": "主机运维",
+		"firewall": "防火墙与安全", "backup": "备份恢复", "portforward": "端口转发", "mesh": "虚拟组网",
+	}
+	label := groupLabels[category]
+	if label == "" {
+		label = name
+	}
 	_ = s.MCPReg.Register(&mcp.Tool{
-		Name:        name,
-		Description: b.String(),
-		InputSchema: map[string]any{"type": "object", "properties": props, "required": []string{"action"}},
-		Owner:       "core",
-		Category:    category,
-		Actions:     actions,
+		Name:         name,
+		Description:  b.String(),
+		InputSchema:  map[string]any{"type": "object", "properties": props, "required": []string{"action"}},
+		Owner:        "core",
+		Category:     category,
+		Group:        category,
+		GroupLabel:   label,
+		GroupSummary: groupSummary,
+		Actions:      actions,
 		Handler: func(args map[string]any) (string, error) {
 			action, _ := args["action"].(string)
 			action = strings.TrimSpace(action)
