@@ -87,14 +87,30 @@ http {
 			}
 		}
 	})
+	// 站点配置可能在 server 或 location 内 include server.inc（线上存在嵌套在
+	// location 的配置）。两条路径都必须能先完成 nginx -t 加载 edge-waf.inc。
+	write(dir+"/zjp-security/server.inc", fmt.Sprintf("include %s/zjp-security/edge-*.inc;\n", dir))
 	for _, site := range []string{"a.example.org", "b.example.org"} {
-		write(dir+"/sites-enabled/"+site+".conf", fmt.Sprintf(`server {
+		conf := fmt.Sprintf(`server {
     listen 127.0.0.1:8080;
     listen 127.0.0.1:8081 http2;
     server_name %s;
     location / { proxy_pass %s; }
 }
-`, site, upstream.URL))
+`, site, upstream.URL)
+		if site == "b.example.org" {
+			conf = fmt.Sprintf(`server {
+    listen 127.0.0.1:8080;
+    listen 127.0.0.1:8081 http2;
+    server_name %s;
+    location / {
+        include %s/zjp-security/server.inc;
+        proxy_pass %s;
+    }
+}
+`, site, dir, upstream.URL)
+		}
+		write(dir+"/sites-enabled/"+site+".conf", conf)
 	}
 	if out, err := exec.Command(cfg.NginxBin).CombinedOutput(); err != nil {
 		t.Fatalf("nginx: %v %s", err, out)
@@ -512,8 +528,41 @@ http {
 	}
 	sort.Slice(publishTiming, func(i, j int) bool { return publishTiming[i] < publishTiming[j] })
 	t.Logf("publish toggles n=%d p50=%s p95=%s p99=%s", len(publishTiming), publishTiming[49], publishTiming[94], publishTiming[98])
+	// 站点 b 只在 location 内 include server.inc；启用后无长度 HTTP/2 正文也必须
+	// 由该 location 的 zjp_waf_preread 缓冲并交给 Lua 检查。
+	liveB := extended
+	liveB.Sites = maps.Clone(extended.Sites)
+	liveB.Sites[b] = "live"
+	lastID, err = manager.Publish(lastID, liveB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		body string
+		want int
+	}{{`{"message":"order 42"}`, 200}, {`{"q":"1' OR 1=1--"}`, 403}} {
+		req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:8081/normal", io.NopCloser(strings.NewReader(tt.body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = b
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		before := reached.Load()
+		resp, err := h2.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		delta := reached.Load() - before
+		if err != nil || resp.ProtoMajor != 2 || resp.StatusCode != tt.want ||
+			(tt.want == 200 && (delta != 1 || string(data) != tt.body)) || (tt.want != 200 && delta != 0) {
+			t.Fatalf("location H2 POST size=%d status=%d want=%d upstream=%d bytes=%d err=%v", len(tt.body), resp.StatusCode, tt.want, delta, len(data), err)
+		}
+	}
 	if health, err := manager.Health(); err != nil || !health.Ready || health.Revision != lastID {
-		t.Fatalf("toggle health: %+v %v", health, err)
+		t.Fatalf("location health: %+v %v", health, err)
 	}
 	if _, err := manager.Publish(lastID, Defaults()); err != nil {
 		t.Fatal(err)

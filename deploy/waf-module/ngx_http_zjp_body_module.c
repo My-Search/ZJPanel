@@ -11,16 +11,20 @@ typedef struct {
 
 static ngx_int_t zjp_init(ngx_conf_t *cf);
 static void *zjp_create(ngx_conf_t *cf);
+static char *zjp_merge(ngx_conf_t *cf, void *parent, void *child);
 
 static ngx_command_t zjp_commands[] = {
-    { ngx_string("zjp_waf_preread"), NGX_HTTP_SRV_CONF|NGX_CONF_TAKE1,
-      ngx_http_set_complex_value_slot, NGX_HTTP_SRV_CONF_OFFSET,
+    /* edge-waf.inc 可被站点配置 include 在 server 或 location（也允许由
+     * server 级配置继承到 location），因此指令本身必须同时接受两层上下文。 */
+    { ngx_string("zjp_waf_preread"),
+      NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_http_set_complex_value_slot, NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(zjp_conf_t, policy), NULL },
     ngx_null_command
 };
 
 static ngx_http_module_t zjp_ctx = {
-    NULL, zjp_init, NULL, NULL, zjp_create, NULL, NULL, NULL
+    NULL, zjp_init, NULL, NULL, NULL, NULL, zjp_create, zjp_merge
 };
 
 ngx_module_t ngx_http_zjp_body_module = {
@@ -35,6 +39,15 @@ static void *zjp_create(ngx_conf_t *cf)
         conf->policy = NGX_CONF_UNSET_PTR;
     }
     return conf;
+}
+
+static char *zjp_merge(ngx_conf_t *cf, void *parent, void *child)
+{
+    zjp_conf_t *prev = parent;
+    zjp_conf_t *conf = child;
+
+    ngx_conf_merge_ptr_value(conf->policy, prev->policy, NGX_CONF_UNSET_PTR);
+    return NGX_CONF_OK;
 }
 
 static void zjp_ready(ngx_http_request_t *r)
@@ -55,7 +68,7 @@ static ngx_int_t zjp_preread(ngx_http_request_t *r)
     if (r != r->main || !r->stream || !r->headers_in.chunked || r->request_body) {
         return NGX_DECLINED;
     }
-    conf = ngx_http_get_module_srv_conf(r, ngx_http_zjp_body_module);
+    conf = ngx_http_get_module_loc_conf(r, ngx_http_zjp_body_module);
     if (conf->policy == NGX_CONF_UNSET_PTR) {
         return NGX_DECLINED;
     }
