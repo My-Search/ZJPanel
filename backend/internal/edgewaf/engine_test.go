@@ -28,7 +28,7 @@ func policy() Config {
 func TestPreciseDetection(t *testing.T) {
 	c := policy()
 	c.Routes = []Route{{"a.example.org", "/observe", "", "standard"}, {"a.example.org", "/ignore", "", "off"}}
-	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "POST", Rule: RuleSQLi, Arg: "text"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "POST", Rule: RuleSQLi, Arg: "text", Location: "form"}}
 	e, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)

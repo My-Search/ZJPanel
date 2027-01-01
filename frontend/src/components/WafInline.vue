@@ -37,7 +37,7 @@
                 <a-input-number v-model:value="profile.bodyKB" :min="1" :max="16384" :precision="0" />
               </a-form-item>
             </a-form>
-            <div v-if="profile" class="dim detect-note">{{ t('edge.inspection') }} · {{ t('edge.' + (profile.inspection || 'off')) }} <HelpTip :text="t('edge.detectSummary')" />
+            <div v-if="profile" class="dim detect-note">{{ t('edge.inspection') }} · {{ t('edge.' + profile.inspection) }} <HelpTip :text="t('edge.detectSummary')" />
               <span v-if="overrides"> · {{ t('edge.overrideCount', { n: overrides }) }}</span>
             </div>
           </a-card>
@@ -71,11 +71,11 @@
             <a-input v-model:value="x.method" placeholder="POST" />
             <a-input v-model:value="x.path" :placeholder="t('edge.path')" />
             <a-select v-model:value="x.rule" :options="detectorOptions" :placeholder="t('edge.ruleId')" />
-            <a-select :value="x.location || ''" :options="locationOptions" @change="(v: string) => x.location = v" />
+            <a-select v-model:value="x.location" :options="locationOptions" />
             <a-input v-model:value="x.arg" :placeholder="t('edge.arg')" />
             <a-select :value="expiryLabel(x)" :options="expiryOptions" :aria-label="t('edge.expiry')" @change="(v: number) => setExpiry(x, v)" />
             <template v-if="adding && i === draft.exceptions.length">
-              <a-button type="primary" :disabled="!x.site || !x.arg || !x.path || !x.method" @click="addException(x); adding = undefined">{{ t('common.save') }}</a-button>
+              <a-button type="primary" :disabled="!x.site || !x.arg || !x.path || !x.method || !x.location" @click="addException(x); adding = undefined">{{ t('common.save') }}</a-button>
               <a-button @click="adding = undefined">{{ t('common.cancel') }}</a-button>
             </template>
             <a-button v-else danger type="text" @click="draft.exceptions.splice(i, 1)">{{ t('common.remove') }}</a-button>
@@ -112,7 +112,7 @@ const managing = ref(false), adding = ref<Exception>()
 const entries = computed(() => adding.value ? [...(draft.value?.exceptions || []), adding.value] : draft.value?.exceptions || [])
 const overrides = computed(() => Object.keys(draft.value?.sites || {}).length + (draft.value?.routes.length || 0))
 const detectorOptions = computed(() => Object.entries(detectors).map(([id, reason]) => ({ value: Number(id), label: `${id} · ${t('edge.reason.' + reason)}` })))
-const locationOptions = computed(() => [{ value: '', label: t('edge.loc.basic') }, ...locations.map(value => ({ value, label: t('edge.loc.' + value) }))])
+const locationOptions = computed(() => locations.map(value => ({ value, label: t('edge.loc.' + value) })))
 const expiryOptions = computed(() => [0, 10, 60, 1440, 10080].map(value => ({ value, label: t('edge.duration.' + value) })))
 function startAdd() {
   adding.value = { site: domainNames.value[0]?.value || '', method: 'POST', path: '/', arg: '', rule: 910200, location: 'form' }

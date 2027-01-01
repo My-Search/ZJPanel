@@ -104,7 +104,7 @@
       "custom": "访问规则",
       "xss": "跨站脚本",
       "incomplete": "请求超限或不完整",
-      "crs": "通用规则（历史记录）",
+      "crs": "通用规则",
       "sensitive_path": "敏感文件探测",
       "lfi": "文件包含",
       "traversal": "路径穿越",
@@ -308,8 +308,7 @@
       "cookie": "Cookie",
       "header": "请求头",
       "multipart": "上传表单",
-      "file": "上传文件",
-      "basic": "查询和表单"
+      "file": "上传文件"
     },
     "actions": {
       "captcha": "图片验证码",
@@ -366,7 +365,6 @@
     "parseSettings": "解析异常与风险分层",
     "parseHint": "控制请求路径和查询的异常编码、规范化歧义，以及无法读取正文时的处置。观察只补充信号与风险分；拦截会直接拒绝可疑请求，建议先用观察评估误报。",
     "parseMode": "解析异常处置",
-    "parseLegacy": "沿用旧行为（仅补充信号）",
     "riskThreshold": "风险阈值（0 关闭，2–64）",
     "riskAction": "达到阈值动作",
     "riskHint": "按命中规则和独立信号累计风险分；达到阈值后按所选动作处置。",

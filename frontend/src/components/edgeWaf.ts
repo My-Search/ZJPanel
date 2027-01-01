@@ -6,7 +6,7 @@ export const detectors: Record<number,string> = {
 }
 export const locations = ['query', 'form', 'json', 'xml', 'multipart', 'header', 'cookie', 'text']
 export interface Profile {
-  parseMode?: '' | 'off' | 'observe' | 'block'
+  parseMode: 'off' | 'observe' | 'block'
   riskThreshold?: number
   riskAction?: '' | 'log' | 'deny' | 'challenge' | 'captcha'
   botAction?: '' | 'log' | 'deny' | 'challenge' | 'captcha'
@@ -24,7 +24,7 @@ export interface Profile {
   responseHeaders?: boolean
   responseKB?: number
   responseMIME?: string[]
-  inspection?: 'off' | 'observe' | 'block'
+  inspection: 'off' | 'observe' | 'block'
   failOpen?: boolean
   budgetMS?: number
   scopeRate?: number
@@ -53,7 +53,7 @@ export interface PackInfo { name: string; versions: number[]; latest: number }
 export function accessRule(overrides: Partial<AccessRule> = {}): AccessRule {
   return { name: '', group: '', priority: 100, site: '', prefix: '', method: '', ipGroup: '', country: '', asn: 0, hours: [], agent: '', client: '', action: 'log', disabled: false, conditions: [], ...overrides }
 }
-export interface Exception { site: string; path: string; method: string; rule: number; arg: string; location?: string; expires?: number }
+export interface Exception { site: string; path: string; method: string; rule: number; arg: string; location: string; expires?: number }
 export interface Policy {
   default: string
   profiles: Record<string, Profile>

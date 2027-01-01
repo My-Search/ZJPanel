@@ -93,7 +93,7 @@ type Hit struct {
 	Category   string    `json:"category"`
 	Severity   string    `json:"severity"`
 	Action     string    `json:"action"`  // 规则意图，不代表 Nginx 实际拦截
-	Outcome    string    `json:"outcome"` // 历史日志没有回执，空值表示未知
+	Outcome    string    `json:"outcome"` // 未收到回执时为空，表示结果未知
 	Site       string    `json:"site,omitempty"`
 	IP         string    `json:"ip"`
 	Country    string    `json:"country,omitempty"`

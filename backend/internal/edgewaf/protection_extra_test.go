@@ -13,7 +13,7 @@ import (
 	"zjpanel/backend/internal/wafdetect"
 )
 
-// 请求规范化与异常编码的处置完全由 ParseMode 决定，默认空值保持旧行为。
+// 请求规范化与异常编码的处置完全由 ParseMode 决定，off 不做解析异常判定。
 func TestAmbiguityDisposition(t *testing.T) {
 	now := time.Now()
 	cases := map[string]struct {
@@ -33,14 +33,12 @@ func TestAmbiguityDisposition(t *testing.T) {
 		c.Profiles["live"] = p
 		return checkedEngine(t, c)
 	}
-	legacy, observe, block := build(""), build("observe"), build("block")
+	off, observe, block := build("off"), build("observe"), build("block")
 	for name, tc := range cases {
 		q := sample()
 		tc.mutate(&q)
-		// 默认空值不产生歧义处置信号；原有检测器命中不在此列。
-		legacyAllowed := []string{"encoding", "normalization", "unreadable"}
-		if d := legacy.Evaluate(q, now); d.Event.Reason != "" && !slices.Contains(legacyAllowed, d.Event.Reason) && d.Event.Reason != "traversal" {
-			t.Fatalf("%s: legacy mode changed behavior: %+v", name, d)
+		if d := off.Evaluate(q, now); d.Event.Reason == tc.reason || slices.Contains(d.Event.Signals, tc.reason) {
+			t.Fatalf("%s: off mode must not emit parse anomaly: %+v", name, d)
 		}
 		if d := observe.Evaluate(q, now); d.Code != 0 || d.Event.Reason != tc.reason || d.Event.Outcome != "observe" {
 			t.Fatalf("%s: observe: %+v", name, d)
@@ -106,6 +104,10 @@ func TestProtectionProfileValidation(t *testing.T) {
 		{"invalid session cookie", func(p *Profile) { p.SessionCookie = "bad cookie" }},
 		{"response size out of range", func(p *Profile) { p.ResponseKB = 65 }},
 		{"invalid response mime", func(p *Profile) { p.ResponseMIME = []string{"text"} }},
+		{"empty parse mode", func(p *Profile) { p.ParseMode = "" }},
+		{"legacy parse mode", func(p *Profile) { p.ParseMode = "legacy" }},
+		{"empty inspection", func(p *Profile) { p.Inspection = "" }},
+		{"invalid inspection", func(p *Profile) { p.Inspection = "legacy" }},
 	}
 	for _, tt := range invalid {
 		c := base

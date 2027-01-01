@@ -39,7 +39,7 @@ func TestLogExceptionsAndDelivery(t *testing.T) {
 	if s.Stat().Pending != 1 {
 		t.Fatal("threshold not reached")
 	}
-	s.SetExceptions(4, wafdetect.Index([]wafdetect.Exception{{Site: site, Path: "/editor", Method: "GET", Rule: wafdetect.SQLi, Arg: "text"}}))
+	s.SetExceptions(4, wafdetect.Index([]wafdetect.Exception{{Site: site, Path: "/editor", Method: "GET", Rule: wafdetect.SQLi, Arg: "text", Location: "query"}}))
 	s.flushBans()
 	for i := range 3 {
 		check(4+i, site, "text")

@@ -13,7 +13,7 @@
   <a-form v-if="p" layout="vertical">
     <div class="grid">
       <a-form-item :label="t('edge.mode')"><a-select v-model:value="p.mode" :options="modes" /></a-form-item>
-      <a-form-item :label="t('edge.inspection')"><a-select :value="p.inspection || 'off'" :options="modes" @change="inspection" /></a-form-item>
+      <a-form-item :label="t('edge.inspection')"><a-select v-model:value="p.inspection" :options="modes" /></a-form-item>
     </div>
     <p class="note">{{ t('edge.inspectionHint') }}</p>
     <a-collapse accordion>
@@ -37,7 +37,7 @@
       <a-collapse-panel key="parse" :header="t('edge.parseSettings')">
         <p class="note">{{ t('edge.parseHint') }}</p>
         <div class="grid">
-          <a-form-item :label="t('edge.parseMode')"><a-select v-model:value="parseChoice" :options="parseModes" /></a-form-item>
+          <a-form-item :label="t('edge.parseMode')"><a-select v-model:value="p.parseMode" :options="modes" /></a-form-item>
           <a-form-item :label="t('edge.riskThreshold')"><a-input-number v-model:value="p.riskThreshold" :min="0" :max="64" :precision="0" placeholder="0" @change="riskChanged" /></a-form-item>
           <a-form-item :label="t('edge.riskAction')"><a-select v-model:value="p.riskAction" :options="mitigations" /></a-form-item>
         </div>
@@ -111,11 +111,6 @@ const profiles = computed(() => Object.keys(config.profiles).map(value => ({ val
 const p = computed(() => config.profiles[name.value]!)
 const modes = computed(() => options(['off', 'observe', 'block']))
 const ruleOptions = computed(() => options(['inherit', 'observe', 'off']))
-const parseModes = computed(() => [{ value: 'legacy', label: t('edge.parseLegacy') }, ...options(['off', 'observe', 'block'])])
-const parseChoice = computed({
-  get: () => p.value.parseMode || 'legacy',
-  set: (v: string) => { p.value.parseMode = v === 'legacy' ? '' : v as Profile['parseMode'] },
-})
 const mitigations = computed(() => options(['log', 'deny', 'challenge', 'captcha']))
 const botActions = computed(() => [{ value: 'off', label: t('edge.botOff') }, ...mitigations.value])
 const botChoice = computed({
@@ -139,7 +134,6 @@ function remove() {
   delete config.profiles[name.value]
   name.value = config.default
 }
-function inspection(v: 'off' | 'observe' | 'block') { p.value.inspection = v }
 function changeRule(id: number, value: string) {
   const rules = p.value.ruleModes ??= {}
   if (value === 'off' || value === 'observe') rules[id] = value

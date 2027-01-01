@@ -1,7 +1,10 @@
 package edgewaf
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -11,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
+	"zjpanel/backend/internal/wafdetect"
 )
 
 // 独立 WAL 库：worker 不打开面板主库，面板维护/恢复/退出不影响判定或取证。
@@ -67,6 +71,93 @@ type Revision struct {
 	Data      []byte    `json:"-"`
 }
 
+type schemaMeta struct {
+	Key   string `gorm:"primaryKey"`
+	Value string
+}
+
+const policyConfigVersion = "2"
+
+// 启动时一次性把旧快照改写为当前配置模型；运行时只读取已经过当前校验的配置，不再做兼容兜底。
+func migratePolicySnapshots(tx *gorm.DB) error {
+	var meta schemaMeta
+	err := tx.First(&meta, "key = ?", "policy_config").Error
+	if err == nil && meta.Value == policyConfigVersion {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var revisions []Revision
+	if err := tx.Order("id").Find(&revisions).Error; err != nil {
+		return err
+	}
+	migrated, dropped := 0, 0
+	for _, r := range revisions {
+		var c Config
+		if err := json.Unmarshal(r.Data, &c); err != nil {
+			return fmt.Errorf("migrate policy revision %d: %w", r.ID, err)
+		}
+		changed, removed := normalizeLegacyPolicy(&c)
+		dropped += removed
+		if !changed {
+			continue
+		}
+		data, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&Revision{}).Where("id = ?", r.ID).Update("data", data).Error; err != nil {
+			return err
+		}
+		migrated++
+	}
+	if err := tx.Save(&schemaMeta{Key: "policy_config", Value: policyConfigVersion}).Error; err != nil {
+		return err
+	}
+	if migrated > 0 {
+		slog.Info("WAF 策略快照已迁移", "revisions", migrated, "droppedExceptions", dropped)
+	}
+	return nil
+}
+
+func normalizeLegacyPolicy(c *Config) (bool, int) {
+	changed := false
+	for name, p := range c.Profiles {
+		if p.ParseMode == "" {
+			p.ParseMode = "off"
+			changed = true
+		}
+		if p.Inspection == "" {
+			p.Inspection = "off"
+			changed = true
+		}
+		c.Profiles[name] = p
+	}
+	kept := make([]Exception, 0, len(c.Exceptions))
+	dropped := 0
+	for _, x := range c.Exceptions {
+		if !knownRule(x.Rule) || x.Arg == "" || !wafdetect.ValidFieldName(x.Arg) {
+			dropped++
+			continue
+		}
+		switch x.Location {
+		case "":
+			x.Location = "query"
+			kept = append(kept, x)
+			x.Location = "form"
+			kept = append(kept, x)
+		default:
+			kept = append(kept, x)
+		}
+	}
+	if dropped > 0 || len(kept) != len(c.Exceptions) {
+		c.Exceptions = kept
+		changed = true
+	}
+	return changed, dropped
+}
+
 func Open(data string) (*Store, error) {
 	dir := filepath.Join(data, "waf")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -107,7 +198,10 @@ func Open(data string) (*Store, error) {
 		}
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return tx.AutoMigrate(&Event{}, &minute{}, &Revision{}, &packRelease{})
+		if err := tx.AutoMigrate(&Event{}, &minute{}, &Revision{}, &packRelease{}, &schemaMeta{}); err != nil {
+			return err
+		}
+		return migratePolicySnapshots(tx)
 	}); err != nil {
 		s.Close()
 		return nil, err

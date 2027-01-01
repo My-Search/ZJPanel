@@ -22,7 +22,7 @@ func TestBindOnlyPublishedExceptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	x := Exception{Site: "a.example.org", Path: "/products", Method: "GET", Rule: RuleSQLi, Arg: "text"}
+	x := Exception{Site: "a.example.org", Path: "/products", Method: "GET", Rule: RuleSQLi, Arg: "text", Location: "query"}
 	c := policy()
 	c.Exceptions = []Exception{x}
 	data, err := json.Marshal(c)
@@ -91,7 +91,7 @@ func TestBusinessTraffic(t *testing.T) {
 
 func TestBracketExceptionAndMixedEvidence(t *testing.T) {
 	c := policy()
-	c.Exceptions = []Exception{{Site: "a.example.org", Method: "POST", Path: "/products", Rule: RuleSQLi, Arg: "ticket[message]"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Method: "POST", Path: "/products", Rule: RuleSQLi, Arg: "ticket[message]", Location: "form"}}
 	e, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)

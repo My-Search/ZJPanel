@@ -44,7 +44,7 @@ type Exception struct {
 	Method   string `json:"method"`
 	Rule     int    `json:"rule"`
 	Arg      string `json:"arg"`
-	Location string `json:"location,omitempty"`
+	Location string `json:"location"`
 	Expires  int64  `json:"expires,omitempty"`
 }
 
@@ -115,32 +115,21 @@ func decode(raw string, query bool) string {
 	return raw
 }
 
-// Exempt 在每次判定时检查有效期，不依赖重新发布。未指定位置的例外只覆盖原有输入面。
+// Exempt 在每次判定时检查有效期，不依赖重新发布；站点、路径、方法、规则、字段位置和参数名必须精确匹配。
 func (s Scope) Exempt(m Match) bool {
 	if len(s.Exceptions) == 0 {
 		return false
 	}
 	x := Exception{Site: s.Site, Path: s.Path, Method: strings.ToUpper(s.Method), Rule: m.Rule, Arg: m.Param, Location: m.Location}
-	active := func() bool {
-		until, ok := s.Exceptions[x]
-		if !ok || until == 0 {
-			return ok
-		}
-		now := s.Now
-		if now.IsZero() {
-			now = time.Now()
-		}
-		return now.Unix() < until
+	until, ok := s.Exceptions[x]
+	if !ok || until == 0 {
+		return ok
 	}
-	if active() {
-		return true
+	now := s.Now
+	if now.IsZero() {
+		now = time.Now()
 	}
-	switch m.Location {
-	case "method", "path", "query", "form":
-		x.Location = ""
-		return active()
-	}
-	return false
+	return now.Unix() < until
 }
 
 // Fields 先切分再解码，保留重复字段，不用 map 覆盖同名参数。

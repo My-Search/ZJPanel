@@ -36,7 +36,7 @@ type Config struct {
 }
 
 type Profile struct {
-	ParseMode       string         `json:"parseMode,omitempty"` // 规范化歧义、未读正文：空值沿用旧策略
+	ParseMode       string         `json:"parseMode"` // 规范化歧义、未读正文：off、observe、block
 	RiskThreshold   int            `json:"riskThreshold,omitempty"`
 	RiskAction      string         `json:"riskAction,omitempty"`
 	BotAction       string         `json:"botAction,omitempty"`
@@ -54,8 +54,8 @@ type Profile struct {
 	ResponseHeaders bool           `json:"responseHeaders,omitempty"`
 	ResponseKB      int            `json:"responseKB,omitempty"`
 	ResponseMIME    []string       `json:"responseMIME,omitempty"`
-	Inspection      string         `json:"inspection,omitempty"` // 扩展内容检测上限：off、observe、block
-	BudgetMS        int            `json:"budgetMS,omitempty"`   // 判定软预算，耗尽按故障策略处理
+	Inspection      string         `json:"inspection"`         // 扩展内容检测上限：off、observe、block
+	BudgetMS        int            `json:"budgetMS,omitempty"` // 判定软预算，耗尽按故障策略处理
 	FailOpen        bool           `json:"failOpen,omitempty"`
 	ScopeRate       int            `json:"scopeRate,omitempty"`
 	MaxConcurrent   int            `json:"maxConcurrent,omitempty"`
@@ -113,7 +113,7 @@ type Rule struct {
 }
 
 func Defaults() Config {
-	p := Profile{Mode: "observe", BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}}
+	p := Profile{ParseMode: "off", Inspection: "off", Mode: "observe", BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}}
 	c := Config{Default: "off", Profiles: map[string]Profile{"standard": p}, Sites: map[string]string{}, Routes: []Route{}, Exceptions: []Exception{}, Rules: []Rule{}, Groups: map[string][]string{}}
 	off := p
 	off.Mode = "off"
@@ -136,7 +136,7 @@ func (c Config) validate() error {
 		if !nameOK.MatchString(name) || (p.Mode != "off" && p.Mode != "block" && p.Mode != "observe") || p.BodyKB < 1 || p.BodyKB > 16384 || p.FileKB < 0 || p.FileKB > 16384 || p.Files < -1 || p.Files > 256 || p.Rate < 0 || p.Rate > 100000 || p.Burst < 0 || p.Burst > 100000 || p.BanSeconds < 1 || p.BanSeconds > 86400 || len(p.Extensions) > 128 {
 			return ErrInvalid
 		}
-		if p.Inspection != "" && p.Inspection != "off" && p.Inspection != "observe" && p.Inspection != "block" {
+		if p.Inspection != "off" && p.Inspection != "observe" && p.Inspection != "block" {
 			return ErrInvalid
 		}
 		if p.BudgetMS < 0 || p.BudgetMS > 1000 || p.MaxConcurrent < 0 || p.MaxConcurrent > 65535 || p.MaxPerIP < 0 || p.MaxPerIP > 65535 || p.ScopeRate < 0 || p.ScopeRate > 100000 || len(p.MimeTypes) > 64 {
@@ -183,7 +183,7 @@ func (c Config) validate() error {
 		seen[key] = true
 	}
 	for _, x := range c.Exceptions {
-		if x.Expires < 0 || x.Expires > 253402300799 || x.Location != "" && !fieldLocation(x.Location) || !validSite(x.Site) || !pathOK.MatchString(x.Path) || !methodOK.MatchString(x.Method) || !wafdetect.ValidFieldName(x.Arg) || !knownRule(x.Rule) {
+		if x.Expires < 0 || x.Expires > 253402300799 || !fieldLocation(x.Location) || !validSite(x.Site) || !pathOK.MatchString(x.Path) || !methodOK.MatchString(x.Method) || x.Arg == "" || !wafdetect.ValidFieldName(x.Arg) || !knownRule(x.Rule) {
 			return ErrInvalid
 		}
 	}

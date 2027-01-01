@@ -66,7 +66,6 @@ func (s *Store) current() (uint, Config, error) {
 	}
 	var c Config
 	err = json.Unmarshal(r.Data, &c)
-	c.dropLegacyExceptions()
 	return r.ID, c, err
 }
 func (s *Store) Version(id uint) (Config, error) {
@@ -79,20 +78,7 @@ func (s *Store) Version(id uint) (Config, error) {
 		return c, ErrInvalid
 	}
 	err := json.Unmarshal(r.Data, &c)
-	c.dropLegacyExceptions()
 	return c, err
-}
-
-// 旧版本发布的 CRS 规则例外已不对应任何精确检测规则；保留会让下一次自动保存校验失败，
-// 因此读取时丢弃，下一次发布自然清理。
-func (c *Config) dropLegacyExceptions() {
-	kept := make([]Exception, 0, len(c.Exceptions))
-	for _, x := range c.Exceptions {
-		if knownRule(x.Rule) {
-			kept = append(kept, x)
-		}
-	}
-	c.Exceptions = kept
 }
 
 func command(socket, cmd string, timeout time.Duration) (string, error) {

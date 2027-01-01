@@ -76,20 +76,24 @@ func TestDeliveryRecoveryPrivacyAndLadder(t *testing.T) {
 	}
 }
 
-func TestPendingWithoutEvidenceIsCancelledAfterRestart(t *testing.T) {
+func TestLegacyPendingDroppedOnRestore(t *testing.T) {
 	s, bans := newTestService(t)
-	// 旧版待处理记录没有 Evidence，不能把单次历史命中当成已确认的封禁请求。
+	// 旧版待处理记录没有 Evidence：加载时直接丢弃并清理账本，不进入运行时下发队列。
 	b := BanRequest{IP: "192.0.2.4", RuleID: CatSQLi, At: time.Now(), Minutes: 10, Attempt: 1}
 	s.pend[b.IP] = b
 	s.saveBans()
 	clear(s.pend)
 	s.restoreBans()
-	if s.Stat().Pending != 1 {
-		t.Fatal("待处理记录未恢复")
+	if s.Stat().Pending != 0 {
+		t.Fatal("旧待处理记录应在加载时丢弃")
 	}
 	s.flushBans()
 	if len(*bans) != 0 || s.Stat().Pending != 0 || len(s.offenses) != 0 {
 		t.Fatal("旧记录不能继续下发或升级阶梯")
+	}
+	raw, err := os.ReadFile(s.ledgerPath())
+	if err != nil || strings.Contains(string(raw), "192.0.2.4") {
+		t.Fatalf("清理后的账本仍含旧记录: %v", err)
 	}
 }
 

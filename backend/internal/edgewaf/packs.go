@@ -92,7 +92,7 @@ func (c Config) validPacks() bool {
 }
 
 func (c Config) validProtection(p Profile) bool {
-	if !slices.Contains([]string{"", "off", "observe", "block"}, p.ParseMode) || p.RiskThreshold < 0 || p.RiskThreshold == 1 || p.RiskThreshold > 64 {
+	if !slices.Contains([]string{"off", "observe", "block"}, p.ParseMode) || p.Inspection != "off" && p.Inspection != "observe" && p.Inspection != "block" || p.RiskThreshold < 0 || p.RiskThreshold == 1 || p.RiskThreshold > 64 {
 		return false
 	}
 	if p.BotMinSignals < 0 || p.BotMinSignals > 6 || p.BotWindow < 0 || p.BotWindow > 300 || p.BotVelocity < 0 || p.BotVelocity > 100000 || p.BotProbes < 0 || p.BotProbes > 256 || p.BotSessions < 0 || p.BotSessions > 256 ||

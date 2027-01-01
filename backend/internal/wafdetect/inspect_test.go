@@ -7,12 +7,12 @@ import (
 
 func TestInspectExceptionScope(t *testing.T) {
 	const uri = "/edit%6Fr?ticket%5Bmessage%5D=1%27+OR+1%3D1--"
-	x := Exception{Site: "a.example.org", Method: "POST", Path: "/editor", Rule: SQLi, Arg: "ticket[message]"}
+	x := Exception{Site: "a.example.org", Method: "POST", Path: "/editor", Rule: SQLi, Arg: "ticket[message]", Location: "query"}
 	s := Scope{Site: x.Site, Method: x.Method, Path: LogPath(uri), Exceptions: Index([]Exception{x})}
 	if got := slices.Collect(s.Inspect(uri, "")); len(got) != 0 {
 		t.Fatal("精确匹配的字段未豁免")
 	}
-	for _, field := range []string{"site", "path", "method", "rule", "arg"} {
+	for _, field := range []string{"site", "path", "method", "rule", "arg", "location"} {
 		other := x
 		switch field {
 		case "site":
@@ -25,6 +25,8 @@ func TestInspectExceptionScope(t *testing.T) {
 			other.Rule = XSS
 		case "arg":
 			other.Arg = "ticket[title]"
+		case "location":
+			other.Location = "form"
 		}
 		s.Exceptions = Index([]Exception{other})
 		hits := slices.Collect(s.Inspect(uri, ""))

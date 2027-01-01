@@ -123,11 +123,12 @@ function propose() {
   selected.value = undefined
 }
 function canExcept(e: EdgeEvent) {
-  return !!(e.rule && e.param && (!e.location || locations.includes(e.location)) && /^\/[A-Za-z0-9_./~-]{0,255}$/.test(e.path))
+  return !!(e.rule && e.param && e.location && locations.includes(e.location) && /^\/[A-Za-z0-9_./~-]{0,255}$/.test(e.path))
 }
 function proposeFor(event: EdgeEvent) {
   const { site, path, method, rule, param, location } = event
-  emit('exception', { site, path, method, rule, arg: param, ...(location ? { location } : {}) })
+  if (!location) return
+  emit('exception', { site, path, method, rule, arg: param, location })
 }
 watch([site, days, () => props.onlyReviews], load, { immediate: true })
 </script>

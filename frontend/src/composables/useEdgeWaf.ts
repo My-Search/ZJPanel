@@ -133,12 +133,12 @@ export function useEdgeWaf() {
   }
 
   function addException(x?: Exception) {
-    if (x && draft.value?.exceptions.some(e => e.site === x.site && e.method === x.method && e.path === x.path && e.rule === x.rule && e.arg === x.arg && (e.location || '') === (x.location || '') && (!e.expires || e.expires * 1000 > Date.now()))) {
+    if (x && draft.value?.exceptions.some(e => e.site === x.site && e.method === x.method && e.path === x.path && e.rule === x.rule && e.arg === x.arg && e.location === x.location && (!e.expires || e.expires * 1000 > Date.now()))) {
       advancedOpen.value = ['exceptions']
       message.info(t('edge.exceptionExists'))
       return
     }
-    draft.value?.exceptions.push(x || { site: domains.value[0] || '', method: 'POST', path: '/', arg: '', rule: 910200 })
+    draft.value?.exceptions.push(x || { site: domains.value[0] || '', method: 'POST', path: '/', arg: '', rule: 910200, location: 'form' })
     advancedOpen.value = ['exceptions']
     if (x) message.info(t('edge.exceptionAdded'))
     markChanged()

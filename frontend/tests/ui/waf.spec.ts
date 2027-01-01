@@ -5,7 +5,7 @@ type Submission = { revision: number; config: Policy & { days?: number } }
 
 const site = 'docs.example.org'
 const standard = {
-  mode: 'observe', bodyKB: 1024, fileKB: 0, files: -1, extensions: [],
+  mode: 'observe', parseMode: 'off', inspection: 'off', bodyKB: 1024, fileKB: 0, files: -1, extensions: [],
   rate: 0, burst: 15, banSeconds: 60, onLimit: 'limit', adaptive: false,
 }
 const config = {
@@ -25,7 +25,7 @@ const api: Record<string, unknown> = {
   '/api/waf/view': { config: { settings: { enabled: true, blockMode: 'observe' }, rules: [] }, stats: {} },
   '/api/security/dryrun': { requests: 4, ips: 1, okPct: 25 }, '/api/security/block/ip': { ok: true },
   '/api/waf/hits': [], '/api/waf/edge/view': { ...state, history: [{ id: 1, createdAt: '2026-11-01T00:00:00Z' }] },
-  '/api/waf/edge/coverage': { ...state, sites: [{ domain: site, mode: 'observe', enabled: true, include: 'present', http: 2, https: 9, http2: 3, bodies: 2, inspected: 1, http2Inspected: 1, rewritten: 4, skipped: 1, last: 1793491200 }] },
+  '/api/waf/edge/coverage': { ...state, sites: [{ domain: site, mode: 'observe', inspection: 'off', enabled: true, include: 'present', http: 2, https: 9, http2: 3, bodies: 2, inspected: 1, http2Inspected: 1, rewritten: 4, skipped: 1, last: 1793491200 }] },
   '/api/waf/edge/versions/1': { ...config, profiles: { standard: { ...standard, bodyKB: 4096 } } },
   '/api/waf/edge/simulate': { outcome: 'wouldDeny', status: 403, reason: 'sqli', ruleIds: '910200', location: 'json' },
   '/api/waf/edge/preview': { samples: 12, matches: 3, wouldDeny: 2, successful: 1 },
@@ -42,7 +42,7 @@ async function openWaf(page: Page, baseURL: string | undefined, param: string, o
   let revision = state.revision
   let packVersion = 1
   const event = {
-    id: 'demo', site, ruleIds: '910200', rule: 910200, param, path: '/demo', method: 'POST',
+    id: 'demo', site, ruleIds: '910200', rule: 910200, param, location: 'query', path: '/demo', method: 'POST',
     ip: '192.0.2.1', time: '2026-11-01T00:00:00Z', profile: 'standard', revision: 2, reason: 'sqli',
     outcome: 'requested', status: 403, review: '',
   }
@@ -133,7 +133,7 @@ for (const width of [1366, 390]) {
     await expect.poll(() => writes.length).toBe(3)
     expect(writes[2].revision).toBe(4)
     expect(writes[2].config.profiles.standard.bodyKB).toBe(2048)
-    expect(writes[2].config.exceptions).toEqual([{ site, method: 'POST', path: '/demo', rule: 910200, arg: 'title' }])
+    expect(writes[2].config.exceptions).toEqual([{ site, method: 'POST', path: '/demo', rule: 910200, arg: 'title', location: 'query' }])
     await page.getByRole('tab', { name: '实时防护', exact: true }).click()
     await expect(page.getByText('参数级例外 (1)')).toBeVisible()
     await expect(page.getByPlaceholder('参数名')).toHaveValue('title')
@@ -363,6 +363,8 @@ test('WAF：解析、Bot、可信身份配置随策略发布', async ({ page, ba
   const drawer = page.locator('.ant-drawer-content:visible')
   const option = async (label: string) => page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText(label, { exact: true }).click()
   await drawer.getByText('解析异常与风险分层', { exact: true }).click()
+  await drawer.locator('.ant-form-item').filter({ hasText: '解析异常处置' }).locator('.ant-select-selector').click()
+  await option('拦截')
   await drawer.locator('.ant-form-item').filter({ hasText: '风险阈值' }).locator('input').fill('8')
   await drawer.locator('.ant-form-item').filter({ hasText: '达到阈值动作' }).locator('.ant-select-selector').click()
   await option('拒绝')
@@ -379,7 +381,7 @@ test('WAF：解析、Bot、可信身份配置随策略发布', async ({ page, ba
   await page.locator('.ant-modal-confirm .ant-btn-primary').click()
   await expect.poll(() => writes.length).toBe(1)
   expect(writes[0]!.config.profiles.standard).toMatchObject({
-    riskThreshold: 8, riskAction: 'deny', botMinSignals: 3, botAction: 'challenge',
+    parseMode: 'block', riskThreshold: 8, riskAction: 'deny', botMinSignals: 3, botAction: 'challenge',
     userRate: 5, userHeader: 'X-Auth-User', identityPeers: 'office',
   })
   await expect(drawer).toHaveCount(0)

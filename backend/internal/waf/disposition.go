@@ -47,10 +47,19 @@ func (s *Service) restoreBans() {
 	for ip, t := range l.Until {
 		s.banned[ip] = t
 	}
+	dropped := false
 	for ip, b := range l.Pending {
+		// 内置规则必须携带完整证据数；旧版无证据待处理记录在加载时直接丢弃并立即落盘清理。
+		if isBuiltin(b.RuleID) && b.Evidence < evidenceRequired {
+			dropped = true
+			continue
+		}
 		s.pend[ip] = b
 	}
 	s.prune(nowFunc())
+	if dropped {
+		s.saveBans()
+	}
 }
 
 // 单一消费循环批量持久化，不在每条命中上写整个状态文件。

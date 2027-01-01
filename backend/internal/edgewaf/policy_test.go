@@ -13,7 +13,7 @@ import (
 func TestExactExceptionBoundary(t *testing.T) {
 	c := policy()
 	c.Sites["b.example.org"] = "live"
-	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "title"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "title", Location: "query"}}
 	engine, err := Compile(t.TempDir(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -127,24 +127,27 @@ func TestConcurrentFirstOpenAndValidation(t *testing.T) {
 		t.Fatal("invalid country code accepted")
 	}
 	c = policy()
-	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "two args"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "two args", Location: "query"}}
 	if c.validate() == nil {
 		t.Fatal("ambiguous exception accepted")
 	}
 	// 例外只能引用真实存在的精确检测规则，不能写入任意 CRS 编号。
 	c = policy()
-	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title"}}
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title", Location: "query"}}
 	if c.validate() == nil {
 		t.Fatal("unknown detector rule accepted")
 	}
-	// 旧 CRS 例外在读取/编译时丢弃，不能阻塞升级后的首次启动。
+	// 旧 CRS 例外由启动迁移清理，未迁移的配置不得通过编译。
 	legacy := policy()
-	legacy.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title"}}
-	if _, err := Compile(t.TempDir(), legacy); err != nil {
-		t.Fatal("legacy exception blocked compile", err)
+	legacy.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: 941100, Arg: "title", Location: "query"}}
+	if _, err := Compile(t.TempDir(), legacy); err == nil {
+		t.Fatal("legacy exception accepted by compile")
 	}
-	if len(legacy.Exceptions) != 1 {
-		t.Fatal("Compile mutated caller config")
+	// 例外必须显式指定字段位置，不再接受空位置兜底。
+	c = policy()
+	c.Exceptions = []Exception{{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "title"}}
+	if c.validate() == nil {
+		t.Fatal("exception without location accepted")
 	}
 	if _, _, err := render(policy(), 2, "/run/waf.sock", strings.Repeat("x", 50)); err == nil {
 		t.Fatal("relative path accepted")

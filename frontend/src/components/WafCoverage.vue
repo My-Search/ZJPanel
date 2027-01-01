@@ -31,7 +31,7 @@
               <div v-if="item.bodies" class="muted">{{ t('edge.bodyCoverage', { n: item.inspected, h2: item.http2Inspected }) }}</div>
               <div v-if="item.rewritten" class="muted">{{ t('edge.rewritten', { n: item.rewritten }) }}</div>
               <div v-if="item.skipped">{{ t('edge.skipped', { n: item.skipped }) }}</div>
-              <div v-if="item.enabled && item.include !== 'panel' && item.mode !== 'off'" class="muted">{{ t('edge.inspection') }} · {{ t('edge.' + (item.inspection || 'off')) }}</div>
+              <div v-if="item.enabled && item.include !== 'panel' && item.mode !== 'off'" class="muted">{{ t('edge.inspection') }} · {{ t('edge.' + item.inspection) }}</div>
             </div>
           </a-list-item>
         </template>

@@ -104,7 +104,7 @@ function confirm() {
   const impact = [
     current !== c.default && t('edge.profileSwitch', { from: current, to: c.default }),
     t('edge.impact', { mode: t('edge.' + profile.mode), sites: Object.keys(c.sites).length, routes: c.routes.length, rules: c.rules.length + packedRules }),
-    t('edge.sensitiveChange', { inspection: t('edge.' + (profile.inspection || 'off')), failOpen: t(profile.failOpen ? 'common.enabled' : 'common.disabled') }),
+    t('edge.sensitiveChange', { inspection: t('edge.' + profile.inspection), failOpen: t(profile.failOpen ? 'common.enabled' : 'common.disabled') }),
   ]
   Modal.confirm({
     title: t('edge.apply'),

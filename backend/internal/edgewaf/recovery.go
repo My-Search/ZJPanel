@@ -44,7 +44,7 @@ func (f generatedFiles) write(conf, inc string) error {
 	return replaceConfig(f.inc, inc)
 }
 
-// 正常升级时没有中断标记，但挂载的旧 include 缺少预读指令。只在 Nginx
+// 一次性升级早期自动生成的 include（缺少预读指令）。只在 Nginx
 // 冷启动前升级与已提交版本完全一致的自动生成文件，不改自管配置和策略版本。
 func (m *Manager) upgradePreread() error {
 	path := policyFiles(m.cfg.NginxPrefix).inc
@@ -73,7 +73,7 @@ func (m *Manager) upgradePreread() error {
 	if err != nil {
 		return err
 	}
-	if legacy, ok := strings.CutPrefix(inc, prereadDirective); ok && legacy == string(old) {
+	if bare, ok := strings.CutPrefix(inc, prereadDirective); ok && bare == string(old) {
 		return replaceConfig(path, inc)
 	}
 	return nil

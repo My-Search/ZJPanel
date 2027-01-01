@@ -64,7 +64,6 @@ type Engine struct {
 }
 
 func Compile(dir string, c Config) (*Engine, error) {
-	c.dropLegacyExceptions()
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
