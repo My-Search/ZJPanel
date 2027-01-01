@@ -349,6 +349,7 @@ import { copyText } from '../utils/clipboard'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import DomainInput from '../components/DomainInput.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
+import { terminalHosts } from '../features/hosts/hostList'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -370,7 +371,7 @@ const accounts = ref<any[]>([])
 const credentials = ref<any[]>([])
 const providers = ref<any[]>([])
 const targets = ref<any[]>([])
-// 可 SSH 主机清单（证书 SSH 部署 / 远程脚本目标的下拉数据源，来自 /api/ssh/hosts，已排除内置本机）
+// 可 SSH 主机清单（证书 SSH 部署 / 远程脚本目标的下拉数据源，来自 /api/hosts，已排除内置本机）
 const sshHosts = ref<any[]>([])
 const hostsLoading = ref(false)
 const hostsError = ref('')
@@ -553,8 +554,8 @@ const fieldPlaceholder = (f: any) => {
 const refreshHosts = async () => {
   hostsLoading.value = true
   try {
-    const list = await getQuiet<any[]>('/api/ssh/hosts')
-    sshHosts.value = Array.isArray(list) ? list : []
+    const list = await getQuiet<any[]>('/api/hosts')
+    sshHosts.value = terminalHosts(list)
     hostsError.value = ''
   } catch {
     hostsError.value = t('certs.toast.hostsLoadFailed')
@@ -591,7 +592,7 @@ const loadAll = async () => {
   const seq = ++loadSeq
   // 核心 7 个接口互不依赖：并发拉取，首屏等待 ≈ 最慢一路，而不是七跳串行之和。
   // quiet + 末尾统一提示：并发失败逐条弹会一次刷多条 toast。
-  // 第 8 路 /api/ssh/hosts 是部署目标下拉的辅助数据，失败静默（下拉为空，可去主机页添加），不计入失败提示。
+  // 第 8 路 /api/hosts 是部署目标下拉的辅助数据，失败静默（下拉为空，可去主机页添加），不计入失败提示。
   const [infosR, tasksR, runsR, acctsR, credsR, provR, targetsR, hostsR] = await Promise.allSettled([
     getQuiet<any[]>('/api/cert/infos'),
     getQuiet<any[]>('/api/cert/tasks'),
@@ -600,7 +601,7 @@ const loadAll = async () => {
     getQuiet<any[]>('/api/cert/credentials'),
     getQuiet<any[]>('/api/cert/dns-providers'),
     getQuiet<any[]>('/api/cert/targets'),
-    getQuiet<any[]>('/api/ssh/hosts'),
+    getQuiet<any[]>('/api/hosts'),
   ])
   if (seq !== loadSeq) return // 期间已有更新的一轮加载，丢弃本轮旧结果
   if (infosR.status === 'fulfilled') infos.value = infosR.value || []
@@ -611,7 +612,7 @@ const loadAll = async () => {
   if (provR.status === 'fulfilled') providers.value = provR.value || []
   if (targetsR.status === 'fulfilled') targets.value = targetsR.value || []
   if (hostsR.status === 'fulfilled') {
-    sshHosts.value = hostsR.value || []
+    sshHosts.value = terminalHosts(hostsR.value)
     hostsError.value = ''
   } else if (!sshHosts.value.length) {
     hostsError.value = t('certs.toast.hostsLoadFailed')

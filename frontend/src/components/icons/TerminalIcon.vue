@@ -1,5 +1,5 @@
 <template>
-  <!-- 终端菜单图标：终端窗口 + >_ 提示符。currentColor 随深浅主题与菜单态自动变色。 -->
+  <!-- 终端窗口与提示符，颜色跟随主题。 -->
   <svg viewBox="64 64 896 896" width="1em" height="1em" fill="currentColor" focusable="false" aria-hidden="true">
     <!-- 窗口外框 -->
     <path d="M928 140H96c-17.7 0-32 14.3-32 32v680c0 17.7 14.3 32 32 32h832c17.7 0 32-14.3 32-32V172c0-17.7-14.3-32-32-32zm-40 672H136V212h752v600z" />

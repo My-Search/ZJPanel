@@ -316,42 +316,13 @@
           </a-tab-pane>
         </a-tabs>
       </template>
-      <a-empty v-else :description="narrow ? t('hosts.list.selectHostMobile') : t('hosts.list.selectHost')" style="padding: 80px 0" />
+      <a-empty v-else :description="narrow ? t('hosts.list.selectHostMobile') : t('hosts.list.selectHost')" style="padding: 80px 0">
+        <a-button @click="$router.push('/terminal')"><CodeOutlined /> {{ t('hosts.terminal.fullTerminal') }}</a-button>
+      </a-empty>
     </a-card>
 
-    <!-- 添加主机 -->
-    <a-modal v-model:open="addOpen" :title="t('hosts.list.addTitle')" :width="narrow ? '94vw' : 520" :confirm-loading="addSaving" @ok="saveNewHost" :ok-text="t('common.save')">
-      <a-form layout="vertical">
-        <a-row :gutter="12">
-          <a-col :xs="24" :sm="12"><a-form-item :label="t('common.name')"><a-input v-model:value="form.name" :placeholder="t('hosts.list.namePlaceholder')" /></a-form-item></a-col>
-          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.group')"><a-input v-model:value="form.group" :placeholder="t('hosts.list.optionalPlaceholder')" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :span="16"><a-form-item :label="t('hosts.list.hostAddr')" required><a-input v-model:value="form.host" :placeholder="t('hosts.list.hostPlaceholder')" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item :label="t('hosts.list.port')"><a-input-number v-model:value="form.port" :min="1" :max="65535" style="width: 100%" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :xs="24" :sm="12"><a-form-item :label="t('hosts.list.username')" required><a-input v-model:value="form.username" placeholder="root" /></a-form-item></a-col>
-          <a-col :xs="24" :sm="12">
-            <a-form-item :label="t('hosts.list.auth')">
-              <a-radio-group v-model:value="form.authType">
-                <a-radio-button value="password">{{ t('hosts.list.password') }}</a-radio-button>
-                <a-radio-button value="key">{{ t('hosts.list.privateKey') }}</a-radio-button>
-              </a-radio-group>
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-form-item v-if="form.authType === 'password'" :label="t('hosts.list.password')"><a-input-password v-model:value="form.password" /></a-form-item>
-        <template v-else>
-          <a-form-item :label="t('hosts.list.privateKey')"><a-textarea v-model:value="form.privateKey" :rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></a-form-item>
-          <a-form-item :label="t('hosts.list.passphrase')"><a-input-password v-model:value="form.passphrase" /></a-form-item>
-        </template>
-        <a-form-item :label="t('hosts.list.panelUrlOptional')">
-          <a-input v-model:value="form.panelUrl" :placeholder="defaultPanelUrl" />
-        </a-form-item>
-        <a-checkbox v-model:checked="form.install">{{ t('hosts.list.installAfterSave') }}</a-checkbox>
-      </a-form>
-    </a-modal>
+    <!-- 添加主机：与终端页共用同一个弹框组件 -->
+    <HostEditorModal v-model:open="addOpen" @saved="onHostSaved" />
 
     <!-- 命令安装 -->
     <a-modal v-model:open="regOpen" :title="t('hosts.list.cmdInstallTitle')" :footer="null" :width="narrow ? '94vw' : 720">
@@ -429,6 +400,7 @@ import HostTransfer from '../components/HostTransfer.vue'
 import InstallCommandBox from '../components/InstallCommandBox.vue'
 import ProcessTable from '../components/ProcessTable.vue'
 import HostTrendModal from '../components/HostTrendModal.vue'
+import HostEditorModal from '../features/hosts/HostEditorModal.vue'
 import MeshPanel from './MeshPage.vue'
 import { usePolling } from '../composables/usePolling'
 import { getQuiet, post, del, wsTopic } from '../api'
@@ -508,8 +480,6 @@ watch(() => current.value?.id, () => {
 })
 
 const addOpen = ref(false)
-const addSaving = ref(false)
-const form = reactive<any>({ name: '', group: '', host: '', port: 22, username: 'root', authType: 'password', password: '', privateKey: '', passphrase: '', panelUrl: '', install: true })
 const edit = reactive<any>({ name: '', group: '' })
 const panelUrl = ref('')
 
@@ -634,7 +604,7 @@ const load = async (quiet = false) => {
   const raw = await hostApi.list(quiet)
   // 列表请求返回时页面可能已缓存，不能再通过默认选中主机触发整套详情请求。
   if (!pageVisible.value) return
-  // 后端内置的「本机」伪主机不在主机列表展示：面板容器内的 Shell 走「终端 → 本地终端」，
+  // 内置的「本机」不在列表展示，本地 Shell 从完整终端打开。
   // 本机端口转发/防火墙随该条目一并从主机页隐藏，记录本身保留（插件/AI 仍可用）。
   const list = raw.filter(h => !h.local)
   hosts.value = list
@@ -875,28 +845,10 @@ const saveHost = async () => {
   } finally { saving.value = false }
 }
 
-// 终端只从「终端」Tab 内开启（Tab 默认不建立会话，避免浏览主机就悄悄建常驻 SSH）；
-// 多标签/刷新恢复仍走 Tab 内的「多标签终端」入口
-
-const openAdd = () => {
-  Object.assign(form, { name: '', group: '', host: '', port: 22, username: 'root', authType: 'password', password: '', privateKey: '', passphrase: '', panelUrl: '', install: true })
-  addOpen.value = true
-}
-const saveNewHost = async () => {
-  if (!form.host) { message.warning(t('hosts.list.hostRequired')); return }
-  addSaving.value = true
-  try {
-    const r = await post<any>('/api/hosts', form)
-    if (r.ok === false) { message.error(r.error || t('hosts.list.installFailed')); output.value = r.output || ''; outOpen.value = !!output.value }
-    else {
-      message.success(form.install ? t('hosts.list.savedAndInstalled') : t('hosts.list.saved'))
-      if (r.browserReachable) message.info(t('hosts.list.addDetectedHost'), 6)
-      addOpen.value = false
-      await load()
-    }
-  } catch (e: any) {
-    message.error(e?.response?.data?.error || t('errors.saveFailed'))
-  } finally { addSaving.value = false }
+const openAdd = () => { addOpen.value = true }
+const onHostSaved = async (r: any) => {
+  if (r?.browserReachable) message.info(t('hosts.list.addDetectedHost'), 6)
+  await load()
 }
 
 const openRegister = () => {

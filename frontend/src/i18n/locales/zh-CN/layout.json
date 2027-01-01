@@ -5,7 +5,6 @@
       "apps": "应用",
       "nginx": "Nginx",
       "hosts": "主机",
-      "terminal": "终端",
       "certs": "证书",
       "waf": "WAF",
       "mcp": "MCP",

@@ -137,8 +137,9 @@ const themeLabel = computed(() => t(`layout.theme.${ui.mode}`))
 
 const selected = computed(() => {
   const p = pendingPath.value || route.path
-  // WAF 只有一个菜单项：/waf 与旧地址 /waf/rules、/security 都归到它
-  const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/terminal', '/certs', '/map', '/waf', '/security', '/mcp', '/plugins', '/settings']
+  // 完整终端保留独立路由和工作区，导航归属「主机」。
+  if (p === '/terminal') return ['/hosts']
+  const hit = ['/dashboard', '/apps', '/nginx', '/hosts', '/certs', '/map', '/waf', '/security', '/mcp', '/plugins', '/settings']
     .find(k => p.startsWith(k))
   if (hit) return [hit]
   if (p.startsWith('/plugin/')) {

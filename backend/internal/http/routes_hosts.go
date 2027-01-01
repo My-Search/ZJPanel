@@ -233,6 +233,7 @@ func (s *Server) registerHostRoutes() {
 	})
 
 	// 创建/更新主机。install=true 时立即通过 SSH 注入 Agent。
+	// 主机页与终端页共用这一套保存入口：SSH 主机和纯 Agent 主机（authType=none）都在这里维护。
 	g.POST("", func(c *gin.Context) {
 		var req struct {
 			ID         uint   `json:"id"`
@@ -253,8 +254,7 @@ func (s *Server) registerHostRoutes() {
 			fail(c, http.StatusBadRequest, "errors.bind_invalid", nil)
 			return
 		}
-		// 先取已有记录：是否要求 host 取决于这条记录本身是不是 SSH 主机。
-		// 命令安装 / 仅 Agent 的主机 host 为空，改名/改分组不应该被「host 必填」拦住。
+		// 先取已有记录：是否要求 host、认证方式怎么归一，都取决于这条记录本身。
 		h := model.SshHost{ID: req.ID}
 		if req.ID > 0 {
 			if err := s.db.First(&h, req.ID).Error; err != nil {
@@ -264,23 +264,12 @@ func (s *Server) registerHostRoutes() {
 		}
 		previousGroup := h.Group
 		reqHost := strings.TrimSpace(req.Host)
-		// 存量记录没有 SSH 地址（命令安装 / 只跑 Agent）：这类主机允许只改元信息。
-		// 但如果本次请求带了 host，说明用户就是要给它补 SSH 凭据，走正常分支。
-		agentOnly := req.ID > 0 && !h.Local && strings.TrimSpace(h.Host) == "" && reqHost == ""
-		if reqHost == "" && !h.Local && !agentOnly {
-			fail(c, http.StatusBadRequest, "hosts.host_required", nil)
-			return
-		}
-		if req.Port <= 0 {
-			req.Port = 22
-		}
-		if req.AuthType != "password" && req.AuthType != "key" {
-			req.AuthType = "password"
-		}
-		if h.Local || agentOnly {
-			// 内置本机 / 命令安装（无 SSH 地址）的主机只允许改名字、分组、标签，
-			// 不参与 SSH 凭据逻辑：这类主机没有 host，把空值写回去会把它变成半残的
-			// 「password」主机，之后测试连接/装 Agent 全部失败。
+		// 纯 Agent 主机（authType=none，含命令安装尚无 SSH 地址的记录）：只允许改名字、分组、标签，
+		// 不参与 SSH 凭据逻辑。要补 SSH 凭据必须显式把认证方式切到 password/key，走下面的正常分支。
+		pureAgent := req.ID > 0 && !h.Local && h.AuthType == "none" && (req.AuthType == "" || req.AuthType == "none")
+		if h.Local || pureAgent {
+			// 内置本机 / 纯 Agent 主机把空凭据写回去会变成半残的「password」主机，
+			// 之后测试连接/装 Agent 全部失败，所以只更新元信息。
 			h.Name, h.Group, h.Tags = req.Name, req.Group, req.Tags
 			if h.Name == "" {
 				h.Name = firstNonEmptyStr(i18n.L("hosts.unnamed", nil), h.Hostname, h.Host)
@@ -297,10 +286,43 @@ func (s *Server) registerHostRoutes() {
 			c.JSON(http.StatusOK, gin.H{"ok": true, "id": h.ID})
 			return
 		}
-		h.Name, h.Host, h.Port, h.Username, h.AuthType = req.Name, req.Host, req.Port, req.Username, req.AuthType
+		// 认证方式归一：只接受 password/key；新建不允许 none（纯 Agent 主机只来自命令安装），
+		// 缺省/非法值沿用已有记录的方式（新建默认 password）。
+		if req.AuthType == "none" {
+			fail(c, http.StatusBadRequest, "hosts.auth_invalid", nil)
+			return
+		}
+		authType := req.AuthType
+		if authType != "password" && authType != "key" {
+			authType = h.AuthType
+			if authType != "password" && authType != "key" {
+				authType = "password"
+			}
+		}
+		if reqHost == "" {
+			fail(c, http.StatusBadRequest, "hosts.host_required", nil)
+			return
+		}
+		if req.Port <= 0 {
+			req.Port = 22
+		}
+		username := strings.TrimSpace(req.Username)
+		if username == "" {
+			username = "root"
+		}
+		// 新建或切换认证方式后，库里必须立刻有对应凭据；编辑同一种方式时留空表示沿用已存凭据。
+		if authType == "password" && req.Password == "" && h.PasswordEnc == "" {
+			fail(c, http.StatusBadRequest, "hosts.password_required", nil)
+			return
+		}
+		if authType == "key" && strings.TrimSpace(req.PrivateKey) == "" && h.PrivateKeyEnc == "" {
+			fail(c, http.StatusBadRequest, "hosts.private_key_required", nil)
+			return
+		}
+		h.Name, h.Host, h.Port, h.Username, h.AuthType = req.Name, reqHost, req.Port, username, authType
 		h.Group, h.Tags = req.Group, req.Tags
 		if h.Name == "" {
-			h.Name = req.Host
+			h.Name = reqHost
 		}
 		applyHostSecretFields(s.box, &h, req.Password, req.PrivateKey, req.Passphrase)
 		if h.AgentStatus == "" {

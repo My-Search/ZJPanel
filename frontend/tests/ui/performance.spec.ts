@@ -16,7 +16,7 @@ const responses: Record<string, unknown> = {
   '/api/cert/tasks': [{ id: 7, name: 'example', domains: ['example.org'] }],
   '/api/cert/tasks/7/run': { runId: 8 }, '/api/cert/runs': [], '/api/cert/infos': [],
   '/api/cert/accounts': [], '/api/cert/credentials': [], '/api/cert/dns-providers': [],
-  '/api/cert/targets': [], '/api/ssh/hosts': [],
+  '/api/cert/targets': [],
 }
 
 test.beforeEach(async ({ page, baseURL }) => {

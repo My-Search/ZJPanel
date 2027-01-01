@@ -307,3 +307,160 @@ func TestSaveHostJoinsMeshByDefault(t *testing.T) {
 		t.Errorf("状态应为 pending（等 Agent 建链），实际 %q", got.TunnelStatus)
 	}
 }
+
+// 认证方式切换：切到密钥保存后再编辑仍按密钥生效，切回密码可用新密码。
+func TestSaveHostAuthTypeSwitch(t *testing.T) {
+	h := newHostSaveServer(t)
+
+	rec := h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"name": "web1", "host": "10.0.0.1", "port": 22, "username": "root",
+		"authType": "password", "password": "old-pass",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("新建失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var saved model.SshHost
+	if err := h.db.Where("host = ?", "10.0.0.1").First(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rec = h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "web1-renamed", "host": "10.0.0.1", "port": 2222, "username": "ops",
+		"authType": "key", "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEY\n",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("编辑保存失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var after model.SshHost
+	h.db.First(&after, saved.ID)
+	if after.AuthType != "key" {
+		t.Fatalf("切换密钥后 AuthType 应持久化为 key，实际 %q", after.AuthType)
+	}
+	if after.Name != "web1-renamed" || after.Port != 2222 || after.Username != "ops" {
+		t.Fatalf("名称/端口/用户名未生效: %+v", after)
+	}
+	if after.PrivateKeyEnc == "" {
+		t.Fatal("私钥未保存")
+	}
+	if after.PassphraseEnc != "" {
+		t.Fatalf("无密码新私钥不应残留 passphrase: %q", after.PassphraseEnc)
+	}
+
+	rec = h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "web1-renamed", "host": "10.0.0.1", "port": 2222, "username": "ops",
+		"authType": "password", "password": "brand-new-pass",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("切回密码保存失败: %s", rec.Body.String())
+	}
+	h.db.First(&after, saved.ID)
+	if after.AuthType != "password" {
+		t.Fatalf("切回密码后 AuthType 应为 password，实际 %q", after.AuthType)
+	}
+}
+
+// 换不带密码的新私钥时清空旧 passphrase，防解析失败。
+func TestSaveHostClearsStalePassphrase(t *testing.T) {
+	h := newHostSaveServer(t)
+	h.db.Create(&model.SshHost{
+		Name: "k", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "key", AgentStatus: "none",
+		PrivateKeyEnc: "enc-key", PassphraseEnc: h.s.box.SealCtx(pkg.CtxSSHPassphrase, "old-phrase"),
+	})
+	var saved model.SshHost
+	h.db.Where("host = ?", "10.0.0.2").First(&saved)
+
+	rec := h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "k", "host": "10.0.0.2", "port": 22, "username": "root",
+		"authType": "key", "privateKey": "NEW-PRIVATE-KEY-NO-PASS", "passphrase": "",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存失败: %s", rec.Body.String())
+	}
+	h.db.First(&saved, saved.ID)
+	if saved.PassphraseEnc != "" {
+		t.Fatal("换新私钥未填口令时应清空旧 PassphraseEnc")
+	}
+}
+
+// 纯 Agent 主机（authType=none）有地址时编辑也不能被改成 password，且列表能看到改名结果。
+func TestSaveHostKeepsPureAgentHost(t *testing.T) {
+	h := newHostSaveServer(t)
+	h.db.Create(&model.SshHost{
+		Name: "agent-only", Host: "10.0.0.3", Port: 22, Username: "root", AuthType: "none", AgentStatus: "online",
+	})
+	var saved model.SshHost
+	h.db.Where("host = ?", "10.0.0.3").First(&saved)
+
+	rec := h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "agent-only-renamed", "host": "10.0.0.3", "port": 22, "username": "root",
+		"authType": "none",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("none 保存失败: %s", rec.Body.String())
+	}
+	h.db.First(&saved, saved.ID)
+	if saved.AuthType != "none" || saved.Name != "agent-only-renamed" {
+		t.Fatalf("none 被错误改写: %+v", saved)
+	}
+
+	rec = h.do(t, http.MethodGet, "/api/hosts", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "agent-only-renamed") {
+		t.Fatalf("主机列表应包含纯 Agent 主机: %s", rec.Body.String())
+	}
+}
+
+// 新建/切换认证方式必须带对应凭据；同方式编辑留空表示沿用已存凭据；新建不允许 none。
+func TestSaveHostCredentialRules(t *testing.T) {
+	h := newHostSaveServer(t)
+
+	cases := []struct {
+		name string
+		body map[string]any
+		code string
+	}{
+		{"新建密码主机缺密码", map[string]any{"name": "p", "host": "10.0.0.4", "authType": "password"}, "hosts.password_required"},
+		{"新建密钥主机缺私钥", map[string]any{"name": "k", "host": "10.0.0.5", "authType": "key"}, "hosts.private_key_required"},
+		{"新建不允许 none", map[string]any{"name": "a", "host": "10.0.0.6", "authType": "none"}, "hosts.auth_invalid"},
+	}
+	for _, tc := range cases {
+		w := h.do(t, http.MethodPost, "/api/hosts", tc.body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应 400，实际 %d: %s", tc.name, w.Code, w.Body.String())
+		}
+		if got := errCodeOf(t, w); got != tc.code {
+			t.Errorf("%s 错误码应为 %s，实际 %s", tc.name, tc.code, got)
+		}
+	}
+
+	// 新建省略用户名时默认 root
+	w := h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"name": "web", "host": "10.0.0.7", "authType": "password", "password": "pw",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建失败: %d %s", w.Code, w.Body.String())
+	}
+	var saved model.SshHost
+	h.db.Where("host = ?", "10.0.0.7").First(&saved)
+	if saved.Username != "root" {
+		t.Errorf("省略用户名应默认 root，实际 %q", saved.Username)
+	}
+	encPw := saved.PasswordEnc
+
+	// 同方式编辑留空密码沿用已存凭据；切换认证方式则必须给新凭据
+	w = h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "web2", "host": "10.0.0.7", "username": "root", "authType": "password",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("留空密码编辑应成功: %d %s", w.Code, w.Body.String())
+	}
+	h.db.First(&saved, saved.ID)
+	if saved.PasswordEnc != encPw || saved.Name != "web2" {
+		t.Errorf("留空密码应保持原凭据并更新名称: %+v", saved)
+	}
+	w = h.do(t, http.MethodPost, "/api/hosts", map[string]any{
+		"id": saved.ID, "name": "web2", "host": "10.0.0.7", "username": "root", "authType": "key",
+	})
+	if w.Code != http.StatusBadRequest || errCodeOf(t, w) != "hosts.private_key_required" {
+		t.Fatalf("切密钥缺私钥应 400，实际 %d: %s", w.Code, w.Body.String())
+	}
+}

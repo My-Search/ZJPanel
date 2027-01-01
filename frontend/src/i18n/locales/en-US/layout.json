@@ -5,7 +5,6 @@
       "apps": "Apps",
       "nginx": "Nginx",
       "hosts": "Hosts",
-      "terminal": "Terminal",
       "certs": "Certificates",
       "waf": "WAF",
       "mcp": "MCP",

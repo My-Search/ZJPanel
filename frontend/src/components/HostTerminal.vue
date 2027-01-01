@@ -14,12 +14,13 @@
     <!-- 默认不开启：占位 + 显式打开，避免浏览主机时悄悄建立常驻会话 -->
     <div v-if="!opened" class="ht-idle">
       <div class="ht-idle-box">
-        <CodeOutlined class="ht-idle-ic" />
+        <TerminalIcon class="ht-idle-ic" />
         <div class="ht-idle-title">{{ t('hosts.terminal.notOpen') }}</div>
         <div class="ht-idle-sub">{{ t('hosts.terminal.notOpenHint') }}</div>
-        <a-button type="primary" @click="open">
-          <CodeOutlined /> {{ t('hosts.terminal.open') }}
-        </a-button>
+        <a-space wrap align="center" class="ht-actions">
+          <a-button type="primary" @click="open"><CodeOutlined /> {{ t('hosts.terminal.open') }}</a-button>
+          <a-button @click="openFull"><ExportOutlined /> {{ t('hosts.terminal.fullTerminal') }}</a-button>
+        </a-space>
       </div>
     </div>
     <template v-else>
@@ -37,8 +38,8 @@
           >
             <FolderOpenOutlined /> {{ t('hosts.terminal.files') }}
           </a-button>
-          <a-button v-if="!isAgent" size="small" type="link" @click="openFull">
-            {{ t('hosts.terminal.fullTerminal') }} <ExportOutlined />
+          <a-button size="small" type="link" :disabled="state === 'connecting'" @click="openFull">
+            <ExportOutlined /> {{ t('hosts.terminal.fullTerminal') }}
           </a-button>
           <span class="dim">{{ isLocal ? t('hosts.terminal.localShell') : isAgent ? t('hosts.terminal.agentShell') : filePanelAvailable ? t('hosts.terminal.filePanelHint') : t('hosts.terminal.windowsNoSftp') }}</span>
         </a-space>
@@ -61,7 +62,8 @@
 
 <script setup lang="ts">
 import { usePageVisible } from '../composables/usePolling'
-import { computed, markRaw, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import TerminalIcon from './icons/TerminalIcon.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -288,8 +290,8 @@ const connect = (fresh: boolean) => {
       attached = true
       sock.send(JSON.stringify({ type: 'attach', sessionId, since: consumed > 0 ? consumed : undefined }))
     }
+    // 收到 created/attached 才能确定要交给完整终端的会话。
     sendResize()
-    state.value = 'online'
   }
   sock.onmessage = (ev) => {
     if (ws !== sock) return
@@ -407,6 +409,7 @@ const open = async () => {
     return
   }
   opened.value = true
+  state.value = 'connecting'
   await nextTick() // 占位 v-if 切走后 .ht-term 才挂载，ensureTerm 需要真实 DOM
   await ensureTerm()
   const key = sessKey()
@@ -444,9 +447,23 @@ const toggleFile = () => {
 }
 
 const openFull = () => {
-  if (props.local) router.push({ path: '/terminal', query: { local: '1' } })
-  else if (hostId.value) router.push({ path: '/terminal', query: { host: String(hostId.value) } })
+  if (!props.local && !hostId.value) return
+  persistNow()
+  // 同一台主机可能有多个标签，传递当前会话而非仅凭主机猜测；不把会话 ID 放进 URL。
+  void router.push({
+    path: '/terminal',
+    query: props.local ? { local: '1' } : { host: String(hostId.value) },
+    state: { hostSession: sessionId || null },
+  })
 }
+
+// 完整终端和内嵌终端可以共享同一 PTY，返回时即使容器尺寸没变也要重新同步。
+onActivated(() => {
+  if (!props.active || !opened.value) return
+  fitNow()
+  sendResize()
+  focusTerm()
+})
 
 onMounted(() => {
   // 监听与定时器常驻：persistNow/snapshotTimer 在未开启（无 sessionId）时都是空操作
@@ -491,13 +508,10 @@ watch(hostId, async () => {
   // 文件面板状态必须随主机重置：否则从一台 SSH 主机切到 Windows/Agent 主机时
   // 旧的 fileOpen=true 会让右侧残留一个对该主机无效的面板。
   fileOpen.value = false
+  opened.value = false
+  sessionKind.value = props.transport === 'agent' ? 'agent' : 'ssh'
   boundKey = sessKey()
-  if (!readSaved(boundKey)) {
-    opened.value = false
-    return
-  }
-  if (props.active) await open()
-  else opened.value = false // 不在终端 Tab：先折叠占位，切回来时由 active 监听恢复
+  if (props.active && readSaved(boundKey)) await open()
 })
 
 // 从其它 Tab 切回来：容器此前隐藏导致尺寸为 0，需要重新 fit 并聚焦；
@@ -529,6 +543,7 @@ defineExpose({ open })
 .ht-idle-ic { font-size: 34px; color: var(--color-slate); opacity: .8; }
 .ht-idle-title { font-size: 16px; font-weight: 600; color: var(--color-ink); }
 .ht-idle-sub { font-size: 12.5px; line-height: 1.7; color: var(--color-slate); margin-bottom: 6px; }
+.ht-actions { justify-content: center; }
 .ht-bar { flex: none; padding: 2px 0 8px; }
 .dim { color: var(--color-slate); font-size: 12px; }
 .ht-body { flex: 1; min-height: 0; min-width: 0; display: flex; gap: 10px; }

@@ -20,7 +20,6 @@
 <script setup lang="ts">
 import { pluginMenuRoute, type PluginMenuItem } from '../store/pluginMenu'
 import { useTheme } from '../store/theme'
-import TerminalIcon from './icons/TerminalIcon.vue'
 import { useI18n } from 'vue-i18n'
 import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
@@ -50,7 +49,6 @@ const MAIN_MENUS: { key: string; titleKey: string; icon: Component }[] = [
   { key: '/apps', titleKey: 'layout.menu.apps', icon: ClusterOutlined },
   { key: '/nginx', titleKey: 'layout.menu.nginx', icon: CodeOutlined },
   { key: '/hosts', titleKey: 'layout.menu.hosts', icon: CloudServerOutlined },
-  { key: '/terminal', titleKey: 'layout.menu.terminal', icon: TerminalIcon },
   { key: '/certs', titleKey: 'layout.menu.certs', icon: SafetyCertificateOutlined },
   { key: '/waf', titleKey: 'layout.menu.waf', icon: SafetyOutlined },
   { key: '/mcp', titleKey: 'layout.menu.mcp', icon: ApiOutlined },

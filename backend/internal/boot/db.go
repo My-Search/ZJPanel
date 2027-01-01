@@ -68,7 +68,7 @@ func OpenDB(cfg *pkg.Config) (*gorm.DB, error) {
 	// 同时覆盖旧库该列 NOT NULL 时前置清洗失败、迁移放宽约束后的情况。
 	repairLegacyComposeIDs(db)
 	// 旧库没有 local 列时，AutoMigrate 加列后历史主机该值为 NULL；
-	// 而 /api/ssh/hosts 用 `local = false` 过滤，会把老主机全部漏掉（主机页却能看到）。
+	// 而主机/终端列表查询用 `local = false` 过滤，会把老主机全部漏掉。
 	migrateSSHHostLocal(db)
 	// 早期版本只有 POST /:id/claim 会置 claimed，前端又没有认领入口，
 	// 存量里「Agent 已在线/已装」的主机仍停留在 claimed=0。这里一次性纠正。

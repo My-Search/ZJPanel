@@ -1,27 +1,30 @@
 <template>
   <a-card size="small" class="terminal-card" :body-style="{ padding: '12px' }">
-    <a-space v-if="tabs.length" style="margin-bottom: 10px" wrap>
-      <a-dropdown>
-        <a-button type="primary">{{ t('terminal.newSsh') }} <DownOutlined /></a-button>
-        <template #overlay>
-          <a-menu>
-            <a-menu-item v-for="h in hosts" :key="h.id" @click="newSsh(h)">
-              {{ t('terminal.hostOption', { name: h.name, addr: h.authType === 'none' ? (h.host ? h.host + ' · Agent' : 'Agent') : h.username + '@' + h.host + ':' + h.port }) }}
-            </a-menu-item>
-            <a-menu-item v-if="!hosts.length" disabled>{{ t('terminal.noHosts') }}</a-menu-item>
-          </a-menu>
-        </template>
-      </a-dropdown>
-      <a-button @click="newLocal">{{ t('terminal.local') }}</a-button>
-      <a-button :type="fileOpen ? 'primary' : 'default'" @click="toggleFilePanel" :title="t('terminal.fileManagerTip')">
-        <FolderOpenOutlined /> {{ t('terminal.fileManager') }}
-      </a-button>
-      <a-button :type="qcOpen ? 'primary' : 'default'" @click="qcOpen = !qcOpen" :title="t('terminal.quickCmdsTip')">
-        <ThunderboltOutlined /> {{ t('terminal.quickCmds') }}
-      </a-button>
-      <a-button @click="showHostMgr = true">{{ t('terminal.manageSshHosts') }}</a-button>
-      <span class="dim">{{ t('terminal.feature.resident') }} · {{ t('terminal.feature.reconnect') }} · {{ t('terminal.feature.restore') }}</span>
-    </a-space>
+    <div class="term-toolbar">
+      <a-button type="text" @click="$router.push('/hosts')"><ArrowLeftOutlined /> {{ t('hosts.terminal.backToHosts') }}</a-button>
+      <template v-if="tabs.length">
+        <a-dropdown>
+          <a-button type="primary">{{ t('terminal.newSsh') }} <DownOutlined /></a-button>
+          <template #overlay>
+            <a-menu>
+              <a-menu-item v-for="h in hosts" :key="h.id" @click="newSsh(h)">
+                {{ t('terminal.hostOption', { name: h.name, addr: hostAddr(h) }) }}
+              </a-menu-item>
+              <a-menu-item v-if="!hosts.length" disabled>{{ t('terminal.noHosts') }}</a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
+        <a-button @click="newLocal">{{ t('terminal.local') }}</a-button>
+        <a-button :type="fileOpen ? 'primary' : 'default'" @click="toggleFilePanel" :title="t('terminal.fileManagerTip')">
+          <FolderOpenOutlined /> {{ t('terminal.fileManager') }}
+        </a-button>
+        <a-button :type="qcOpen ? 'primary' : 'default'" @click="qcOpen = !qcOpen" :title="t('terminal.quickCmdsTip')">
+          <ThunderboltOutlined /> {{ t('terminal.quickCmds') }}
+        </a-button>
+        <a-button @click="showHostMgr = true">{{ t('terminal.manageSshHosts') }}</a-button>
+        <span class="dim">{{ t('terminal.feature.resident') }} · {{ t('terminal.feature.reconnect') }} · {{ t('terminal.feature.restore') }}</span>
+      </template>
+    </div>
 
     <!-- 常用命令条 -->
     <TermQuickCmds v-if="qcOpen && tabs.length" class="qc-strip" :disabled="!activeSshTab" @exec="sendQuickCmd" />
@@ -77,7 +80,12 @@
                 <a-button size="small" type="text" :loading="installingId === record.id" :title="t('terminal.hosts.installAgent')" :aria-label="t('terminal.hosts.installAgent')" @click="injectAgent(record)"><CloudDownloadOutlined /></a-button>
                 <a-button size="small" type="text" :title="t('common.edit')" :aria-label="t('common.edit')" @click="openHostEditor(record)"><EditOutlined /></a-button>
                 <a-popconfirm :title="t('terminal.hosts.deleteConfirm')" :ok-text="t('common.delete')" :cancel-text="t('common.cancel')" @confirm="delHost(record)">
-                  <a-button size="small" type="text" danger :title="t('common.delete')" :aria-label="t('common.delete')"><DeleteOutlined /></a-button>
+                  <a-button
+                    size="small" type="text" danger
+                    :disabled="record.online"
+                    :title="record.online ? t('terminal.hosts.deleteOnlineHint') : t('common.delete')"
+                    :aria-label="t('common.delete')"
+                  ><DeleteOutlined /></a-button>
                 </a-popconfirm>
               </div>
             </template>
@@ -87,57 +95,8 @@
       </div>
     </a-modal>
 
-    <!-- 添加/编辑 SSH 会话：连接信息与认证方式分块，窄屏自适应宽度 -->
-    <a-modal
-      v-model:open="hostOpen"
-      :title="editHost.id ? t('terminal.hosts.edit') : t('terminal.hosts.add')"
-      :width="narrow ? '94vw' : 540"
-      :mask-closable="false"
-      :confirm-loading="hostSaving"
-      :ok-text="t('common.save')"
-      :cancel-text="t('common.cancel')"
-      @ok="saveHost"
-    >
-      <a-form layout="vertical" class="host-form" @submit.prevent>
-        <a-form-item :label="t('common.name')" class="host-form__item">
-          <a-input v-model:value="editHost.name" :placeholder="t('terminal.hosts.namePh')" :maxlength="64" allow-clear />
-        </a-form-item>
-        <a-row :gutter="12">
-          <a-col :span="16">
-            <a-form-item :label="t('terminal.hosts.host')" class="host-form__item">
-              <a-input v-model:value="editHost.host" placeholder="1.2.3.4" allow-clear />
-            </a-form-item>
-          </a-col>
-          <a-col :span="8">
-            <a-form-item :label="t('terminal.hosts.port')" class="host-form__item">
-              <a-input-number v-model:value="editHost.port" :min="1" :max="65535" style="width: 100%" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-form-item :label="t('terminal.hosts.username')" class="host-form__item">
-          <a-input v-model:value="editHost.username" placeholder="root" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('terminal.hosts.authType')" class="host-form__item">
-          <a-radio-group v-model:value="editHost.authType" button-style="solid" class="host-auth-switch">
-            <a-radio-button value="password">{{ t('terminal.hosts.authPassword') }}</a-radio-button>
-            <a-radio-button value="key">{{ t('terminal.hosts.authKey') }}</a-radio-button>
-            <a-radio-button v-if="editHost.authType === 'none'" value="none">{{ t('terminal.hosts.authAgent') }}</a-radio-button>
-          </a-radio-group>
-        </a-form-item>
-        <a-form-item v-if="editHost.authType === 'password'" :label="t('terminal.hosts.password')" class="host-form__item">
-          <a-input-password v-model:value="editHost.password" :placeholder="editHost.id ? t('terminal.hosts.passwordKeepPh') : ''" />
-        </a-form-item>
-        <template v-else-if="editHost.authType === 'key'">
-          <a-form-item :label="t('terminal.hosts.privateKey')" :extra="editHost.id ? t('terminal.hosts.keepUnchangedHint') : undefined" class="host-form__item">
-            <a-textarea v-model:value="editHost.privateKey" :rows="5" class="host-form__key" :placeholder="t('terminal.hosts.privateKeyPlaceholder')" />
-          </a-form-item>
-          <a-form-item :label="t('terminal.hosts.passphrase')" class="host-form__item">
-            <a-input-password v-model:value="editHost.passphrase" :placeholder="t('terminal.hosts.passphrasePh')" />
-          </a-form-item>
-        </template>
-        <a-alert v-else type="info" show-icon :message="t('terminal.hosts.authAgent')" :description="t('terminal.hosts.agentOnlyHint')" class="host-form__hint" />
-      </a-form>
-    </a-modal>
+    <!-- 添加/编辑 SSH 会话：与主机页「SSH 添加主机」共用同一个弹框组件 -->
+    <HostEditorModal v-model:open="hostOpen" :host="editHost" @saved="onHostSaved" />
   </a-card>
 </template>
 
@@ -149,20 +108,22 @@ import { useI18n } from 'vue-i18n'
 import { message, Modal } from 'ant-design-vue'
 import { get, post, del } from '../api'
 import { currentLocale } from '../i18n'
-import { DownOutlined, FolderOpenOutlined, ThunderboltOutlined, PlusOutlined, EditOutlined, DeleteOutlined, CloudDownloadOutlined } from '@ant-design/icons-vue'
+import { ArrowLeftOutlined, DownOutlined, FolderOpenOutlined, ThunderboltOutlined, PlusOutlined, EditOutlined, DeleteOutlined, CloudDownloadOutlined } from '@ant-design/icons-vue'
 import { useTermTheme } from '../utils/termTheme'
 import StatusStrip from '../components/StatusStrip.vue'
 import TermFilePanel from '../components/TermFilePanel.vue'
 import TermQuickCmds from '../components/TermQuickCmds.vue'
 import TermEmpty from '../components/TermEmpty.vue'
+import HostEditorModal from '../features/hosts/HostEditorModal.vue'
+import { terminalHosts } from '../features/hosts/hostList'
 import { fileLocate } from '../utils/fileLocate'
 import type { Terminal as XtermTerminal } from '@xterm/xterm'
 
 const { ui, current: termTheme, boxBg } = useTermTheme()
 const { t } = useI18n()
 const route = useRoute()
-// 从「主机」页跳转过来时按 query 自动开对应会话；同一 host 只自动开一次，避免保活重入重复开标签
-const autoOpened = ref('')
+// 首次进入先恢复已有标签，再处理当前导航，避免重复创建常驻会话。
+let sessionsReady = false
 
 interface TermStats {
   cpu: number; mem: number; memTxt: string
@@ -199,10 +160,9 @@ const activeTab = ref('')
 const pageVisible = usePageVisible()
 const showHostMgr = ref(false)
 const hostOpen = ref(false)
-const editHost = ref<any>({})
+const editHost = ref<any>(null)
 const testingId = ref(0)
 const installingId = ref(0)
-const hostSaving = ref(false)
 const termBoxes = new Map<string, HTMLElement>()
 
 // 移动端（<768）与桌面共用一套弹框：只收窄弹框宽度、操作列改用紧凑图标
@@ -222,7 +182,7 @@ const hostCols = computed(() => [
 
 const setTermBox = (id: string, el: any) => { if (el) termBoxes.set(id, el as HTMLElement) }
 
-const loadHosts = async () => { hosts.value = await get('/api/ssh/hosts') }
+const loadHosts = async () => { hosts.value = terminalHosts(await get<any[]>('/api/hosts')) }
 
 // ===== 刷新恢复：快照 + 增量续传 =====
 // localStorage 按会话 ID 存 xterm 缓冲快照（含光标位置/颜色/时间戳）与已消费偏移：
@@ -539,6 +499,7 @@ const addTab = (label: string) => {
 const newSsh = async (h: any) => {
   const t = addTab(`${h.name || h.host}`)
   t.kind = 'ssh'
+  t.hostId = h.id
   await openSession(t, { type: 'create', kind: 'ssh', hostId: h.id })
 }
 const newLocal = async () => {
@@ -569,12 +530,13 @@ const closeTab = async (id: string | number, action: string) => {
   }
 }
 
-// 保存/恢复：刷新页面后从后端会话列表恢复标签（含断线重连中的会话）
-const restoreSessions = async () => {
+// 首次恢复全部标签；从主机页再次进入时，按会话和主机补挂缓存中没有的标签。
+const restoreSessions = async (target?: { sessionId: string; hostId: number | null }) => {
   const list = await get<any[]>('/api/terminal/sessions')
-  // 清理 localStorage 中不再有对应后端会话的孤立快照
   cleanOrphanSnapshots((list || []).map((s: any) => s.id))
   for (const s of list || []) {
+    if (target && (s.id !== target.sessionId || (s.hostId || null) !== target.hostId)) continue
+    if (tabs.value.some(tab => tab.sessionId === s.id)) continue
     // 本地与远程（SSH/Agent）常驻会话均恢复：Agent 终端现在也支持文件管理，标签归属统一在终端页。
     const tab = addTab(s.kind === 'local' ? t('terminal.local') : s.label)
     tab.sessionId = s.id // 关键：attach 必须带会话 ID——此前遗漏导致刷新恢复永远报「会话不存在」
@@ -643,33 +605,14 @@ const sendQuickCmd = (cmd: string) => {
   if (tab.ws && tab.ws.readyState === 1) tab.ws.send(new TextEncoder().encode(cmd + '\r'))
 }
 
-// SSH 主机 CRUD
-/** 打开新增/编辑主机弹窗：新增时预填默认端口与认证方式。 */
+// SSH 主机 CRUD：保存/删除/测试连接都走主机页同一套 /api/hosts 接口（弹框见 HostEditorModal）
+/** 打开新增/编辑主机弹窗；新增传 null。 */
 const openHostEditor = (host?: any) => {
-  editHost.value = host ? { ...host } : { port: 22, authType: 'password' }
+  editHost.value = host ? { ...host } : null
   hostOpen.value = true
 }
-const saveHost = async () => {
-  if (hostSaving.value) return
-  const h = editHost.value
-  // 需要 SSH 凭据的主机必须填地址（Agent 托管 / 存量仅改名沿用后端口径，不在这里拦）
-  if (h.authType !== 'none' && !String(h.host || '').trim()) {
-    message.warning(t('terminal.hosts.hostRequired'))
-    return
-  }
-  hostSaving.value = true
-  try {
-    await post('/api/ssh/hosts', h)
-    message.success(t('terminal.saved'))
-    hostOpen.value = false
-    await loadHosts()
-  } catch {
-    // 校验失败的错误提示由 axios 拦截器统一弹出，保持弹窗打开、不误报成功
-  } finally {
-    hostSaving.value = false
-  }
-}
-const delHost = async (h: any) => { await del(`/api/ssh/hosts/${h.id}`); loadHosts() }
+const onHostSaved = async () => { await loadHosts() }
+const delHost = async (h: any) => { await del(`/api/hosts/${h.id}`); loadHosts() }
 // 终端主机列表也能一键注入 Agent：复用 /api/hosts 的引导安装（幂等，可重复执行校正配置）
 const injectAgent = async (host: any) => {
   installingId.value = host.id
@@ -691,7 +634,7 @@ const injectAgent = async (host: any) => {
 const testHost = async (h: any) => {
   testingId.value = h.id
   try {
-    const r = await post<{ ok: boolean; error: string }>(`/api/ssh/hosts/${h.id}/test`)
+    const r = await post<{ ok: boolean; error: string }>(`/api/hosts/${h.id}/test`)
     if (r.ok) message.success(t('terminal.hosts.testOk'))
     else message.error(r.error)
   } finally { testingId.value = 0 }
@@ -730,28 +673,43 @@ const consumeFileLocate = () => {
 // 主机页 → 终端：?host=<id> 自动打开 SSH，?local=1 打开本地 Shell
 // Agent 消息 → 终端：额外带 fm=1&path=<绝对路径>，打开右侧文件管理并定位（文件高亮/目录展开）
 const openFromQuery = async () => {
-  const qHost = route.query.host ? String(route.query.host) : ''
-  const qLocal = route.query.local === '1'
-  const qFm = route.query.fm === '1'
-  const qPath = route.query.path ? String(route.query.path) : ''
-  const key = (qLocal ? 'local' : qHost) + (qFm ? `:fm:${qPath}` : '')
-  if (!key || autoOpened.value === key) return
-  autoOpened.value = key
-  if (qFm) {
-    fileOpen.value = true
-    localStorage.setItem('zj.term.fm', '1')
+  if (route.path !== '/terminal') return
+  const { query, fullPath } = route
+  const local = query.local === '1'
+  const hostId = local ? null : Number(query.host)
+  if (!local && !hostId) return
+  if (hostId && query.fm === '1') {
+    await jumpToFile(hostId, String(query.path || ''))
+    return
   }
-  if (qLocal) { await newLocal(); return }
-  const id = Number(qHost)
-  if (!id) return
-  // 定位请求走 jumpToFile（按需建标签 + 先下发目标路径）；普通跳转保持原逻辑
-  if (qFm) { await jumpToFile(id, qPath); return }
-  const h = hosts.value.find(x => x.id === id)
-  if (!h) return
-  // 同一主机已有会话标签：直接复用，否则新开一个 SSH 标签
-  const existing = tabs.value.find(t => t.hostId === id)
-  if (existing) { activeTab.value = existing.id; setTimeout(() => fitAll(), 80) }
-  else await newSsh(h)
+
+  // 主机终端传来的会话优先于同主机的其它标签。只接续后端列表中与目标主机匹配的会话。
+  const sessionId = window.history.state?.hostSession
+  const findTab = () => tabs.value.find(tab => !tab.closing && !tab.noRe && tab.hostId === hostId &&
+    (sessionId ? tab.sessionId === sessionId : !local))
+  let existing = findTab()
+  if (sessionId && !existing) {
+    await restoreSessions({ sessionId, hostId })
+    if (route.fullPath !== fullPath) return
+    existing = findTab()
+  }
+  if (existing) {
+    activeTab.value = existing.id
+    await nextTick()
+    fitTerm(existing)
+    existing.term?.focus()
+    // 共享会话刚在内嵌终端中改变过尺寸，即使当前标签没变宽也要同步。
+    if (existing.term && existing.ws?.readyState === WebSocket.OPEN) {
+      const { cols, rows } = existing.term
+      existing.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+    }
+    return
+  }
+  if (local) { await newLocal(); return }
+  if (!hosts.value.some(h => h.id === hostId)) await loadHosts()
+  if (route.fullPath !== fullPath) return
+  const host = hosts.value.find(h => h.id === hostId)
+  if (host) await newSsh(host)
 }
 
 watch(() => fileLocate.seq, consumeFileLocate)
@@ -762,11 +720,13 @@ onMounted(async () => {
   mq.addEventListener('change', syncNarrow)
   await loadHosts()
   await restoreSessions()
+  sessionsReady = true
   await openFromQuery()
   consumeFileLocate()
 })
 
-watch(() => [route.query.host, route.query.local, route.query.fm, route.query.path], () => { autoOpened.value = ''; void openFromQuery() })
+// KeepAlive 页也会收到其它页面的路由变化，只响应进入完整终端的导航。
+watch(() => route.fullPath, () => { if (sessionsReady) void openFromQuery() }, { flush: 'post' })
 
 // 保活生命周期：终端 WS 会话保持不断（切走仍输出）；仅窗口 resize 监听随激活/停用增删，
 // 激活时重排尺寸（keep-alive 恢复时容器尺寸可能已变化）
@@ -800,7 +760,11 @@ watch(() => ui.isDark, () => {
 </script>
 
 <style scoped>
+.term-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .dim { color: var(--color-slate); font-size: 12px; }
+@media (max-width: 767px) {
+  .term-toolbar .dim { display: none; }
+}
 /* 卡片撑满内容区（height:100% 自适应顶栏/边距变化，勿用写死的 100vh-XX：
    顶栏高度或内容边距一变，写死值就会比可用空间高出几十像素，页面出现上下滚动） */
 .terminal-card { height: 100%; display: flex; flex-direction: column; }
@@ -843,19 +807,4 @@ watch(() => ui.isDark, () => {
 }
 .host-row-actions { display: inline-flex; align-items: center; gap: 2px; }
 .host-row-actions :deep(.ant-btn) { width: 28px; height: 28px; padding: 0; }
-/* ===== 添加/编辑 SSH 会话弹框：表单节奏统一，窄屏不溢出 ===== */
-.host-form { display: flex; flex-direction: column; }
-.host-form__item { margin-bottom: 14px; }
-.host-form :deep(.ant-form-item-label) { padding-bottom: 4px; }
-.host-form :deep(.ant-form-item-label > label) { font-size: 12.5px; color: var(--color-slate); }
-.host-auth-switch { display: flex; width: 100%; }
-.host-auth-switch :deep(.ant-radio-button-wrapper) {
-  flex: 1 1 0; text-align: center; padding-inline: 6px;
-  font-size: 12.5px; white-space: nowrap;
-}
-.host-form__key, .host-form__key :deep(textarea) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-}
-.host-form__hint { margin-top: 2px; }
 </style>

@@ -301,6 +301,85 @@ test('日志和终端关闭后释放对应连接，终端按需请求资源采�
   await expect.poll(() => closed).toEqual(['logs', 'exec'])
 })
 
+test('主机终端可直接打开完整终端，侧栏只保留主机并支持返回', async ({ page }) => {
+  const creates: number[] = []
+  await page.route('**/api/terminal/sessions', r => r.fulfill({ json: [] }))
+  await page.routeWebSocket(/\/api\/ws\/terminal\?/, ws => {
+    ws.onMessage(data => {
+      if (typeof data !== 'string') return
+      const req = JSON.parse(data)
+      if (req.type !== 'create') return
+      creates.push(req.hostId)
+      ws.send(JSON.stringify({ type: 'created', session: { id: 'remote', kind: 'ssh', hostId: req.hostId, label: 'worker' } }))
+    })
+  })
+  await page.goto('/hosts')
+  await expect(page.locator('.ant-layout-sider').getByText('终端', { exact: true })).toHaveCount(0)
+  await page.locator('.host-item').filter({ hasText: 'worker' }).click()
+  await page.getByRole('tab', { name: /终端/ }).click()
+  await expect(page.getByRole('button', { name: '打开终端' })).toBeVisible()
+  expect(creates).toEqual([])
+  await page.getByRole('button', { name: '打开完整终端' }).click()
+  await expect(page).toHaveURL(/\/terminal\?host=3$/)
+  await expect(page.locator('.ant-menu-item-selected')).toContainText('主机')
+  await expect(page.locator('.term-tabs .xterm')).toBeVisible()
+  await expect.poll(() => creates).toEqual([3])
+  await page.getByRole('button', { name: '返回主机' }).click()
+  await expect(page.locator('.host-item.active')).toContainText('worker')
+  await expect(page.getByRole('tab', { name: /终端/, selected: true })).toBeVisible()
+  await page.getByRole('button', { name: '打开完整终端' }).click()
+  await expect(page.locator('.term-tabs .ant-tabs-tab')).toHaveCount(1)
+  expect(creates).toEqual([3])
+})
+
+test('Agent 内嵌会话在已缓存的完整终端中精确接续，不误选同主机另一会话', async ({ page }) => {
+  const sessions = [{ id: 'first', hostId: 2, kind: 'agent', label: 'earlier session' }]
+  const calls: string[] = []
+  await page.route('**/api/terminal/sessions', r => r.fulfill({ json: sessions }))
+  await page.routeWebSocket(/\/api\/ws\/terminal\?/, ws => {
+    ws.onMessage(data => {
+      if (typeof data !== 'string') return
+      const req = JSON.parse(data)
+      if (req.type === 'create') {
+        calls.push(`create:${req.hostId}`)
+        const session = { id: 'current', hostId: req.hostId, kind: 'agent', label: 'active session' }
+        sessions.push(session)
+        ws.send(JSON.stringify({ type: 'created', session }))
+      } else if (req.type === 'attach') {
+        calls.push(`attach:${req.sessionId}`)
+        ws.send(JSON.stringify({ type: 'attached', sessionId: req.sessionId }))
+      }
+    })
+  })
+  await page.goto('/terminal')
+  await expect.poll(() => calls).toEqual(['attach:first'])
+  await page.getByRole('button', { name: '返回主机' }).click()
+  await page.getByRole('tab', { name: /终端/ }).click()
+  await page.getByRole('button', { name: '打开终端' }).click()
+  await expect(page.locator('.ht-bar')).toContainText('Agent')
+  await page.getByRole('button', { name: '打开完整终端' }).click()
+  await expect(page).toHaveURL(/\/terminal\?host=2$/)
+  await expect(page.getByRole('tab', { selected: true })).toContainText('active session')
+  await expect.poll(() => calls).toEqual(['attach:first', 'create:2', 'attach:current'])
+  await page.getByRole('button', { name: '返回主机' }).click()
+  await expect(page.locator('.ht-term .xterm')).toBeVisible()
+  await page.getByRole('button', { name: '打开完整终端' }).click()
+  await expect(page.getByRole('tab', { selected: true })).toContainText('active session')
+  expect(calls).toEqual(['attach:first', 'create:2', 'attach:current'])
+})
+
+test('移动端无远程主机时仍能从主机页进入完整终端使用本地 Shell', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/hosts', r => r.fulfill({ json: [{ id: 1, local: true, name: 'local' }] }))
+  await page.route('**/api/terminal/sessions', r => r.fulfill({ json: [] }))
+  await page.goto('/hosts?lang=en')
+  await page.getByRole('button', { name: 'Open full terminal' }).click()
+  await expect(page).toHaveURL(/\/terminal$/)
+  await expect(page.locator('.te-actions').getByRole('button', { name: /local/i })).toBeVisible()
+  await page.getByRole('button', { name: 'Back to hosts' }).click()
+  await expect(page.getByRole('button', { name: 'Open full terminal' })).toBeVisible()
+})
+
 test('主机概览区分有效零值、缺测和离线，不沿用上一台主机的样本', async ({ page }) => {
   await page.route('**/api/hosts/3/metrics', r => r.fulfill({ json: { online: false, metrics: null } }))
   await page.goto('/hosts')

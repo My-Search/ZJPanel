@@ -150,7 +150,7 @@ func TestOpenDBRepairsLegacyTextColumn(t *testing.T) {
 }
 
 // TestMigrateSSHHostLocalFixesLegacyNull 复现旧库升级：local 列是后加的，
-// 历史主机该值为 NULL，/api/ssh/hosts 的 local=false 过滤会把它们全部漏掉。
+// 历史主机该值为 NULL，列表查询的 local=false 过滤会把它们全部漏掉。
 func TestMigrateSSHHostLocalFixesLegacyNull(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:ssh_host_local?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

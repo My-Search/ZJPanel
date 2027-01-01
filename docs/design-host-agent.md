@@ -278,7 +278,7 @@ Agent 侧：`GET /api/agent/time|install.sh|bin/:arch`、`WS /api/agent/ws`、`P
 | API | hosts CRUD、test/claim、agent install/uninstall/upgrade、metrics/events/commands、check/ssh；Agent 侧 `time`/`install.sh`/`bin/:arch`/`ws`/`register` | `backend/internal/http/routes_hosts.go` |
 | MCP | `host_list`、`host_metrics`、`host_events`、`host_check(kind)`、`host_firewall_status`、`host_ban_ip`/`host_unban_ip`（检查类只读；封禁类写操作走 Agent 既有通道并留审计） | `backend/internal/http/routes_mcp.go` |
 | 前端 | 新增主机页（左列表右详情，Tab：概览/防御/事件/终端/设置；两种添加入口；安装输出弹窗；升级/卸载/删除）；终端页支持 `?host=`/`?local=1` 与「装 Agent」；菜单去终端、加主机、安全→WAF | `frontend/src/views/HostsPage.vue`、`TerminalPage.vue`、`SideMenu.vue`、`router/index.ts` |
-| 终端内嵌 | 主机页「终端」Tab 不再跳转：内嵌单会话终端（复用 `/api/ws/terminal`、create/attach、二进制帧、5s stats），底部 `StatusStrip` 显示资源，右侧 `TermFilePanel` 负责上传/下载/在线编辑/压缩解压；「多标签终端」仍跳 `/terminal?host=` | `frontend/src/components/HostTerminal.vue`、`TermFilePanel.vue` |
+| 终端内嵌 | 「主机 → 终端」默认按需开启单会话；连接前、连接后均可选择「打开完整终端」。SSH 和 Agent 均支持按当前会话接续，URL 只传主机 ID。完整终端保留多标签、文件管理和本地 Shell，可返回主机；没有远程主机时也能从主机页空态进入。 | `frontend/src/components/HostTerminal.vue`、`frontend/src/views/TerminalPage.vue` |
 | 分发 | Dockerfile 构建 `zjagent` 并按 TARGETARCH 落到 `/app/agent/zjagent-linux-*`；`BinaryPath` 兼容 `AppDir/agent`、`DataDir/agent` | `Dockerfile`、`internal/agent/install.go` |
 
 ### 验证记录
