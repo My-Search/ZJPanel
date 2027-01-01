@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 
-defineProps<{ text: string }>()
+defineProps<{ text: string; width?: number }>()
 </script>
 
 <template>
-  <a-tooltip v-if="text" :title="text" placement="top">
+  <a-tooltip v-if="text" :title="text" placement="top" :overlay-style="width ? { maxWidth: width + 'px' } : undefined">
     <QuestionCircleOutlined class="help-tip" :aria-label="text" />
   </a-tooltip>
 </template>

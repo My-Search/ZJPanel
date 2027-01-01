@@ -502,6 +502,7 @@ import WafInline from '../components/WafInline.vue'
 import WafCoverage from '../components/WafCoverage.vue'
 import WafTimeline from '../components/waf/WafTimeline.vue'
 import { useEdgeWaf } from '../composables/useEdgeWaf'
+import { edgeURL } from '../components/edgeWaf'
 import WafEdgeLogs from '../components/WafEdgeLogs.vue'
 import HelpTip from '../shared/ui/HelpTip.vue'
 import { useI18n } from 'vue-i18n'
@@ -557,14 +558,21 @@ const ready = ref(false)
 const tab = ref<PageTab>('overview')
 const rpsBox = ref<HTMLElement | null>(null)
 
-// ---- 「防护日志」下拉 Tab：实时防护日志 / 访问日志命中，行为对齐设置里的「Agent运维」 ----
+// ---- 「防护日志」下拉 Tab：事件时间线 / 实时防护日志 / 访问日志命中，行为对齐设置里的「Agent运维」 ----
 const logsSub = ref<'' | 'edge' | 'hits' | 'timeline'>('')
 const logsDropdownOpen = ref(false)
+const logCounts = reactive({ timeline: 0, edge: 0 })
 const logsPages = computed(() => [
-  { key: 'timeline', label: t('edge.timeline') },
-  { key: 'edge', label: t('waf.tab.edgeLogs') },
+  { key: 'timeline', label: t('waf.tab.timeline', { n: fmtCount(logCounts.timeline) }) },
+  { key: 'edge', label: t('waf.tab.edgeLogs', { n: fmtCount(logCounts.edge) }) },
   { key: 'hits', label: t('waf.tab.hits', { n: fmtCount(stats.hits) }) },
 ])
+const loadLogCounts = async () => {
+  const r = await getQuiet<any>(edgeURL + '/log-counts')
+  if (!r) return
+  logCounts.timeline = Number(r.timeline) || 0
+  logCounts.edge = Number(r.edge) || 0
+}
 const logsSubLabel = computed(() => logsPages.value.find(p => p.key === logsSub.value)?.label || '')
 // 仅在日志页内隐藏当前子页；从策略页返回时仍可直接查看上次的日志和发布状态。
 const logsMenuPages = computed(() => logsPages.value.filter(p => tab.value !== 'logs' || p.key !== logsSub.value))
@@ -836,6 +844,7 @@ const onSnap = (m: any) => {
 // 轮询：统计与规则 10s 一次；攻击日志只在日志标签页激活时刷
 const pollTick = () => Promise.allSettled([
   loadWaf(false),
+  loadLogCounts(),
   ...(tab.value === 'logs' && logsSub.value === 'hits' ? [loadHits()] : []),
 ])
 const pageVisible = usePolling(pollTick, 10000, { immediate: false, enabled: () => ready.value })
@@ -844,6 +853,7 @@ const firstLoad = async () => {
   await Promise.all([
     loadPolicy(true).catch(() => { /* 首屏失败保持默认 */ }),
     loadWaf(true).catch(() => { /* 首屏失败保持默认 */ }),
+    loadLogCounts().catch(() => { /* 首屏失败保持 0，轮询重试 */ }),
     getQuiet<any>('/api/security/overview').then(m => { if (m?.time) onSnap(m) }).catch(() => { /* 由 ws 兜底 */ }),
   ])
   loading.value = false
@@ -879,8 +889,9 @@ onUnmounted(() => {
 watch([tab, logsSub], ([key, sub]) => {
   if (key === 'overview') {
     ensureChart().then(() => nextTick(() => chart?.resize())).catch(() => { /* 忽略 */ })
-  } else if (key === 'logs' && sub === 'hits') {
-    loadHits(true).catch(() => { /* 已在表格内提示 */ })
+  } else if (key === 'logs') {
+    loadLogCounts().catch(() => { /* 静默，轮询重试 */ })
+    if (sub === 'hits') loadHits(true).catch(() => { /* 已在表格内提示 */ })
   }
 })
 

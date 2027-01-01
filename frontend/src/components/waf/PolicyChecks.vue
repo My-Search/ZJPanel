@@ -1,10 +1,10 @@
 <template>
   <template v-if="historyMode">
-    <p class="note">{{ t('edge.historyHint') }}</p>
+    <p class="note">{{ t(autoSave ? 'edge.historyAutoHint' : 'edge.historyHint') }}</p>
     <a-empty v-if="!history.length" :description="t('common.empty')" />
     <div v-for="version in history" :key="version.id" class="row group">
       <span>#{{ version.id }} · {{ fmtDateTime(version.createdAt) }}</span>
-      <a-button :loading="restoring === version.id" :disabled="!!restoring" @click="loadVersion(version.id)">{{ t('edge.restore') }}</a-button>
+      <a-button :loading="restoring === version.id" :disabled="!!restoring" @click="loadVersion(version.id)">{{ t(autoSave ? 'edge.applyVersion' : 'edge.restore') }}</a-button>
     </div>
   </template>
   <template v-else>
@@ -13,7 +13,7 @@
     <a-alert v-if="result" style="margin-top:12px" show-icon :type="result.successful ? 'warning' : 'info'" :message="t('edge.previewResult', { ...result })" />
     <a-divider />
     <a-form layout="vertical">
-      <h4>{{ t('edge.simulate') }}</h4>
+      <h4 v-if="!autoSave">{{ t('edge.simulate') }}</h4>
       <p class="note">{{ t('edge.simHint') }}</p>
       <div class="grid">
         <a-form-item :label="t('edge.site')"><a-input v-model:value="sample.site" /></a-form-item>
@@ -39,7 +39,7 @@ import { fmtDateTime } from '../../utils/format'
 import { useEdgeWaf } from '../../composables/useEdgeWaf'
 import { customRule, edgeURL, type EdgeEvent, type Policy, type EdgeView } from '../edgeWaf'
 import ReplaySamples from './ReplaySamples.vue'
-const props = defineProps<{ config: Policy; history: EdgeView['history']; historyMode: boolean }>()
+const props = defineProps<{ config: Policy; history: EdgeView['history']; historyMode: boolean; autoSave?: boolean }>()
 const emit = defineEmits<{ restore: [value: Policy] }>()
 const { t } = useI18n()
 const { domains } = useEdgeWaf()

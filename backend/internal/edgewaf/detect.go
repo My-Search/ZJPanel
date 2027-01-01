@@ -127,6 +127,7 @@ func (in *inspection) signal(h wafdetect.Match, extra bool) {
 	if mode == "off" || extra && !p.enhanced() || in.scope.Exempt(h) {
 		return
 	}
+	// 显式 block 只在扩展检查处于 block 时对扩展规则生效；弱信号由 Evidence 强制保持观察。
 	item := h.Evidence(mode == "observe" || extra && p.Inspection != "block")
 	observe := item.Observe
 	// 优先保留真正拒绝请求的依据；动作相同时采用更强证据，不覆盖已有策略约束。
@@ -155,7 +156,7 @@ func (in *inspection) field(f wafdetect.Field) string {
 	}
 	return ""
 }
-func (in *inspection) issue(reason string, extra bool) {
+func (in *inspection) issue(reason string, observe bool) {
 	if reason == "" {
 		return
 	}
@@ -163,7 +164,6 @@ func (in *inspection) issue(reason string, extra bool) {
 	case "parse", "incomplete", "complexity":
 		in.partial = true
 	}
-	observe := extra && in.profile.Inspection != "block"
 	if observe && in.reason != "" && !in.observe {
 		return
 	}
@@ -172,8 +172,39 @@ func (in *inspection) issue(reason string, extra bool) {
 	in.primary = Evidence{}
 }
 
+// issueMode 返回是否必须立即停止后续解析。off 只标记检查不完整，不产生拒绝或伪攻击告警。
+func (in *inspection) issueMode(reason, mode string) bool {
+	if reason == "" {
+		return false
+	}
+	if mode == "off" {
+		switch reason {
+		case "parse", "incomplete", "complexity":
+			in.partial = true
+		}
+		return false
+	}
+	in.issue(reason, mode != "block")
+	return mode == "block"
+}
+
+func (in *inspection) contentIssue(reason string) bool {
+	p := in.profile
+	switch reason {
+	case "parse":
+		return in.issueMode(reason, p.ParseMode)
+	case "incomplete":
+		return in.issueMode(reason, p.bodyLimitMode())
+	case "complexity":
+		return in.issueMode(reason, p.timeoutMode())
+	default:
+		in.issue(reason, false)
+		return reason != ""
+	}
+}
+
 func (e *Engine) inspect(q Request, p Profile, now, start time.Time, needs map[string]bool) inspection {
-	in := inspection{scope: wafdetect.Scope{Site: q.Site, Method: q.Method, Path: q.Path, Exceptions: e.exceptions, Now: now}, profile: p, needs: needs, partial: q.BodySkipped}
+	in := inspection{scope: wafdetect.Scope{Site: q.Site, Method: q.Method, Path: q.Path, Exceptions: e.exceptions, Now: now}, profile: p, needs: needs, partial: q.BodySkipped || q.Incomplete}
 	if p.BudgetMS > 0 {
 		in.deadline = start.Add(time.Duration(p.BudgetMS) * time.Millisecond)
 	} else if p.enhanced() || len(needs) > 0 {
@@ -190,11 +221,8 @@ func (e *Engine) inspect(q Request, p Profile, now, start time.Time, needs map[s
 	}
 	if isJSON || isForm || multipart || isXML && (p.enhanced() || in.needs["xml"]) || text && (p.enhanced() || in.needs["text"]) {
 		body, reason := decodedBody(q, p.BodyKB*1024)
-		if reason != "" {
-			in.issue(reason, isXML || text)
-			if !in.observe {
-				return in
-			}
+		if in.contentIssue(reason) {
+			return in
 		}
 		q.Body = body
 	}
@@ -219,8 +247,7 @@ func (e *Engine) inspect(q Request, p Profile, now, start time.Time, needs map[s
 				return in
 			}
 			if (p.enhanced() || in.needs[loc]) && (!in.step() || len(f.Value) > maxFieldBytes || len(f.Name) > 512) {
-				in.issue("complexity", true)
-				if !in.observe {
+				if in.issueMode("complexity", p.timeoutMode()) {
 					return in
 				}
 			} else {
@@ -233,23 +260,22 @@ func (e *Engine) inspect(q Request, p Profile, now, start time.Time, needs map[s
 		}
 	}
 	if p.enhanced() || in.needs["header"] || in.needs["cookie"] {
-		in.issue(in.headers(q.Headers), true)
+		in.contentIssue(in.headers(q.Headers))
 	}
 	switch {
 	case multipart:
-		reason := in.files(q)
-		in.issue(reason, reason == "complexity")
+		in.contentIssue(in.files(q))
 	case isJSON && len(q.Body) > 0:
 		body := bytes.TrimPrefix(q.Body, []byte{0xEF, 0xBB, 0xBF})
 		if !json.Valid(body) {
-			in.issue("parse", false)
+			in.issueMode("parse", p.ParseMode)
 		} else if p.enhanced() || in.needs["json"] {
-			in.issue(in.jsonBody(body), true)
+			in.contentIssue(in.jsonBody(body))
 		}
 	case isXML && (p.enhanced() || in.needs["xml"]) && len(q.Body) > 0:
-		in.issue(in.xmlBody(q.Body), true)
+		in.contentIssue(in.xmlBody(q.Body))
 	case text && (p.enhanced() || in.needs["text"]):
-		in.issue(in.field(wafdetect.Field{Location: "text", Value: string(q.Body)}), true)
+		in.contentIssue(in.field(wafdetect.Field{Location: "text", Value: string(q.Body)}))
 	}
 	// 仅统计完整走过内容检测的正文；收到字节、只验 JSON 语法或只匹配访问条件都不等于扩展检查。
 	in.bodyInspected = p.enhanced() && len(q.Body) > 0 && !in.partial &&

@@ -106,6 +106,18 @@ func TestWafTimelineKeepsRequestAndScope(t *testing.T) {
 	if len(query("&rule=browser@2/verify")) != 0 {
 		t.Fatal("different pack versions must not match")
 	}
+	if n, err := manager.CountEvents(edgewaf.EventFilter{Site: site, Days: 1}); err != nil || n != 2 {
+		t.Fatal("count events mismatch", n, err)
+	}
+	if n, err := s.WAF.CountHits(waf.HitFilter{Since: now.Add(-time.Minute)}); err != nil || n != 2 {
+		t.Fatal("count hits mismatch", n, err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/edge/log-counts", nil))
+	var counts struct{ Timeline, Edge int64 }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &counts) != nil || counts.Edge != 2 || counts.Timeline != 4 {
+		t.Fatalf("log counts invalid: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestEdgeWAFAPI(t *testing.T) {

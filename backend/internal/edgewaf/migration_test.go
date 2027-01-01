@@ -43,8 +43,8 @@ func TestPolicySnapshotMigration(t *testing.T) {
 		t.Fatalf("current policy: id=%d err=%v", id, err)
 	}
 	p := cfg.Profiles["standard"]
-	if p.ParseMode != "off" || p.Inspection != "off" {
-		t.Fatalf("profile not migrated: %+v", p)
+	if p.ParseMode != "observe" || p.Inspection != "off" || p.BodyLimitMode != "off" || p.TimeoutMode != "off" || !p.FailOpen || p.RuleModes[RuleSQLi] != "block" || p.RuleModes[910300] != "observe" {
+		t.Fatalf("profile not migrated to safe defaults: %+v", p)
 	}
 	want := []Exception{
 		{Site: "a.example.org", Path: "/editor", Method: "GET", Rule: RuleSQLi, Arg: "q", Location: "query"},
@@ -71,7 +71,7 @@ func TestPolicySnapshotMigration(t *testing.T) {
 		if err := json.Unmarshal(row.Data, &stored); err != nil {
 			t.Fatal(err)
 		}
-		if stored.Profiles["standard"].ParseMode != "off" || stored.Profiles["standard"].Inspection != "off" {
+		if stored.Profiles["standard"].ParseMode != "observe" || stored.Profiles["standard"].Inspection != "off" || stored.Profiles["standard"].BodyLimitMode != "off" {
 			t.Fatalf("revision %d not migrated: %s", row.ID, row.Data)
 		}
 		if strings.Contains(string(row.Data), "941100") || strings.Contains(string(row.Data), `"location":""`) {

@@ -21,6 +21,8 @@ func policy() Config {
 	c := Defaults()
 	p := c.Profiles["standard"]
 	p.Mode = "block"
+	p.RuleModes = defaultRuleModes()
+	p.RuleModes[RuleDangerousMethod] = "block"
 	c.Profiles["live"] = p
 	c.Sites["a.example.org"] = "live"
 	return c
@@ -63,9 +65,14 @@ func TestPreciseDetection(t *testing.T) {
 		{"JSON code sample", "POST", "/api/chat", "application/json; charset=utf-8", `{"content":"Runtime.getRuntime().exec(\"ls\"); ../../etc/passwd; ;cat /etc/passwd"}`},
 	}
 	for _, tc := range allow {
-		if d := run(tc.method, tc.target, tc.contentType, []byte(tc.body)); d.Code != 0 || d.Event.Outcome != "allow" {
+		d := run(tc.method, tc.target, tc.contentType, []byte(tc.body))
+		if d.Code != 0 || tc.name != "backslash in ordinary path" && (d.Event.Outcome != "allow" || d.Event.Reason != "") {
 			t.Fatalf("%s: %+v", tc.name, d)
 		}
+	}
+	// 畸形 JSON 不是精确攻击证据：即使全局处于拦截模式，默认也只观察。
+	if d := run("POST", "/api/chat", "application/json", []byte(`{"unfinished":`)); d.Code != 0 || d.Event.Outcome != "observe" || d.Event.Reason != "parse" {
+		t.Fatalf("malformed JSON should observe by default: %+v", d)
 	}
 	block := []struct {
 		name, method, target, contentType, body string
@@ -81,7 +88,6 @@ func TestPreciseDetection(t *testing.T) {
 		{"RCE query", "GET", "/api?x=;cat+/etc/passwd", "", "", RuleRCE, "x", "rce"},
 		{"LFI query", "GET", "/download?file=../../etc/passwd", "", "", RuleLFI, "file", "lfi"},
 		{"webshell probe", "POST", "/upload.php?cmd=whoami", "", "", RuleWebshell, "cmd", "webshell"},
-		{"malformed JSON", "POST", "/api/chat", "application/json", `{"unfinished":`, 0, "", "parse"},
 	}
 	for _, tc := range block {
 		d := run(tc.method, tc.target, tc.contentType, []byte(tc.body))

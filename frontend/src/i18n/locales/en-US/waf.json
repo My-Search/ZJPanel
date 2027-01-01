@@ -25,7 +25,8 @@
       "overview": "Overview",
       "policy": "Post-incident (IP ban)",
       "logs": "Protection logs",
-      "edgeLogs": "Inline protection log",
+      "edgeLogs": "Inline protection log ({n})",
+      "timeline": "Event timeline ({n})",
       "hits": "Access log matches ({n})",
       "edge": "Inline protection"
     },

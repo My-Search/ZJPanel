@@ -310,9 +310,13 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 		d.Event.Status = d.Code
 		return d
 	}
-	if q.Incomplete || len(q.Body) > p.BodyKB*1024 {
+	// 正文读取/解压超限默认只缩小正文检查范围，不拒绝请求；精确命中其他规则仍可拦截。
+	bodyOverLimit := q.Incomplete || len(q.Body) > p.BodyKB*1024
+	if bodyOverLimit {
 		ev.Partial = true
-		return finish("size", "incomplete")
+		if p.bodyLimitMode() == "block" {
+			return finish("size", "incomplete")
+		}
 	}
 	group := q.Site + "|" + scope
 	limited, until := e.limits.check(group, key, p, now)
@@ -380,6 +384,9 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 	in := e.inspect(q, p, now, start, needs)
 	ev.Evidence = in.evidence
 	ev.RuleIDs = in.ruleIDs()
+	if bodyOverLimit && p.bodyLimitMode() == "observe" && in.reason == "" {
+		in.issueMode("incomplete", "observe")
+	}
 	ev.Partial = in.partial
 	bodyInspected = in.bodyInspected
 	ev.Risk = in.score()
@@ -424,12 +431,15 @@ func (e *Engine) Evaluate(q Request, now time.Time) (decision Decision) {
 			break
 		}
 	}
+	// 超时默认关闭拒绝：不丢弃超时前已获得的精确证据，也不再把精确命中降级成超时日志。
 	if in.overBudget() {
 		ev.Partial, bodyInspected = true, false
-		if p.FailOpen {
-			return finish("log", "budget")
+		if p.timeoutMode() == "block" {
+			return finish("unavailable", "budget")
 		}
-		return finish("unavailable", "budget")
+		if p.timeoutMode() == "observe" && in.reason == "" {
+			in.issueMode("budget", "observe")
+		}
 	}
 	h, reason := in.primary, in.reason
 	// 分数和行为策略只补充未被确定性规则拒绝的请求；严格动作优先于交互验证。

@@ -128,14 +128,24 @@ func TestCompressedBodiesKeepPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	strictC := policy()
+	strictP := strictC.Profiles["live"]
+	strictP.BodyKB, strictP.BodyLimitMode, strictP.ParseMode = 1, "block", "block"
+	strictC.Profiles["live"] = strictP
+	strict, err := Compile(t.TempDir(), strictC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strict.Close()
 	for _, v := range []struct {
 		media, body string
-		code        int
+		safeCode    int
+		strictCode  int
 	}{
-		{"application/json", `{"message":"订单咨询"}`, 0},
-		{"application/problem+json", `{"message":`, 403},
-		{"application/json", `"` + strings.Repeat("a", 1024) + `"`, 413},
-		{"application/x-www-form-urlencoded", "text=1%27+OR+%271%27%3D%271", 403},
+		{"application/json", `{"message":"订单咨询"}`, 0, 0},
+		{"application/problem+json", `{"message":`, 0, 403},
+		{"application/json", `"` + strings.Repeat("a", 1024) + `"`, 0, 413},
+		{"application/x-www-form-urlencoded", "text=1%27+OR+%271%27%3D%271", 403, 403},
 	} {
 		q := sample()
 		q.Method = "POST"
@@ -156,13 +166,19 @@ func TestCompressedBodiesKeepPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			q.Body = b.Bytes()
-			if d := e.Evaluate(q, time.Now()); d.Code != v.code {
-				t.Errorf("%s %s want %d: %+v", encoding, v.media, v.code, d)
+			if d := e.Evaluate(q, time.Now()); d.Code != v.safeCode {
+				t.Errorf("safe %s %s want %d: %+v", encoding, v.media, v.safeCode, d)
 			}
-			if v.code == 0 {
+			if d := strict.Evaluate(q, time.Now()); d.Code != v.strictCode {
+				t.Errorf("strict %s %s want %d: %+v", encoding, v.media, v.strictCode, d)
+			}
+			if v.safeCode == 0 && len(v.body) < 512 {
 				q.Body = q.Body[:len(q.Body)-1]
-				if d := e.Evaluate(q, time.Now()); d.Code != 403 || d.Event.Reason != "parse" {
-					t.Errorf("截断的 %s 流没有报解析错误: %+v", encoding, d)
+				if d := e.Evaluate(q, time.Now()); d.Code != 0 || d.Event.Reason != "parse" || d.Event.Outcome != "observe" {
+					t.Errorf("截断的 %s 流默认应只观察: %+v", encoding, d)
+				}
+				if d := strict.Evaluate(q, time.Now()); d.Code != 403 || d.Event.Reason != "parse" {
+					t.Errorf("截断的 %s 流显式拦截失败: %+v", encoding, d)
 				}
 			}
 		}

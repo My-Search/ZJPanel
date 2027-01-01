@@ -253,7 +253,7 @@ func (in *inspection) files(q Request) string {
 		if name == "" {
 			if p.enhanced() || in.needs["multipart"] {
 				if !in.step() {
-					in.issue("complexity", true)
+					in.issueMode("complexity", p.timeoutMode())
 					continue
 				}
 				v, err := io.ReadAll(io.LimitReader(part, maxFieldBytes+1))
@@ -262,7 +262,7 @@ func (in *inspection) files(q Request) string {
 				}
 				if reason := in.field(wafdetect.Field{Location: "multipart", Name: part.FormName(), Value: string(v)}); reason != "" {
 					// 扩展字段超限不应跳过后续文件的强制上传策略。
-					in.issue(reason, true)
+					in.contentIssue(reason)
 				}
 			}
 			continue

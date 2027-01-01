@@ -185,6 +185,9 @@ http {
 	const a, b = "a.example.org", "b.example.org"
 	send(a, "/closed", "", 200)
 	c := policy()
+	liveStrict := c.Profiles["live"]
+	liveStrict.BodyLimitMode, liveStrict.ParseMode = "block", "block"
+	c.Profiles["live"] = liveStrict
 	c.Routes = []Route{{a, "/mixed", "", "off"}, {a, "/mixed", "POST", "standard"}, {a, "/mixed/secure", "", "live"}}
 	c.Rules = []Rule{{Name: "maintenance", Action: "deny", Prefix: "/closed"}, {Name: "verify", Action: "challenge", Prefix: "/verify"}}
 	gateway := time.Now()
@@ -260,10 +263,11 @@ http {
 	if health, err := manager.Health(); err != nil || health.Ready || health.Worker.Online {
 		t.Fatalf("reported online without worker: %+v %v", health, err)
 	}
-	send(a, "/closed", "", 503)
+	// TimeoutMode 默认 off：判定进程离线时不返回 503，站点请求继续放行。
+	send(a, "/closed", "", 200)
 	send(a, "/mixed", "", 200)
 	send(a, "/mixed", `{"ok":true}`, 200)
-	send(a, "/mixed/secure", "", 503)
+	send(a, "/mixed/secure", "", 200)
 	send(b, "/closed", "", 200)
 	stop = start()
 	send(a, "/closed", "", 403)
@@ -372,7 +376,8 @@ http {
 	}
 	extended := policy()
 	live := extended.Profiles["live"]
-	live.Inspection, live.MaxConcurrent, live.MaxPerIP, live.FailOpen = "block", 4, 2, true
+	live.Inspection, live.MaxConcurrent, live.MaxPerIP, live.TimeoutMode = "block", 4, 2, "block"
+	live.BodyLimitMode = "block"
 	live.ResponseHeaders, live.ResponseKB, live.ResponseMIME = true, 2, []string{"text/plain"}
 	live.ParseMode = "block"
 	extended.Packs = []RulePack{{Name: "browser", Version: 1, Rules: []Rule{{Name: "verify", Action: "captcha", Prefix: "/human"}}}}

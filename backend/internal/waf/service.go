@@ -635,6 +635,29 @@ func (s *Service) Hits(f HitFilter) []Hit {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
+	var rows []model.WafHit
+	if err := s.hitQuery(f).Order("time desc").Limit(f.Limit).Find(&rows).Error; err != nil {
+		slog.Warn("waf 命中记录查询失败", "err", err)
+		return []Hit{}
+	}
+	out := make([]Hit, 0, len(rows))
+	for i := range rows {
+		out = append(out, toHit(&rows[i]))
+	}
+	return out
+}
+
+// CountHits 命中记录总数（与 Hits 使用同一组过滤条件，不受单次拉取条数限制）。
+func (s *Service) CountHits(f HitFilter) (int64, error) {
+	if s.db == nil {
+		return 0, nil
+	}
+	var n int64
+	err := s.hitQuery(f).Count(&n).Error
+	return n, err
+}
+
+func (s *Service) hitQuery(f HitFilter) *gorm.DB {
 	q := s.db.Model(&model.WafHit{})
 	if f.RequestID != "" {
 		q = q.Where("request_id = ?", f.RequestID)
@@ -661,16 +684,7 @@ func (s *Service) Hits(f HitFilter) []Hit {
 	if f.Site != "" {
 		q = q.Where("site = ?", f.Site)
 	}
-	var rows []model.WafHit
-	if err := q.Order("time desc").Limit(f.Limit).Find(&rows).Error; err != nil {
-		slog.Warn("waf 命中记录查询失败", "err", err)
-		return []Hit{}
-	}
-	out := make([]Hit, 0, len(rows))
-	for i := range rows {
-		out = append(out, toHit(&rows[i]))
-	}
-	return out
+	return q
 }
 
 // aggRow GROUP BY 聚合行（key 由各查询的 Select 别名决定）。

@@ -25,7 +25,8 @@
       "overview": "安全概览",
       "policy": "事后防护（封禁IP）",
       "logs": "防护日志",
-      "edgeLogs": "实时防护日志",
+      "edgeLogs": "实时防护日志（{n}）",
+      "timeline": "事件时间线（{n}）",
       "hits": "访问日志命中（{n}）",
       "edge": "实时防护"
     },

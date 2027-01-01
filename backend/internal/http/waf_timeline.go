@@ -94,3 +94,31 @@ func (s *Server) wafTimeline(c *gin.Context) {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.After(rows[j].At) })
 	c.JSON(200, rows[:min(len(rows), 300)])
 }
+
+// wafLogCounts 返回「防护日志」下拉各入口默认视图（近 1 天、全部站点）的日志条数：
+// timeline = 事件时间线三类来源合计，edge = 实时防护日志（EdgeWAF 事件）条数。
+func (s *Server) wafLogCounts(c *gin.Context) {
+	since := time.Now().AddDate(0, 0, -1).Truncate(time.Minute)
+	edge, err := s.EdgeWAF.CountEvents(edgewaf.EventFilter{Days: 1})
+	if err != nil {
+		edgeError(c, err)
+		return
+	}
+	var logs int64
+	if s.WAF != nil {
+		logs, err = s.WAF.CountHits(waf.HitFilter{Since: since})
+		if err != nil {
+			edgeError(c, err)
+			return
+		}
+	}
+	var behavior int64
+	if s.Security != nil {
+		for _, e := range s.Security.RecentEvents(200) {
+			if !e.Time.Before(since) {
+				behavior++
+			}
+		}
+	}
+	c.JSON(200, gin.H{"timeline": edge + logs + behavior, "edge": edge})
+}

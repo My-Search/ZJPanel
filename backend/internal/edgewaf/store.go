@@ -76,7 +76,7 @@ type schemaMeta struct {
 	Value string
 }
 
-const policyConfigVersion = "2"
+const policyConfigVersion = "4"
 
 // 启动时一次性把旧快照改写为当前配置模型；运行时只读取已经过当前校验的配置，不再做兼容兜底。
 func migratePolicySnapshots(tx *gorm.DB) error {
@@ -121,16 +121,48 @@ func migratePolicySnapshots(tx *gorm.DB) error {
 	return nil
 }
 
+var previousBroadDefaultRules = []int{
+	RuleDangerousMethod, wafdetect.RFI, wafdetect.SSRF, wafdetect.XXE, wafdetect.SSTI, wafdetect.LDAP, wafdetect.XPath,
+}
+
 func normalizeLegacyPolicy(c *Config) (bool, int) {
 	changed := false
+	defaults := defaultRuleModes()
 	for name, p := range c.Profiles {
 		if p.ParseMode == "" {
-			p.ParseMode = "off"
+			p.ParseMode = "observe"
 			changed = true
 		}
 		if p.Inspection == "" {
 			p.Inspection = "off"
 			changed = true
+		}
+		if p.BodyLimitMode == "" {
+			p.BodyLimitMode = "off"
+			changed = true
+		}
+		if p.TimeoutMode == "" {
+			p.TimeoutMode = "off"
+			changed = true
+		}
+		if p.FailOpen != (p.TimeoutMode != "block") {
+			p.FailOpen = p.TimeoutMode != "block"
+			changed = true
+		}
+		if p.RuleModes == nil {
+			p.RuleModes = map[int]string{}
+		}
+		for id, mode := range defaults {
+			if _, ok := p.RuleModes[id]; !ok {
+				p.RuleModes[id] = mode
+				changed = true
+			}
+		}
+		for _, id := range previousBroadDefaultRules {
+			if p.RuleModes[id] != "observe" {
+				p.RuleModes[id] = "observe"
+				changed = true
+			}
 		}
 		c.Profiles[name] = p
 	}
@@ -223,7 +255,7 @@ type EventFilter struct {
 func (s *Store) Events(site string, review bool, days int) ([]Event, error) {
 	return s.SearchEvents(EventFilter{Site: site, Review: review, Days: days})
 }
-func (s *Store) SearchEvents(filter EventFilter) ([]Event, error) {
+func (s *Store) eventQuery(filter EventFilter) (*gorm.DB, error) {
 	site, review, days := filter.Site, filter.Review, filter.Days
 	if days != 1 && days != 7 && days != 30 {
 		return nil, ErrInvalid
@@ -251,9 +283,25 @@ func (s *Store) SearchEvents(filter EventFilter) ([]Event, error) {
 		q = q.Where(`(instr(',' || rule_ids || ',', ',' || ? || ',') > 0 OR custom = ? OR reason = ?
 			OR (pack <> '' AND pack || '@' || pack_version || '/' || custom = ?))`, filter.Rule, filter.Rule, filter.Rule, filter.Rule)
 	}
+	return q, nil
+}
+func (s *Store) SearchEvents(filter EventFilter) ([]Event, error) {
+	q, err := s.eventQuery(filter)
+	if err != nil {
+		return nil, err
+	}
 	var events []Event
-	err := q.Order("time desc").Limit(300).Find(&events).Error
+	err = q.Order("time desc").Limit(300).Find(&events).Error
 	return events, err
+}
+func (s *Store) CountEvents(filter EventFilter) (int64, error) {
+	q, err := s.eventQuery(filter)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	err = q.Count(&n).Error
+	return n, err
 }
 func (s *Store) Review(id, reason string) error {
 	if id == "" || len(reason) > 512 {

@@ -1,8 +1,8 @@
 <template>
   <a-form layout="vertical">
     <div class="grid">
-      <a-form-item :label="t('edge.ruleName')" :html-for="`waf-rule-name-${index}`">
-        <a-input :id="`waf-rule-name-${index}`" v-model:value="rule.name" :maxlength="128" />
+      <a-form-item :label="t('edge.ruleName')" :html-for="`waf-rule-name-${uid}-${index}`">
+        <a-input :id="`waf-rule-name-${uid}-${index}`" v-model:value="rule.name" :maxlength="128" />
       </a-form-item>
       <a-form-item :label="t('edge.priority')"><a-input-number v-model:value="rule.priority" :precision="0" /></a-form-item>
       <a-form-item :label="t('edge.site')"><a-select v-model:value="rule.site" :options="[{ value: '', label: t('edge.all') }, ...domainNames]" show-search /></a-form-item>
@@ -45,10 +45,11 @@
   </a-form>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useEdgeWaf } from '../../composables/useEdgeWaf'
 import { locations, type AccessRule } from '../edgeWaf'
+const uid = useId()
 const props = defineProps<{ rule: AccessRule; index: number; groups: { value: string; label: string }[] }>()
 const emit = defineEmits<{ remove: [] }>()
 const { t } = useI18n()

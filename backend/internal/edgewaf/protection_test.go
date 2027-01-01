@@ -19,6 +19,10 @@ func enhancedPolicy(mode string) Config {
 	c := policy()
 	p := c.Profiles["live"]
 	p.Inspection = mode
+	p.RuleModes = defaultRuleModes()
+	for _, id := range []int{wafdetect.RFI, wafdetect.SSRF, wafdetect.XXE, wafdetect.SSTI, wafdetect.LDAP, wafdetect.XPath} {
+		p.RuleModes[id] = "block"
+	}
 	c.Profiles["live"] = p
 	return c
 }
@@ -96,7 +100,13 @@ func TestFieldBudgetAndExceptionBoundary(t *testing.T) {
 	}
 	q.URI = q.Path
 	q.Body = []byte(strings.Repeat("[", 40) + "0" + strings.Repeat("]", 40))
-	if d := e.Evaluate(q, now); d.Code != 403 || d.Event.Reason != "complexity" {
+	if d := e.Evaluate(q, now); d.Code != 0 {
+		t.Fatal("complexity must not reject by default", d)
+	}
+	pStrict := c.Profiles["live"]
+	pStrict.TimeoutMode = "block"
+	c.Profiles["live"] = pStrict
+	if d := checkedEngine(t, c).Evaluate(q, now); d.Code != 403 || d.Event.Reason != "complexity" {
 		t.Fatal(d)
 	}
 	q.Body = []byte(`{}`)

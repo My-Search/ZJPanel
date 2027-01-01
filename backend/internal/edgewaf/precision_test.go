@@ -127,6 +127,11 @@ func TestResourceLimitsRemainBounded(t *testing.T) {
 	p.BodyKB = 2048
 	c.Profiles["live"] = p
 	e := checkedEngine(t, c)
+	strictC := enhancedPolicy("block")
+	strictP := strictC.Profiles["live"]
+	strictP.BodyKB, strictP.TimeoutMode = 2048, "block"
+	strictC.Profiles["live"] = strictP
+	strict := checkedEngine(t, strictC)
 	for _, body := range []string{
 		`{"article":"` + strings.Repeat("a", maxFieldBytes+1) + `"}`,
 		`[` + strings.Repeat("1,", maxFields*fieldUnits) + `2]`,
@@ -135,9 +140,12 @@ func TestResourceLimitsRemainBounded(t *testing.T) {
 		q := sample()
 		q.Method, q.Body = "POST", []byte(body)
 		q.Headers.Set("Content-Type", "application/json")
-		d := e.Evaluate(q, time.Now())
+		if d := e.Evaluate(q, time.Now()); d.Code != 0 || !d.Event.Partial || d.BodyInspected || d.Event.Reason != "" {
+			t.Fatal("default resource budget must not reject", d.Event)
+		}
+		d := strict.Evaluate(q, time.Now())
 		if d.Code != 403 || !d.Event.Partial || d.BodyInspected || d.Event.Reason != "complexity" || d.Event.Confidence != "policy" {
-			t.Fatal("resource policy missing or recorded as attack", d.Event)
+			t.Fatal("explicit resource block policy missing or recorded as attack", d.Event)
 		}
 	}
 }

@@ -195,6 +195,7 @@ func (s *Server) registerEdgeRoutes(g *gin.RouterGroup) {
 		c.JSON(200, gin.H{"revision": id})
 	})
 	g.GET("/timeline", s.wafTimeline)
+	g.GET("/log-counts", s.wafLogCounts)
 	g.POST("/simulate", func(c *gin.Context) {
 		var input edgewaf.Simulation
 		if !edgeBody(c, &input) {

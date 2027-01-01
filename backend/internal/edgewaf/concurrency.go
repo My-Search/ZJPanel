@@ -12,7 +12,7 @@ type zones struct{ ip, total map[int]bool }
 
 func (z *zones) policy(p Profile, scope int) string {
 	mode := p.Mode
-	if mode == "block" && p.FailOpen {
+	if mode == "block" && p.timeoutMode() != "block" {
 		mode = "open"
 	}
 	value := fmt.Sprintf("%s:%d", mode, p.BodyKB*1024)

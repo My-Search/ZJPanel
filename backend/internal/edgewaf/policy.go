@@ -54,9 +54,11 @@ type Profile struct {
 	ResponseHeaders bool           `json:"responseHeaders,omitempty"`
 	ResponseKB      int            `json:"responseKB,omitempty"`
 	ResponseMIME    []string       `json:"responseMIME,omitempty"`
-	Inspection      string         `json:"inspection"`         // 扩展内容检测上限：off、observe、block
-	BudgetMS        int            `json:"budgetMS,omitempty"` // 判定软预算，耗尽按故障策略处理
-	FailOpen        bool           `json:"failOpen,omitempty"`
+	Inspection      string         `json:"inspection"`              // 扩展内容检测上限：off、observe、block
+	BudgetMS        int            `json:"budgetMS,omitempty"`      // 判定软预算，耗尽按 TimeoutMode 处理
+	FailOpen        bool           `json:"failOpen,omitempty"`      // 兼容旧快照，实际超时处置以 TimeoutMode 为准
+	BodyLimitMode   string         `json:"bodyLimitMode,omitempty"` // 正文/解压上限：off（默认）、observe、block
+	TimeoutMode     string         `json:"timeoutMode,omitempty"`   // 判定超时与资源预算：off（默认）、observe、block
 	ScopeRate       int            `json:"scopeRate,omitempty"`
 	MaxConcurrent   int            `json:"maxConcurrent,omitempty"`
 	MaxPerIP        int            `json:"maxPerIP,omitempty"`
@@ -112,11 +114,42 @@ type Rule struct {
 	Disabled   bool        `json:"disabled"`
 }
 
+// 默认识别项动作：精确特征默认拦截（弱信号仍由证据层强制观察），易误报的启发式项默认观察。
+func defaultRuleModes() map[int]string {
+	return map[int]string{
+		RuleDangerousMethod: "observe", RulePathTraversal: "block", RuleSensitivePath: "block",
+		RuleSQLi: "block", RuleXSS: "block", RuleRCE: "block", RuleLFI: "block", RuleWebshell: "block",
+		wafdetect.RFI: "observe", wafdetect.SSRF: "observe", wafdetect.XXE: "observe", wafdetect.SSTI: "observe",
+		wafdetect.LDAP: "observe", wafdetect.XPath: "observe",
+		wafdetect.NoSQL: "observe", wafdetect.Protocol: "observe", wafdetect.Upload: "observe",
+	}
+}
+
+func (p Profile) bodyLimitMode() string {
+	if p.BodyLimitMode == "" {
+		return "off"
+	}
+	return p.BodyLimitMode
+}
+
+func (p Profile) timeoutMode() string {
+	if p.TimeoutMode == "" {
+		return "off"
+	}
+	return p.TimeoutMode
+}
+
+func dispositionModeOK(s string) bool {
+	return s == "" || s == "off" || s == "observe" || s == "block"
+}
+
 func Defaults() Config {
-	p := Profile{ParseMode: "off", Inspection: "off", Mode: "observe", BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}}
+	p := Profile{ParseMode: "observe", Inspection: "off", Mode: "observe", BodyKB: 1024, Files: -1, OnLimit: "limit", Burst: 20, BanSeconds: 300, Extensions: []string{}, RuleModes: defaultRuleModes(), FailOpen: true, BodyLimitMode: "off", TimeoutMode: "off"}
 	c := Config{Default: "off", Profiles: map[string]Profile{"standard": p}, Sites: map[string]string{}, Routes: []Route{}, Exceptions: []Exception{}, Rules: []Rule{}, Groups: map[string][]string{}}
 	off := p
 	off.Mode = "off"
+	rules := defaultRuleModes()
+	off.RuleModes = rules
 	c.Profiles["off"] = off
 	return c
 }
@@ -126,7 +159,7 @@ func (c Config) validate() error {
 	if c.Sites == nil || c.Routes == nil || c.Groups == nil || c.Rules == nil || c.Exceptions == nil {
 		return ErrInvalid
 	}
-	if len(c.Profiles) > 32 || len(c.Sites) > 4096 || len(c.Routes) > 1024 || len(c.Rules) > 256 || len(c.Exceptions) > 256 {
+	if len(c.Profiles) > 256 || len(c.Sites) > 4096 || len(c.Routes) > 1024 || len(c.Rules) > 256 || len(c.Exceptions) > 256 {
 		return ErrInvalid
 	}
 	if _, ok := c.Profiles[c.Default]; !ok {
@@ -139,6 +172,9 @@ func (c Config) validate() error {
 		if p.Inspection != "off" && p.Inspection != "observe" && p.Inspection != "block" {
 			return ErrInvalid
 		}
+		if !dispositionModeOK(p.BodyLimitMode) || !dispositionModeOK(p.TimeoutMode) {
+			return ErrInvalid
+		}
 		if p.BudgetMS < 0 || p.BudgetMS > 1000 || p.MaxConcurrent < 0 || p.MaxConcurrent > 65535 || p.MaxPerIP < 0 || p.MaxPerIP > 65535 || p.ScopeRate < 0 || p.ScopeRate > 100000 || len(p.MimeTypes) > 64 {
 			return ErrInvalid
 		}
@@ -148,7 +184,7 @@ func (c Config) validate() error {
 			}
 		}
 		for id, mode := range p.RuleModes {
-			if !knownRule(id) || (mode != "off" && mode != "observe") {
+			if !knownRule(id) || (mode != "off" && mode != "observe" && mode != "block") {
 				return ErrInvalid
 			}
 		}

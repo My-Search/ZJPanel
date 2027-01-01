@@ -18,7 +18,7 @@
     <strong>{{ t('edge.access') }} ({{ config.rules.length }})</strong>
     <a-space>
       <a-button :loading="analyzing" @click="analyze">{{ t('edge.analyze') }}</a-button>
-      <a-button @click="addRule">{{ t('common.add') }}</a-button>
+      <a-button class="add-access-rule" @click="addRule">{{ t('common.add') }}</a-button>
     </a-space>
   </div>
   <a-alert v-if="analyzed" :type="conflicts.length ? 'warning' : 'success'" show-icon closable @close="analyzed = false"

@@ -1,15 +1,18 @@
 <template>
   <div class="row">
-    <a-select v-model:value="name" :options="profiles" :aria-label="t('edge.profiles')" />
-    <a-button v-if="name !== config.default" @click="config.default = name">{{ t('edge.useDefault') }}</a-button>
-    <a-button @click="copying = !copying">{{ t('edge.copy') }}</a-button>
-    <a-button danger type="text" :disabled="used" @click="remove">{{ t('common.remove') }}</a-button>
+    <template v-if="!lockProfile">
+      <a-select v-model:value="name" :options="profiles" :aria-label="t('edge.profiles')" />
+      <a-button v-if="name !== config.default" @click="emit('useDefault', name)">{{ t('edge.useDefault') }}</a-button>
+      <a-button @click="copying = !copying">{{ t('edge.copy') }}</a-button>
+      <a-button danger type="text" :disabled="used" @click="remove">{{ t('common.remove') }}</a-button>
+    </template>
+    <strong v-else>{{ profileLabel || name }}</strong>
   </div>
   <div v-if="copying" class="row">
     <a-input v-model:value="newName" :placeholder="t('edge.nameHint')" :maxlength="48" />
     <a-button :disabled="!validName" @click="copy">{{ t('common.add') }}</a-button>
   </div>
-  <p class="note">{{ t(name === config.default ? 'edge.globalHint' : 'edge.profileHint') }}</p>
+  <p class="note">{{ t(lockProfile ? 'edge.sitePolicyHint' : name === config.default ? 'edge.globalHint' : 'edge.profileHint') }}</p>
   <a-form v-if="p" layout="vertical">
     <div class="grid">
       <a-form-item :label="t('edge.mode')"><a-select v-model:value="p.mode" :options="modes" /></a-form-item>
@@ -25,7 +28,9 @@
         </div>
       </a-collapse-panel>
       <a-collapse-panel key="files" :header="t('edge.uploadSettings')">
+        <p class="note">{{ t('edge.bodyLimitHint') }}</p>
         <div class="grid">
+          <a-form-item :label="t('edge.bodyLimitMode')"><a-select v-model:value="bodyLimitMode" :options="dispositionModes" /></a-form-item>
           <a-form-item :label="t('edge.bodyLimit')"><a-input-number v-model:value="p.bodyKB" :min="1" :max="16384" :precision="0" /></a-form-item>
           <a-form-item :label="t('edge.files')"><a-input-number v-model:value="p.files" :min="-1" :max="256" :precision="0" /></a-form-item>
           <a-form-item :label="t('edge.fileKB')"><a-input-number v-model:value="p.fileKB" :min="0" :max="16384" :precision="0" /></a-form-item>
@@ -90,8 +95,10 @@
         <p class="note">{{ t('edge.concurrencyHint') }}</p>
       </a-collapse-panel>
       <a-collapse-panel key="budget" :header="t('edge.reliability')">
-        <a-form-item :label="t('edge.budgetMS')"><a-input-number v-model:value="p.budgetMS" :min="0" :max="1000" :precision="0" placeholder="0" /></a-form-item>
-        <a-form-item :label="t('edge.failOpen')"><a-switch v-model:checked="p.failOpen" /></a-form-item>
+        <div class="grid">
+          <a-form-item :label="t('edge.budgetMS')"><a-input-number v-model:value="p.budgetMS" :min="0" :max="1000" :precision="0" placeholder="0" /></a-form-item>
+          <a-form-item :label="t('edge.timeoutMode')"><a-select v-model:value="timeoutMode" :options="dispositionModes" /></a-form-item>
+        </div>
         <p class="note">{{ t('edge.failureHint') }}</p>
       </a-collapse-panel>
     </a-collapse>
@@ -100,9 +107,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { detectors, type Policy, type Profile } from '../edgeWaf'
+import { detectors, type DispositionMode, type Policy, type Profile } from '../edgeWaf'
 import { useEdgeWaf } from '../../composables/useEdgeWaf'
-const { config } = defineProps<{ config: Policy }>()
+const { config, lockProfile = false, profileLabel = '' } = defineProps<{ config: Policy; lockProfile?: boolean; profileLabel?: string }>()
+const emit = defineEmits<{ useDefault: [name: string] }>()
 const { t } = useI18n()
 const { options } = useEdgeWaf()
 const name = defineModel<string>('name', { required: true })
@@ -110,7 +118,13 @@ const newName = ref(''), copying = ref(false)
 const profiles = computed(() => Object.keys(config.profiles).map(value => ({ value, label: value === config.default ? `${value} · ${t('edge.defaultPolicy')}` : value })))
 const p = computed(() => config.profiles[name.value]!)
 const modes = computed(() => options(['off', 'observe', 'block']))
-const ruleOptions = computed(() => options(['inherit', 'observe', 'off']))
+const ruleOptions = computed(() => options(['inherit', 'block', 'observe', 'off']))
+const dispositionModes = computed(() => options(['off', 'observe', 'block']))
+const bodyLimitMode = computed({ get: () => p.value.bodyLimitMode || 'off', set: (v: DispositionMode) => { p.value.bodyLimitMode = v } })
+const timeoutMode = computed({
+  get: () => p.value.timeoutMode || 'off',
+  set: (v: DispositionMode) => { p.value.timeoutMode = v; p.value.failOpen = v !== 'block' },
+})
 const mitigations = computed(() => options(['log', 'deny', 'challenge', 'captcha']))
 const botActions = computed(() => [{ value: 'off', label: t('edge.botOff') }, ...mitigations.value])
 const botChoice = computed({
@@ -121,7 +135,7 @@ const groupOptions = computed(() => Object.keys(config.groups).map(value => ({ v
 function riskChanged(v?: number) { if (v && !p.value.riskAction) p.value.riskAction = 'log' }
 function botChanged(v?: number) { if (v && !p.value.botAction) p.value.botAction = 'log' }
 const used = computed(() => name.value === config.default || Object.values(config.sites).includes(name.value) || config.routes.some(r => r.profile === name.value))
-const validName = computed(() => /^[a-zA-Z0-9_-]{1,48}$/.test(newName.value) && !(newName.value in config.profiles) && profiles.value.length < 32)
+const validName = computed(() => /^[a-zA-Z0-9_-]{1,48}$/.test(newName.value) && !(newName.value in config.profiles) && profiles.value.length < 256)
 function copy() {
   if (!validName.value) return
   config.profiles[newName.value] = JSON.parse(JSON.stringify(p.value))
@@ -136,7 +150,7 @@ function remove() {
 }
 function changeRule(id: number, value: string) {
   const rules = p.value.ruleModes ??= {}
-  if (value === 'off' || value === 'observe') rules[id] = value
+  if (value === 'off' || value === 'observe' || value === 'block') rules[id] = value
   else delete rules[id]
 }
 </script>

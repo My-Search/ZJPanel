@@ -3,13 +3,14 @@ import { isAxiosError } from 'axios'
 import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { get, put } from '../api'
-import { edgeURL, type EdgeView, type Policy, type Exception, type EdgeHealth } from '../components/edgeWaf'
+import { edgeURL, policyDraftIncomplete, type EdgeView, type Policy, type Exception, type EdgeHealth } from '../components/edgeWaf'
 
 // 实时防护配置与日志页共用同一份配置草稿：在日志里标记误报生成的例外必须落在这份草稿上，
 // 修改后自动保存发布（不再提供手动验证/发布按钮）。
 const busy = ref(false)
 const saving = ref(false)
 const saveFailed = ref(false)
+const saveInvalid = ref(false)
 const view = ref<EdgeView>()
 const health = ref<EdgeHealth>()
 const healthUnknown = ref(false)
@@ -51,20 +52,27 @@ async function publish(target: EdgeView, snapshot: Policy) {
 async function saveNow() {
   const target = view.value
   const current = draft.value
-  if (!target || !current || conflict.value || samePolicy(current, target.config)) return
-  // 串行提交：保存期间又有修改，等本轮返回后用新 revision 再保存一次。
+  if (!target || !current || conflict.value || policyDraftIncomplete(current) || samePolicy(current, target.config)) return
   if (saving.value) { saveAgain = true; return }
   saving.value = true
   saveFailed.value = false
+  saveInvalid.value = false
   const snapshot = clone(current)
+  let rejected = false
   try {
     await publish(target, snapshot)
   } catch (err) {
+    rejected = isAxiosError(err) && err.response?.status === 400
     if (isAxiosError(err) && err.response?.status === 409) conflict.value = true
+    else if (rejected) { saveInvalid.value = true; saveFailed.value = false }
     else saveFailed.value = true
   } finally {
     saving.value = false
-    if (saveAgain) { saveAgain = false; if (!conflict.value && !saveFailed.value) scheduleSave(200) }
+    if (saveAgain) {
+      saveAgain = false
+      const changedWhileSaving = !samePolicy(draft.value, snapshot)
+      if (!conflict.value && !saveFailed.value && !policyDraftIncomplete(draft.value) && (!rejected || changedWhileSaving)) scheduleSave(200)
+    }
   }
 }
 
@@ -98,6 +106,7 @@ export function useEdgeWaf() {
     return h.active ? t('edge.ready', { id: h.revision }) : t('edge.inactive')
   })
   const options = (values: string[]) => values.map(value => ({ value, label: t(`edge.${value}`) }))
+  const incomplete = computed(() => policyDraftIncomplete(draft.value))
   const profile = computed(() => draft.value && draft.value.profiles[draft.value.default])
   const dirty = computed(() => !samePolicy(view.value?.config, draft.value))
   const active = computed(() => {
@@ -109,7 +118,11 @@ export function useEdgeWaf() {
 
   function markChanged() {
     if (!view.value || !draft.value || conflict.value) return
-    // 在途请求返回前，用户可能撤回某项修改，草稿要和发布后的配置再比一次。
+    saveInvalid.value = false
+    if (incomplete.value) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined }
+      return
+    }
     if (saving.value) { saveAgain = true; return }
     saveFailed.value = false
     if (!samePolicy(draft.value, view.value.config)) scheduleSave()
@@ -153,6 +166,7 @@ export function useEdgeWaf() {
         conflict.value = false
         healthUnknown.value = false
         saveFailed.value = false
+        saveInvalid.value = false
         view.value = v
         adopt(v.config)
       }
@@ -168,7 +182,7 @@ export function useEdgeWaf() {
   const reload = () => { cancelPendingSave(); return replaceDraft(load) }
 
   return {
-    busy, saving, saveFailed, view, health, healthUnknown, conflict, draft, advancedOpen,
+    busy, saving, saveFailed, saveInvalid, incomplete, view, health, healthUnknown, conflict, draft, advancedOpen,
     stale, healthLevel, healthColor, healthShort, healthMessage, options, profile, dirty, active, domains, domainNames,
     markChanged, publishDraft, addException, load, ensureLoaded, replaceDraft, reload, cancelPendingSave,
   }
