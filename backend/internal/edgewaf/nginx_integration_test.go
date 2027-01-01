@@ -470,7 +470,8 @@ http {
 		}
 		if path == "/human" {
 			if resp.StatusCode != 403 || resp.Header.Get("X-Zjp-Mitigated") != "captcha" || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") ||
-				reached.Load() != before || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "ZJPanel") {
+				reached.Load() != before || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "ZJPanel") ||
+				strings.Contains(string(data), `rel="icon"`) {
 				t.Fatalf("captcha: status=%d headers=%v bytes=%d", resp.StatusCode, resp.Header, len(data))
 			}
 		} else if resp.StatusCode != 200 || reached.Load() != before+1 || string(data) != "SQLSTATE[12345]" || resp.Header.Get("Set-Cookie") != "theme=blue; Path=/" || !slices.Equal(resp.Header.Values("X-Content-Type-Options"), []string{"nosniff", "nosniff"}) {
@@ -489,7 +490,7 @@ http {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 403 || !strings.Contains(string(data), `<html lang="en">`) || !strings.Contains(string(data), "Verify you are human") {
+	if resp.StatusCode != 403 || !strings.Contains(string(data), `<html lang="en">`) || !strings.Contains(string(data), "Verify you are human") || strings.Contains(string(data), `rel="icon"`) {
 		t.Fatalf("captcha language negotiation: status=%d lang-en=%t", resp.StatusCode, strings.Contains(string(data), `<html lang="en">`))
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(30 * time.Millisecond) {
@@ -619,7 +620,8 @@ http {
 	}
 	resp, body := ccGet("/normal?over=1", "application/json", nil)
 	if resp.StatusCode != 403 || resp.Header.Get("X-Zjp-Mitigated") != "challenge" ||
-		!strings.Contains(resp.Header.Get("Content-Type"), "text/html") || !strings.Contains(body, "ZJPanel") || !strings.Contains(body, "<svg") {
+		!strings.Contains(resp.Header.Get("Content-Type"), "text/html") || !strings.Contains(body, "ZJPanel") || !strings.Contains(body, "<svg") ||
+		strings.Contains(body, `rel="icon"`) {
 		t.Fatalf("CC over-limit page: status=%d headers=%v bytes=%d", resp.StatusCode, resp.Header, len(body))
 	}
 	const marker = "var token = '"
