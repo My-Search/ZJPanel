@@ -9,8 +9,7 @@
       "waf": "WAF",
       "mcp": "MCP",
       "plugins": "Plugins",
-      "settings": "Settings",
-      "honeypot": "Honeypot"
+      "settings": "Settings"
     },
     "theme": {
       "title": "Theme: {name}",
