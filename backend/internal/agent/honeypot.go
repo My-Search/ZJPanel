@@ -58,6 +58,7 @@ func (s *Service) syncLocalHoneypot() (string, agentproto.HoneypotStatus) {
 			msg, err := s.banIPAs(hostID, ip, seconds, "hp_auto_ban")
 			return err == nil, msg, err
 		},
+		SSH: honeypot.DefaultSSHController(filepath.Join(s.cfg.DataDir, "honeypot")),
 	}
 	if s.hpEngine == nil {
 		s.hpEngine = honeypot.New(cfg)
@@ -210,4 +211,29 @@ func (s *Service) HoneypotOverview(id uint) map[string]any {
 		"policy":  pol,
 		"version": v.Version,
 	}
+}
+
+func (s *Service) RecoverHoneypot(id uint) error {
+	view, err := s.DefensePolicy(id, "host", false)
+	if err != nil {
+		return err
+	}
+	p := view.Effective
+	if p.Honeypot == nil {
+		return nil
+	}
+	hp := *p.Honeypot
+	hp.TakeoverSSH = false
+	hp.UnlockChain = nil
+	if hp.SSHPort == 22 {
+		hp.SSHPort = 2222
+	}
+	p.Honeypot = &hp
+	_, err = s.ChangeDefensePolicy(id, PolicyChange{Scope: "host", Version: &view.Version, Policy: p})
+	if local, lerr := s.hostLocal(id); lerr == nil && local {
+		s.syncLocalHoneypot()
+	} else if err == nil {
+		s.PushDefensePolicy(id)
+	}
+	return err
 }

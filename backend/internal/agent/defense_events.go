@@ -103,7 +103,7 @@ var defenseCategories = map[string]string{
 	"file_created": "files", "file_changed": "files", "file_removed": "files", "web_hit": "files",
 	"process_anomaly": "process", "process_privilege": "process", "new_listener": "exposure",
 	"health": "health", "baseline": "baseline", "manual_ban": "ban", "manual_unban": "ban", "remediation": "action",
-	"hp_ssh_login": "honeypot", "hp_ssh_session": "honeypot", "hp_http_hit": "honeypot", "hp_auto_ban": "honeypot",
+	"hp_ssh_login": "honeypot", "hp_ssh_session": "honeypot", "hp_http_hit": "honeypot", "hp_auto_ban": "honeypot", "hp_ssh_unlock": "honeypot", "hp_ssh_relock": "honeypot",
 }
 
 func (s *Service) acceptDefenseBatch(id uint, msg map[string]any) error {

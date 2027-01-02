@@ -74,25 +74,18 @@ func evAction(action string) string {
 	return "alert"
 }
 
-func (e *Engine) startSSH(ctx context.Context) error {
-	cfg := e.snapshotCfg()
+func (e *Engine) buildSSHCfg() (*ssh.ServerConfig, error) {
 	signer, err := e.hostSigner()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", cfg.Policy.SSHPort))
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	e.sshLn = ln
-	e.status.SSHAddr = ln.Addr().String()
-	e.mu.Unlock()
-
 	sshCfg := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",
 		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
 			ip := clientIPFromRemote(c.RemoteAddr().String())
+			if e.tryUnlockChain(ip, string(pass)) {
+				return nil, nil
+			}
 			action, n := e.hit(ip)
 			if e.allowEmit(ip, "hp_login", 2*time.Second) {
 				e.mu.Lock()
@@ -122,7 +115,34 @@ func (e *Engine) startSSH(ctx context.Context) error {
 		},
 	}
 	sshCfg.AddHostKey(signer)
+	return sshCfg, nil
+}
 
+func (e *Engine) startSSH(ctx context.Context) error {
+	sshCfg, err := e.buildSSHCfg()
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.sshCfg = sshCfg
+	e.rootCtx = ctx
+	e.mu.Unlock()
+	return e.listenSSH(ctx, sshCfg)
+}
+
+func (e *Engine) listenSSH(parent context.Context, sshCfg *ssh.ServerConfig) error {
+	cfg := e.snapshotCfg()
+	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", cfg.Policy.SSHPort))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	e.mu.Lock()
+	e.sshLn = ln
+	e.sshCancel = cancel
+	e.status.SSHAddr = ln.Addr().String()
+	e.status.SSHErr = ""
+	e.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
@@ -164,6 +184,48 @@ func (e *Engine) startSSH(ctx context.Context) error {
 		}
 	}()
 	return nil
+}
+
+func (e *Engine) stopSSHListener() {
+	e.mu.Lock()
+	cancel := e.sshCancel
+	ln := e.sshLn
+	e.sshCancel = nil
+	e.sshLn = nil
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+func (e *Engine) restartSSHListener() {
+	e.mu.Lock()
+	parent := e.rootCtx
+	cfg := e.sshCfg
+	port := e.cfg.Policy.SSHPort
+	e.mu.Unlock()
+	if parent == nil {
+		return
+	}
+	if cfg == nil {
+		sshCfg, err := e.buildSSHCfg()
+		if err != nil {
+			e.mu.Lock()
+			e.status.SSHErr = err.Error()
+			e.mu.Unlock()
+			return
+		}
+		cfg = sshCfg
+	}
+	_ = WaitPortFree(port, 4*time.Second)
+	if err := e.listenSSH(parent, cfg); err != nil {
+		e.mu.Lock()
+		e.status.SSHErr = err.Error()
+		e.mu.Unlock()
+	}
 }
 
 func (e *Engine) serveSSH(ctx context.Context, raw net.Conn, ip string, sshCfg *ssh.ServerConfig) {

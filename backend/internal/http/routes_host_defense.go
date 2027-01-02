@@ -106,6 +106,15 @@ func (s *Server) registerDefenseRoutes(parent *gin.RouterGroup) {
 		s.audit(c, "host.defense-policy", fmt.Sprintf("host=%d scope=%s inherit=%t restore=%d pushed=%d", idParam(c), in.Scope, in.Inherit, in.Restore, n))
 		c.JSON(http.StatusOK, gin.H{"pushed": n})
 	})
+	g.POST("/honeypot/recover", func(c *gin.Context) {
+		id := idParam(c)
+		if err := s.Agent.RecoverHoneypot(id); err != nil {
+			failErr(c, http.StatusBadRequest, "defense.failed", err)
+			return
+		}
+		s.audit(c, "host.honeypot-recover", fmt.Sprintf("host=%d", id))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
 	g.POST("/sync", func(c *gin.Context) {
 		id := idParam(c)
 		n := s.Agent.PushDefensePolicy(id)

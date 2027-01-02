@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"zjpanel/backend/internal/agentproto"
 )
 
@@ -22,6 +24,7 @@ type Config struct {
 	HTTPBind   string
 	Emit       func(agentproto.Event)
 	Ban        func(ip string, seconds int) (bool, string, error)
+	SSH        SSHController
 }
 
 type Engine struct {
@@ -35,8 +38,17 @@ type Engine struct {
 	ipHits    map[string][]time.Time
 	lastEmit  map[string]time.Time
 	connsByIP map[string]int
-	keys      *hostKeyCache
-	lastSweep time.Time
+	keys         *hostKeyCache
+	lastSweep    time.Time
+	rootCtx      context.Context
+	sshCfg       *ssh.ServerConfig
+	sshCancel    context.CancelFunc
+	chain        map[string]*chainState
+	unlocked     bool
+	unlockIP     string
+	unlockUntil  time.Time
+	unlockCancel chan struct{}
+	realStopped  bool
 }
 
 func New(cfg Config) *Engine {
@@ -53,7 +65,7 @@ func New(cfg Config) *Engine {
 func (e *Engine) Apply(cfg Config) {
 	if err := cfg.Policy.Normalize(); err != nil {
 		e.mu.Lock()
-		e.stopLocked()
+		e.teardownLocked()
 		e.cfg = Config{}
 		e.key = ""
 		e.status = agentproto.HoneypotStatus{State: "error", Err: err.Error()}
@@ -71,28 +83,45 @@ func (e *Engine) Apply(cfg Config) {
 		e.mu.Unlock()
 		return
 	}
-	e.stopLocked()
+	e.teardownLocked()
 	e.cfg = cfg
 	e.key = key
 	e.ipHits = map[string][]time.Time{}
 	e.lastEmit = map[string]time.Time{}
+	e.chain = map[string]*chainState{}
 	if !cfg.Policy.Enabled {
-		e.status = agentproto.HoneypotStatus{State: "disabled"}
+		e.status = agentproto.HoneypotStatus{State: "disabled", ChainTotal: len(cfg.Policy.UnlockChain)}
 		e.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
+	e.rootCtx = ctx
 	e.status = agentproto.HoneypotStatus{
 		State:       "starting",
 		HTTPDecoyOn: cfg.Policy.HTTPDecoy,
+		TakeoverOn:  cfg.Policy.TakeoverSSH,
+		ChainTotal:  len(cfg.Policy.UnlockChain),
 	}
 	e.mu.Unlock()
 
-	if err := e.startSSH(ctx); err != nil {
-		e.mu.Lock()
-		e.status.SSHErr = err.Error()
-		e.mu.Unlock()
+	if cfg.Policy.TakeoverSSH && cfg.SSH != nil {
+		if err := e.stopRealSSHForTakeover(); err != nil {
+			e.mu.Lock()
+			e.status.SSHErr = "停止真实 SSH 失败: " + err.Error()
+			e.mu.Unlock()
+		} else if err := WaitPortFree(cfg.Policy.SSHPort, 5*time.Second); err != nil {
+			e.mu.Lock()
+			e.status.SSHErr = "等待 SSH 端口释放失败: " + err.Error()
+			e.mu.Unlock()
+		}
+	}
+	if e.status.SSHErr == "" {
+		if err := e.startSSH(ctx); err != nil {
+			e.mu.Lock()
+			e.status.SSHErr = err.Error()
+			e.mu.Unlock()
+		}
 	}
 	if cfg.Policy.HTTPDecoy {
 		if err := e.startHTTP(ctx); err != nil {
@@ -113,17 +142,15 @@ func (e *Engine) Apply(cfg Config) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) Close() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.stopLocked()
-	e.status.State = "disabled"
-}
-
-func (e *Engine) stopLocked() {
+func (e *Engine) teardownLocked() {
+	cfg := e.cfg
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil
+	}
+	if e.sshCancel != nil {
+		e.sshCancel()
+		e.sshCancel = nil
 	}
 	if e.sshLn != nil {
 		_ = e.sshLn.Close()
@@ -133,12 +160,48 @@ func (e *Engine) stopLocked() {
 		_ = e.httpLn.Close()
 		e.httpLn = nil
 	}
+	if e.unlockCancel != nil {
+		close(e.unlockCancel)
+		e.unlockCancel = nil
+	}
+	wasUnlocked := e.unlocked
+	e.unlocked = false
+	e.unlockIP = ""
+	e.unlockUntil = time.Time{}
+	e.chain = map[string]*chainState{}
+	if cfg.SSH != nil && (wasUnlocked || e.realStopped) {
+		if !cfg.SSH.Running() {
+			_ = cfg.SSH.Start()
+		}
+	}
+	e.realStopped = false
+}
+
+func (e *Engine) RecoverManual() {
+	e.mu.Lock()
+	unlocked := e.unlocked
+	e.mu.Unlock()
+	if unlocked {
+		e.relock()
+	}
+}
+
+func (e *Engine) Close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.teardownLocked()
+	e.status = agentproto.HoneypotStatus{State: "disabled", ChainTotal: len(e.cfg.Policy.UnlockChain)}
 }
 
 func (e *Engine) Status() agentproto.HoneypotStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.status
+	st := e.status
+	st.ChainTotal = len(e.cfg.Policy.UnlockChain)
+	if e.status.State != "disabled" {
+		st.ChainProgress, _, st.ChainIP, st.ChainExpiresAt = e.chainStatusLocked(time.Now())
+	}
+	return st
 }
 
 func (e *Engine) NginxSnippet(edgeWaf bool) string {

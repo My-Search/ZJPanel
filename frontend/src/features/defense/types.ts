@@ -1,3 +1,7 @@
+// 主机防御分区的固定顺序：HostsPage 的「防御」下拉页签与 DefensePanel 共用这一份。
+export const defenseSections = ['overview', 'honeypot', 'checks', 'events', 'ban', 'settings'] as const
+export type DefenseSection = typeof defenseSections[number]
+
 export const kinds = ['ssh', 'accounts', 'persistence', 'exposure', 'webshell', 'system', 'docker', 'software'] as const
 export type Kind = typeof kinds[number]
 export type Checks = Partial<Record<Kind, Check>>
@@ -24,10 +28,13 @@ export interface Health {
 export interface HoneypotPolicy {
   enabled: boolean; sshPort: number; httpDecoy: boolean; httpPort: number; autoBan: boolean
   banThreshold: number; banWindowSecs: number; banSeconds: number; maxPerIp: number
+  takeoverSsh: boolean; unlockChain: string[]; chainTimeoutSecs: number; unlockSeconds: number
 }
 export interface HoneypotStatus {
   state: string; sshAddr?: string; httpAddr?: string; sshErr?: string; httpErr?: string
   activeConns: number; activeSessions: number; logins: number; commands: number; httpHits: number; bans: number; httpDecoyOn: boolean
+  takeoverOn?: boolean; realSshRunning?: boolean; unlockActive?: boolean; unlockIp?: string; unlockUntil?: number
+  chainProgress: number; chainTotal: number; chainIp?: string; chainExpiresAt?: number
 }
 export interface HoneypotOverview { status: HoneypotStatus; policy: HoneypotPolicy; version: number }
 export interface Summary {

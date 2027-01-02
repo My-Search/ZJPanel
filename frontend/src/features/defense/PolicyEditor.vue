@@ -49,7 +49,7 @@
             <label>{{ t('defense.honeypot.enable') }}<a-switch :checked="!!policy.honeypot?.enabled" :disabled="locked" @update:checked="setHoneypotEnabled" /></label>
           </div>
           <div v-if="policy.honeypot" class="policy-grid" style="margin-top: 10px">
-            <label>{{ t('defense.honeypot.sshPort') }}<a-input-number v-model:value="policy.honeypot.sshPort" :precision="0" :min="1" :max="65535" :disabled="locked || !policy.honeypot.enabled" /></label>
+            <label>{{ t('defense.honeypot.sshPort') }}<a-input-number v-model:value="policy.honeypot.sshPort" :precision="0" :min="1" :max="65535" :disabled="locked || !policy.honeypot.enabled || policy.honeypot.takeoverSsh" /></label>
             <label>{{ t('defense.honeypot.httpDecoy') }}<a-switch v-model:checked="policy.honeypot.httpDecoy" :disabled="locked || !policy.honeypot.enabled" /></label>
             <label v-if="policy.honeypot.httpDecoy">{{ t('defense.honeypot.httpPort') }}<a-input-number v-model:value="policy.honeypot.httpPort" :precision="0" :min="1024" :max="65535" :disabled="locked || !policy.honeypot.enabled" /></label>
             <label>{{ t('defense.honeypot.autoBan') }}<a-switch v-model:checked="policy.honeypot.autoBan" :disabled="locked || !policy.honeypot.enabled" /></label>
@@ -59,6 +59,19 @@
               <label>{{ t('defense.honeypot.banSeconds') }}<a-input-number v-model:value="policy.honeypot.banSeconds" :precision="0" :min="60" :max="604800" :disabled="locked || !policy.honeypot.enabled" /></label>
             </template>
             <label>{{ t('defense.honeypot.maxPerIp') }}<a-input-number v-model:value="policy.honeypot.maxPerIp" :precision="0" :min="1" :max="64" :disabled="locked || !policy.honeypot.enabled" /></label>
+          </div>
+          <div v-if="policy.honeypot" class="policy-grid" style="margin-top: 10px">
+            <label>{{ t('defense.honeypot.takeoverSsh') }}<a-switch :checked="policy.honeypot.takeoverSsh" :disabled="locked || !policy.honeypot.enabled" @update:checked="setTakeover" /></label>
+            <label>{{ t('defense.honeypot.unlockSeconds') }}<a-input-number v-model:value="policy.honeypot.unlockSeconds" :precision="0" :min="5" :max="3600" :disabled="locked || !policy.honeypot.enabled" /></label>
+            <label>{{ t('defense.honeypot.chainTimeoutSecs') }}<a-input-number v-model:value="policy.honeypot.chainTimeoutSecs" :precision="0" :min="5" :max="3600" :disabled="locked || !policy.honeypot.enabled" /></label>
+          </div>
+          <div v-if="policy.honeypot?.takeoverSsh" class="policy-block">
+            <div class="sub-title">{{ t('defense.honeypot.unlockChain') }}<HelpTip :text="t('defense.honeypot.unlockChainHint')" /></div>
+            <div v-for="(_, i) in policy.honeypot.unlockChain" :key="i" class="def-row exception">
+              <a-input-password v-model:value="policy.honeypot.unlockChain[i]" :disabled="locked || !policy.honeypot.enabled" :placeholder="t('defense.honeypot.unlockChainPh', { n: i + 1 })" />
+              <a-button :disabled="locked || !policy.honeypot.enabled" @click="policy.honeypot.unlockChain.splice(i, 1)">{{ t('defense.remove') }}</a-button>
+            </div>
+            <a-button size="small" :disabled="locked || !policy.honeypot.enabled || policy.honeypot.unlockChain.length >= 16" @click="policy.honeypot.unlockChain.push('')">{{ t('defense.honeypot.addChain') }}</a-button>
           </div>
           <div v-if="policy.honeypot" class="def-hint" style="margin-top: 8px">{{ policy.honeypot.autoBan ? t('defense.honeypot.autoBanHint') : t('defense.honeypot.observeOnly') }}</div>
         </div>
@@ -130,7 +143,13 @@ const error = ref(false)
 const busy = computed(() => saving.value || loading.value)
 const locked = computed(() => busy.value || inherit.value)
 const switches = ['enabled', 'loginAudit', 'files', 'processes', 'banPrivate'] as const
-const defaultHoneypot = (): HoneypotPolicy => ({ enabled: true, sshPort: 2222, httpDecoy: true, httpPort: 18089, autoBan: false, banThreshold: 3, banWindowSecs: 600, banSeconds: 21600, maxPerIp: 10 })
+const defaultHoneypot = (): HoneypotPolicy => ({ enabled: true, sshPort: 2222, httpDecoy: true, httpPort: 18089, autoBan: false, banThreshold: 3, banWindowSecs: 600, banSeconds: 21600, maxPerIp: 10, takeoverSsh: false, unlockChain: [], chainTimeoutSecs: 180, unlockSeconds: 180 })
+function setTakeover(v: boolean) {
+  if (!policy.value?.honeypot) return
+  policy.value.honeypot.takeoverSsh = v
+  if (v) policy.value.honeypot.sshPort = 22
+  else if (policy.value.honeypot.sshPort === 22) policy.value.honeypot.sshPort = 2222
+}
 function setHoneypotEnabled(v: boolean) {
   if (!policy.value) return
   const cur = policy.value.honeypot
@@ -178,9 +197,16 @@ function askSave(restore: number) {
     }
     if (p.honeypot?.enabled) {
       const hp = p.honeypot
-      if (!Number.isInteger(hp.sshPort) || hp.sshPort < 1 || hp.sshPort > 65535 || hp.sshPort === 22 ||
+      if (hp.takeoverSsh) hp.sshPort = 22
+      if (!Number.isInteger(hp.sshPort) || hp.sshPort < 1 || hp.sshPort > 65535 || (!hp.takeoverSsh && hp.sshPort === 22) ||
         (hp.httpDecoy && (!Number.isInteger(hp.httpPort) || hp.httpPort < 1024 || hp.httpPort > 65535 || hp.httpPort === hp.sshPort))) {
         message.warning(t('defense.honeypot.invalid')); return
+      }
+      if (hp.unlockChain.length > 16 || hp.unlockChain.some(v => !v || v.length > 128)) {
+        message.warning(t('defense.honeypot.invalidChain')); return
+      }
+      if (hp.takeoverSsh && hp.unlockChain.length === 0) {
+        message.warning(t('defense.honeypot.needChain')); return
       }
     }
   }

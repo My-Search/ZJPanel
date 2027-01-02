@@ -59,6 +59,7 @@ func startHoneypot(ctx context.Context, c *client) {
 				ok, msg := banIP(map[string]any{"ip": ip, "seconds": seconds})
 				return ok, msg, nil
 			},
+			SSH: honeypot.DefaultSSHController(filepath.Join(stateDir, "honeypot")),
 		}
 		if hpEngine == nil {
 			hpEngine = honeypot.New(cfg)
