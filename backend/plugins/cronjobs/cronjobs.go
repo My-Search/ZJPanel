@@ -95,16 +95,17 @@ func (r *liveRun) snapshot() RunLog {
 }
 
 type Plugin struct {
-	draining   bool // 与执行准入共用 mu，关闭后不可重新打开
-	activeRuns sync.WaitGroup
-	ctx        sdk.Context
-	cron       *cron.Cron
-	mu         sync.Mutex
-	tasks      map[string]*Task
-	entryIDs   map[string]cron.EntryID
-	logs       map[string][]RunLog // 每 task 环形保留最近 20 次（已结束）
-	runs       map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
-	runOrder   []string            // run 插入顺序，用于淘汰旧记录
+	draining bool // 与执行准入共用 mu，关闭后不可重新打开
+	active   int  // 在途执行数，与 draining 共用 mu；归零时同步关闭 drained
+	drained  chan struct{}
+	ctx      sdk.Context
+	cron     *cron.Cron
+	mu       sync.Mutex
+	tasks    map[string]*Task
+	entryIDs map[string]cron.EntryID
+	logs     map[string][]RunLog // 每 task 环形保留最近 20 次（已结束）
+	runs     map[string]*liveRun // runId → 执行（含刚结束，供断线重连/历史查看）
+	runOrder []string            // run 插入顺序，用于淘汰旧记录
 	// entryMu 专管 entryIDs：schedule / 删除 / 加载会并发访问这张表，
 	// 裸 map 并发写会直接触发 Go runtime fatal（concurrent map writes，整进程被杀）。
 	// 与 p.mu 分开，避免「持 p.mu 时调 schedule」形成锁序依赖。
@@ -190,8 +191,24 @@ func (p *Plugin) BeginDrain(allowRunning bool) (<-chan struct{}, bool) {
 	}
 	p.draining = true
 	done := make(chan struct{})
-	go func() { p.activeRuns.Wait(); close(done) }()
+	// 无在途任务时立即收口：后台 goroutine 关通道会晚于 Disable 返回，导致紧接着 Enable 误报「正在停用」。
+	if p.active == 0 {
+		close(done)
+	} else {
+		p.drained = done
+	}
 	return done, true
+}
+
+// endRun 记录一次在途执行结束；最后一项结束时同步关闭排空通道，不依赖调度时机。
+func (p *Plugin) endRun() {
+	p.mu.Lock()
+	p.active--
+	if p.active == 0 && p.drained != nil {
+		close(p.drained)
+		p.drained = nil
+	}
+	p.mu.Unlock()
 }
 
 func (p *Plugin) OnShutdown() {
@@ -712,9 +729,9 @@ func (p *Plugin) startRun(id string) (*liveRun, error) {
 	p.runs[run.RunID] = run
 	p.runOrder = append(p.runOrder, run.RunID)
 	p.trimRunsLocked()
-	p.activeRuns.Add(1)
+	p.active++
 	p.mu.Unlock()
-	go func() { defer p.activeRuns.Done(); p.execute(ctx, cancel, hc, run) }()
+	go func() { defer p.endRun(); p.execute(ctx, cancel, hc, run) }()
 	p.syncMenuBadge()
 	return run, nil
 }

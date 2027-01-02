@@ -201,7 +201,8 @@ func (r *liveRun) snapshot() RunLog {
 
 type Plugin struct {
 	draining      bool // 与执行准入共用 mu，关闭后不可重新打开
-	activeRuns    sync.WaitGroup
+	active        int  // 在途执行数，与 draining 共用 mu；归零时同步关闭 drained
+	drained       chan struct{}
 	ctx           sdk.Context
 	mu            sync.Mutex
 	hooks         map[string]*Hook
@@ -296,8 +297,24 @@ func (p *Plugin) BeginDrain(allowRunning bool) (<-chan struct{}, bool) {
 		p.discardQueuedLocked(id, "plugin.admin.error.draining")
 	}
 	done := make(chan struct{})
-	go func() { p.activeRuns.Wait(); close(done) }()
+	// 无在途任务时立即收口：后台 goroutine 关通道会晚于 Disable 返回，导致紧接着 Enable 误报「正在停用」。
+	if p.active == 0 {
+		close(done)
+	} else {
+		p.drained = done
+	}
 	return done, true
+}
+
+// endRun 记录一次在途执行结束；最后一项结束时同步关闭排空通道，不依赖调度时机。
+func (p *Plugin) endRun() {
+	p.mu.Lock()
+	p.active--
+	if p.active == 0 && p.drained != nil {
+		close(p.drained)
+		p.drained = nil
+	}
+	p.mu.Unlock()
 }
 
 func (p *Plugin) OnShutdown() {}
@@ -991,10 +1008,10 @@ func (p *Plugin) pumpHook(id string) {
 		default:
 		}
 	}
-	p.activeRuns.Add(1)
+	p.active++
 	p.mu.Unlock()
 	go func() {
-		defer p.activeRuns.Done()
+		defer p.endRun()
 		defer cancel()
 		var wg sync.WaitGroup
 		for _, tr := range run.tasks {
