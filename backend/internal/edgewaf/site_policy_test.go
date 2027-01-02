@@ -107,18 +107,19 @@ func TestBodyAndTimeoutModesValidationAndTimeoutEvidence(t *testing.T) {
 	mkEngine := func(mode string) *Engine {
 		cc := policy()
 		pp := cc.Profiles["live"]
-		pp.BudgetMS, pp.TimeoutMode = 30, mode
+		// 证据在查询串（先于请求头正文处理命中），海量请求头让完整检测在任何机器上都远超 10ms 预算。
+		// 此前把填充塞进查询串配 30ms，在较快的 CI runner 上会被完整跑完，block 用例就拿到普通 403 而不是 503。
+		pp.BudgetMS, pp.TimeoutMode = 10, mode
 		pp.Inspection = "block"
 		cc.Profiles["live"] = pp
 		return checkedEngine(t, cc)
 	}
 	q := sample()
-	var pairs []string
-	filler := strings.Repeat("a", 16384)
-	for i := 0; i < 250; i++ {
-		pairs = append(pairs, fmt.Sprintf("k%d=%s", i, filler))
+	q.URI = "/products?id=1%27+OR+1%3D1--"
+	filler := strings.Repeat("a", 8000)
+	for i := 0; i < 1900; i++ {
+		q.Headers.Set(fmt.Sprintf("X-Fill-%d", i), filler)
 	}
-	q.URI += "?id=1%27+OR+1%3D1--&" + strings.Join(pairs, "&")
 	for _, tc := range []struct {
 		mode string
 		want int
