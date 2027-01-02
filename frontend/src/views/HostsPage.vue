@@ -34,8 +34,8 @@
           class="host-item" :class="{ active: h.id === current?.id }"
           @click="select(h, true)"
         >
-          <span class="dot" :class="statusClass(h)" />
-          <div class="host-meta">
+          <div class="host-top">
+            <span class="dot" :class="statusClass(h)" />
             <div class="host-name" :title="h.name">
               {{ h.name }}
               <a-tag v-if="h.local" class="mini-tag">{{ t('hosts.list.builtIn') }}</a-tag>
@@ -46,15 +46,15 @@
                 :title="h.browserReachable ? t('hosts.list.panelHostBadgeTitle') : t('hosts.list.containerHostBadgeTitle')"
               >{{ h.browserReachable ? t('hosts.list.panelHost') : t('hosts.list.containerHost') }}</a-tag>
             </div>
-            <div class="host-addr mono">{{ addrText(h) }}</div>
-            <div v-if="h.meshIp" class="host-mesh mono" :title="t('hosts.list.meshIpTitle')">
-              <ApartmentOutlined /> {{ h.meshIp }}
+            <div class="host-right">
+              <a-tag v-if="h.online && ['stale', 'degraded'].includes(h.defenseStatus)" color="warning" class="mini-tag">{{ t('defense.healthAlert') }}</a-tag>
+              <a-tag v-if="h.outdated" color="orange" class="mini-tag">{{ t('hosts.list.upgradable') }}</a-tag>
+              <span v-else-if="h.agentVersion && !h.local" class="ver">{{ fmtVer(h.agentVersion) }}</span>
             </div>
           </div>
-          <div class="host-right">
-            <a-tag v-if="h.online && ['stale', 'degraded'].includes(h.defenseStatus)" color="warning" class="mini-tag">{{ t('defense.healthAlert') }}</a-tag>
-            <a-tag v-if="h.outdated" color="orange" class="mini-tag">{{ t('hosts.list.upgradable') }}</a-tag>
-            <span v-else-if="h.agentVersion && !h.local" class="ver">{{ fmtVer(h.agentVersion) }}</span>
+          <div class="host-addr mono" :title="addrText(h)">{{ addrText(h) }}</div>
+          <div v-if="h.meshIp" class="host-mesh mono" :title="t('hosts.list.meshIpTitle')">
+            <ApartmentOutlined /> {{ h.meshIp }}
           </div>
         </div>
         <a-empty v-if="!filtered.length" :image="simpleImage" :description="t('hosts.list.empty')" />
@@ -163,16 +163,19 @@
             <template #tab>
               <!-- 「防御」页签即子分区入口：直接点名称进概览，点右侧箭头展开其余分区的菜单 -->
               <span class="def-tab-label" data-testid="def-tab" @click.stop="goDefense('overview')">
-                <SafetyCertificateOutlined /><span class="tab-text">{{ t('hosts.list.tabDefense') }}</span>
-                <a-tag v-if="defSectionLabel" class="def-tab-tag">{{ defSectionLabel }}</a-tag>
-                <a-dropdown v-model:open="defDropdownOpen" :trigger="['click']">
-                  <span class="def-tab-caret" @click.stop><DownOutlined /></span>
-                  <template #overlay>
-                    <a-menu @click="onDefMenuClick">
-                      <a-menu-item v-for="p in defMenuPages" :key="p.key" :data-section="p.key">{{ p.label }}</a-menu-item>
-                    </a-menu>
-                  </template>
-                </a-dropdown>
+                <SafetyCertificateOutlined />
+                <span class="def-tab-line">
+                  <span class="tab-text">{{ t('hosts.list.tabDefense') }}</span>
+                  <a-tag v-if="defSectionLabel" class="def-tab-tag">{{ defSectionLabel }}</a-tag>
+                  <a-dropdown v-model:open="defDropdownOpen" :trigger="['click']">
+                    <span class="def-tab-caret" @click.stop><DownOutlined /></span>
+                    <template #overlay>
+                      <a-menu @click="onDefMenuClick">
+                        <a-menu-item v-for="p in defMenuPages" :key="p.key" :data-section="p.key">{{ p.label }}</a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
+                </span>
               </span>
             </template>
             <div class="pane defense-pane">
@@ -1019,7 +1022,9 @@ watch(tab, (v) => {
 }
 .list-body { flex: 1; min-height: 0; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .host-item {
-  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  /* 主行（状态点/名称/版本）与次行（连接地址、组网 IP）上下分开：
+     地址独占整行宽度，只有真正超出卡片时才截断，不再被右侧版本号提前挤成省略号。 */
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px;
   border-radius: 12px; cursor: pointer;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
@@ -1033,10 +1038,10 @@ watch(tab, (v) => {
 .dot-pending { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .16); }
 .dot-local { background: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .16); }
 .dot-off { background: #cbd5e1; }
-.host-meta { min-width: 0; flex: 1; }
-.host-name { display: flex; align-items: center; font-size: 13.5px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-addr { font-size: 11.5px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
-.host-right { flex: none; align-self: flex-start; }
+.host-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.host-name { display: flex; align-items: center; flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-addr { font-size: 11.5px; color: var(--color-slate); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; padding-left: 18px; }
+.host-right { flex: none; }
 .mini-tag { font-size: 10px; line-height: 16px; padding: 0 5px; margin-left: 4px; border-radius: 6px; border: none; }
 .ver { font-size: 11px; color: var(--color-slate); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .detail-card { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 14px; }
@@ -1062,6 +1067,7 @@ watch(tab, (v) => {
 .tab-text { margin-left: 0; }
 /* 「防御」下拉页签：名称即默认入口（概览），箭头单独展开其它子分区；当前子分区以 tag 跟在名称后 */
 .def-tab-label { display: inline-flex; align-items: center; gap: 3px; }
+.def-tab-line { display: inline-flex; align-items: center; gap: 3px; }
 .def-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
 .def-tab-caret { display: inline-flex; align-items: center; padding: 3px 4px; margin-inline-start: -1px; cursor: pointer; }
 .detail-tabs :deep(.ant-tabs-tab .def-tab-caret .anticon) { font-size: 10px; margin-inline-end: 0; color: var(--color-slate); }
@@ -1116,7 +1122,6 @@ html[data-theme='dark'] .sep { color: #475569; }
   .list-body :deep(.ant-empty) { margin: 4px auto; }
   .host-item { flex: 0 0 auto; max-width: 72vw; padding: 8px 12px; min-height: 44px; scroll-snap-align: start; }
   .host-name { font-size: 13px; }
-  .host-right { align-self: center; }
   .host-addr { display: none; }
   .detail-card { width: 100%; min-width: 0; min-height: 0; overflow: hidden; border-radius: 12px; }
   .detail-head { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 12px 12px; }
@@ -1130,8 +1135,12 @@ html[data-theme='dark'] .sep { color: #475569; }
   .detail-tabs { padding: 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 10px; }
   /* 页签整体居中：图标+小字等宽排布，两侧留白一致，避免贴左/右侧留一大块空 */
-  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 8px; }
-  .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 !important; padding: 6px 0 8px; font-size: 13px; }
+  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: flex-start; gap: 2px; }
+  .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { flex: 1 1 0; min-width: 0; justify-content: center; margin: 0 !important; padding: 6px 0 8px; font-size: 13px; }
+  .detail-tabs :deep(.ant-tabs-tab-btn) { min-width: 0; max-width: 100%; }
+  .detail-tabs .tab-text { white-space: nowrap; }
+  .def-tab-label { flex-direction: column; gap: 2px; }
+  .def-tab-line { justify-content: center; }
   /* 8 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
   .detail-tabs :deep(.ant-tabs-tab-btn) { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   /* 去掉 antd 给图标预留的右外边距，否则竖排后图标会相对文字偏左 */

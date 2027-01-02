@@ -166,7 +166,10 @@ async function load() {
     const p = structuredClone(r.template)
     p.exceptions ??= []
     for (const k of ['watch', 'webRoots', 'whitelist'] as const) p[k] ??= []
-    if (p.honeypot) p.honeypot = { ...defaultHoneypot(), ...p.honeypot }
+    if (p.honeypot) {
+      p.honeypot = { ...defaultHoneypot(), ...p.honeypot }
+      p.honeypot.unlockChain = Array.isArray(p.honeypot.unlockChain) ? p.honeypot.unlockChain : []
+    }
     p.ssh.hours ??= []
     p.ssh.trusted ??= []
     ladder.value = (p.ssh.ladder || []).join(', ')
