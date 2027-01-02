@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"zjpanel/backend/internal/model"
+	"zjpanel/backend/internal/pkg"
 )
 
 // ===================== Compose 操作后台任务 =====================
@@ -42,10 +42,10 @@ type ActionJob struct {
 	errStr   string
 	endedAt  time.Time
 	lines    []string
-	trimmed  int               // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
+	trimmed  int                // 因超上限被丢弃的行数（lines[0] 的全局行号 = trimmed）
 	cancel   context.CancelFunc // 运行期装入，供 StopAction 中断进程；结束时清空
-	stopped  bool              // 用户手动停止（收尾文案与空闲超时区分）
-	timedOut bool              // 空闲看门狗触发的终止
+	stopped  bool               // 用户手动停止（收尾文案与空闲超时区分）
+	timedOut bool               // 空闲看门狗触发的终止
 }
 
 // JobView 任务快照：元信息 + 自全局行号 Start 起的输出行
@@ -262,7 +262,7 @@ func (s *Service) StopAction(id uint, file string) error {
 func (s *Service) runAction(rec *model.ComposeProject, job *ActionJob, args []string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := pkg.CommandContext(ctx, "docker", args...)
 	cmd.Dir = rec.Dir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

@@ -118,5 +118,8 @@
   "agent.event.kind.baseline": "基线风险",
   "agent.event.kind.manual_ban": "人工封禁",
   "agent.event.kind.manual_unban": "人工解封",
-  "agent.event.kind.remediation": "安全处置"
+  "agent.event.kind.remediation": "安全处置",
+  "agent.event.kind.hp_ssh_login": "蜜罐 SSH 登录捕获",
+  "agent.event.kind.hp_ssh_session": "蜜罐 SSH 交互会话",
+  "agent.event.kind.hp_http_hit": "蜜罐 HTTP 诱饵命中"
 }

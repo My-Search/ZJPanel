@@ -28,8 +28,8 @@ import (
 
 const (
 	pullTimeout     = 10 * time.Minute // 拉取新镜像（慢网/大层可能分钟级）
-	removeTimeout   = 30 * time.Second  // 清理残留镜像
-	recreateTimeout = 8 * time.Minute   // 一次性容器：compose up -d 重建
+	removeTimeout   = 30 * time.Second // 清理残留镜像
+	recreateTimeout = 8 * time.Minute  // 一次性容器：compose up -d 重建
 	inspectTimeout  = 8 * time.Second
 )
 
@@ -380,7 +380,7 @@ func (u *containerUpdater) recreate(composeFile, carrierImage string) error {
 func runDocker(bin string, timeout time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := pkg.CommandContext(ctx, bin, args...)
 	cmd.Env = os.Environ() // 继承 DOCKER_HOST 等
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {

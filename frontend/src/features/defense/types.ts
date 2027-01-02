@@ -19,17 +19,28 @@ export interface Monitor { state: string; checked: number; failed: number; time:
 export interface Health {
   status: string; receivedAt: string; enabled: boolean; revision: number; hash: string; persisted: boolean
   source: string; logStatus: string; lastRead: number; banStatus: string; files: Monitor; processes: Monitor
-  backlog: number; lost: number; error?: string; scan?: Coverage
+  backlog: number; lost: number; error?: string; scan?: Coverage; honeypot?: HoneypotStatus
 }
+export interface HoneypotPolicy {
+  enabled: boolean; sshPort: number; httpDecoy: boolean; httpPort: number; autoBan: boolean
+  banThreshold: number; banWindowSecs: number; banSeconds: number; maxPerIp: number
+}
+export interface HoneypotStatus {
+  state: string; sshAddr?: string; httpAddr?: string; sshErr?: string; httpErr?: string
+  activeConns: number; activeSessions: number; logins: number; commands: number; httpHits: number; bans: number; httpDecoyOn: boolean
+}
+export interface HoneypotOverview { status: HoneypotStatus; policy: HoneypotPolicy; version: number }
 export interface Summary {
   health: Health; pending: { severity: string; total: number }[] | null
   task?: { kind: Kind; done: number; total: number }
   desired?: { hash: string; revision: number; source: string; loginAudit: boolean }
+  honeypot?: HoneypotOverview
 }
 export interface Policy {
   enabled: boolean; files: boolean; processes: boolean; loginAudit: boolean; banPrivate: boolean
   ssh: { windowSecs: number; maxFails: number; banSeconds: number; autoBan: boolean; ladder: number[]; hours: number[]; trusted: string[] }
   exceptions: { ip: string; until: string }[]; whitelist: string[]; watch: string[]; webRoots: string[]; siteRoots?: string[]
+  honeypot?: HoneypotPolicy
   revision?: number
 }
 export interface PolicyView {

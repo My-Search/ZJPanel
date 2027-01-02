@@ -23,7 +23,7 @@ var externalBuiltinToolNames = []string{
 }
 
 // mcpExposureRegistry 按生产装配顺序构造 /mcp 聚合注册表：
-// registerMCPTools 末尾会注册元工具、把旧核心工具标记 Legacy、注册域级 action 工具，
+// registerMCPTools 末尾会注册元工具、注册域级 action 工具与功能组，
 // 并把内置运维 Agent 能力的无会话入口注册进注册表（跳过 todo_write/ask_user）。
 func mcpExposureRegistry(t *testing.T) *mcp.Registry {
 	t.Helper()
@@ -70,11 +70,18 @@ func TestExternalMCPExposesBuiltinToolsExceptInteractiveOnes(t *testing.T) {
 	}
 	for _, want := range append([]string{
 		mcp.ExpandToolsName, mcp.CallToolName,
-		"read_file", "write_file", "edit_file", "panel_info",
-		"list_sites",
+		"read_file", "write_file", "edit_file", "panel_info", "get_metrics",
 	}, externalBuiltinToolNames...) {
 		if !visible[want] {
 			t.Errorf("外部 /mcp tools/list 缺少应可见工具: %s", want)
+		}
+	}
+	for _, removed := range []string{"list_sites", "host_list", "waf_stats", "backup_schedule"} {
+		if reg.Get(removed) != nil {
+			t.Errorf("旧版直调工具应已移除: %s", removed)
+		}
+		if visible[removed] {
+			t.Errorf("旧版直调工具不应再出现在 tools/list: %s", removed)
 		}
 	}
 	for _, grouped := range []string{
@@ -118,7 +125,7 @@ func TestExternalMCPExposesBuiltinToolsExceptInteractiveOnes(t *testing.T) {
 			t.Errorf("expand_tools(all) 不应列出会话交互专用工具: %s", name)
 		}
 	}
-	for _, want := range append([]string{mcp.ExpandToolsName, mcp.CallToolName, "app_admin", "firewall_admin", "read_file", "list_sites"}, externalBuiltinToolNames...) {
+	for _, want := range append([]string{mcp.ExpandToolsName, mcp.CallToolName, "app_admin", "firewall_admin", "read_file", "panel_info"}, externalBuiltinToolNames...) {
 		if !expanded[want] {
 			t.Errorf("expand_tools(all) 缺少工具定义: %s", want)
 		}

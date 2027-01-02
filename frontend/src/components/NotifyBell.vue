@@ -36,11 +36,11 @@
               <span class="nb-dot" :class="it.level" :title="levelText(it.level)"></span>
               <div class="nb-main">
                 <div class="nb-title">
-                  <span class="nb-type">{{ it.type }}</span>
+                  <span class="nb-type" :title="it.type">{{ typeLabel(it.type) }}</span>
                   {{ it.title }}
                 </div>
                 <div v-if="it.body" class="nb-body">{{ it.body }}</div>
-                <div class="nb-time">{{ fmtTime(it.createdAt) }} · {{ it.source }}</div>
+                <div class="nb-time">{{ fmtTime(it.createdAt) }} · {{ sourceLabel(it.source, it.type) }}</div>
               </div>
               <RightOutlined class="nb-item-arrow" />
             </div>
@@ -62,8 +62,8 @@
     <div v-if="detailItem" class="nb-detail">
       <div class="nb-d-meta">
         <a-tag :color="levelColor(detailItem.level)">{{ levelText(detailItem.level) }}</a-tag>
-        <a-tag>{{ detailItem.type }}</a-tag>
-        <span class="nb-d-source">{{ detailItem.source }}</span>
+        <a-tag :title="detailItem.type">{{ typeLabel(detailItem.type) }}</a-tag>
+        <span class="nb-d-source">{{ sourceLabel(detailItem.source, detailItem.type) }}</span>
         <span class="nb-d-time">{{ fmtFullTime(detailItem.createdAt) }}</span>
       </div>
       <h4 class="nb-d-title">{{ detailItem.title }}</h4>
@@ -74,71 +74,206 @@
     </div>
   </a-modal>
 
-  <!-- 通知设置：SMTP + 类型订阅 -->
-  <a-drawer v-model:open="setOpen" :title="t('components.notify.settings')" :width="isMobile ? '92%' : 460" placement="right">
+  <!-- 通知设置：渠道配置 + 按渠道的类型订阅 -->
+  <a-drawer v-model:open="setOpen" root-class-name="notify-settings-drawer" :title="t('components.notify.settings')" :width="isMobile ? '94%' : 680" placement="right">
     <template v-if="st">
-      <a-alert
-        type="info"
-        show-icon
-        :message="t('components.notify.smtpHint')"
-        style="margin-bottom: 14px"
-      />
-      <a-form layout="vertical" style="margin-bottom: 4px">
-        <a-row :gutter="8">
-          <a-col :span="16">
-            <a-form-item :label="t('components.notify.smtpHost')">
-              <a-input v-model:value="st.smtpHost" placeholder="smtp.gmail.com" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="8">
-            <a-form-item :label="t('components.notify.port')">
-              <a-input-number v-model:value="st.smtpPort" :min="1" :max="65535" style="width: 100%" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-row :gutter="8">
-          <a-col :span="12">
-            <a-form-item :label="t('components.notify.smtpUser')">
-              <a-input v-model:value="st.smtpUser" :placeholder="t('components.notify.smtpUserPlaceholder')" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item :label="st.hasPass ? t('components.notify.smtpPassKeep') : t('components.notify.smtpPass')">
-              <a-input-password v-model:value="passInput" :placeholder="st.hasPass ? '••••••' : ''" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-row :gutter="8">
-          <a-col :span="12">
-            <a-form-item :label="t('components.notify.fromAlias')">
-              <a-input v-model:value="st.smtpFromAlias" placeholder="ZJPanel" />
-            </a-form-item>
-          </a-col>
-          <a-col :span="12">
-            <a-form-item :label="t('components.notify.fromEmail')">
-              <a-input v-model:value="st.smtpFrom" :placeholder="t('components.notify.fromEmailPlaceholder')" />
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-form-item :label="t('components.notify.rcpt')">
-          <a-input v-model:value="st.rcpt" placeholder="me@example.com" />
-        </a-form-item>
-        <a-space>
-          <a-button :loading="testing" @click="doTest">{{ t('components.notify.sendTest') }}</a-button>
-          <a-button type="primary" :loading="saving" @click="doSave">{{ t('components.notify.saveSettings') }}</a-button>
-        </a-space>
-      </a-form>
+      <div class="nb-note">{{ t('components.notify.smtpHint') }}</div>
 
-      <a-divider style="margin: 16px 0 8px">{{ t('components.notify.subsDivider') }}</a-divider>
-      <div class="sub-list">
-        <div v-for="ty in st.types" :key="ty" class="sub-row">
-          <span class="sub-type">{{ ty }}</span>
-          <a-switch
-            :checked="!!st.subs[ty]"
-            size="small"
-            @change="(v: any) => (st!.subs[ty] = !!v)"
-          />
+      <section class="nb-sec">
+        <h4 class="nb-sec-head">
+          <span class="nb-sec-no">1</span>
+          <span>{{ t('components.notify.channelConfig') }}</span>
+          <HelpTip :text="t('components.notify.channelConfigHint')" :width="360" />
+        </h4>
+        <a-tabs v-model:activeKey="setTab">
+          <a-tab-pane key="email" :tab="t('components.notify.channel.email')">
+            <a-form layout="vertical" autocomplete="off">
+              <a-row :gutter="12">
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.smtpHost') }}<HelpTip :text="t('components.notify.smtpHostHint')" /></template>
+                    <a-input v-model:value="st.smtpHost" name="zjpanel-notify-host" autocomplete="off" placeholder="smtp.gmail.com" />
+                  </a-form-item>
+                </a-col>
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.port') }}<HelpTip :text="t('components.notify.portHint')" /></template>
+                    <a-input-number v-model:value="st.smtpPort" name="zjpanel-notify-port" autocomplete="off" :min="1" :max="65535" style="width: 100%" />
+                  </a-form-item>
+                </a-col>
+              </a-row>
+              <a-row :gutter="12">
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.smtpUser') }}<HelpTip :text="t('components.notify.smtpUserHint')" /></template>
+                    <a-input v-model:value="st.smtpUser" name="zjpanel-notify-user" autocomplete="off" :placeholder="t('components.notify.smtpUserPlaceholder')" />
+                  </a-form-item>
+                </a-col>
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ st.hasPass ? t('components.notify.smtpPassKeep') : t('components.notify.smtpPass') }}<HelpTip :text="t('components.notify.smtpPassHint')" /></template>
+                    <a-input-password v-model:value="passInput" name="zjpanel-notify-pass" autocomplete="new-password" :placeholder="st.hasPass ? '••••••' : ''" />
+                  </a-form-item>
+                </a-col>
+              </a-row>
+              <a-row :gutter="12">
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.fromAlias') }}<HelpTip :text="t('components.notify.fromAliasHint')" /></template>
+                    <a-input v-model:value="st.smtpFromAlias" name="zjpanel-notify-alias" autocomplete="off" placeholder="ZJPanel" />
+                  </a-form-item>
+                </a-col>
+                <a-col :xs="24" :sm="12">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.fromEmail') }}<HelpTip :text="t('components.notify.fromEmailHint')" /></template>
+                    <a-input v-model:value="st.smtpFrom" name="zjpanel-notify-from" autocomplete="off" :placeholder="t('components.notify.fromEmailPlaceholder')" />
+                  </a-form-item>
+                </a-col>
+              </a-row>
+              <a-form-item>
+                <template #label>{{ t('components.notify.rcpt') }}<HelpTip :text="t('components.notify.rcptHint')" /></template>
+                <a-input v-model:value="st.rcpt" name="zjpanel-notify-rcpt" autocomplete="off" placeholder="me@example.com" />
+              </a-form-item>
+              <div class="test-btn-row">
+                <a-button :loading="testing === 'email'" @click="doTest('email')">{{ t('components.notify.sendTest') }}</a-button>
+                <span class="test-hint">{{ t('components.notify.testHint') }}</span>
+              </div>
+            </a-form>
+          </a-tab-pane>
+          <a-tab-pane key="wecom" :tab="t('components.notify.channel.wecom')">
+            <a-form layout="vertical" autocomplete="off">
+              <a-form-item>
+                <template #label>{{ t('components.notify.webhookUrl') }}<HelpTip :text="t('components.notify.wecomHint')" /></template>
+                <a-input-password v-model:value="chanForm.wecomWebhook" name="zjpanel-notify-wecom" autocomplete="new-password" :placeholder="st?.hasWeComWebhook ? t('components.notify.keepExisting') : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'" />
+                <div v-if="st?.hasWeComWebhook" class="clear-row">
+                  <a-checkbox v-model:checked="chanClear.wecom">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                </div>
+              </a-form-item>
+              <div class="test-btn-row">
+                <a-button :loading="testing === 'wecom'" :disabled="!st?.hasWeComWebhook" @click="doTest('wecom')">{{ t('components.notify.sendTest') }}</a-button>
+                <span class="test-hint">{{ t('components.notify.testHint') }}</span>
+              </div>
+            </a-form>
+          </a-tab-pane>
+          <a-tab-pane key="dingtalk" :tab="t('components.notify.channel.dingtalk')">
+            <a-form layout="vertical" autocomplete="off">
+              <a-form-item>
+                <template #label>{{ t('components.notify.webhookUrl') }}<HelpTip :text="t('components.notify.dingTalkHint')" /></template>
+                <a-input-password v-model:value="chanForm.dingTalkWebhook" name="zjpanel-notify-ding-webhook" autocomplete="new-password" :placeholder="st?.hasDingTalkWebhook ? t('components.notify.keepExisting') : 'https://oapi.dingtalk.com/robot/send?access_token=...'" />
+                <div v-if="st?.hasDingTalkWebhook" class="clear-row">
+                  <a-checkbox v-model:checked="chanClear.dingTalkWebhook">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                </div>
+              </a-form-item>
+              <a-form-item>
+                <template #label>{{ t('components.notify.secretOptional') }}<HelpTip :text="t('components.notify.secretHint')" /></template>
+                <a-input-password v-model:value="chanForm.dingTalkSecret" name="zjpanel-notify-ding-secret" autocomplete="new-password" :placeholder="st?.hasDingTalkSecret ? t('components.notify.keepExisting') : t('components.notify.secretPlaceholder')" />
+                <div v-if="st?.hasDingTalkSecret" class="clear-row">
+                  <a-checkbox v-model:checked="chanClear.dingTalkSecret">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                </div>
+              </a-form-item>
+              <div class="test-btn-row">
+                <a-button :loading="testing === 'dingtalk'" :disabled="!st?.hasDingTalkWebhook" @click="doTest('dingtalk')">{{ t('components.notify.sendTest') }}</a-button>
+                <span class="test-hint">{{ t('components.notify.testHint') }}</span>
+              </div>
+            </a-form>
+          </a-tab-pane>
+          <a-tab-pane key="feishu" :tab="t('components.notify.channel.feishu')">
+            <a-form layout="vertical" autocomplete="off">
+              <a-form-item>
+                <template #label>{{ t('components.notify.webhookUrl') }}<HelpTip :text="t('components.notify.feishuHint')" /></template>
+                <a-input-password v-model:value="chanForm.feishuWebhook" name="zjpanel-notify-feishu-webhook" autocomplete="new-password" :placeholder="st?.hasFeishuWebhook ? t('components.notify.keepExisting') : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'" />
+                <div v-if="st?.hasFeishuWebhook" class="clear-row">
+                  <a-checkbox v-model:checked="chanClear.feishuWebhook">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                </div>
+              </a-form-item>
+              <a-form-item>
+                <template #label>{{ t('components.notify.secretOptional') }}<HelpTip :text="t('components.notify.secretHint')" /></template>
+                <a-input-password v-model:value="chanForm.feishuSecret" name="zjpanel-notify-feishu-secret" autocomplete="new-password" :placeholder="st?.hasFeishuSecret ? t('components.notify.keepExisting') : t('components.notify.secretPlaceholder')" />
+                <div v-if="st?.hasFeishuSecret" class="clear-row">
+                  <a-checkbox v-model:checked="chanClear.feishuSecret">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                </div>
+              </a-form-item>
+              <div class="test-btn-row">
+                <a-button :loading="testing === 'feishu'" :disabled="!st?.hasFeishuWebhook" @click="doTest('feishu')">{{ t('components.notify.sendTest') }}</a-button>
+                <span class="test-hint">{{ t('components.notify.testHint') }}</span>
+              </div>
+            </a-form>
+          </a-tab-pane>
+          <a-tab-pane key="webhook" :tab="t('components.notify.channel.webhook')">
+            <div class="wh-toolbar">
+              <a-button size="small" type="primary" ghost @click="addWebhookTarget">+ {{ t('components.notify.addWebhook') }}</a-button>
+              <HelpTip :text="t('components.notify.webhookMultiHint')" :width="360" />
+            </div>
+            <div v-if="!webhookDrafts.length" class="wh-empty">{{ t('components.notify.webhookEmpty') }}</div>
+            <div class="wh-list">
+              <div v-for="(target, idx) in webhookDrafts" :key="target.key" class="wh-target">
+                <div class="wh-target-head">
+                  <span class="wh-target-title">{{ target.name.trim() || t('components.notify.webhookTargetNo', { n: idx + 1 }) }}</span>
+                  <div class="wh-target-ops">
+                    <a-switch v-model:checked="target.enabled" size="small" :aria-label="t('components.notify.webhookEnabled')" />
+                    <a-button type="link" danger size="small" @click="removeWebhookTarget(idx)">{{ t('components.notify.removeWebhook') }}</a-button>
+                  </div>
+                </div>
+                <a-form layout="vertical" autocomplete="off">
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.webhookName') }}</template>
+                    <a-input v-model:value="target.name" :name="'zjpanel-wh-name-' + idx" autocomplete="off" :placeholder="t('components.notify.webhookNamePlaceholder')" />
+                  </a-form-item>
+                  <a-form-item>
+                    <template #label>{{ t('components.notify.webhookUrl') }}<HelpTip :text="t('components.notify.webhookMultiHint')" /></template>
+                    <a-input-password v-model:value="target.url" :name="'zjpanel-wh-url-' + idx" autocomplete="new-password" :placeholder="webhookUrlPlaceholder(target)" />
+                  </a-form-item>
+                  <a-form-item class="wh-last-item">
+                    <template #label>{{ t('components.notify.secretOptional') }}<HelpTip :text="t('components.notify.secretHintCustom')" /></template>
+                    <a-input-password v-model:value="target.secret" :name="'zjpanel-wh-secret-' + idx" autocomplete="new-password" :placeholder="target.hasSecret ? t('components.notify.keepExisting') : t('components.notify.secretPlaceholderCustom')" />
+                    <div v-if="target.hasSecret" class="clear-row">
+                      <a-checkbox v-model:checked="target.clearSecret">{{ t('components.notify.clearSaved') }}</a-checkbox>
+                    </div>
+                  </a-form-item>
+                </a-form>
+              </div>
+            </div>
+            <div class="test-btn-row">
+              <a-button :loading="testing === 'webhook'" :disabled="!st?.webhookTargets?.some(item => item.enabled)" @click="doTest('webhook')">{{ t('components.notify.sendTest') }}</a-button>
+              <span class="test-hint">{{ t('components.notify.testHint') }}</span>
+            </div>
+          </a-tab-pane>
+        </a-tabs>
+      </section>
+
+      <section class="nb-sec">
+        <h4 class="nb-sec-head">
+          <span class="nb-sec-no">2</span>
+          <span>{{ t('components.notify.subsDivider') }}</span>
+          <HelpTip :text="t('components.notify.subsHint')" :width="360" />
+        </h4>
+        <a-radio-group v-model:value="subChannel" button-style="solid" size="small" class="sub-channel-bar">
+          <a-radio-button v-for="ch in st?.channels || []" :key="ch" :value="ch">{{ t('components.notify.channel.' + ch) }}</a-radio-button>
+        </a-radio-group>
+        <div class="sub-list">
+          <div v-if="!(st?.types || []).length" class="sub-empty">{{ t('components.notify.noTypes') }}</div>
+          <div v-for="ty in st?.types || []" :key="ty.key" class="sub-row">
+            <div class="sub-info">
+              <div class="sub-title">
+                <span class="sub-name">{{ ty.title }}</span>
+                <a-tag :color="ty.default ? 'green' : 'default'">{{ ty.default ? t('components.notify.defaultOn') : t('components.notify.defaultOff') }}</a-tag>
+                <a-tag v-if="isOverridden(subChannel, ty)" color="purple">{{ t('components.notify.overridden') }}</a-tag>
+              </div>
+              <div class="sub-meta">
+                <span class="sub-level"><span class="sub-dot" :class="ty.level"></span>{{ levelText(ty.level) }}</span>
+                <span class="sub-type">{{ ty.key }}</span>
+                <span v-if="ty.sourceName" class="sub-source">{{ ty.sourceName }}</span>
+              </div>
+              <div v-if="ty.description" class="sub-desc">{{ ty.description }}</div>
+            </div>
+            <a-switch :checked="subState(subChannel, ty)" size="small" :aria-label="ty.title" @change="(v: any) => setSub(subChannel, ty, !!v)" />
+          </div>
         </div>
+      </section>
+    </template>
+    <template #footer>
+      <div class="set-actions">
+        <a-button type="primary" :loading="saving" :disabled="!st" @click="doSave">{{ t('components.notify.saveSettings') }}</a-button>
       </div>
     </template>
   </a-drawer>
@@ -148,8 +283,9 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { BellOutlined, RightOutlined, CopyOutlined } from '@ant-design/icons-vue'
+import HelpTip from '../shared/ui/HelpTip.vue'
 import { message } from 'ant-design-vue'
-import { useNotify, type NotifyItem, type NotifySettings } from '../store/notify'
+import { useNotify, type NotifyItem, type NotifySettings, type NotifyTypeDef, type WebhookTargetView } from '../store/notify'
 import { wsTopic } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { fmtDateTime } from '../utils/format'
@@ -160,8 +296,51 @@ const popOpen = ref(false)
 const setOpen = ref(false)
 const loading = ref(false)
 const saving = ref(false)
-const testing = ref(false)
+const testing = ref('')
 const passInput = ref('')
+const setTab = ref('email')
+const subChannel = ref('email')
+const emptyForm = () => ({ wecomWebhook: '', dingTalkWebhook: '', dingTalkSecret: '', feishuWebhook: '', feishuSecret: '' })
+const emptyClear = () => ({ wecom: false, dingTalkWebhook: false, dingTalkSecret: false, feishuWebhook: false, feishuSecret: false })
+const chanClear = ref(emptyClear())
+const chanForm = ref(emptyForm())
+type WebhookDraft = {
+  key: string
+  id: string
+  name: string
+  url: string
+  secret: string
+  clearSecret: boolean
+  enabled: boolean
+  urlPreview: string
+  hasSecret: boolean
+}
+const webhookDrafts = ref<WebhookDraft[]>([])
+let webhookDraftSeq = 0
+const syncWebhookDrafts = (items?: WebhookTargetView[]) => {
+  webhookDrafts.value = (items || []).map(item => ({
+    key: item.id || `new-${++webhookDraftSeq}`,
+    id: item.id,
+    name: item.name,
+    url: '',
+    secret: '',
+    clearSecret: false,
+    enabled: item.enabled,
+    urlPreview: item.urlPreview,
+    hasSecret: item.hasSecret,
+  }))
+}
+const addWebhookTarget = () => {
+  webhookDrafts.value.push({
+    key: `new-${++webhookDraftSeq}`, id: '', name: '', url: '', secret: '',
+    clearSecret: false, enabled: true, urlPreview: '', hasSecret: false,
+  })
+}
+const removeWebhookTarget = (idx: number) => {
+  webhookDrafts.value.splice(idx, 1)
+}
+const webhookUrlPlaceholder = (target: WebhookDraft) =>
+  target.id ? `${t('components.notify.keepExisting')} · ${target.urlPreview}` : 'https://example.com/webhook'
 const st = computed(() => notify.settings as NotifySettings | null)
 const isMobile = ref(window.innerWidth < 768)
 
@@ -189,6 +368,13 @@ const LEVEL_KEYS: Record<string, string> = {
 }
 const levelText = (l: string) => (LEVEL_KEYS[l] ? t(LEVEL_KEYS[l]) : l)
 const levelColor = (l: string) => ({ info: 'blue', warn: 'orange', error: 'red' }[l] || 'default')
+const typeLabel = (key: string) => notify.settings?.types?.find(ty => ty.key === key)?.title || key
+const sourceLabel = (src: string, type?: string) => {
+  if (src === 'core') return 'ZJPanel'
+  const types = notify.settings?.types || []
+  const byType = type ? types.find(ty => ty.key === type)?.sourceName : undefined
+  return byType || types.find(ty => ty.source === src && ty.sourceName)?.sourceName || src
+}
 
 const fmtFullTime = (v: string) => fmtDateTime(v)
 
@@ -203,6 +389,7 @@ const fmtTime = (v: string) => {
 
 async function onPopChange(open: boolean) {
   if (open) {
+    if (!notify.settings) void notify.loadSettings().catch(() => {})
     tab.value = 'unread'  // 每次打开默认回到未读 tab
     await loadTab('unread') // 只拉未读，已读等切 tab 时再拉
   }
@@ -243,8 +430,11 @@ const openSettings = async () => {
   popOpen.value = false
   setOpen.value = true
   passInput.value = ''
+  setTab.value = 'email'
+  subChannel.value = 'email'
+  chanForm.value = emptyForm()
+  chanClear.value = emptyClear()
   await notify.loadSettings()
-  // 默认值：Gmail SMTP / ZJPanel 别名（仅在未保存过配置时预填，保存后以用户数据为准）
   const s = notify.settings
   if (s) {
     if (!s.smtpHost && !s.hasPass) {
@@ -252,20 +442,59 @@ const openSettings = async () => {
       s.smtpPort = s.smtpPort || 465
     }
     if (!s.smtpFromAlias) s.smtpFromAlias = 'ZJPanel'
+    if (!s.channels?.length) s.channels = ['email', 'wecom', 'dingtalk', 'feishu', 'webhook']
+    if (!s.subs) s.subs = {}
   }
+  syncWebhookDrafts(s?.webhookTargets)
+}
+const subState = (channel: string, ty: NotifyTypeDef) => {
+  const explicit = st.value?.subs?.[channel]?.[ty.key]
+  return explicit === undefined ? ty.default : explicit
+}
+const isOverridden = (channel: string, ty: NotifyTypeDef) => {
+  const explicit = st.value?.subs?.[channel]?.[ty.key]
+  return explicit !== undefined && explicit !== ty.default
+}
+const setSub = (channel: string, ty: NotifyTypeDef, value: boolean) => {
+  const s = st.value
+  if (!s) return
+  if (!s.subs) s.subs = {}
+  if (value === ty.default) {
+    if (s.subs[channel]) delete s.subs[channel][ty.key]
+    return
+  }
+  if (!s.subs[channel]) s.subs[channel] = {}
+  s.subs[channel][ty.key] = value
 }
 const doSave = async () => {
   if (!st.value) return
+  if (webhookDrafts.value.some(item => !item.id && !item.url.trim())) {
+    setTab.value = 'webhook'
+    message.warning(t('components.notify.webhookUrlRequired'))
+    return
+  }
   saving.value = true
   try {
     await notify.saveSettings({
       smtpHost: st.value.smtpHost, smtpPort: st.value.smtpPort, smtpUser: st.value.smtpUser,
       smtpPass: passInput.value, smtpFrom: st.value.smtpFrom, smtpFromAlias: st.value.smtpFromAlias,
       rcpt: st.value.rcpt, subs: st.value.subs,
+      wecomWebhook: chanForm.value.wecomWebhook, clearWeComWebhook: chanClear.value.wecom,
+      dingTalkWebhook: chanForm.value.dingTalkWebhook, clearDingTalkWebhook: chanClear.value.dingTalkWebhook,
+      dingTalkSecret: chanForm.value.dingTalkSecret, clearDingTalkSecret: chanClear.value.dingTalkSecret,
+      feishuWebhook: chanForm.value.feishuWebhook, clearFeishuWebhook: chanClear.value.feishuWebhook,
+      feishuSecret: chanForm.value.feishuSecret, clearFeishuSecret: chanClear.value.feishuSecret,
+      webhookTargets: webhookDrafts.value.map(item => ({
+        id: item.id, name: item.name, url: item.url.trim(), enabled: item.enabled,
+        secret: item.secret, clearSecret: item.clearSecret,
+      })),
     })
     passInput.value = ''
+    chanForm.value = emptyForm()
+    chanClear.value = emptyClear()
     await notify.loadSettings()
     if (!notify.settings?.smtpFromAlias) notify.settings!.smtpFromAlias = 'ZJPanel'
+    syncWebhookDrafts(notify.settings?.webhookTargets)
     message.success(t('components.notify.saved'))
   } catch (e: any) {
     message.error(e?.response?.data?.error || t('errors.saveFailed'))
@@ -273,15 +502,15 @@ const doSave = async () => {
     saving.value = false
   }
 }
-const doTest = async () => {
-  testing.value = true
+const doTest = async (channel: string) => {
+  testing.value = channel
   try {
-    const r = await notify.testMail()
-    r.ok ? message.success(t('components.notify.mailSent')) : message.error(r.error || t('components.notify.mailFailed'))
+    const r = await notify.testChannel(channel)
+    r.ok ? message.success(t('components.notify.testSent')) : message.error(r.error || t('components.notify.testFailed'))
   } catch (e: any) {
-    message.error(e?.response?.data?.error || t('components.notify.mailFailed'))
+    message.error(e?.response?.data?.error || t('components.notify.testFailed'))
   } finally {
-    testing.value = false
+    testing.value = ''
   }
 }
 
@@ -352,8 +581,63 @@ onUnmounted(() => { stopWs?.(); window.removeEventListener('resize', onResize); 
 }
 .nb-d-actions { display: flex; justify-content: flex-end; }
 .bell-btn { padding: 0 8px; font-size: 15px; }
-.sub-list { border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 4px 12px; max-height: 300px; overflow: auto; }
-.sub-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid rgba(128,128,128,.12); }
+.nb-note {
+  margin-bottom: 16px; padding: 10px 12px; font-size: 12.5px; line-height: 1.6;
+  color: var(--color-slate); background: var(--surface-card);
+  border: 1px solid var(--border-card); border-radius: var(--radius-buttons);
+}
+.nb-sec {
+  margin-bottom: 16px; padding: 16px;
+  background: var(--surface-card); border: 1px solid var(--border-card);
+  border-radius: var(--radius-cards);
+}
+.nb-sec-head {
+  display: flex; align-items: center; margin: 0 0 12px; padding: 0;
+  font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--color-ink);
+}
+.nb-sec-no {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; margin-right: 8px; flex-shrink: 0;
+  border-radius: 6px; background: var(--bg-selected); color: var(--color-corporate-blue);
+  font-size: 12px; font-weight: 600;
+}
+.nb-sec :deep(.ant-tabs-nav) { margin-bottom: 16px; }
+.nb-sec :deep(.ant-form-item-label > label) { color: var(--color-ink); font-weight: 500; }
+.nb-sec :deep(.ant-form-item) { margin-bottom: 16px; }
+.clear-row { margin-top: 8px; }
+.wh-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.wh-empty { padding: 20px 12px; text-align: center; font-size: 12.5px; color: var(--color-slate); border: 1px dashed var(--border-card); border-radius: var(--radius-buttons); }
+.wh-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.wh-target { min-width: 0; padding: 12px 12px 0; border: 1px solid var(--border-card); border-radius: var(--radius-buttons); background: rgba(128, 128, 128, .04); }
+.wh-target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.wh-target-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--color-ink); }
+.wh-target-ops { display: flex; align-items: center; flex-shrink: 0; }
+.wh-last-item { margin-bottom: 12px !important; }
+.test-btn-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; flex-wrap: wrap; }
+.test-hint { font-size: 12px; color: var(--color-slate); }
+.sub-channel-bar { margin-bottom: 12px; }
+.sub-list { border: 1px solid var(--border-card); border-radius: var(--radius-buttons); padding: 0 12px; max-height: 340px; overflow: auto; }
+.sub-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border-card); }
 .sub-row:last-child { border-bottom: none; }
-.sub-type { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.sub-empty { text-align: center; color: var(--color-slate); padding: 20px 0; font-size: 12.5px; }
+.sub-info { flex: 1; min-width: 0; }
+.sub-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.sub-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.sub-dot.info { background: #3b82f6; }
+.sub-dot.warn { background: #f59e0b; }
+.sub-dot.error { background: #ef4444; }
+.sub-name { font-weight: 500; color: var(--color-ink); }
+.sub-title :deep(.ant-tag) { margin-inline-end: 0; }
+.sub-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 4px; }
+.sub-level { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--color-slate); }
+.sub-type { font-family: var(--font-mono); font-size: 12px; color: var(--color-slate); overflow-wrap: anywhere; }
+.sub-source { font-size: 12px; color: var(--color-slate); }
+.sub-desc { font-size: 12px; color: var(--color-slate); line-height: 1.5; margin-top: 4px; }
+.set-actions { display: flex; justify-content: flex-end; }
+</style>
+
+<style>
+.notify-settings-drawer .ant-drawer-header,
+.notify-settings-drawer .ant-drawer-footer { background: var(--surface-card); }
+.notify-settings-drawer .ant-drawer-body { background: var(--surface-canvas); }
 </style>

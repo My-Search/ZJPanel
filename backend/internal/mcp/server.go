@@ -46,8 +46,6 @@ type Tool struct {
 	Category string
 	// Actions 域级工具的分动作风险；为空时按 Mutating 单动作处理。
 	Actions map[string]ActionSpec
-	// Legacy 旧工具兼容入口：/mcp 仍暴露，内置 Agent 不再注入。
-	Legacy bool
 	// AgentBuiltin 内置运维 Agent 能力（记忆/知识库/子代理/host_exec/外部 MCP 管理）的
 	// 无会话对外入口：外部 /mcp 客户端直接可见可用；内置 Agent 自身仍用会话级实现，
 	// 组装工具表时跳过这些注册项，避免与内建工具重名。

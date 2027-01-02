@@ -136,7 +136,7 @@
       "deleteTitle": "删除「{name}」？",
       "deleteContent": "将{parts}；容器照常运行，目录与 compose 文件不受影响。",
       "deleteContentDecl": " zjpanel.json 保留在目录里，下次导入可按它恢复站点管理。",
-      "deleteContentRestore": " 也可在「已删除」里恢复。"
+      "deleteContentRestore": " 之后可用导入向导重新导入该目录。"
     },
     "sites": {
       "title": "网站",
@@ -224,14 +224,6 @@
       "confirmTitle": "执行「一切安好？」",
       "confirmContent": "将检查每个应用自己的容器：所有容器都已停止（或没有容器）的应用标记为「停用」，只要有容器在运行就恢复「正常」。只改变应用停用标记，不会停止/启动容器，也不影响网站状态通知（网站掉线/恢复仍按状态变化通知）。",
       "start": "开始检查"
-    },
-    "hidden": {
-      "deletedCount": "已删除 {n}",
-      "title": "已删除的项目",
-      "empty": "没有已删除的项目",
-      "restore": "恢复",
-      "hint": "删除只解除面板关联：项目目录、compose 文件、容器与 zjpanel.json 均保留。恢复后回到列表（未导入状态），可点「按声明同步站点」或用导入向导按声明恢复站点。",
-      "restored": "已恢复到项目列表（未导入状态）"
     },
     "job": {
       "running": "执行中 · {seconds}s",

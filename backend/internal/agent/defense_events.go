@@ -49,6 +49,9 @@ type DefenseReport struct {
 }
 
 func (s *Service) DefenseReport(id uint) DefenseReport {
+	if local, err := s.hostLocal(id); err == nil && local {
+		return s.localDefenseReport(id)
+	}
 	if !s.Online(id) {
 		return DefenseReport{Status: "offline"}
 	}
@@ -100,6 +103,7 @@ var defenseCategories = map[string]string{
 	"file_created": "files", "file_changed": "files", "file_removed": "files", "web_hit": "files",
 	"process_anomaly": "process", "process_privilege": "process", "new_listener": "exposure",
 	"health": "health", "baseline": "baseline", "manual_ban": "ban", "manual_unban": "ban", "remediation": "action",
+	"hp_ssh_login": "honeypot", "hp_ssh_session": "honeypot", "hp_http_hit": "honeypot",
 }
 
 func (s *Service) acceptDefenseBatch(id uint, msg map[string]any) error {
@@ -133,6 +137,9 @@ func realtimeEnabled(p *HostDefensePolicy, kind string) bool {
 	if p == nil {
 		return true
 	}
+	if defenseCategories[kind] == "honeypot" {
+		return p.Honeypot != nil && p.Honeypot.Enabled
+	}
 	if !p.Enabled {
 		return false
 	}
@@ -143,6 +150,8 @@ func realtimeEnabled(p *HostDefensePolicy, kind string) bool {
 		return p.Files
 	case "process", "exposure":
 		return p.Processes
+	case "honeypot":
+		return p.Honeypot != nil && p.Honeypot.Enabled
 	}
 	return false
 }
@@ -271,7 +280,7 @@ func (s *Service) publishDefenseEvents(hostID uint, accepted []Event) {
 			continue
 		}
 		s.EmitEvent(hostID, e)
-		if (e.Severity == "critical" || e.Kind == "health" || e.Kind == "ssh_login") && s.defenseNotify != nil {
+		if (e.Severity == "critical" || e.Kind == "health" || e.Kind == "ssh_login" || strings.HasPrefix(e.Kind, "hp_")) && s.defenseNotify != nil {
 			key := fmt.Sprintf("%d:%s", hostID, e.Kind)
 			last, _ := s.defenseNotified.Load(key)
 			if at, ok := last.(time.Time); !ok || time.Since(at) > 10*time.Minute {

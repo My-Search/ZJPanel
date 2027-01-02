@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/mod/semver"
 	"gorm.io/gorm"
 
 	"zjpanel/backend/internal/bus"
@@ -83,6 +84,13 @@ type Manager struct {
 	draining     map[string]<-chan struct{}
 	running      map[string]*runtime
 	builtins     map[string]func() sdk.Plugin
+
+	updatesMu      sync.Mutex
+	updatesFetchMu sync.Mutex
+	updates        map[string]PluginUpdate
+	updatesAt      time.Time
+	autoStop       chan struct{}
+	autoOnce       sync.Once
 }
 
 // SetNotify 注入统一通知服务（须在 StartAll 之前调用）。
@@ -99,6 +107,7 @@ func New(cfg *pkg.Config, db *gorm.DB, box *pkg.SecretBox, b *bus.Bus, mcpReg *m
 		addCron: addCron, rmCron: rmCron,
 		status: map[string]RuntimeStatus{}, recoveries: map[string]*recovery{}, restartDelay: time.Second,
 		draining: map[string]<-chan struct{}{}, logs: map[string]*logBuffer{}, running: map[string]*runtime{}, builtins: map[string]func() sdk.Plugin{},
+		updates: map[string]PluginUpdate{}, autoStop: make(chan struct{}),
 	}
 }
 
@@ -156,6 +165,9 @@ type PluginInfo struct {
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
 	Version           string            `json:"version"`
+	Icon              string            `json:"icon,omitempty"`
+	Repository        string            `json:"repository,omitempty"`
+	Update            *PluginUpdate     `json:"update,omitempty"`
 	Description       string            `json:"description"`
 	// MCPToolsSummary 收纳组说明（只描述 MCP 工具面），与 Description 分开暴露。
 	MCPToolsSummary string           `json:"mcpToolsSummary,omitempty"`
@@ -164,8 +176,29 @@ type PluginInfo struct {
 	Running         bool             `json:"running"`
 	Menu            []sdk.Menu       `json:"menu,omitempty"`
 	Settings        []sdk.SettingDef `json:"settings,omitempty"`
+	// NotifyTypes 插件声明的通知类型（已在元数据中本地化）。
+	NotifyTypes []sdk.NotifyType `json:"notifyTypes,omitempty"`
 	// InheritedMCP 插件继承的远程 MCP 同步状态（仅运行中的插件有值）。
 	InheritedMCP []inheritedmcp.Status `json:"inheritedMcp,omitempty"`
+}
+
+// NotifyTypeDecls 返回所有已安装插件声明的通知类型（含停用插件），供统一通知设置聚合。
+// 类型 key 统一为 "<插件ID>.<声明key>"；SourceName 使用当前语言下的插件名称。
+func (m *Manager) NotifyTypeDecls(loc i18n.Locale) []notify.TypeDef {
+	out := []notify.TypeDef{}
+	for _, info := range m.list(loc) {
+		for _, t := range info.NotifyTypes {
+			level := t.Level
+			if level != "warn" && level != "error" {
+				level = "info"
+			}
+			out = append(out, notify.TypeDef{
+				Key: info.ID + "." + t.Key, Source: info.ID, SourceName: info.Name,
+				Title: t.Title, Description: t.Description, Level: level, Default: t.Default,
+			})
+		}
+	}
+	return out
 }
 
 // List 插件清单（默认中文；内部管理场景兼容旧调用）。
@@ -191,6 +224,7 @@ func (m *Manager) list(loc i18n.Locale) []PluginInfo {
 		byID[r.PluginID] = r
 	}
 	out := []PluginInfo{}
+	updates := m.updatesSnapshot()
 	add := func(mf *Manifest, builtin bool, b *bundle, problem string) {
 		digest := ""
 		signed := false
@@ -204,13 +238,20 @@ func (m *Manager) list(loc i18n.Locale) []PluginInfo {
 		}
 		rec := byID[meta.ID]
 		rt := running[meta.ID]
-		info := PluginInfo{ID: meta.ID, Name: meta.Name, Version: meta.Version, Description: meta.Description, MCPToolsSummary: meta.MCPToolsSummary,
-			Enabled: rec.Enabled, Draining: m.isDraining(meta.ID), Running: rt != nil, Builtin: builtin, Menu: meta.Menu, Settings: meta.Settings, Permissions: meta.Permissions,
+		icon := meta.Icon
+		if icon == "" && len(meta.Menu) > 0 {
+			icon = meta.Menu[0].Icon
+		}
+		info := PluginInfo{ID: meta.ID, Name: meta.Name, Version: meta.Version, Icon: icon, Repository: mf.Repository, Description: meta.Description, MCPToolsSummary: meta.MCPToolsSummary,
+			Enabled: rec.Enabled, Draining: m.isDraining(meta.ID), Running: rt != nil, Builtin: builtin, Menu: meta.Menu, Settings: meta.Settings, Permissions: meta.Permissions, NotifyTypes: meta.NotifyTypes,
 			APIVersion: mf.APIVersion, Author: mf.Author, Dependencies: mf.Dependencies, Approved: builtin || digest != "" && digest == rec.ApprovedDigest,
 			Digest: digest, Signed: signed, Source: rec.Source, Problem: problem}
 		if problem == "invalid_package" {
 			info.Digest = rec.PackageDigest
 		} // 历史回退核对已提交的摘要，不能用损坏文件重新授权。
+		if u, ok := updates[meta.ID]; ok && !builtin && semver.Compare(version(u.Version), version(meta.Version)) > 0 {
+			info.Update = &u
+		}
 		info.Verified, info.PendingValidation = rec.Verified, rec.FallbackID != 0
 		info.AutoRestart = !builtin && !rec.ManualRestart
 		info.RuntimeStatus = m.runtimeStatus(meta.ID)

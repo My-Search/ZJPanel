@@ -63,9 +63,14 @@ test('安装、按摘要授权和启用是独立操作，升级前再次展示�
   expect(actions).toEqual(['/inspect'])
   await dialog.getByRole('button', { name: /安\s*装/ }).click()
   await expect(dialog).toBeHidden()
+  const card = page.locator('.plugin-card').first()
+  await expect(card.locator('.status-pill')).toHaveText('待授权')
+  await expect(card.getByText('待授权')).toHaveCount(1)
   await page.getByRole('button', { name: '审核并授权' }).click()
   expect(actions).toEqual(['/inspect', '/install'])
   await dialog.getByRole('button', { name: '审核并授权' }).click()
+  await expect(card.locator('.status-pill')).toHaveText('已停用')
+  await expect(card.locator('.approval-badge')).toContainText('已授权')
   await page.getByRole('button', { name: /启\s*用/, exact: true }).click()
   await expect(page.getByText('运行中', { exact: true })).toBeVisible()
   candidate = { ...info, version: '2.0.0', digest: 'b'.repeat(64), permissions: [...info.permissions, 'network.http'] }
@@ -122,7 +127,8 @@ test('权限范围区分不限制和全部禁止，关闭自动恢复后保留�
     return route.fulfill({ json: { ok: true } })
   })
   await page.goto('/plugins')
-  await page.getByRole('button', { name: '权限与恢复' }).click()
+  await page.getByRole('button', { name: /更\s*多/ }).click()
+  await page.getByRole('menuitem', { name: '权限与恢复' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).not.toContainText('example.org')
   await dialog.getByText('高级范围设置').click()
@@ -149,7 +155,8 @@ test('回退前展示历史权限，确认后按两个包摘要和快照 ID 切�
     return route.fulfill({ json: { ok: true } })
   })
   await page.goto('/plugins')
-  await page.getByRole('button', { name: '版本历史' }).click()
+  await page.getByRole('button', { name: /更\s*多/ }).click()
+  await page.getByRole('menuitem', { name: '版本历史' }).click()
   await expect(page.getByText(`SHA-256 · ${previous.digest}`)).toBeVisible()
   await expect(page.getByText('申请的权限: events')).toBeVisible()
   await page.getByRole('button', { name: '回退到此快照' }).click()
@@ -183,6 +190,114 @@ test('首次启用失败仍刷新自动回退状态，运行诊断区分回调�
   await page.getByRole('button', { name: '运行诊断' }).last().click()
   await expect(page.getByText(/连续失败 2 次/)).toBeVisible()
   await expect(page.getByText(/event#1: panic/)).toBeVisible()
+})
+
+test('卡片等大、长描述默认收起可展开、显示声明图标并支持点击更新', async ({ page }) => {
+  const longDesc = '这是一个非常长的插件描述，用来验证当插件说明文字过多时卡片会自动折叠为三行，避免单个卡片把整行高度撑开，同时保持同排其它卡片大小一致并提供展开全文按钮供用户按需阅读完整说明。'
+  const shortDesc = '简短描述。'
+  let version = '1.0.0'
+  let upgraded = 0
+  const listPayload = () => [
+    { ...info, id: 'alpha', name: 'Alpha', icon: 'rocket', version, description: longDesc, approved: true, running: true, enabled: true, update: version === '1.0.0' ? { id: 'alpha', version: '1.2.0', source: 'github', url: 'https://github.com/acme/alpha/releases/download/v1.2.0/alpha.zip' } : undefined },
+    { ...info, id: 'beta', name: 'Beta', version: '0.5.0', description: shortDesc, approved: true, running: false, enabled: false },
+  ]
+  await page.route('**/api/plugins', route => route.fulfill({ json: listPayload() }))
+  await page.route('**/api/plugins/updates*', route => route.fulfill({ json: { autoUpdate: true, updates: {} } }))
+  await page.route('**/api/plugins/inspect', route => {
+    expect(route.request().postDataJSON().url).toContain('alpha.zip')
+    return route.fulfill({ json: { ...info, id: 'alpha', name: 'Alpha', version: '1.2.0', digest: 'c'.repeat(64), description: longDesc, permissions: info.permissions } })
+  })
+  await page.route('**/api/plugins/alpha/upgrade?*', route => {
+    upgraded++
+    expect(new URL(route.request().url()).searchParams.get('digest')).toBe('c'.repeat(64))
+    version = '1.2.0'
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/plugins')
+  const cards = page.locator('.plugin-card')
+  await expect(cards).toHaveCount(2)
+  const boxA = await cards.nth(0).boundingBox()
+  const boxB = await cards.nth(1).boundingBox()
+  expect(Math.abs((boxA?.height || 0) - (boxB?.height || 0))).toBeLessThan(2)
+  await expect(cards.nth(0).locator('.plugin-icon svg')).toBeVisible()
+  const desc = cards.nth(0).locator('.desc-text')
+  await expect(desc).not.toHaveClass(/expanded/)
+  await cards.nth(0).getByRole('button', { name: '展开全文' }).click()
+  await expect(desc).toHaveClass(/expanded/)
+  await cards.nth(0).getByRole('button', { name: '收起描述' }).click()
+  await expect(desc).not.toHaveClass(/expanded/)
+  await expect(cards.nth(0).getByText('新版本 v1.2.0')).toBeVisible()
+  await cards.nth(0).getByRole('button', { name: /更\s*新/, exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('v1.0.0 → v1.2.0')
+  await dialog.getByRole('button', { name: '授权并升级' }).click()
+  await expect.poll(() => upgraded).toBe(1)
+  await expect(cards.nth(0).getByText(/ID: alpha · v1.2.0/)).toBeVisible()
+})
+
+test('顶部操作按来源与维护分层，危险操作收进更多菜单并在窄屏不溢出', async ({ page }) => {
+  await page.route('**/api/plugins', route => route.fulfill({ json: [
+    { ...info, id: 'alpha', name: 'Alpha', approved: true, running: true, enabled: true, digest: info.digest, description: '外部插件描述' },
+    { ...info, id: 'builtin', name: 'Builtin', builtin: true, approved: true, running: true, enabled: true },
+  ] }))
+  await page.route('**/api/plugins/updates*', route => route.fulfill({ json: { autoUpdate: true, updates: {} } }))
+  await page.route('**/api/plugins/catalog', route => route.fulfill({ json: { configured: false } }))
+  await page.goto('/plugins')
+
+  const delivery = page.locator('.delivery-actions')
+  await expect(delivery.locator('.ant-btn-primary')).toHaveCount(1)
+  await expect(delivery.locator('.zip-btn')).toHaveClass(/ant-btn-primary/)
+  await expect(delivery.locator('.github-btn')).not.toHaveClass(/ant-btn-primary/)
+  await expect(delivery.locator('.catalog-btn')).not.toHaveClass(/ant-btn-primary/)
+  await expect(page.locator('.header-actions').getByRole('button')).toHaveCount(2)
+
+  await delivery.locator('.catalog-btn').click()
+  await expect(page.getByText('未连接插件目录', { exact: false })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  const firstCard = page.locator('.plugin-card').first()
+  await firstCard.getByRole('button', { name: /更\s*多/ }).click()
+  await page.getByRole('menuitem', { name: '卸载', exact: true }).click()
+  const confirm = page.getByRole('dialog')
+  await expect(confirm).toContainText('卸载并删除插件包')
+  await confirm.getByRole('button', { name: /取\s*消/ }).click()
+  await expect(confirm).toBeHidden()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => page.evaluate(() => {
+    const actions = document.querySelector<HTMLElement>('.delivery-actions')
+    return !!actions && actions.scrollWidth <= actions.clientWidth + 1
+  })).toBe(true)
+  const buttons = await delivery.locator('.ant-btn').all()
+  const boxes = []
+  for (const button of buttons) {
+    const box = await button.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    expect(box!.height).toBeGreaterThanOrEqual(40)
+    boxes.push(box!)
+  }
+  const widths = boxes.map(box => box.width)
+  expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(1)
+})
+
+test('常规设置中的插件自动更新默认开启并可关闭保存', async ({ page }) => {
+  let autoUpdate = true
+  const saved: boolean[] = []
+  await page.route('**/api/settings/plugins', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { autoUpdate } })
+    autoUpdate = route.request().postDataJSON().autoUpdate
+    saved.push(autoUpdate)
+    return route.fulfill({ json: { ok: true, autoUpdate } })
+  })
+  await page.goto('/settings')
+  const toggle = page.locator('.ant-form-item', { hasText: '自动更新插件' }).getByRole('switch')
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(saved).toEqual([false])
 })
 
 test('多个菜单使用各自路径，沙箱 SDK 只访问本实例，主机选择只交付名称和 ID', async ({ page }) => {

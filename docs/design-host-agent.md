@@ -276,7 +276,7 @@ Agent 侧：`GET /api/agent/time|install.sh|bin/:arch`、`WS /api/agent/ws`、`P
 | 安装 | 脚本由面板生成：幂等收敛、root/systemd/架构检测、sha256 校验、双槽目录 + symlink、systemd unit；SSH 注入前先 `uname -m` 探测 arch | `backend/internal/agent/install.go`、`http/routes_hosts.go` |
 | Agent 端 | `zjagent` 单二进制：run/install/uninstall/upgrade/doctor/version；15s 心跳；采集负载/内存/磁盘/CPU/连接/SSH 会话/端口；SSH 基线只读审计；双槽升级自替换；断网 spool | `backend/cmd/zjagent/`（`sys_unix.go`/`sys_other.go` 分平台） |
 | API | hosts CRUD、test/claim、agent install/uninstall/upgrade、metrics/events/commands、check/ssh；Agent 侧 `time`/`install.sh`/`bin/:arch`/`ws`/`register` | `backend/internal/http/routes_hosts.go` |
-| MCP | `host_list`、`host_metrics`、`host_events`、`host_check(kind)`、`host_firewall_status`、`host_ban_ip`/`host_unban_ip`（检查类只读；封禁类写操作走 Agent 既有通道并留审计） | `backend/internal/http/routes_mcp.go` |
+| MCP | `host_admin`（主机列表/指标/事件/基线/Agent 管理）、`firewall_admin`（主机防火墙状态与封禁/解封）、`host_defense`（主动防御精细策略）（检查类只读；封禁类写操作走 Agent 既有通道并留审计） | `backend/internal/http/routes_mcp.go`、`mcp_ops_host.go`、`mcp_host_defense.go` |
 | 前端 | 新增主机页（左列表右详情，Tab：概览/防御/事件/终端/设置；两种添加入口；安装输出弹窗；升级/卸载/删除）；终端页支持 `?host=`/`?local=1` 与「装 Agent」；菜单去终端、加主机、安全→WAF | `frontend/src/views/HostsPage.vue`、`TerminalPage.vue`、`SideMenu.vue`、`router/index.ts` |
 | 终端内嵌 | 「主机 → 终端」默认按需开启单会话；连接前、连接后均可选择「打开完整终端」。SSH 和 Agent 均支持按当前会话接续，URL 只传主机 ID。完整终端保留多标签、文件管理和本地 Shell，可返回主机；没有远程主机时也能从主机页空态进入。 | `frontend/src/components/HostTerminal.vue`、`frontend/src/views/TerminalPage.vue` |
 | 分发 | Dockerfile 构建 `zjagent` 并按 TARGETARCH 落到 `/app/agent/zjagent-linux-*`；`BinaryPath` 兼容 `AppDir/agent`、`DataDir/agent` | `Dockerfile`、`internal/agent/install.go` |

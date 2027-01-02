@@ -15,7 +15,7 @@ const (
 	CallToolName    = "call_tool"
 )
 
-// MetaToolNames 返回元工具名，供 Legacy 标记等白名单逻辑复用。
+// MetaToolNames 返回元工具名。
 func MetaToolNames() []string {
 	return []string{ExpandToolsName, CallToolName}
 }

@@ -1,6 +1,5 @@
 <template>
-  <p class="note">{{ t('edge.accessHint') }}</p>
-  <a-collapse ghost>
+  <a-collapse ghost class="groups-collapse">
     <a-collapse-panel key="groups" :header="`${t('edge.ipGroup')} (${groups.length})`">
       <div class="row">
         <a-input v-model:value="groupName" :maxlength="48" :placeholder="t('edge.nameHint')" />
@@ -14,9 +13,9 @@
       </div>
     </a-collapse-panel>
   </a-collapse>
-  <div class="row">
-    <strong>{{ t('edge.access') }} ({{ config.rules.length }})</strong>
-    <a-space>
+  <div class="rule-head">
+    <span class="rule-summary">{{ t('edge.enabledRuleSummary', { enabled: enabledCount, total: config.rules.length }) }} · {{ t('edge.access') }} {{ config.rules.length }}</span>
+    <a-space class="rule-actions">
       <a-button :loading="analyzing" @click="analyze">{{ t('edge.analyze') }}</a-button>
       <a-button class="add-access-rule" @click="addRule">{{ t('common.add') }}</a-button>
     </a-space>
@@ -29,7 +28,7 @@
       </ul>
     </template>
   </a-alert>
-  <a-collapse v-if="config.rules.length" v-model:activeKey="expanded" accordion>
+  <a-collapse v-if="config.rules.length" v-model:activeKey="expanded" :open-animation="noMotion" class="rules-collapse" accordion>
     <a-collapse-panel v-for="(r, i) in config.rules" :key="String(i)" :header="`${r.priority} · ${r.name || t('edge.ruleName')} · ${t('edge.' + r.action)}`">
       <template #extra>
         <span @click.stop>
@@ -49,10 +48,13 @@ import { accessRule, type Policy } from '../edgeWaf'
 import RuleEditor from './RuleEditor.vue'
 const { config } = defineProps<{ config: Policy }>()
 const { t } = useI18n()
+// 规则编辑展开后直接输入，禁用高度补间动画避免展开过程中目标位移。
+const noMotion = {}
 const expanded = ref<string>(), groupName = ref('')
 const analyzing = ref(false), analyzed = ref(false)
 const conflicts = ref<{ first: string; second: string; samePriority: boolean }[]>([])
 const groups = computed(() => Object.keys(config.groups).map(value => ({ value, label: value })))
+const enabledCount = computed(() => config.rules.filter(r => !r.disabled).length)
 const usedGroups = computed(() => {
   const all = [...config.rules, ...(config.packs || []).flatMap(p => p.rules)]
   return new Set(all.map(r => r.ipGroup).filter(Boolean))
@@ -80,4 +82,13 @@ async function analyze() {
 </script>
 <style scoped>
 .conflicts { margin: 0; padding-left: 18px; }
+.rule-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.rule-summary { font-size: 12px; color: var(--color-slate); white-space: nowrap; }
+.rule-actions { margin-left: auto; }
+.groups-collapse :deep(.ant-collapse-item) { border-bottom: 1px solid var(--border-card); }
+.groups-collapse :deep(.ant-collapse-header) { padding: 8px 4px !important; font-size: 13px !important; color: var(--color-slate) !important; }
+.groups-collapse :deep(.ant-collapse-content-box) { padding: 4px 0 10px !important; }
+.rules-collapse :deep(.ant-collapse-item) { border-bottom: 1px solid var(--border-card); }
+.rules-collapse :deep(.ant-collapse-header) { padding: 9px 4px !important; font-size: 13px !important; align-items: center !important; }
+.rules-collapse :deep(.ant-collapse-content-box) { padding: 8px 0 10px !important; }
 </style>

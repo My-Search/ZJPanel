@@ -461,7 +461,7 @@ meta nfproto ipv6 ip6 saddr { 2400:cb00::/32 } tcp dport 8080 accept
 | `portfwd.session_limit` | TCP 连接数/UDP 会话数超限 |
 | `portfwd.sync_required` | 备份恢复后离线主机待同步 |
 
-`notifywebhook` 与 AI 运维智能体可直接订阅；AI 巡检能识别异常端口转发。
+通知服务（邮件、群机器人与自定义 Webhook 渠道）与 AI 运维智能体可直接订阅；AI 巡检能识别异常端口转发。
 
 ### 11.3 备份恢复
 
@@ -509,9 +509,7 @@ meta nfproto ipv6 ip6 saddr { 2400:cb00::/32 } tcp dport 8080 accept
 - 本机模式不依赖 Agent 版本，只需面板版本支持。
 - Agent 自动升级沿用现有机制；状态文件在 `/var/lib/zjagent`，升级不丢。
 - 数据库只新增表，不改现有表；旧面板回滚时忽略新表。
-- MCP 暴露：
-  - `list_port_forwards`：只读；
-  - `create_port_forward` / `toggle_port_forward` / `delete_port_forward`：变更类，标记 `Mutating`，复用现有三级防御（仅观察 / 确认 / 自动）与审计，不另建审批流。
+- MCP 暴露：统一由 `portforward_admin`（工具组）承接 `list` / `create` / `update` / `toggle` / `delete` / `sync`，分动作风险复用现有三级防御（仅观察 / 确认 / 自动）与审计，不另建审批流。
 
 ## 14. 实施阶段
 

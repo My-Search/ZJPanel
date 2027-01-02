@@ -9,12 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
-	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/plugin/worker"
-	"zjpanel/backend/plugins/notifywebhook"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -120,33 +117,6 @@ func TestExternalPluginFromGuide(t *testing.T) {
 	}
 	if err := m.Uninstall(id); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestNotifyWebhookSubscriptionsFollowRuntime(t *testing.T) {
-	var calls atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
-	defer ts.Close()
-	m, _ := newBadgeTestManager(t)
-	defer m.StopAll()
-	p := notifywebhook.New()
-	m.RegisterBuiltin(func() sdk.Plugin { return p })
-	id := p.Meta().ID
-	if err := m.db.Create(&model.PluginSetting{PluginID: id, Key: "hook_url", Value: ts.URL}).Error; err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range []struct {
-		action func(string) error
-		want   int32
-	}{{m.Enable, 1}, {m.Disable, 0}, {m.Enable, 1}} {
-		if err := step.action(id); err != nil {
-			t.Fatal(err)
-		}
-		calls.Store(0)
-		m.bus.Publish("sitecheck.down", nil)
-		if got := calls.Load(); got != step.want {
-			t.Errorf("一次事件推送了 %d 次，预期 %d 次", got, step.want)
-		}
 	}
 }
 

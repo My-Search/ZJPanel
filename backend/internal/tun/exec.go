@@ -5,13 +5,15 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // execCommand 执行外部命令并合并 stdout/stderr。
 // 各平台配置网卡都依赖系统自带工具（ip / netsh / ifconfig），
 // 统一在这里收口。
 var execCommand = func(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	out, err := pkg.Command(name, args...).CombinedOutput()
 	return string(out), err
 }
 

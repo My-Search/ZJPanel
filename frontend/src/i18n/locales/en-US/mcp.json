@@ -1,19 +1,48 @@
 {
   "mcp": {
-    "endpoint": {
-      "message": "MCP endpoint (core tools + plugin tools grouped): POST {origin}/mcp",
-      "description": "Auth: request header X-Api-Key or Authorization: Bearer <API Key>. Protocol: Streamable HTTP (JSON-RPC 2.0). Call expand_tools(group=\"all\") to get every tool definition (or group=\"core\" / \"plugin:<ID>\"), then call_tool or invoke by name."
+    "hero": {
+      "title": "MCP Server Access",
+      "description": "Expose ZJPanel host, site, and application operations to AI agents securely. Tools are grouped and expanded on demand to save context."
+    },
+    "copyFailed": "Copy failed. Please select and copy manually.",
+    "connect": {
+      "title": "Quick Connect",
+      "endpointTitle": "Connection Endpoint",
+      "configTitle": "Client Configuration",
+      "configHint": "Works with Claude, Cursor, and any MCP client supporting Streamable HTTP",
+      "protocolLabel": "Transport",
+      "authLabel": "Authentication",
+      "endpointHint": "Load tool definitions on demand with expand_tools, then call them with call_tool or directly by name.",
+      "apiKeyPlaceholder": "your API Key",
+      "stepDiscover": "Load tool definitions on demand",
+      "stepInvoke": "Invoke the target tool"
     },
     "apiKeys": {
       "title": "API Keys",
-      "scope": {
-        "read": "Read-only read",
-        "write": "Write write",
-        "admin": "Admin admin"
-      },
       "generate": "Generate new Key",
-      "scopeHint": "External MCP is authorized separately: read is read-only, write permits normal changes, and destructive operations require admin and the destructive-action switch. Host commands require the command switch. Calls are audited. Keys with no scope (or an invalid scope) use the least-privilege read scope.",
-      "newKey": "New Key (shown only once, save it now): {key}"
+      "createTitle": "Generate new API Key",
+      "nameLabel": "Key name",
+      "namePlaceholder": "e.g. claude-desktop",
+      "nameRequired": "Enter a name for the API Key",
+      "scopeLabel": "Permission scope",
+      "scope": {
+        "read": "Read-only",
+        "write": "Write",
+        "admin": "Admin"
+      },
+      "scopeDesc": {
+        "read": "Inspect settings and runtime status",
+        "write": "Perform standard configuration changes",
+        "admin": "High-impact actions (requires destructive switch)"
+      },
+      "scopeHint": "Independently authorized and fully audited. Keys without a valid scope default to least-privilege read; host commands also require the command switch.",
+      "newKeyTitle": "New API Key generated",
+      "newKeyHint": "The full secret is shown only once. Copy and store it securely now.",
+      "copyKey": "Copy Key",
+      "copyConfig": "Copy config with Key",
+      "done": "Saved, Done",
+      "empty": "No API Keys yet",
+      "emptyHint": "Click Generate new Key to create your first access key."
     },
     "keys": {
       "scope": "Scope",
@@ -22,19 +51,12 @@
       "lastUsed": "Last used",
       "neverUsed": "Never used",
       "revoke": "Revoke",
-      "revokeConfirm": "Revoke this Key?",
-      "generated": "Key generated ({scope})"
+      "revokeConfirm": "Revoke this API Key?",
+      "revokeHint": "Clients using this key will be disconnected immediately.",
+      "revoked": "Key revoked"
     },
     "tools": {
-      "title": "Tool list",
-      "legacyNotice": "Groups are collapsed by default. Click a group header to expand its tools, or search to auto-expand matches. Agents call expand_tools(group=\"<key>\") on demand, then invoke tools directly or via call_tool.",
-      "owner": {
-        "core": "Core",
-        "plugin": "Plugin {owner}"
-      },
-      "group": {
-        "alwaysVisible": "Always visible"
-      },
+      "title": "Tool Catalog",
       "categoryDefault": "General",
       "actionCount": "{count} actions",
       "risk": {
@@ -45,42 +67,26 @@
       },
       "col": {
         "name": "Tool name",
-        "group": "Group",
-        "owner": "Source",
-        "category": "Category",
         "actions": "Actions",
+        "category": "Category",
         "description": "Description"
       },
       "coreTitle": "Always-visible tools",
-      "coreHint": "These base tools appear directly in the initial agent toolset and /mcp tools/list, and can be called directly.",
-      "groupedTitle": "Collapsed tool groups (all collapsed by default)",
+      "coreHint": "Included directly in the initial agent toolset and tools/list.",
+      "groupedTitle": "Expandable tool groups",
+      "groupsHint": "Click a group header to expand; agents call expand_tools for the group definition, then invoke tools by name.",
+      "filterAll": "All",
       "searchPlaceholder": "Search group, tool, action, or description",
+      "searchResultCount": "{count} matching tools",
+      "clearSearch": "Clear search",
+      "noResults": "No matching tools found",
+      "noResultsHint": "No groups or tools matched \"{keyword}\". Try a shorter keyword or a tool name.",
       "expandAll": "Expand all",
       "collapseAll": "Collapse all",
       "groupTagPlugin": "Plugin group",
       "groupTagFeature": "Feature group",
       "toolCount": "{count} tools",
-      "legacyTitle": "Legacy compatibility tools (collapsed by default)"
-    },
-    "groups": {
-      "title": "Expandable tool groups",
-      "notice": "expand_tools with no group lists expandable groups; group=\"all\" returns all tool definitions; group=\"core\" or \"plugin:<plugin ID>\" returns one group. Use call_tool to invoke.",
-      "col": {
-        "key": "Group key",
-        "plugin": "Plugin",
-        "toolCount": "Tools",
-        "state": "Status",
-        "summary": "Description"
-      }
-    },
-    "quick": {
-      "title": "Quick access (Claude / any MCP client)",
-      "apiKeyPlaceholder": "your API Key",
-      "toolName": "Tool name",
-      "usagePrefix": "Call",
-      "usageThen": "for all tool definitions, then",
-      "usageSuffix": "to invoke.",
-      "groupKeyPlaceholder": "group key, e.g. site or plugin:cloudflare"
+      "callLabel": "Expand command"
     }
   }
 }

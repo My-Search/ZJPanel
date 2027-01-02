@@ -39,7 +39,9 @@
     },
     "form": {
       "username": "Username",
-      "password": "Password"
+      "password": "Password",
+      "usernameRequired": "Enter a username",
+      "passwordRequired": "Enter a password"
     },
     "placeholder": {
       "username": "Enter username",
@@ -49,9 +51,7 @@
       "login": "Sign in",
       "init": "Create & sign in"
     },
-    "note": "Credentials are verified locally only. Failed attempts are rate-limited.",
     "toast": {
-      "credentialsRequired": "Please enter username and password",
       "passwordTooShort": "Password must be at least 8 characters"
     }
   }

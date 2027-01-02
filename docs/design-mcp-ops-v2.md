@@ -89,7 +89,7 @@
 3. **长任务一律 job 化**：调用立即返回 `jobId`，用 `job` action 轮询，不在 MCP 调用里同步等 5 分钟。
 4. **结果可消费**：紧凑 JSON、明确 `ok/error/hint`、列表分页、错误不截断。
 5. **默认安全**：新 Key 默认 `read`；观察模式只读；危险动作默认关闭；全量审计。
-6. **兼容旧工具**：旧工具保留为 Legacy alias，`/mcp` 继续可用，Agent 工具面只注入新工具。
+6. **单一入口**：旧版按名直调工具全部删除，不保留并行兼容入口；外部客户端与内置 Agent 统一使用域级 action 工具 + 工具组。
 7. **工具数可控**：域级 action 工具替代“一动作一工具”，给外部 MCP 留出 96 上限空间。
 
 ## 5. 方案对比
@@ -99,7 +99,7 @@
 | 工具数量 | 40 + 30~40 = 70~80，外部工具一多就超限 | 6~8 个域工具 + 少量专用工具，稳定在 30~40 |
 | 语义一致性 | 每个工具一套参数，命名容易漂移 | 同一域统一 `action`，参数和返回一致 |
 | 风险门控 | 工具级 `Mutating` 够用 | 需要支持“同一工具内分动作风险” |
-| 兼容性 | 新增为主，旧工具不动 | 旧工具保留 alias，Agent 侧隐藏 |
+| 兼容性 | 新增为主，旧工具不动 | 一次性替换旧工具并删除旧直调入口 |
 | 实现成本 | 低，2~3 周可出 MVP | 中，需要改 Tool 契约与门控，4~6 周 |
 | 长期可维护 | 工具越加越乱 | 域内扩展只加 action，不膨胀工具表 |
 
@@ -318,8 +318,7 @@
   只读语句校验（单条、白名单首关键字、写关键字扫描、Redis/Mongo 命令白名单、拦 `$out`/`$merge`），
   结果最多 200 行并在截断时置 `truncated`。写 SQL、改行、Redis/Mongo 写在 admin + confirm 下才考虑再开。
 - `cron_admin`：`list/save/delete/run`。
-- `webhook_admin`：`list/save/delete/run/logs`。
-- `notifywebhook_admin`：`send`。
+- `webhook_admin`：`list/save/delete/run/logs`（通知外发由面板「通知设置」中的 Webhook 等渠道承担，并通过 `panel_notify` 触发）。
 
 ## 7. 关键机制
 
@@ -345,8 +344,7 @@ type Tool struct {
     Owner       string
     Category    string
     Actions     map[string]ActionSpec
-    Legacy      bool
-    Mutating    bool // 保留：旧工具/单动作工具
+    Mutating    bool // 单动作工具
 }
 ```
 
@@ -390,7 +388,7 @@ type Tool struct {
 - 迁移：存量 Key 空值按 `admin` 处理，避免升级后旧客户端失效；新建 Key 默认 `read`，创建时可选。
 - `/mcp` 鉴权后把 scope 放进 request context；`mcp.Server` 读取并校验 action scope。
 - `tools/list` 的 annotations 按工具整体给：`readOnlyHint`、`destructiveHint`、`idempotentHint`；域工具混合动作时保守标记 `readOnlyHint=false`。
-- UI：`McpPage.vue` 增加 scope 列、创建时选择、工具目录按 category 分组、Legacy 标记、单工具试调用（带参数表单/JSON）。
+- UI：`McpPage.vue` 增加 scope 列、创建时选择、工具目录按 category 分组、单工具试调用（带参数表单/JSON）。
 
 ### 7.4 审计与脱敏
 
@@ -432,20 +430,20 @@ type Tool struct {
 - 插件 MCP 工具名统一为 `<插件ID>_<工具名>`；插件内部若已自带前缀（如 `cronjobs_list`）会被去重，
   避免出现 `cronjobs_cronjobs_list` 这种双前缀。
 
-### 7.7 工具数与 Legacy
+### 7.7 工具数
 
-- 新域工具注入 Agent；旧工具标 `Legacy=true`，`/mcp` 保留但 Agent 不注入。
+- 域工具、waf / host_defense 精细策略工具与插件工具均按工具组收纳，默认不出现在 `tools/list`；内置 Agent 初始工具表只保留常驻核心工具。
 - Agent 默认工具面目标 ≤ 60；外部 MCP 工具超过 40 时给出明确警告，超过 96 拒绝注入并提示精简。
-- `tools/list` 保留旧工具（兼容外部客户端），描述前缀 `[Legacy]`；新客户端用域工具。
+- `tools/list` 只保留常驻核心工具与元工具，外部客户端与内置 Agent 使用同一套工具组入口。
 
 ## 8. 代码落点
 
 | 模块 | 改动 |
 |---|---|
 | `internal/mcp/server.go` | Tool 元数据、actions、annotations、scope context、audit hook |
-| `internal/http/routes_mcp.go` | 域工具注册、Key scope 校验、审计接线、Legacy 标记 |
+| `internal/http/routes_mcp.go` | 域工具注册、Key scope 校验、审计接线 |
 | `internal/model/model.go` | `ApiKey.Scope` |
-| `internal/opsagent/tools.go` | 分动作门控、Legacy 跳过、`ToolList` 分类 |
+| `internal/opsagent/tools.go` | 分动作门控、`ToolList` 分类 |
 | `internal/opsagent/prompt.go` | 新工具名、SOP、长任务轮询规则、destructive 规则 |
 | `internal/opsagent/inspect.go` | 巡检项改用新工具，新增 `apps` 巡检 |
 | `internal/site` | 复用现有 CRUD，无需大改 |
@@ -456,33 +454,33 @@ type Tool struct {
 | `internal/backup` | 补 `JobByID`；restore 走 StartRestore |
 | `internal/waf` | 补规则 upsert 的 service 方法（当前在 handler） |
 | `internal/plugin` + `sdk/plugin` | 新注册方法、settings 保存抽 service |
-| `frontend/src/views/McpPage.vue` | scope、分类、Legacy、试调用 |
+| `frontend/src/views/McpPage.vue` | scope、分类、试调用 |
 | `README.md` | 工具清单、Key scope、能力边界 |
 
 ## 9. 兼容与迁移
 
-1. 旧工具不删除，`/mcp` 继续可用；Agent 提示词不再提旧工具。
+1. 旧版按名直调工具全部删除，`/mcp` 只保留域级 action 工具（工具组）+ 常驻核心工具。
 2. 存量 API Key 视为 `admin`；新 Key 默认 `read`，UI 明示。
 3. 旧插件 `RegisterMCPTool` 默认按 `Mutating=true` 处理；内置插件按新方法重注册。
 4. 旧会话的防御模式不变；`AllowDestructive` 默认 false，危险动作需显式开启。
 5. 发布节奏：`v1.2.0-alpha1`（契约）→ `alpha2`（app/site/cert）→ `beta`（host/firewall/backup）→ `v1.2.0`（P1）。
 
-### Legacy 工具映射
+### 旧工具迁移映射（旧工具已删除，仅作能力对照）
 
 | 旧工具 | 新入口 |
 |---|---|
 | `list_sites` / `create_proxy_site` / `toggle_site` | `site_admin.list` / `create` / `set_state` |
+| `nginx_test_reload` | `site_admin.nginx_test` / `reload` |
 | `compose_projects` / `compose_action` | `app_admin.list` / `action` |
 | `list_cert_tasks` / `run_cert_task` | `cert_admin.list` / `run` |
 | `host_list` / `host_metrics` / `host_events` / `host_check` | `host_admin.list` / `metrics` / `events` / `check` |
 | `host_firewall_status` / `host_ban_ip` / `host_unban_ip` | `firewall_admin.status` / `ban` / `unban` |
 | `list_port_forwards` / `create_port_forward` / `toggle_port_forward` / `delete_port_forward` | `portforward_admin.*` |
-| `security_overview` / `security_events` / `security_block_ip` / `security_unblock_ip` | `security_admin.*` |
-| `waf_stats` / `waf_recent_hits` | `waf_admin.stats` / `hits` |
+| `security_overview` / `security_events` / `security_block_ip` / `security_unblock_ip` | `firewall_admin.security_overview` / `security_events` / `security_block` / `security_unblock` |
+| `waf_stats` / `waf_recent_hits` | `firewall_admin.waf_stats` / `waf_hits`（精细策略见 `waf` 组） |
 | `backup_items` / `backup_list` / `backup_create` / `backup_status` / `backup_schedule` | `backup_admin.*` |
-| `list_containers` / `container_action` / `container_recent_logs` | `docker_admin.containers` / `action` / `logs` |
-| `panel_notify` | `notify_admin.send`（保留别名） |
-| `update_check` | `panel_admin.update_check` |
+| `list_containers` / `container_action` / `container_recent_logs` | `app_admin.container_list` / `container_action` / `container_logs` |
+| `panel_notify` / `update_check` | 保留为常驻核心工具（无域级替代） |
 
 ## 10. 验收标准
 
@@ -500,7 +498,7 @@ type Tool struct {
 - observe 模式只能调 read action，write/destructive 会被拒绝；confirm 模式挂起并可拒绝；auto 模式 destructive 默认拒绝。
 - 每次调用有 AuditLog；密码/私钥/Token 不出现在日志与工具结果。
 - 插件 `cronjobs_run`/`trigger_webhook` 在 observe 模式被拦截。
-- 工具数 ≤ 60；`tools/list` 带 annotations；Legacy 工具有标记。
+- 工具数 ≤ 60；`tools/list` 带 annotations。
 - 长任务不阻塞 MCP 调用；job 可轮询；错误尾部不丢。
 - 单测覆盖：action 校验、门控矩阵、scope、审计脱敏、分页；集成覆盖 5 条主链。
 
@@ -509,7 +507,7 @@ type Tool struct {
 | 阶段 | 内容 | 工作量 |
 |---|---|---|
 | Phase 0 | Tool 契约、分动作门控、Key scope、审计、结果规范 | 3~5 人日 |
-| Phase 1 (P0) | app/site/cert/host/firewall/backup/portforward + Legacy 隐藏 | 8~12 人日 |
+| Phase 1 (P0) | app/site/cert/host/firewall/backup/portforward + 旧直调工具删除 | 8~12 人日 |
 | Phase 2 (P1) | docker/security/WAF/nginx/file/plugin/notify/panel | 8~10 人日 |
 | Phase 3 (P2) | db/cron/webhook、统一 job、requestId 幂等、MCP 调试台 | 5~8 人日 |
 
@@ -524,9 +522,9 @@ type Tool struct {
 | HTTP handler 逻辑抽 service 时行为漂移 | 先抽 service，HTTP 改薄，跑现有测试 + 手测 |
 | 域工具 action 太多，模型选错 | action enum + 每 action 描述 + 必填校验 + 错误提示可用 action |
 | destructive 误操作 | admin scope + confirm + allowDestructive + 审计 + 可回滚动作优先 |
-| 工具数/外部工具超限 | Agent 隐藏 Legacy；外部工具上限 40/96 双阈值 |
+| 工具数/外部工具超限 | 域工具与插件统一按组收纳；外部工具上限 40/96 双阈值 |
 | 测试覆盖低（63 文件仅 4 测试） | 新增门控/审计/scope 单测，5 条主链集成测试 |
-| 旧客户端依赖旧工具 | 旧工具保留 alias，`/mcp` 不删 |
+| 旧客户端依赖旧工具 | 直接删除旧直调工具，客户端迁移到域级 action 工具 |
 | Key 升级后旧客户端失效 | 存量 Key 按 admin 处理 |
 
 ## 13. 需要评审拍板的点

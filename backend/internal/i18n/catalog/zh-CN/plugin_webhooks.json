@@ -26,5 +26,9 @@
   "plugin.webhooks.notify.skipped_queue_full": "[面板] 排队已满（最多 {max} 个），本次触发按「跳过」策略忽略",
   "plugin.webhooks.notify.timeout": "[面板] 执行超时，已中断: {detail}",
   "plugin.webhooks.notify.exec_failed": "[面板] 执行失败: {detail}",
-  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\n时间: {startAt}\n退出码: {exitCode}\n\n--- 任务结果 ---\n{output}"
+  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\n时间: {startAt}\n退出码: {exitCode}\n\n--- 任务结果 ---\n{output}",
+  "plugin.webhooks.notifyTypes.job_failed.title": "Webhook 执行失败",
+  "plugin.webhooks.notifyTypes.job_failed.description": "Webhook 触发后任务失败或超时时通知",
+  "plugin.webhooks.notifyTypes.job_succeeded.title": "Webhook 执行成功",
+  "plugin.webhooks.notifyTypes.job_succeeded.description": "Webhook 触发后全部任务成功时通知"
 }

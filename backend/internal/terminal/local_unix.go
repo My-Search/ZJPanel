@@ -8,6 +8,8 @@ import (
 	"os/exec"
 
 	"github.com/creack/pty"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // ptyHandle 统一 SSH 通道与本地 PTY 的操作接口。
@@ -23,7 +25,7 @@ func newLocalPty(cols, rows int, onOutput func([]byte), onClose func()) (ptyHand
 	if _, err := os.Stat(shell); err != nil {
 		shell = "/bin/sh"
 	}
-	cmd := exec.Command(shell)
+	cmd := pkg.Command(shell)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "LANG=C.UTF-8")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(orDefault(cols, 80)), Rows: uint16(orDefault(rows, 24))})
 	if err != nil {

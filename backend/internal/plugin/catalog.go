@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -72,14 +73,38 @@ func parseCatalog(data []byte) ([]CatalogEntry, error) {
 	if err := json.Unmarshal(env.Payload, &entries); err != nil {
 		return nil, err
 	}
+	if err := validateCatalogEntries(entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func validateCatalogEntries(entries []CatalogEntry) error {
 	seen := map[string]bool{}
 	for _, e := range entries {
-		if !ValidID(e.ID) || seen[e.ID] || !strings.HasSuffix(e.File, ".zip") || path.Base(e.File) != e.File || strings.ContainsAny(e.File, "\\:?#%") || len(e.SHA256) != 64 {
-			return nil, fmt.Errorf("catalog entry: %s", e.ID)
+		if !ValidID(e.ID) || seen[e.ID] || !strings.HasSuffix(e.File, ".zip") || path.Base(e.File) != e.File || strings.ContainsAny(e.File, "\\:?#%") || len(e.SHA256) != 64 || !semver.IsValid(version(e.Version)) {
+			return fmt.Errorf("catalog entry: %s", e.ID)
 		}
 		seen[e.ID] = true
 	}
-	return entries, nil
+	return nil
+}
+
+// mergeCatalog 按插件 ID 增量替换或追加条目，保留目录里其它已发布的插件，实现单独发版。
+func mergeCatalog(existing, updates []CatalogEntry) []CatalogEntry {
+	byID := map[string]CatalogEntry{}
+	for _, e := range existing {
+		byID[e.ID] = e
+	}
+	for _, e := range updates {
+		byID[e.ID] = e
+	}
+	out := make([]CatalogEntry, 0, len(byID))
+	for _, e := range byID {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 func CatalogConfigured() bool { return os.Getenv(catalogURL) != "" && os.Getenv(catalogKey) != "" }
 func download(ctx context.Context, file string, limit int64) ([]byte, error) {

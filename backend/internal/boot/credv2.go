@@ -115,10 +115,9 @@ func migrateCredentialV2(db *gorm.DB, box *pkg.SecretBox, dataDir string) {
 		}
 	}
 
-	// 插件 password 类型设置项（webhooks.smtp_pass / notify-webhook.secret）
+	// 插件 password 类型设置项（webhooks.smtp_pass）
 	for _, ps := range []struct{ pluginID, key string }{
 		{"webhooks", "smtp_pass"},
-		{"notify-webhook", "secret"},
 	} {
 		var rec model.PluginSetting
 		if err := db.Where("plugin_id = ? AND key = ?", ps.pluginID, ps.key).First(&rec).Error; err == nil &&

@@ -3,7 +3,6 @@ package targets
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -215,7 +214,7 @@ func RegisterBuiltins(r *TargetRegistry, cfg *pkg.Config, reloadFn func() (strin
 				return fmt.Sprintf("已在 %s 执行命令: %s", sshHostLabel(client), strings.TrimSpace(out)), nil
 			}
 			// 留空：在面板所在主机用 sh -c 执行
-			cmd := exec.Command("sh", "-c", script)
+			cmd := pkg.Command("sh", "-c", script)
 			cmd.Env = append(os.Environ(), envs...)
 			out, err := cmd.CombinedOutput()
 			if err != nil {

@@ -6,8 +6,7 @@
       "maintenance": "Maintenance page template",
       "password": "Account security",
       "audit": "Audit log",
-      "backup": "Backup & restore",
-      "sitecheck": "Site checks"
+      "backup": "Backup & restore"
     },
     "sitecheck": {
       "title": "Site checks",
@@ -24,6 +23,13 @@
       "hint": "Applies to all WAF logs (inline protection log and access log matches). Expired logs are removed automatically. Default: 7 days.",
       "saved": "Log retention saved",
       "invalid": "Log retention must be an integer between 1 and 365 days"
+    },
+    "pluginAutoUpdate": {
+      "title": "Plugin updates",
+      "label": "Auto-update plugins",
+      "hint": "Enabled by default. Periodically checks the signed plugin catalog or GitHub Releases and upgrades approved external plugins whose permissions have not increased. Versions requesting new permissions still require manual review on the Plugins page. Built-in plugins update with the panel.",
+      "saved": "Plugin auto-update setting saved",
+      "saveFailed": "Failed to save plugin auto-update setting"
     },
     "entry": {
       "title": "Secure entry",

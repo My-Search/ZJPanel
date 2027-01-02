@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 const tableName = "zjpanel"
@@ -25,7 +27,7 @@ type banElem struct {
 }
 
 func nftRun(args ...string) (string, error) {
-	out, err := exec.Command("nft", args...).CombinedOutput()
+	out, err := pkg.Command("nft", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -89,7 +91,7 @@ func validateScript(script string) error {
 		return err
 	}
 	defer os.Remove(name)
-	if out, err := exec.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
+	if out, err := pkg.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -132,10 +134,10 @@ func SyncPFAllow(script string) error {
 		return err
 	}
 	defer os.Remove(name)
-	if out, err := exec.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
+	if out, err := pkg.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("pf_allow 校验失败: %s", strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command("nft", "-f", name).CombinedOutput(); err != nil {
+	if out, err := pkg.Command("nft", "-f", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("pf_allow 应用失败: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -163,10 +165,10 @@ func applyScript(script string) error {
 		return err
 	}
 	defer os.Remove(name)
-	if out, err := exec.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
+	if out, err := pkg.Command("nft", "-c", "-f", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("规则校验失败: %s", strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command("nft", "-f", name).CombinedOutput(); err != nil {
+	if out, err := pkg.Command("nft", "-f", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("规则应用失败: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -278,7 +280,7 @@ func writeBans(bans []banElem) error {
 		return err
 	}
 	defer os.Remove(name)
-	out, err := exec.Command("nft", "-f", name).CombinedOutput()
+	out, err := pkg.Command("nft", "-f", name).CombinedOutput()
 	if err != nil {
 		// 元素已存在不算失败（并发封禁/重复回填）。
 		if strings.Contains(string(out), "already exists") || strings.Contains(string(out), "File exists") {
@@ -480,7 +482,7 @@ type fwInfo struct {
 }
 
 func detectFirewall() fwInfo {
-	if out, err := exec.Command("nft", "list", "ruleset").Output(); err == nil {
+	if out, err := pkg.Command("nft", "list", "ruleset").Output(); err == nil {
 		rules := 0
 		for _, line := range strings.Split(string(out), "\n") {
 			t := strings.TrimSpace(line)
@@ -490,7 +492,7 @@ func detectFirewall() fwInfo {
 		}
 		return fwInfo{Backend: "nftables", Active: rules > 0, Rules: rules}
 	}
-	if out, err := exec.Command("ufw", "status").Output(); err == nil {
+	if out, err := pkg.Command("ufw", "status").Output(); err == nil {
 		active := strings.Contains(string(out), "Status: active")
 		r := 0
 		if active {
@@ -501,10 +503,10 @@ func detectFirewall() fwInfo {
 		}
 		return fwInfo{Backend: "ufw", Active: active, Rules: r}
 	}
-	if out, err := exec.Command("firewall-cmd", "--state").Output(); err == nil && strings.Contains(string(out), "running") {
+	if out, err := pkg.Command("firewall-cmd", "--state").Output(); err == nil && strings.Contains(string(out), "running") {
 		return fwInfo{Backend: "firewalld", Active: true}
 	}
-	if out, err := exec.Command("iptables", "-S").Output(); err == nil {
+	if out, err := pkg.Command("iptables", "-S").Output(); err == nil {
 		rules := 0
 		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			if strings.HasPrefix(l, "-A ") {
@@ -518,18 +520,18 @@ func detectFirewall() fwInfo {
 
 // systemConflict 判断是否存在会压过面板 accept 的系统级默认拒绝。
 func systemConflict() (bool, string) {
-	if out, err := exec.Command("ufw", "status").Output(); err == nil && strings.Contains(string(out), "Status: active") {
+	if out, err := pkg.Command("ufw", "status").Output(); err == nil && strings.Contains(string(out), "Status: active") {
 		return true, "ufw 正在生效"
 	}
-	if out, err := exec.Command("systemctl", "is-active", "firewalld").Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
+	if out, err := pkg.Command("systemctl", "is-active", "firewalld").Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
 		return true, "firewalld 正在运行"
 	}
-	if out, err := exec.Command("nft", "list", "ruleset").Output(); err == nil {
+	if out, err := pkg.Command("nft", "list", "ruleset").Output(); err == nil {
 		if conflict, detail := nftInputDropConflict(string(out)); conflict {
 			return true, detail
 		}
 	}
-	if out, err := exec.Command("iptables", "-S").Output(); err == nil {
+	if out, err := pkg.Command("iptables", "-S").Output(); err == nil {
 		if strings.Contains(string(out), "-P INPUT DROP") {
 			return true, "iptables INPUT 默认策略为 DROP"
 		}
@@ -567,16 +569,16 @@ func nftInputDropConflict(ruleset string) (bool, string) {
 
 // systemRulesSummary 系统防火墙只读摘要（供 UI 展示，不参与面板规则计算）。
 func systemRulesSummary() []string {
-	if out, err := exec.Command("ufw", "status", "numbered").Output(); err == nil && strings.Contains(string(out), "Status: active") {
+	if out, err := pkg.Command("ufw", "status", "numbered").Output(); err == nil && strings.Contains(string(out), "Status: active") {
 		return limitedLines(string(out), 40)
 	}
-	if out, err := exec.Command("firewall-cmd", "--list-all").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+	if out, err := pkg.Command("firewall-cmd", "--list-all").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 		return limitedLines(string(out), 40)
 	}
-	if out, err := exec.Command("nft", "list", "ruleset").Output(); err == nil {
+	if out, err := pkg.Command("nft", "list", "ruleset").Output(); err == nil {
 		return nftRulesSummary(string(out), 60)
 	}
-	if out, err := exec.Command("iptables", "-S").Output(); err == nil {
+	if out, err := pkg.Command("iptables", "-S").Output(); err == nil {
 		return limitedLines(string(out), 60)
 	}
 	return nil

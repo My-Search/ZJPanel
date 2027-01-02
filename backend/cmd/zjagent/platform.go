@@ -12,13 +12,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // ---- 路径 ----
@@ -113,7 +114,7 @@ func agentCaps() []string {
 	// 不再要求目标机开放 SSH 或配置凭据；旧 Agent 没有该能力位，面板会提示升级。
 	switch runtime.GOOS {
 	case "linux":
-		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "defense", "defense_v2", "audit", "firewall", "firewall_v2", "firewall_v3", "portfwd", "relay", "tunnel", "shell"}
+		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "defense", "defense_v2", "honeypot", "audit", "firewall", "firewall_v2", "firewall_v3", "portfwd", "relay", "tunnel", "shell"}
 	case "windows":
 		return []string{"metrics", "processes", "transfer", "transferdir", "browse", "fsresolve", "fsread", "fsreadwin", "fswrite", "fsmanage", "exec", "upgrade", "portfwd", "relay", "tunnel", "shell"}
 	default:
@@ -278,12 +279,12 @@ func scheduleServiceRestart(newBin string) {
 	case "linux":
 		go func() {
 			time.Sleep(2 * time.Second)
-			_ = exec.Command("systemctl", "restart", "zjagent").Run()
+			_ = pkg.Command("systemctl", "restart", "zjagent").Run()
 		}()
 	case "darwin":
 		go func() {
 			time.Sleep(2 * time.Second)
-			_ = exec.Command("launchctl", "kickstart", "-k", "system/com.zjpanel.zjagent").Run()
+			_ = pkg.Command("launchctl", "kickstart", "-k", "system/com.zjpanel.zjagent").Run()
 		}()
 	case "windows":
 		writeAndLaunchPowerShell(fmt.Sprintf(`
@@ -378,7 +379,7 @@ if ((Get-Service zjagent -ErrorAction SilentlyContinue).Status -ne 'Running') {
 	if err := os.WriteFile(helper, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("写入升级辅助脚本失败: %w", err)
 	}
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive",
+	cmd := pkg.Command("powershell.exe", "-NoProfile", "-NonInteractive",
 		"-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", helper)
 	cmd.Stdout, cmd.Stderr = nil, nil
 	if err := cmd.Start(); err != nil {
@@ -396,7 +397,7 @@ func writeAndLaunchPowerShell(body string) {
 		logf("写入升级辅助脚本失败: %v", err)
 		return
 	}
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper)
+	cmd := pkg.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	_ = cmd.Start()
@@ -432,7 +433,7 @@ launchctl bootout system/com.zjpanel.zjagent >/dev/null 2>&1 || true
 `, state)
 		go func() {
 			time.Sleep(2 * time.Second)
-			_ = exec.Command("sh", "-c", script).Run()
+			_ = pkg.Command("sh", "-c", script).Run()
 		}()
 	default:
 		state := ""
@@ -451,7 +452,7 @@ systemctl stop zjagent >/dev/null 2>&1 || true
 `, state)
 		go func() {
 			time.Sleep(2 * time.Second)
-			_ = exec.Command("sh", "-c", script).Run()
+			_ = pkg.Command("sh", "-c", script).Run()
 		}()
 	}
 }
@@ -462,7 +463,7 @@ func writeAndLaunchWindowsHelper(body string) {
 		logf("写入卸载/升级辅助脚本失败: %v", err)
 		return
 	}
-	cmd := exec.Command("cmd.exe", "/c", helper)
+	cmd := pkg.Command("cmd.exe", "/c", helper)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	_ = cmd.Start()

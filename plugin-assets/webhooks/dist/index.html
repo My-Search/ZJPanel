@@ -10,10 +10,12 @@
     --bg: #f5f7fa; --card: #ffffff; --border: #e5e7eb; --text: #1f1f1f;
     --dim: #6b7280; --primary: #1677ff; --primary-weak: #e6f0ff;
     --green: #52c41a; --red: #ff4d4f; --orange: #fa8c16; --radius: 10px;
+    --sb-thumb: rgba(15,23,42,.24); --sb-thumb-hover: rgba(15,23,42,.45);
   }
   html[data-theme='dark'] {
     --bg: #141414; --card: #1f1f1f; --border: #333; --text: #e6e6e6;
     --dim: #8c8c8c; --primary: #1677ff; --primary-weak: #16243f;
+    --sb-thumb: rgba(255,255,255,.2); --sb-thumb-hover: rgba(255,255,255,.38);
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -45,7 +47,24 @@
   table.logs { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
   table.logs th, table.logs td { border-top: 1px solid var(--border); padding: 6px 8px; text-align: left; }
   .ok { color: var(--green); } .fail { color: var(--red); }
-  .log-pre { background: #111; color: #0f0; padding: 10px; border-radius: 6px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto; margin-top: 8px; }
+  .log-pre {
+    background: #111; color: #0f0; padding: 10px; border-radius: 6px; font-size: 12px; line-height: 1.5;
+    white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto; margin-top: 8px;
+    --sb-thumb: rgba(255,255,255,.26); --sb-thumb-hover: rgba(255,255,255,.48);
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    .modal, .task-logs, .log-pre { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }
+  }
+  .modal::-webkit-scrollbar, .task-logs::-webkit-scrollbar, .log-pre::-webkit-scrollbar { width: 10px; height: 10px; }
+  .modal::-webkit-scrollbar-track, .task-logs::-webkit-scrollbar-track, .log-pre::-webkit-scrollbar-track { background: transparent; }
+  .modal::-webkit-scrollbar-thumb, .task-logs::-webkit-scrollbar-thumb, .log-pre::-webkit-scrollbar-thumb {
+    background: var(--sb-thumb); border-radius: 999px; border: 2px solid transparent; background-clip: content-box;
+  }
+  .modal::-webkit-scrollbar-thumb:hover, .task-logs::-webkit-scrollbar-thumb:hover, .log-pre::-webkit-scrollbar-thumb:hover {
+    background: var(--sb-thumb-hover); border: 2px solid transparent; background-clip: content-box;
+  }
+  .modal::-webkit-scrollbar-button, .task-logs::-webkit-scrollbar-button, .log-pre::-webkit-scrollbar-button { display: none; }
+  .modal::-webkit-scrollbar-corner, .task-logs::-webkit-scrollbar-corner, .log-pre::-webkit-scrollbar-corner { background: transparent; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
   @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
   label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 3px; }
@@ -84,13 +103,29 @@
   .task-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
   .task-grid .full { grid-column: 1 / -1; }
   @media (max-width: 560px) { .task-grid { grid-template-columns: 1fr; } }
-  .task-logs { display: flex; flex-direction: column; gap: 10px; max-height: 56vh; overflow: auto; }
-  .task-log { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-  .task-log-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .task-logs { display: flex; flex-direction: column; gap: 10px; }
+  .task-log { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .task-log-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;
+    padding: 8px 10px; border: 0; background: transparent; color: var(--text);
+    font: inherit; font-size: 12px; text-align: left;
+  }
+  .task-log-head:not(:disabled) { cursor: pointer; }
+  .task-log-head:not(:disabled):hover { background: rgba(127,127,127,.09); }
+  .task-log-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+  .task-log-chevron {
+    flex: none; width: 6px; height: 6px; margin: 0 2px;
+    border-right: 1.5px solid var(--dim); border-bottom: 1.5px solid var(--dim);
+    transform: rotate(-45deg); transition: transform .15s ease;
+  }
+  .task-log.expanded .task-log-chevron { transform: rotate(45deg); }
+  .task-logs:not(.multi) .task-log-chevron { display: none; }
   .task-log-name { font-weight: 600; }
   .task-log-meta { color: var(--dim); }
-  .task-log .log-pre { min-height: 90px; max-height: 240px; margin-top: 6px; }
+  .task-log .log-pre { margin: 0 10px 10px; max-height: none; overflow: visible; }
   .task-log .log-pre:empty { display: none; }
+  .task-logs.multi .task-log .log-pre { display: none; }
+  .task-logs.multi .task-log.expanded .log-pre { display: block; max-height: min(45vh, 340px); overflow: auto; }
   .log-message { padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 13px; }
 </style>
 </head>
@@ -122,7 +157,6 @@
     <h3 id="editorTitle" data-i18n="webhook.editor.newTitle">新建 Hook</h3>
     <div class="form-grid">
       <div><label data-i18n="webhook.editor.idLabel">ID（URL 标识，小写字母/数字/短横线）</label><input id="f_id" placeholder="agentswork"></div>
-      <div><label data-i18n="webhook.editor.mailLabel">通知邮箱（可选）</label><input id="f_mail" placeholder="me@example.com"></div>
       <div style="grid-column:1/-1">
         <label data-i18n="webhook.editor.tasksLabel">并行任务</label>
         <div class="tasks-head">
@@ -217,6 +251,7 @@ let logsCache = {};
 let editorTasks = [];
 let live = null;
 const taskPanels = new Map();
+let expandedTaskId = null;
 
 function hostLabel(id) {
   const h = hosts.find(x => x.id === id);
@@ -306,7 +341,7 @@ function render() {
       </div>
       <div class="meta">${t('webhook.meta.tasks')}${tasks.length} · ${t('webhook.meta.successMode')}${successModeShort(successModeOf(h))}
         · ${t('webhook.meta.onBusy')}${onBusyShort(h)}
-        ${h.notifyMail ? ' · ' + t('webhook.meta.notify') + esc(h.notifyMail) : ''}</div>
+      </div>
       <div class="task-preview">${taskLines || '<div class="task-line"><span class="task-info">' + t('webhook.editor.tasksEmpty') + '</span></div>'}</div>
       <div class="url-box">
         <code>POST /api/pub/plugin/webhooks/hook/${esc(h.id)}</code>
@@ -404,7 +439,7 @@ function openEditor(id) {
   const h = hooks.find(x => x.id === id) || {};
   $('#editorTitle').textContent = id ? t('webhook.editor.editTitle', { id: id }) : t('webhook.editor.newTitle');
   $('#f_id').value = h.id || ''; $('#f_id').disabled = !!id;
-  $('#f_mail').value = h.notifyMail || ''; $('#f_secret').value = '';
+  $('#f_secret').value = '';
   $('#f_enabled').checked = id ? !!h.enabled : true;
   $('#f_onbusy').value = ['replace', 'skip', 'queue'].includes(h.onBusy) ? h.onBusy : 'replace';
   $('#f_successmode').value = successModeOf(h);
@@ -431,7 +466,6 @@ async function saveHook() {
       sshHostId: Number(x.sshHostId) || 0,
     })),
     successMode: $('#f_successmode').value,
-    notifyMail: $('#f_mail').value.trim(),
     secret: $('#f_secret').value.trim(), enabled: $('#f_enabled').checked,
     onBusy: $('#f_onbusy').value,
   };
@@ -518,6 +552,7 @@ function openLogByIndex(id, i) {
   setLogHead(id, l.successMode, l.startAt);
   setLogStatus(l.status || (l.exitCode === 0 ? 'success' : 'failed'), l.exitCode);
   $('#logDur').textContent = l.durationMs ? t('webhook.log.duration', { duration: fmtDur(l.durationMs) }) : '';
+  resetTaskPanels();
   renderRun(l);
 }
 
@@ -525,31 +560,66 @@ function openLogByIndex(id, i) {
 
 function resetTaskPanels() {
   taskPanels.clear();
-  $('#taskLogs').innerHTML = '';
+  expandedTaskId = null;
+  const box = $('#taskLogs');
+  box.innerHTML = '';
+  box.classList.remove('multi');
+  const modal = $('#logMask .modal');
+  if (modal) modal.scrollTop = 0;
   $('#logMessage').hidden = true;
   $('#logMessage').textContent = '';
+}
+function syncTaskLayout() {
+  const box = $('#taskLogs');
+  const multi = taskPanels.size > 1;
+  const wasMulti = box.classList.contains('multi');
+  box.classList.toggle('multi', multi);
+  if (!multi || !wasMulti) expandedTaskId = null;
+  taskPanels.forEach((p, taskId) => {
+    const expanded = !multi || expandedTaskId === taskId;
+    p.el.classList.toggle('expanded', expanded);
+    p.head.disabled = !multi;
+    if (multi) p.head.setAttribute('aria-expanded', String(expanded));
+    else p.head.removeAttribute('aria-expanded');
+  });
+}
+function toggleTaskPanel(taskId) {
+  if (taskPanels.size <= 1) return;
+  expandedTaskId = expandedTaskId === taskId ? null : taskId;
+  taskPanels.forEach((p, id) => {
+    const expanded = expandedTaskId === id;
+    p.el.classList.toggle('expanded', expanded);
+    p.head.setAttribute('aria-expanded', String(expanded));
+  });
+  const p = taskPanels.get(expandedTaskId);
+  if (p) p.pre.scrollTop = isActiveStatus(p.status) ? p.pre.scrollHeight : 0;
 }
 function ensureTaskPanel(taskId, meta) {
   let p = taskPanels.get(taskId);
   if (!p) {
     const el = document.createElement('div');
     el.className = 'task-log';
-    el.innerHTML = '<div class="task-log-head"><span class="task-log-name"></span><span class="task-badge badge"></span><span class="task-log-meta"></span></div><pre class="log-pre live"></pre>';
+    el.innerHTML = '<button type="button" class="task-log-head"><span class="task-log-chevron" aria-hidden="true"></span><span class="task-log-name"></span><span class="task-badge badge"></span><span class="task-log-meta"></span></button><pre class="log-pre live"></pre>';
+    const head = el.querySelector('.task-log-head');
+    head.addEventListener('click', () => toggleTaskPanel(taskId));
     $('#taskLogs').appendChild(el);
     p = {
-      el,
+      el, head,
       name: el.querySelector('.task-log-name'),
       badge: el.querySelector('.task-badge'),
       meta: el.querySelector('.task-log-meta'),
       pre: el.querySelector('.log-pre'),
+      status: 'running',
     };
     taskPanels.set(taskId, p);
+    syncTaskLayout();
   }
   if (meta) updateTaskPanel(p, meta);
   return p;
 }
 function updateTaskPanel(p, meta) {
   const st = STATUS_TOKENS.includes(meta.status || 'running') ? (meta.status || 'running') : 'running';
+  p.status = st;
   p.name.textContent = meta.name || meta.taskId || '';
   p.badge.className = 'task-badge badge ' + st;
   p.badge.textContent = statusText(st);
@@ -559,18 +629,32 @@ function updateTaskPanel(p, meta) {
   if (!isActiveStatus(st) && meta.exitCode != null && meta.exitCode >= 0) parts.push(t('webhook.log.exitCode', { code: meta.exitCode }).replace(/^ · /, ''));
   p.meta.textContent = parts.join(' · ');
 }
-function renderRun(run) {
-  resetTaskPanels();
+function setTaskOutput(p, out, follow) {
+  if (p.pre.textContent === out) return;
+  const modal = $('#logMask .modal');
+  const stickPre = p.el.classList.contains('expanded') && nearBottom(p.pre);
+  p.pre.textContent = out;
+  if (stickPre) p.pre.scrollTop = p.pre.scrollHeight;
+  if (follow) modal.scrollTop = modal.scrollHeight;
+}
+function renderRun(run, follow) {
+  const modal = $('#logMask .modal');
+  const stickModal = !!follow && nearBottom(modal);
   const tasks = Array.isArray(run.tasks) ? run.tasks : [];
-  if (!tasks.length && run.message) {
-    $('#logMessage').hidden = false;
-    $('#logMessage').textContent = run.message;
-  }
+  const message = !tasks.length && run.message ? run.message : '';
+  $('#logMessage').hidden = !message;
+  $('#logMessage').textContent = message;
+  const seen = new Set();
   tasks.forEach(x => {
+    seen.add(x.taskId);
     const p = ensureTaskPanel(x.taskId, x);
-    const out = x.output || '';
-    if (p.pre.textContent !== out) p.pre.textContent = out;
+    setTaskOutput(p, x.output || '', stickModal);
   });
+  taskPanels.forEach((p, taskId) => {
+    if (!seen.has(taskId)) { p.el.remove(); taskPanels.delete(taskId); }
+  });
+  syncTaskLayout();
+  if (stickModal) modal.scrollTop = modal.scrollHeight;
 }
 function setLogHead(hookId, successMode, startAt) {
   $('#logTitle').textContent = t('webhook.log.titleName', { id: hookId });
@@ -594,9 +678,12 @@ function nearBottom(pre) { return pre.scrollHeight - pre.scrollTop - pre.clientH
 function appendTaskLog(taskId, text) {
   if (!text) return;
   const p = ensureTaskPanel(taskId);
-  const stick = nearBottom(p.pre);
+  const modal = $('#logMask .modal');
+  const stickModal = nearBottom(modal);
+  const stickPre = p.el.classList.contains('expanded') && nearBottom(p.pre);
   p.pre.appendChild(document.createTextNode(text));
-  if (stick) p.pre.scrollTop = p.pre.scrollHeight;
+  if (stickPre) p.pre.scrollTop = p.pre.scrollHeight;
+  if (stickModal) modal.scrollTop = modal.scrollHeight;
 }
 
 function openLiveRun(runId, hookId, startAt, status, successMode) {
@@ -661,7 +748,7 @@ function startPolling(w, hint) {
       if (r.error) {
         $('#logHint').textContent = r.error;
       } else {
-        renderRun(r);
+        renderRun(r, live === w);
         if (!isActiveStatus(r.status)) {
           setLogStatus(r.status, r.exitCode);
           finishLive(w, r);

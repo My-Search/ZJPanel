@@ -34,6 +34,7 @@ func (p *Plugin) Meta() sdk.Meta {
 		ID:      "browser",
 		Name:    "Agent浏览器",
 		Version: "0.1.1",
+		Icon:    "global",
 		Description: "Agent浏览器：面板自带的无头 Chromium，AI 运维智能体通过 browser_admin MCP 工具打开网页、" +
 			"读取页面快照、点击/输入/滚动、执行 JS 与截图；插件页可实时查看标签页、画面与操作时间线。" +
 			"不依赖外部浏览器或浏览器扩展，容器镜像内已内置 Chromium。",

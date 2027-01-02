@@ -27,7 +27,6 @@ type agentTool struct {
 	Actions     map[string]mcp.ActionSpec
 	Category    string
 	Group       string // 收纳组 key（plugin:<id>）；空 = 核心工具
-	Legacy      bool
 	Builtin     bool   // memory_* / host_exec
 	Source      string // builtin | panel | ext（空按 panel 处理，兼容旧调用）
 	Server      string // 外部工具所属 Server（Source=ext）
@@ -45,9 +44,6 @@ const backgroundBlocked = "（后台任务（巡检/事件）默认禁止外部 
 func (s *Service) buildToolset(mode string, allowSSH, background bool) []agentTool {
 	var out []agentTool
 	for _, t := range s.reg.List() {
-		if t.Legacy {
-			continue // 旧工具仅保留 /mcp 兼容入口，不再注入 Agent，避免工具表膨胀
-		}
 		if t.AgentBuiltin {
 			continue // 内建能力的对外 MCP 注册项；内置 Agent 用下面追加的会话级实现
 		}
@@ -322,9 +318,6 @@ func (s *Service) dispatchRich(ctx context.Context, sess *model.OpsAgentSession,
 		// 走到这里说明当前环境缺少对应能力（如外部 MCP 未初始化）。
 		return toolOutcome{Failed: true, Text: "错误: 工具 " + call.Name + " 当前不可用"}
 	}
-	if tool.Legacy {
-		return toolOutcome{Text: "该工具已废弃，请改用对应的域工具（如 site_admin/app_admin/host_admin）"}
-	}
 	return s.executePanelTool(ctx, sess, tool, toolArgs, "")
 }
 
@@ -501,7 +494,7 @@ func lookupTool(s *Service, name string) *agentTool {
 func agentToolOf(t *mcp.Tool) agentTool {
 	return agentTool{
 		Name: t.Name, Desc: t.Description, Schema: normalizeSchema(t.InputSchema),
-		Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy,
+		Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category,
 		Source: "panel", Group: t.Group,
 	}
 }
@@ -528,7 +521,7 @@ func (s *Service) buildToolsetUnfiltered() []agentTool {
 		}
 		out = append(out, agentTool{
 			Name: t.Name, Desc: t.Description, Schema: t.InputSchema,
-			Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Legacy: t.Legacy, Source: "panel",
+			Mutating: t.Mutating, Destructive: t.Destructive, Actions: t.Actions, Category: t.Category, Source: "panel",
 			Group: t.Group,
 		})
 	}
@@ -572,7 +565,6 @@ type ToolInfo struct {
 	Server   string                    `json:"server,omitempty"`
 	Category string                    `json:"category,omitempty"`
 	Actions  map[string]mcp.ActionSpec `json:"actions,omitempty"`
-	Legacy   bool                      `json:"legacy,omitempty"`
 }
 
 // ToolList 返回某会话（或某防御模式草稿）当前可用的工具清单。
@@ -601,7 +593,7 @@ func (s *Service) ToolList(sessionID uint, mode string) ([]ToolInfo, error) {
 		}
 		out = append(out, ToolInfo{
 			Name: t.Name, Desc: t.Desc, Mutating: t.Mutating, Builtin: t.Builtin,
-			Source: src, Server: t.Server, Category: t.Category, Actions: t.Actions, Legacy: t.Legacy,
+			Source: src, Server: t.Server, Category: t.Category, Actions: t.Actions,
 		})
 	}
 	return out, nil

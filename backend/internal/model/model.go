@@ -346,6 +346,7 @@ type PluginRecord struct {
 	ApprovedDigest string    `gorm:"size:64" json:"-"` // 授权绑定整个插件包，旧安装默认未授权
 	PackageDigest  string    `gorm:"size:64" json:"-"` // 最近一次成功安装的包，崩溃恢复用
 	Source         string    `json:"source"`           // zip / github / catalog
+	SourceURL      string    `gorm:"size:512" json:"sourceUrl,omitempty"` // github 来源地址，用于检查 Release 更新
 	Verified       bool      `json:"-"`                // 当前摘要已通过初始化和挂载
 	FallbackID     uint      `json:"-"`                // 待验证升级的恢复点
 	ManualRestart  bool      `json:"-"`                // 旧记录默认自动恢复

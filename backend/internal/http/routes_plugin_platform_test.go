@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -141,4 +142,51 @@ func TestPluginApprovalRoutes(t *testing.T) {
 	if err := db.Model(&model.AuditLog{}).Where("action IN ?", []string{"plugin.approve", "plugin.revoke"}).Count(&count).Error; err != nil || count != 2 {
 		t.Fatal("缺少授权或撤销审计", err)
 	}
+}
+
+func TestPluginAutoUpdateSettingRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := db.AutoMigrate(&model.Setting{}, &model.AuditLog{}); err != nil {
+		t.Fatal(err)
+	}
+	auth := middleware.NewAuth(func(uint) (string, bool) { return pkg.PwFingerprint("fixture"), true })
+	s := &Server{db: db, r: gin.New(), auth: auth}
+	s.registerSettingsRoutes()
+	login := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(login)
+	c.Request = httptest.NewRequest("POST", "/login", nil)
+	auth.Login(c, 1, "admin", "fixture")
+	cookies := login.Result().Cookies()
+	do := func(method, body string, want int) string {
+		req := httptest.NewRequest(method, "/api/settings/plugins", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		s.r.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d want %d body=%s", method, body, w.Code, want, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	if got := do("GET", "", 200); !strings.Contains(got, `"autoUpdate":true`) {
+		t.Fatalf("默认应开启插件自动更新: %s", got)
+	}
+	if got := do("PUT", `{"autoUpdate":false}`, 200); !strings.Contains(got, `"autoUpdate":false`) {
+		t.Fatalf("关闭失败: %s", got)
+	}
+	if got := do("GET", "", 200); !strings.Contains(got, `"autoUpdate":false`) {
+		t.Fatalf("关闭未持久化: %s", got)
+	}
+	do("PUT", `{}`, 400)
 }

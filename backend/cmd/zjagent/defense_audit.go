@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/agentproto"
+	"zjpanel/backend/internal/pkg"
 )
 
 func loginSessionsCmd() (bool, string) {
@@ -73,7 +73,7 @@ func reportAudit(list []finding, coverage *agentproto.ScanCoverage) (bool, strin
 func auditRun(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := pkg.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

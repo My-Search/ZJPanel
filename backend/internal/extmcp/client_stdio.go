@@ -16,6 +16,7 @@ import (
 
 	"zjpanel/backend/internal/buildinfo"
 	"zjpanel/backend/internal/mcp"
+	"zjpanel/backend/internal/pkg"
 )
 
 // stdio 型 MCP 客户端：子进程 stdin/stdout 上跑换行分隔的 JSON-RPC。
@@ -172,7 +173,7 @@ func (c *stdioClient) ensureStart() error {
 		return nil
 	}
 	c.stopLocked()
-	cmd := exec.Command(c.srv.Command, c.srv.Args...)
+	cmd := pkg.Command(c.srv.Command, c.srv.Args...)
 	cmd.Dir = c.srv.Cwd
 	cmd.Env = childEnv(c.env)
 	stdin, err := cmd.StdinPipe()

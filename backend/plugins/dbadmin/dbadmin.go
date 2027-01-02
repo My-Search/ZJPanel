@@ -79,6 +79,7 @@ func (p *Plugin) Meta() sdk.Meta {
 		ID:      "dbadmin",
 		Name:    "数据库管理",
 		Version: "0.2.0",
+		Icon:    "database",
 		Description: "多数据库管理：MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle / Redis / MongoDB。" +
 			"连接管理 / 库表浏览 / 结构与 DDL / 分页数据与行编辑 / SQL 与命令控制台 / SQL 文件导入（凭据加密存储）",
 		MCPToolsSummary: "只读 MCP 工具面（写操作不开放）：列连接 / 列库 / 列表 / 看结构 / 执行只读语句（最多 200 行）。" +

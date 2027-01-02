@@ -59,5 +59,5 @@
   "settings.save_failed": "Failed to save settings",
   "notify.settings_save_failed": "Failed to save notification settings",
   "monitor.process_failed": "Failed to read the process list",
-  "notify.test_failed": "Failed to send the test email"
+  "notify.test_failed": "Failed to send the test notification"
 }

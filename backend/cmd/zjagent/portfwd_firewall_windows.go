@@ -4,10 +4,10 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 
+	"zjpanel/backend/internal/pkg"
 	"zjpanel/backend/internal/portforward"
 )
 
@@ -24,7 +24,7 @@ const pfFirewallGroup = "ZJPanelPortForward"
 func syncPortForwardFirewall(rules []portforward.AllowRule) error {
 	// 只按组删除，不用 name=all：group 是合法的过滤条件，等价于清空本组旧规则；
 	// name=all 依赖 netsh 的通配语义，在部分本地化版本上不生效，旧规则会一直累积。
-	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule",
+	_ = pkg.Command("netsh", "advfirewall", "firewall", "delete", "rule",
 		"group="+pfFirewallGroup).Run()
 	if len(rules) == 0 {
 		return nil
@@ -49,7 +49,7 @@ func syncPortForwardFirewall(rules []portforward.AllowRule) error {
 		if len(r.Sources) > 0 {
 			args = append(args, "remoteip="+strings.Join(r.Sources, ","))
 		}
-		if out, err := exec.Command("netsh", args...).CombinedOutput(); err != nil {
+		if out, err := pkg.Command("netsh", args...).CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s %v", name, strings.TrimSpace(string(out)), err))
 		}
 	}

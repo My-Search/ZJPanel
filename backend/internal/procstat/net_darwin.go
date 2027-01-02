@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // macOS 按进程网络字节：采样系统自带 nettop（-P 只列进程，-J 只取收发字节）。
@@ -87,7 +89,7 @@ func sampleNettop() (map[int32]netCounter, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), nettopTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-P", "-x", "-l", "1", "-J", "bytes_in,bytes_out")
+	cmd := pkg.CommandContext(ctx, path, "-P", "-x", "-l", "1", "-J", "bytes_in,bytes_out")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {

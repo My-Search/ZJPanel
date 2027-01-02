@@ -145,10 +145,10 @@ func inspect(data []byte, verify func([]byte, string) error) (preview Preview, e
 	return
 }
 func (m *Manager) InstallZip(data []byte) (string, error) { return m.InstallReviewed(data, "zip", "") }
-func (m *Manager) InstallGitHub(data []byte) (string, error) {
-	return m.InstallReviewed(data, "github", "")
+func (m *Manager) InstallGitHub(data []byte, sourceURL ...string) (string, error) {
+	return m.InstallReviewed(data, "github", "", sourceURL...)
 }
-func (m *Manager) InstallReviewed(data []byte, source, expected string) (string, error) {
+func (m *Manager) InstallReviewed(data []byte, source, expected string, sourceURL ...string) (string, error) {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	var id string
@@ -168,6 +168,9 @@ func (m *Manager) InstallReviewed(data []byte, source, expected string) (string,
 			return err
 		}
 		rec := model.PluginRecord{PluginID: id, Name: b.mf.Name, Version: b.mf.Version, InstalledAt: time.Now(), Manifest: b.raw, PackageDigest: b.digest, Source: source}
+		if len(sourceURL) > 0 {
+			rec.SourceURL = sourceURL[0]
+		}
 		if err := m.db.Create(&rec).Error; err != nil {
 			return errors.Join(err, os.RemoveAll(final))
 		}

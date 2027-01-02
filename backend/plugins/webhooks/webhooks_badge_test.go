@@ -8,7 +8,7 @@ import (
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
-// badgeCtx 只实现菜单角标 + 日志，其余 sdk.Context 能力（嵌入的 nil 接口）不会被这些测试调用。
+// badgeCtx 只实现菜单角标、日志与通知，其余 sdk.Context 能力（嵌入的 nil 接口）不会被这些测试调用。
 type badgeCtx struct {
 	sdk.Context
 	mu     sync.Mutex
@@ -21,6 +21,8 @@ func (b *badgeCtx) SetMenuBadge(n int) {
 	b.mu.Unlock()
 }
 func (b *badgeCtx) Logf(string, ...any) {}
+
+func (b *badgeCtx) Notify(string, string, string, string) {}
 
 func (b *badgeCtx) last() int {
 	b.mu.Lock()

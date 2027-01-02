@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -616,7 +615,7 @@ func (s *Service) Action(id uint, file, action string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := pkg.CommandContext(ctx, "docker", args...)
 	cmd.Dir = rec.Dir
 	out, err := cmd.CombinedOutput()
 	// 被强制终止的进程其退出错误是裸的 "signal: killed"，必须换成能看懂的原因。

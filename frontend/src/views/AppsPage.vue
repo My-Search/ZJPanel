@@ -9,7 +9,6 @@
           <a-tooltip :title="t('apps.allGood.tip')">
             <a-button :loading="allGoodBusy" @click="declareAllGood"><CheckCircleOutlined /> {{ t('apps.allGood.button') }}</a-button>
           </a-tooltip>
-          <a-button v-if="hiddenList.length" type="link" size="small" @click="hiddenOpen = true">{{ t('apps.hidden.deletedCount', { n: hiddenList.length }) }}</a-button>
           <a-tooltip placement="topRight" :overlay-style="{ maxWidth: '560px' }">
             <template #title>
               <div class="toolbar-hint-tip">
@@ -311,21 +310,6 @@
       <a-empty v-else :description="t('apps.allGood.noChanges')" style="margin: 16px 0" />
     </a-modal>
 
-    <!-- 已删除的项目（恢复入口） -->
-    <a-modal v-model:open="hiddenOpen" :title="t('apps.hidden.title')" :footer="null" :width="660">
-      <a-table :data-source="hiddenList" :columns="hiddenCols" size="small" row-key="id" :pagination="false" :scroll="{ x: 560 }">
-        <template #emptyText><a-empty :description="t('apps.hidden.empty')" /></template>
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-button size="small" type="primary" ghost :disabled="!record.exists" @click="restoreProj(record)">{{ t('apps.hidden.restore') }}</a-button>
-          </template>
-        </template>
-      </a-table>
-      <p class="dim" style="margin-top: 10px">
-        {{ t('apps.hidden.hint') }}
-      </p>
-    </a-modal>
-
     <!-- 操作输出 -->
     <a-modal v-model:open="outOpen" :footer="null" :width="720">
       <template #title>
@@ -395,15 +379,6 @@ const activeFile = ref('')
 const filesOpenDirs = ref<Set<string>>(new Set())
 const isMobile = ref(window.matchMedia('(max-width: 767px)').matches)
 const scanning = ref(false)
-// 已从面板删除的项目（hidden）：列表不展示，工具栏「已删除 N」提供恢复入口
-const hiddenList = ref<{ id: number; name: string; dir: string; exists: boolean }[]>([])
-const hiddenOpen = ref(false)
-const hiddenCols = computed(() => [
-  { title: t('common.name'), dataIndex: 'name', key: 'name', width: 160 },
-  { title: t('apps.fields.dir'), dataIndex: 'dir', key: 'dir', ellipsis: true },
-  { title: t('common.actions'), key: 'action', width: 90 },
-])
-
 const addOpen = ref(false)
 interface SiteBinding { file?: string; service?: string; port?: string; domain?: string; ssl?: boolean }
 interface Directory { path?: string; name?: string; hasCompose?: boolean; primaryFile?: string }
@@ -661,8 +636,6 @@ function scan() {
   if (scanPromise) return scanPromise
   scanning.value = true
   void stats.refresh()
-  void getQuiet<typeof hiddenList.value | null>('/api/compose/hidden')
-    .then(list => { hiddenList.value = list ?? [] }).catch(() => { /* 保留上次列表 */ })
   scanPromise = Promise.all([projectList.refresh(), siteList.refresh(), containerList.refresh()]).then(() => {
     if (!pageVisible.value || tab.value !== 'compose') { needsScan = true; return }
     if (!projectList.data || projectList.phase === 'stale') return
@@ -935,7 +908,7 @@ const declareAllGood = () => {
   })
 }
 // 删除项目：解除导入并从列表移除（关联网站 + zjpanel.json 一并删除），目录与容器保持原样。
-// 破坏性操作走二次确认；确认文案写清「不动容器/目录」，可经「已删除」恢复。
+// 破坏性操作走二次确认；确认文案写清「不动容器/目录」，之后可经导入向导重新导入。
 const removeProj = () => {
   const p = selected.value
   if (!p?.id) { message.warning(t('apps.projects.notRegistered')); return }
@@ -959,15 +932,6 @@ const removeProj = () => {
     },
   })
 }
-const restoreProj = async (p: { id: number }) => {
-  try {
-    await post(`/api/compose/${p.id}/restore`, {})
-    message.success(t('apps.hidden.restored'))
-    hiddenOpen.value = false
-    await rescanAfterChange()
-  } catch { /* 失败提示已由 axios 拦截器输出 */ }
-}
-
 // ---- 添加网站：新建 / 关联已有网站 ----
 const addMode = ref<'new' | 'adopt'>('new')
 const adoptLoading = ref(false)

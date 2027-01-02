@@ -33,6 +33,20 @@ func localizeMeta(meta sdk.Meta, loc i18n.Locale) sdk.Meta {
 		}
 		meta.Menu = menu
 	}
+	if len(ov.NotifyTypes) > 0 && len(meta.NotifyTypes) > 0 {
+		types := append([]sdk.NotifyType(nil), meta.NotifyTypes...)
+		for i := range types {
+			if v, ok := ov.NotifyTypes[types[i].Key]; ok {
+				if v.Title != "" {
+					types[i].Title = v.Title
+				}
+				if v.Description != "" {
+					types[i].Description = v.Description
+				}
+			}
+		}
+		meta.NotifyTypes = types
+	}
 	if len(ov.Settings) > 0 {
 		defs := append([]sdk.SettingDef(nil), meta.Settings...)
 		for i := range defs {
@@ -81,6 +95,19 @@ func overlayFromCatalog(meta *sdk.Meta, loc i18n.Locale) {
 			}
 		}
 		meta.Menu = menu
+	}
+	if len(meta.NotifyTypes) > 0 {
+		types := append([]sdk.NotifyType(nil), meta.NotifyTypes...)
+		for i := range types {
+			key := base + ".notifyTypes." + types[i].Key
+			if v, ok := i18n.Lookup(loc, key+".title"); ok {
+				types[i].Title = v
+			}
+			if v, ok := i18n.Lookup(loc, key+".description"); ok {
+				types[i].Description = v
+			}
+		}
+		meta.NotifyTypes = types
 	}
 	if len(meta.Settings) > 0 {
 		defs := append([]sdk.SettingDef(nil), meta.Settings...)

@@ -9,7 +9,8 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 var shellNames = []string{"cmd", "powershell", "bash"}
@@ -24,13 +25,13 @@ func newCommand(command, shell string) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "", "cmd":
-		cmd = exec.Command("cmd.exe", "/d", "/s", "/c", command)
+		cmd = pkg.Command("cmd.exe", "/d", "/s", "/c", command)
 	case "powershell", "pwsh":
 		bin := "powershell.exe"
 		if _, err := exec.LookPath(bin); err != nil {
 			bin = "pwsh.exe"
 		}
-		cmd = exec.Command(bin, "-NoProfile", "-NonInteractive", "-Command", command)
+		cmd = pkg.Command(bin, "-NoProfile", "-NonInteractive", "-Command", command)
 	case "bash":
 		// Git Bash / WSL 的 bash 在部分机器上存在；不存在时明确报错，不假装成功。
 		path, err := exec.LookPath("bash.exe")
@@ -39,13 +40,12 @@ func newCommand(command, shell string) (*exec.Cmd, error) {
 				return nil, fmt.Errorf("当前平台未找到 bash（请安装 Git Bash 或改用 powershell/cmd 外壳）")
 			}
 		}
-		cmd = exec.Command(path, "-lc", command)
+		cmd = pkg.Command(path, "-lc", command)
 	default:
 		return nil, fmt.Errorf("当前平台只支持 %s 外壳（收到 %q）", strings.Join(shellNames, "/"), shell)
 	}
+	// 隐藏控制台窗口由 pkg.Command 统一设置（见 pkg.prepareCommand）。
 	cmd.Env = withEnvDefaults(os.Environ(), platformEnvDefaults())
-	// 服务身份下跑命令不能弹控制台窗口（交互会话/服务里都会闪窗或被抢占前台）。
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd, nil
 }
 
@@ -81,8 +81,7 @@ func Kill(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	kill := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	kill := pkg.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid))
 	_ = kill.Run()
 	_ = cmd.Process.Kill()
 }

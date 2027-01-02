@@ -16,6 +16,15 @@
 
 后端所有组件在 `backend/internal/boot/run.go` 统一装配。**新增服务/路由必须在此注册**，不要在其他包内自行构造依赖。前端构建产物通过 `go:embed all:dist` 打进二进制（`backend/internal/http/static.go`），**运行时不存在外部静态目录**。
 
+### 启动外部命令一律走 `pkg.Command`
+
+后端非测试代码**不得直接 `exec.Command` / `exec.CommandContext`**，统一用 `pkg.Command` / `pkg.CommandContext`（`backend/internal/pkg/proc.go`）。
+
+- 原因：Windows 上面板与 Agent 常以无控制台进程运行（Explorer 启动的 GUI 进程、Windows 服务）。此时直接 `exec.Command` 拉起 `cmd` / `sh` / `docker` / `netstat` 这类控制台程序，会新建一个**可见**控制台窗口，命令结束即消失——用户看到桌面反复闪黑框（默认终端为 Windows Terminal 时表现为闪一下终端窗口）。`pkg.Command` 在 Windows 下统一设置 `SysProcAttr.HideWindow`。
+- 需要进程组回收（停止执行、超时杀整棵树）时继续调用 `pkg.SetProcessGroup(cmd)`；它会在同一处 `SysProcAttr` 上追加 `CREATE_NEW_PROCESS_GROUP`，不会覆盖隐藏窗口。
+- 确需平台特有能力（如 Windows 的 `DETACHED_PROCESS`）时，在 `pkg.Command` 的返回值上追加 `SysProcAttr` 标志，不要绕过它另起 `exec.Command`。
+- 防回归由 `backend/internal/pkg/execguard_test.go` 的 `TestNoDirectExecCommand` 扫描守门。
+
 ### 前端构建产物（embed）机制
 
 - `backend/internal/http/dist/` 只入库占位文件（`index.html` + 6 个图标 + `site.webmanifest`）；`assets/`、`map/`、`favicon.svg`、`icons.svg` 均被 `.gitignore` 排除。
@@ -99,7 +108,7 @@ ZJPanel/
 │   ├── sdk/plugin/         # 插件 SDK（稳定接口）
 │   ├── internal/           # boot/nginx/site/compose/cert/terminal/docker/metrics/logmap/security/waf/
 │   │                       # agent(含 transfer)/mcp/extmcp/inheritedmcp/opsagent/llm/cleanup/plugin/update/portforward/relay/mesh/firewall/http
-│   └── plugins/            # 内置插件：notifywebhook / webhooks / dbadmin / cronjobs / cloudflare / browser
+│   └── plugins/            # 内置插件：webhooks / dbadmin / cronjobs / cloudflare / browser
 └── frontend/               # Vue3 + TS + Ant Design Vue
 ```
 

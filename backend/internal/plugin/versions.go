@@ -104,7 +104,7 @@ func (v *versionChange) commit(tx *gorm.DB, running bool, values settingValues) 
 	return saveValues(tx, values)
 }
 
-func (m *Manager) Upgrade(id string, data []byte, digest, source string) error {
+func (m *Manager) Upgrade(id string, data []byte, digest, source string, sourceURL ...string) error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	if !ValidID(id) || m.isBuiltin(id) || m.stopped {
@@ -122,7 +122,14 @@ func (m *Manager) Upgrade(id string, data []byte, digest, source string) error {
 			return fmt.Errorf("version: %s <= %s", b.mf.Version, rec.Version)
 		}
 		b.source = source
-		return m.switchVersion(rec, dir, b, nil, "upgrade")
+		if len(sourceURL) > 0 && sourceURL[0] != "" {
+			rec.SourceURL = sourceURL[0]
+		}
+		err := m.switchVersion(rec, dir, b, nil, "upgrade")
+		if err == nil {
+			m.dropCachedUpdate(id)
+		}
+		return err
 	})
 }
 

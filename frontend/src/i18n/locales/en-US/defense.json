@@ -11,7 +11,8 @@
       "checks": "Checks",
       "events": "Events",
       "ban": "Ban",
-      "settings": "Settings"
+      "settings": "Settings",
+      "honeypot": "Honeypot"
     },
     "kind": {
       "ssh": "SSH configuration",
@@ -57,7 +58,8 @@
       "resolved": "Resolved",
       "ignored": "Ignored",
       "false_positive": "False positive",
-      "recorded": "Recorded"
+      "recorded": "Recorded",
+      "running": "Running"
     },
     "pending": "Pending events",
     "pendingHint": "{n} critical",
@@ -195,11 +197,42 @@
       "baseline": "Baseline finding",
       "manual_ban": "Manual ban",
       "manual_unban": "Manual unban",
-      "remediation": "Remediation"
+      "remediation": "Remediation",
+      "hp_ssh_login": "Honeypot SSH credential captured",
+      "hp_ssh_session": "Honeypot SSH interactive session",
+      "hp_http_hit": "Honeypot HTTP decoy hit"
     },
     "checks": "Checks",
     "pendingOnly": "Pending only",
     "advancedRules": "Advanced rules",
-    "policyTitle": "Defense policy"
+    "policyTitle": "Defense policy",
+    "honeypot": {
+      "title": "Honeypot",
+      "hint": "The honeypot is an isolated fake service and never executes real commands. It only observes by default; enabling autoBan explicitly reuses native BanIP, and loopback, private and whitelisted sources are never banned automatically.",
+      "enable": "Enable honeypot",
+      "sshPort": "SSH listen port (not 22)",
+      "httpDecoy": "HTTP decoy",
+      "httpPort": "HTTP decoy port",
+      "autoBan": "Auto ban",
+      "banThreshold": "Ban threshold (hits)",
+      "banWindowSecs": "Window (seconds)",
+      "banSeconds": "Ban duration (seconds)",
+      "maxPerIp": "Max connections per IP",
+      "observeOnly": "Currently observe-only; no automatic bans.",
+      "autoBanHint": "Bans after the threshold; whitelist/private/loopback sources are protected.",
+      "invalid": "Invalid honeypot ports: SSH port 1-65535 and not 22; HTTP port 1024-65535 and not equal to SSH.",
+      "openSettings": "Open policy settings",
+      "logins": "Logins captured",
+      "commands": "Commands run",
+      "httpHits": "HTTP hits",
+      "bans": "Auto bans",
+      "sshListen": "SSH listener",
+      "httpListen": "HTTP decoy",
+      "active": "Active connections / sessions",
+      "events": "Honeypot events",
+      "localHint": "The built-in host runs the honeypot inside the panel process.",
+      "remoteHint": "Remote hosts run the honeypot inside the agent and need honeypot capability.",
+      "evidenceHint": "Event detail contains captured passwords, commands and download URLs for forensics."
+    }
   }
 }

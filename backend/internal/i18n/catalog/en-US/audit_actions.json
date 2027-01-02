@@ -136,6 +136,7 @@
   "audit.action.settings.entry": "Updated secure entry",
   "audit.action.settings.timezone": "Updated panel timezone",
   "audit.action.settings.logs": "Updated log retention",
+  "audit.action.settings.plugins": "Updated plugin auto-update setting",
   "audit.action.site.conf.save": "Saved site configuration",
   "audit.action.site.create": "Created site",
   "audit.action.site.delete": "Deleted site",

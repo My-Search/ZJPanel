@@ -12,6 +12,10 @@ import (
 // 该文件由安全中心渲染：统一封禁判定 + CC 限速 + Edge WAF，站点 conf 只负责 include。
 const SecurityIncludeRel = "zjp-security/server.inc"
 
+// HoneypotIncludeRel 蜜罐 HTTP 诱饵独立片段（相对 NginxPrefix）。
+// 仅由安全中心渲染并按需 include；停用时为空文件，不影响任何站点行为。
+const HoneypotIncludeRel = "zjp-security/honeypot.inc"
+
 // PanelSecurityIncludeRel 反代到面板自身的管理站点专用片段：保留封禁判定与 CC 限速，
 // 但绝不包含 Edge WAF。Edge WAF 面向业务站点，规则误判时不能连管理面一起拦截，
 // 否则面板 API 被自己的策略 403 后将无法打开页面自救。
@@ -25,6 +29,10 @@ func SecurityIncludeLine(prefix string) string {
 // PanelSecurityIncludeLine 生成管理面站点专用的安全 include 行。
 func PanelSecurityIncludeLine(prefix string) string {
 	return securityIncludeLine(prefix, PanelSecurityIncludeRel)
+}
+
+func HoneypotIncludeLine(prefix string) string {
+	return securityIncludeLine(prefix, HoneypotIncludeRel)
 }
 
 func securityIncludeLine(prefix, rel string) string {
@@ -51,6 +59,7 @@ func ensureSecurityInclude(content, prefix, rel string) string {
 	if rel == PanelSecurityIncludeRel {
 		// 管理面配置里如果还引用通用片段（含 Edge WAF），直接切换为管理面片段。
 		content = strings.ReplaceAll(content, SecurityIncludeRel, PanelSecurityIncludeRel)
+		content = strings.ReplaceAll(content, HoneypotIncludeLine(prefix)+"\n", "")
 	}
 	line := securityIncludeLine(prefix, rel) + "\n"
 	hasInclude := func(s string) bool {
@@ -74,6 +83,44 @@ func ensureSecurityInclude(content, prefix, rel string) string {
 		}
 		pos := loc[1] + end + 1
 		// 当前 server 块的检查区间：本条 server_name 到下一个 server_name / 文件末尾。
+		segEnd := len(rest)
+		if next := serverNameRe.FindStringIndex(rest[pos:]); next != nil {
+			segEnd = pos + next[0]
+		}
+		b.WriteString(rest[:pos])
+		if !hasInclude(rest[pos:segEnd]) {
+			b.WriteString(line)
+		}
+		rest = rest[pos:]
+	}
+	return b.String()
+}
+
+// EnsureHoneypotInclude 幂等注入蜜罐独立 include：仅业务站点 server 块注入，
+// 停用时移除已注入行，保证管理面永不引用诱饵片段。
+func EnsureHoneypotInclude(content, prefix string, enabled bool) string {
+	line := HoneypotIncludeLine(prefix) + "\n"
+	if !enabled || strings.Contains(content, PanelSecurityIncludeRel) {
+		return strings.ReplaceAll(content, line, "")
+	}
+	hasInclude := func(s string) bool { return strings.Contains(s, HoneypotIncludeRel) }
+	var b strings.Builder
+	rest := content
+	for {
+		loc := serverNameRe.FindStringIndex(rest)
+		if loc == nil {
+			b.WriteString(rest)
+			break
+		}
+		end := strings.Index(rest[loc[1]:], "\n")
+		if end < 0 {
+			b.WriteString(rest)
+			if !hasInclude(rest[loc[1]:]) {
+				b.WriteString("\n" + line)
+			}
+			break
+		}
+		pos := loc[1] + end + 1
 		segEnd := len(rest)
 		if next := serverNameRe.FindStringIndex(rest[pos:]); next != nil {
 			segEnd = pos + next[0]

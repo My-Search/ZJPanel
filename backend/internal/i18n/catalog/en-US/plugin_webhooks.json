@@ -26,5 +26,9 @@
   "plugin.webhooks.notify.skipped_queue_full": "[Panel] The queue is full (max {max}); the trigger was ignored by the \"skip\" policy",
   "plugin.webhooks.notify.timeout": "[Panel] Execution timed out and was interrupted: {detail}",
   "plugin.webhooks.notify.exec_failed": "[Panel] Execution failed: {detail}",
-  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\nTime: {startAt}\nExit code: {exitCode}\n\n--- Task results ---\n{output}"
+  "plugin.webhooks.notify.mail_body": "Hook: {hookId}\nTime: {startAt}\nExit code: {exitCode}\n\n--- Task results ---\n{output}",
+  "plugin.webhooks.notifyTypes.job_failed.title": "Webhook execution failed",
+  "plugin.webhooks.notifyTypes.job_failed.description": "Notifies when a triggered webhook run fails or times out",
+  "plugin.webhooks.notifyTypes.job_succeeded.title": "Webhook execution succeeded",
+  "plugin.webhooks.notifyTypes.job_succeeded.description": "Notifies when all tasks of a triggered webhook run succeed"
 }

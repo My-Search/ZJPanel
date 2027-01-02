@@ -197,11 +197,19 @@ func (c *ctxImpl) RegisterInheritedMCP(def sdk.InheritedMCP) error {
 }
 
 // Notify 发送统一通知（Source 记为插件 ID；服务未注入时为空操作）。
+// 不带 "." 的类型名按本插件声明 key 自动加 "<插件ID>." 前缀；带 "." 的原样发送（兼容核心类型）。
 func (c *ctxImpl) Notify(nType, level, title, body string) {
 	if c.mgr.notify == nil {
 		return
 	}
-	c.mgr.notify.Send(c.id, notify.Input{Type: nType, Level: level, Title: title, Body: body})
+	c.mgr.notify.Send(c.id, notify.Input{Type: pluginNotifyType(c.id, nType), Level: level, Title: title, Body: body})
+}
+
+func pluginNotifyType(pluginID, nType string) string {
+	if nType != "" && !strings.Contains(nType, ".") {
+		return pluginID + "." + nType
+	}
+	return nType
 }
 
 // SSHExec 在主机页中的主机执行命令（非交互 exec 通道）。

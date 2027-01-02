@@ -53,13 +53,13 @@ func hdCall(t *testing.T, reg *mcp.Registry, scope, tool string, args map[string
 func TestHostDefenseMCPGroupRegistrationAndPrompt(t *testing.T) {
 	_, reg := newHostDefenseMCPTest(t)
 	tools := reg.GroupTools(hostDefenseMCPGroup)
-	if len(tools) != 19 {
-		t.Fatalf("期望 19 个主机防御工具，实际 %d", len(tools))
+	if len(tools) != 20 {
+		t.Fatalf("期望 20 个主机防御工具，实际 %d", len(tools))
 	}
 	foundGroup := false
 	for _, g := range reg.GroupsLocalized(i18n.LastSeen()) {
 		if g.Key == hostDefenseMCPGroup {
-			foundGroup = g.ToolCount == 19 && g.Label == "主机防御"
+			foundGroup = g.ToolCount == 20 && g.Label == "主机防御"
 		}
 	}
 	if !foundGroup {
@@ -70,7 +70,7 @@ func TestHostDefenseMCPGroupRegistrationAndPrompt(t *testing.T) {
 		t.Fatalf("内置 Agent 组提示词未包含 host_defense: %s", ins)
 	}
 	for _, tool := range tools {
-		if tool.Legacy || tool.Description == "" || tool.InputSchema == nil {
+		if tool.Description == "" || tool.InputSchema == nil {
 			t.Fatalf("组工具异常: %s", tool.Name)
 		}
 		if v, ok := i18n.Lookup(i18n.Locale("en-US"), "mcp.tool."+tool.Name+".description"); !ok || v == "" {
@@ -195,10 +195,10 @@ func TestHostDefenseMCPDestructiveRemediateGates(t *testing.T) {
 	}
 }
 
-func TestHostDefenseMCPProductionRegistryNonLegacy(t *testing.T) {
+func TestHostDefenseMCPProductionRegistry(t *testing.T) {
 	reg := mcpExposureRegistry(t)
 	tools := reg.GroupTools(hostDefenseMCPGroup)
-	if len(tools) != 19 {
+	if len(tools) != 20 {
 		t.Fatalf("完整装配后 host_defense 组工具数不符: %d", len(tools))
 	}
 	for _, grp := range []string{hostDefenseMCPGroup, wafMCPGroup} {
@@ -209,9 +209,6 @@ func TestHostDefenseMCPProductionRegistryNonLegacy(t *testing.T) {
 		}
 	}
 	for _, tool := range tools {
-		if tool.Legacy {
-			t.Fatalf("host_defense 组工具被误标 Legacy: %s", tool.Name)
-		}
 		if _, _, err := mcp.ResolveNested(reg, map[string]any{"name": tool.Name, "arguments": map[string]any{}}); err != nil {
 			t.Fatalf("ResolveNested 失败: %s %v", tool.Name, err)
 		}

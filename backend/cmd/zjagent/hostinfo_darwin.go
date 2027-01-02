@@ -3,8 +3,9 @@
 package main
 
 import (
-	"os/exec"
 	"strings"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 func platformOSInfo() (name, version, kernel, device string) {
@@ -22,7 +23,7 @@ func platformOSInfo() (name, version, kernel, device string) {
 }
 
 func shOut(name string, args ...string) string {
-	b, err := exec.Command(name, args...).Output()
+	b, err := pkg.Command(name, args...).Output()
 	if err != nil {
 		return ""
 	}

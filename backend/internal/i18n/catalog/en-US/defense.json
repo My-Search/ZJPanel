@@ -118,5 +118,8 @@
   "agent.event.kind.baseline": "Baseline finding",
   "agent.event.kind.manual_ban": "Manual ban",
   "agent.event.kind.manual_unban": "Manual unban",
-  "agent.event.kind.remediation": "Remediation"
+  "agent.event.kind.remediation": "Remediation",
+  "agent.event.kind.hp_ssh_login": "Honeypot SSH credential captured",
+  "agent.event.kind.hp_ssh_session": "Honeypot SSH interactive session",
+  "agent.event.kind.hp_http_hit": "Honeypot HTTP decoy hit"
 }

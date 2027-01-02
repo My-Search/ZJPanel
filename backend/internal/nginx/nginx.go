@@ -67,7 +67,7 @@ func (s *Service) MaintenancePath(domain string) string {
 func runCmd(bin string, args ...string) (string, error) {
 	ctx, cancel := contextWithTimeout(20 * time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := pkg.CommandContext(ctx, bin, args...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

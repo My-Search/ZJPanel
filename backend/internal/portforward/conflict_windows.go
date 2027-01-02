@@ -3,15 +3,16 @@
 package portforward
 
 import (
-	"os/exec"
 	"strconv"
 	"strings"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // diagnoseConflictOS Windows 没有 ss：用 netstat -ano 找占用该端口的 LISTENING 记录，
 // 再用 tasklist 把 PID 映射成进程名（两者都是系统自带，无需额外依赖）。
 func diagnoseConflictOS(port int, network string) (ConflictOwner, bool) {
-	out, err := exec.Command("netstat", "-ano").Output()
+	out, err := pkg.Command("netstat", "-ano").Output()
 	if err != nil {
 		return ConflictOwner{}, false
 	}
@@ -46,7 +47,7 @@ func diagnoseConflictOS(port int, network string) (ConflictOwner, bool) {
 
 // windowsProcessName 用 tasklist 取 PID 对应的镜像名（失败返回空串）。
 func windowsProcessName(pid int) string {
-	out, err := exec.Command("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/FO", "CSV", "/NH").Output()
+	out, err := pkg.Command("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/FO", "CSV", "/NH").Output()
 	if err != nil {
 		return ""
 	}

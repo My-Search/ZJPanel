@@ -7,15 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // 升级链路：面板下发 upgrade → Agent 把新二进制落到暂存目录 → 派生本文件的
@@ -65,12 +65,11 @@ func takeUpgradeResult() map[string]any {
 //
 // DETACHED_PROCESS + 新进程组：父进程（服务）被停掉时不会连带杀掉它。
 func startUpgradeHelper(staged, dst, conf, service string) error {
-	cmd := exec.Command(staged, "upgrade-helper",
+	// 统一走 pkg.Command（Windows 下已隐藏控制台窗口），再叠加脱离父进程的启动标志。
+	cmd := pkg.Command(staged, "upgrade-helper",
 		"--src", staged, "--dst", dst, "--config", conf, "--service", service,
 		"--state-dir", stateDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
-	}
+	cmd.SysProcAttr.CreationFlags |= windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP
 	cmd.Stdout, cmd.Stderr = nil, nil
 	if err := cmd.Start(); err != nil {
 		return err

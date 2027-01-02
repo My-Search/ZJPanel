@@ -9,6 +9,8 @@ import (
 	"os/user"
 	"strings"
 	"syscall"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 var shellNames = []string{"sh", "bash"}
@@ -29,14 +31,14 @@ func newCommand(command, shell string) (*exec.Cmd, error) {
 			path = "sh"
 		}
 		shellPath = path
-		cmd = exec.Command(path, "-lc", command)
+		cmd = pkg.Command(path, "-lc", command)
 	case "bash":
 		path, err := exec.LookPath("bash")
 		if err != nil {
 			path = "/bin/bash"
 		}
 		shellPath = path
-		cmd = exec.Command(path, "-lc", command)
+		cmd = pkg.Command(path, "-lc", command)
 	default:
 		return nil, fmt.Errorf("当前平台只支持 %s 外壳（收到 %q）", strings.Join(shellNames, "/"), shell)
 	}

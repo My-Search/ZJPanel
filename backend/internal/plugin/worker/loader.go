@@ -63,6 +63,7 @@ func exports() interp.Exports {
 		"Menu": reflect.ValueOf((*sdk.Menu)(nil)), "SettingDef": reflect.ValueOf((*sdk.SettingDef)(nil)),
 		"FieldDef": reflect.ValueOf((*sdk.FieldDef)(nil)), "DeployArgs": reflect.ValueOf((*sdk.DeployArgs)(nil)),
 		"MetaI18n": reflect.ValueOf((*sdk.MetaI18n)(nil)), "SettingI18n": reflect.ValueOf((*sdk.SettingI18n)(nil)),
+		"NotifyType": reflect.ValueOf((*sdk.NotifyType)(nil)), "NotifyTypeI18n": reflect.ValueOf((*sdk.NotifyTypeI18n)(nil)),
 		"InheritedMCP": reflect.ValueOf((*sdk.InheritedMCP)(nil)), "MCPToolOptions": reflect.ValueOf((*sdk.MCPToolOptions)(nil)),
 		"MCPActionSpec": reflect.ValueOf((*sdk.MCPActionSpec)(nil)), "ErrExecTimeout": reflect.ValueOf(&sdk.ErrExecTimeout).Elem(),
 		"ErrExecStopped": reflect.ValueOf(&sdk.ErrExecStopped).Elem(),

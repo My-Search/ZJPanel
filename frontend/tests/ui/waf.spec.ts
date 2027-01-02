@@ -98,12 +98,14 @@ for (const width of [1366, 390]) {
     await page.getByRole('tab', { name: '实时防护', exact: true }).click()
     await expect(page.getByRole('navigation', { name: '实时防护导航' })).toHaveCount(0)
     await expect(page.getByText('全局防护策略', { exact: true })).toBeVisible()
-    await expect(page.getByText('CC 防护', { exact: true })).toBeVisible()
+    await expect(page.locator('.quick-config-card').getByText('CC 防护', { exact: true })).toBeVisible()
     await expect(page.getByText('拦截日志')).toHaveCount(0)
     await expect(page.getByRole('button', { name: '更多' })).toHaveCount(0)
+    await page.locator('.side-link[data-view="verify"]').click()
     await expect(page.locator('.verify-policy-card').getByRole('button', { name: '流量预演' })).toBeVisible()
     await expect(page.getByRole('button', { name: '验证并发布' })).toHaveCount(0)
     await expect(page.locator('.history-policy-card').getByText('历史版本', { exact: true })).toBeVisible()
+    await page.locator('.side-link[data-view="policy"]').click()
     await expect(page.getByText('高级设置')).toHaveCount(0)
     await expect(page.getByText('保留天数')).toHaveCount(0)
     await expect(page.getByText('运行明细')).toHaveCount(0)
@@ -142,6 +144,7 @@ for (const width of [1366, 390]) {
     await expect(page.getByPlaceholder('参数名')).toHaveValue('title')
     await expect(page.getByPlaceholder('精确路径')).toHaveValue('/demo')
     // 另一窗口抢先发布：自动保存冲突时提示刷新并保留当前修改
+    await page.locator('.side-link[data-view="policy"]').click()
     conflictNext = true
     await rate.fill('11')
     await expect.poll(() => writes.length).toBe(4)
@@ -185,12 +188,11 @@ test('WAF：切换全局策略须确认，取消不会发布', async ({ page, ba
   const writes: Submission[] = []
   const errors = await openWaf(page, baseURL, 'q', payload => { writes.push(payload); return 200 })
   await page.getByRole('tab', { name: '实时防护', exact: true }).click()
+  await page.locator('.side-link[data-view="templates"]').click()
   const card = page.locator('.template-library-card')
-  await card.locator('.ant-collapse-header').click()
   await card.getByRole('button', { name: '复制为新策略' }).click()
   await card.getByPlaceholder(/名称：英文/).fill('api')
   await card.getByRole('button', { name: /添\s*加/ }).click()
-  await card.getByText('超时与资源预算').click()
   await card.locator('.ant-form-item').filter({ hasText: '检测超时/预算处置' }).locator('.ant-select-selector').click()
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText('拦截', { exact: true }).click()
 
@@ -234,14 +236,16 @@ test('WAF：站点默认跟随全局，单独配置隔离并恢复继承', async
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'api.example.org' }).click()
   await expect(page.locator('.scope-bar')).toContainText('跟随全局')
   await expect(limitModeItem.locator('.ant-select')).toHaveClass(/ant-select-disabled/)
-  await expect(page.locator('.site-policy-card .ant-tag').filter({ hasText: /^单独配置$/ })).toHaveCount(0)
-  await page.getByRole('button', { name: '单独配置此网站' }).click()
+  await page.locator('.side-link[data-view="coverage"]').click()
+  const apiRow = page.locator('.site-policy-card .site-row').filter({ hasText: 'api.example.org' })
+  await expect(apiRow).toContainText('跟随全局')
+  await apiRow.getByRole('button', { name: /^单独配置/ }).click()
   await expect.poll(() => writes.length).toBe(1)
   const customName = writes[0].config.sites['api.example.org']
   expect(customName).toBeTruthy()
   expect(customName).not.toBe('standard')
   expect(writes[0].config.profiles.standard.bodyLimitMode).toBe('off')
-  await expect(page.locator('.site-policy-card .site-row').filter({ hasText: 'api.example.org' })).toContainText('单独配置')
+  await expect(page.locator('.scope-bar')).toContainText('单独配置')
 
   await limitModeItem.locator('.ant-select-selector').click()
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText('拦截', { exact: true }).click()
@@ -301,10 +305,19 @@ for (const width of [1366, 390]) {
 
     await expect(button('策略管理')).toHaveCount(0)
     await expect(page.locator('.ant-drawer-content:visible')).toHaveCount(0)
-    for (const cls of ['quick-config-card', 'site-policy-card', 'route-policy-card', 'template-library-card', 'access-policy-card', 'pack-policy-card', 'verify-policy-card', 'history-policy-card']) {
-      await expect(page.locator('.' + cls)).toBeVisible()
+    await expect(page.locator('.side-link')).toHaveCount(5)
+    const viewCards: Record<string, string[]> = {
+      policy: ['quick-config-card'],
+      coverage: ['site-policy-card', 'route-policy-card'],
+      access: ['access-policy-card', 'pack-policy-card'],
+      templates: ['template-library-card'],
+      verify: ['verify-policy-card', 'history-policy-card'],
     }
-    await expect(page.locator('.band-title')).toHaveCount(3)
+    for (const [key, classes] of Object.entries(viewCards)) {
+      await page.locator(`.side-link[data-view="${key}"]`).click()
+      for (const cls of classes) await expect(page.locator('.' + cls)).toBeVisible()
+    }
+    await page.locator('.side-link[data-view="policy"]').click()
     await expect(page.locator('.quick-config-card .ant-form-item-label').filter({ hasText: /^正文大小超限处置$/ })).toHaveCount(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: info.outputPath('inline.png') })
@@ -314,7 +327,9 @@ for (const width of [1366, 390]) {
     await gcard.locator('.ant-form-item').filter({ hasText: '检查响应头安全属性' }).locator('.ant-switch').click()
     await gcard.locator('.ant-form-item').filter({ hasText: '正文取样上限' }).locator('input').fill('4')
 
+    await page.locator('.side-link[data-view="verify"]').click()
     const vcard = page.locator('.verify-policy-card')
+    await vcard.getByRole('tab', { name: '批量重放' }).click()
     const samples = vcard.getByRole('textbox', { name: /条请求样本的 JSON 数组/ })
     const replay = page.waitForRequest(r => r.url().endsWith('/api/waf/edge/replay'))
     await vcard.getByRole('button', { name: '批量重放', exact: true }).click()
@@ -327,8 +342,10 @@ for (const width of [1366, 390]) {
     await expect(vcard.getByText('orders@3/review')).toHaveCount(0)
     await vcard.getByRole('button', { name: '批量重放', exact: true }).click()
     await expect(page.locator('.ant-message')).toContainText('条请求样本的 JSON 数组')
+    await vcard.getByRole('tab', { name: '流量预演' }).click()
     await vcard.getByRole('button', { name: '流量预演', exact: true }).click()
     await expect(vcard.getByText(/预计拒绝 2/)).toBeVisible()
+    await vcard.getByRole('tab', { name: '单次请求试算' }).click()
     await vcard.getByRole('button', { name: '单次请求试算', exact: true }).click()
     await expect(vcard.getByText(/910200/)).toBeVisible()
     await page.screenshot({ path: info.outputPath('editor.png'), fullPage: true })
@@ -340,6 +357,7 @@ for (const width of [1366, 390]) {
     await confirm.locator('.ant-btn-primary').click()
     await expect.poll(() => writes.at(-1)?.config.profiles.standard.bodyKB).toBe(4096)
 
+    await page.locator('.side-link[data-view="access"]').click()
     const acard = page.locator('.access-policy-card')
     await acard.locator('.add-access-rule').click()
     await acard.getByRole('textbox', { name: '规则名称' }).fill('sample')
@@ -367,6 +385,7 @@ test('WAF：规则集导入、保存新版本、历史回滚并随策略自动�
   })
   const errors = await openWaf(page, baseURL, 'q', payload => { writes.push(payload); return 200 })
   await page.getByRole('tab', { name: '实时防护', exact: true }).click()
+  await page.locator('.side-link[data-view="access"]').click()
   const card = page.locator('.pack-policy-card')
   await expect(card.getByText('共 0 个规则集')).toBeVisible()
   const imported = { name: 'orders', version: 1, rules: [{ name: 'only', priority: 100, action: 'deny', prefix: '/x' }] }
@@ -426,6 +445,7 @@ test('WAF：半成品规则不触发自动提交', async ({ page, baseURL }) => 
   const writes: Submission[] = []
   const errors = await openWaf(page, baseURL, 'q', payload => { writes.push(payload); return 200 })
   await page.getByRole('tab', { name: '实时防护', exact: true }).click()
+  await page.locator('.side-link[data-view="access"]').click()
   await page.locator('.access-policy-card .add-access-rule').click()
   await page.waitForTimeout(900)
   expect(writes).toHaveLength(0)

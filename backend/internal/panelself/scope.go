@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 // envLoopbackScope 显式覆盖自检结果：host（回环即宿主机）| container（回环即容器）。
@@ -130,7 +132,7 @@ func inspectNetworkMode(containerID string) (string, error) {
 	}
 	for _, ref := range candidates {
 		ctx, cancel := context.WithTimeout(context.Background(), inspectTimeout)
-		out, err := exec.CommandContext(ctx, bin, "inspect", ref, "--format", "{{.HostConfig.NetworkMode}}").Output()
+		out, err := pkg.CommandContext(ctx, bin, "inspect", ref, "--format", "{{.HostConfig.NetworkMode}}").Output()
 		cancel()
 		if err != nil {
 			continue

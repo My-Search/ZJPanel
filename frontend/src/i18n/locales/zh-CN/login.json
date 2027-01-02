@@ -39,7 +39,9 @@
     },
     "form": {
       "username": "用户名",
-      "password": "密码"
+      "password": "密码",
+      "usernameRequired": "请输入用户名",
+      "passwordRequired": "请输入密码"
     },
     "placeholder": {
       "username": "请输入用户名",
@@ -49,9 +51,7 @@
       "login": "登录",
       "init": "创建并登录"
     },
-    "note": "凭据仅在本机校验，登录失败会被限流",
     "toast": {
-      "credentialsRequired": "请填写用户名与密码",
       "passwordTooShort": "密码至少 8 位"
     }
   }

@@ -17,7 +17,7 @@ const tone = computed(() => {
   const s = props.state || ''
   if (['critical', 'error', 'failed', 'notPersisted'].includes(s)) return 'error'
   if (['warn', 'partial', 'degraded', 'mismatch', 'stale', 'open', 'verify', 'polling'].includes(s)) return 'warning'
-  if (['ok', 'ready', 'verified', 'resolved'].includes(s)) return 'success'
+  if (['ok', 'ready', 'verified', 'resolved', 'running'].includes(s)) return 'success'
   if (['investigating', 'starting', 'auto', 'complete'].includes(s)) return 'processing'
   return 'default'
 })

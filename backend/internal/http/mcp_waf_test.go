@@ -79,8 +79,8 @@ func TestWafMCPToolGroupRegistrationAndExpansion(t *testing.T) {
 		}
 	}
 	for _, tool := range reg.GroupTools(wafMCPGroup) {
-		if tool.Description == "" || tool.InputSchema == nil || tool.Legacy {
-			t.Fatalf("waf 组工具缺少描述/schema 或误标 Legacy: %s", tool.Name)
+		if tool.Description == "" || tool.InputSchema == nil {
+			t.Fatalf("waf 组工具缺少描述/schema: %s", tool.Name)
 		}
 	}
 
@@ -211,16 +211,13 @@ func TestMutateEdgeConfigRetriesStaleWithoutMutatingOriginal(t *testing.T) {
 	}
 }
 
-func TestWafMCPToolsSurviveFullRegistrationAsNonLegacyGroup(t *testing.T) {
+func TestWafMCPToolsSurviveFullRegistrationAsGroup(t *testing.T) {
 	reg := mcpExposureRegistry(t)
 	tools := reg.GroupTools(wafMCPGroup)
 	if len(tools) < 25 {
 		t.Fatalf("完整装配后 waf 组工具数量不足: %d", len(tools))
 	}
 	for _, tool := range tools {
-		if tool.Legacy {
-			t.Fatalf("waf 组工具不能被标 Legacy: %s", tool.Name)
-		}
 		resolved, _, err := mcp.ResolveNested(reg, map[string]any{"name": tool.Name, "arguments": map[string]any{}})
 		if err != nil || resolved == nil || resolved.Name != tool.Name {
 			t.Fatalf("call_tool 解析 waf 组工具失败: %s err=%v", tool.Name, err)

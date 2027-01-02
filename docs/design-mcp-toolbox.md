@@ -55,7 +55,7 @@
 | `backend/internal/mcp/meta.go` | `expand_tools` / `call_tool` 注册、目标解析、展开结果 |
 | `backend/internal/plugin/ctx.go` | 插件工具注册时自动填 `plugin:<id>` 组元数据 |
 | `backend/internal/http/routes_mcp.go` | 注册元工具；`/api/mcp/tools` 返回组字段；审计 detail 带 via |
-| `backend/internal/http/mcp_ops.go` | Legacy 白名单保留元工具 |
+| `backend/internal/http/mcp_ops.go` | 域级 action 工具注册与通用入参解析 |
 | `backend/internal/opsagent/tools.go` | 工具表跳过收纳组；`call_tool` 内层门控与执行；拒绝直调收纳工具 |
 | `backend/internal/opsagent/service.go` | 确认门控解析内层目标；系统提示注入组清单 |
 | `frontend/src/views/McpPage.vue` | 工具组卡片、所属组列与收纳说明 |

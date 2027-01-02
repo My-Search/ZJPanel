@@ -51,7 +51,6 @@ import (
 	"zjpanel/backend/plugins/cloudflare"
 	"zjpanel/backend/plugins/cronjobs"
 	"zjpanel/backend/plugins/dbadmin"
-	"zjpanel/backend/plugins/notifywebhook"
 	"zjpanel/backend/plugins/webhooks"
 )
 
@@ -298,7 +297,7 @@ func Run() error {
 		slog.Error("WAF 无法读取已发布的误报例外，内置日志规则暂仅观察", "err", err)
 	}
 	// 自动封禁开关只有一份：security/policy.json 的 autoBan。WAF 不再读自己的配置，
-	// 避免 waf_stats 与 security_overview 返回互相矛盾的状态。
+	// 避免 WAF 统计与安全中心返回互相矛盾的状态。
 	wafSvc.SetBanPolicyFunc(securitySvc.BanPolicy)
 	wafSvc.SetBanResults(func(reqs []waf.BanRequest) (map[string]string, error) {
 		secReqs := make([]security.BanRequest, 0, len(reqs))
@@ -367,6 +366,12 @@ func Run() error {
 	agentSvc.SetDefenseHooks(logmapSvc.DefenseCountry, func(id uint, kind string) {
 		notifySvc.Send("core", notify.Input{Type: "security.alert", Level: "warn", Title: i18n.L("defense.alert", map[string]any{"id": id}), Body: i18n.L("agent.event.kind."+kind, nil)})
 	})
+	agentSvc.StartLocalHoneypot(func(snippet string) {
+		if err := securitySvc.SetHoneypotSnippet(snippet); err != nil {
+			slog.Warn("蜜罐 Nginx 片段刷新失败", "err", err)
+		}
+	})
+	defer agentSvc.CloseLocalHoneypot()
 	agentSvc.StartDefenseMaintenance()
 	// 安全中心严重事件 → 统一通知（同类事件 5 分钟内只推一次，由 security 内部节流）
 	securitySvc.SetNotify(func(title, body string) {
@@ -383,16 +388,17 @@ func Run() error {
 		func(id any) { cronSvc.RemoveByID(id) },
 	)
 	pluginMgr.SetNotify(notifySvc)
+	notifySvc.SetTypeProvider(pluginMgr.NotifyTypeDecls)
 	pluginMgr.SetHub(hub)
 	// 插件的主机命令执行（SSHExec*）与终端/文件管理一致：Agent 在线优先走 Agent，否则回退 SSH。
 	pluginMgr.SetAgent(agentSvc)
-	pluginMgr.RegisterBuiltin(notifywebhook.New)
 	pluginMgr.RegisterBuiltin(webhooks.New)
 	pluginMgr.RegisterBuiltin(dbadmin.New)
 	pluginMgr.RegisterBuiltin(cronjobs.New)
 	pluginMgr.RegisterBuiltin(cloudflare.New)
 	pluginMgr.RegisterBuiltin(browserplugin.New)
 	pluginMgr.StartAll()
+	pluginMgr.StartAutoUpdate()
 
 	updater := update.New(cfg)
 	// 启动结算：状态文件仍是 running 说明上次更新把进程/容器换掉了，按“运行版本 == 目标版本”

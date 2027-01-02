@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
@@ -98,8 +99,15 @@ func satisfies(v, constraint string) bool {
 }
 
 var menuPath = regexp.MustCompile(`^/[\w./~-]*(\?[^#]*)?$`)
+var iconNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+
+// notifyTypeKey 插件内通知类型 key：小写字母/数字/下划线/短横线，宿主统一加 <插件ID>. 前缀。
+var notifyTypeKey = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 func (mf *Manifest) validate() error {
+	if mf.Icon != "" && !iconNameRe.MatchString(mf.Icon) {
+		return fmt.Errorf("icon: %q", mf.Icon)
+	}
 	if mf.APIVersion != 1 || mf.Name == "" || !semver.IsValid(version(mf.Version)) || !satisfies(buildinfo.Version, mf.Compatibility.Panel) {
 		return fmt.Errorf("plugin.yaml: name=%q apiVersion=%d version=%s panel=%s (%s)", mf.Name, mf.APIVersion, mf.Version, mf.Compatibility.Panel, buildinfo.Version)
 	}
@@ -127,6 +135,25 @@ func (mf *Manifest) validate() error {
 			return fmt.Errorf("settings: %q", d.Key)
 		}
 		keys[d.Key] = true
+	}
+	if len(mf.NotifyTypes) > 32 {
+		return fmt.Errorf("notifyTypes: too many (%d)", len(mf.NotifyTypes))
+	}
+	if len(mf.NotifyTypes) > 0 && !slices.Contains(mf.Permissions, "notify.send") {
+		return fmt.Errorf("notifyTypes: requires permission notify.send")
+	}
+	seenNotify := map[string]bool{}
+	for _, t := range mf.NotifyTypes {
+		if !notifyTypeKey.MatchString(t.Key) || seenNotify[t.Key] || strings.TrimSpace(t.Title) == "" {
+			return fmt.Errorf("notifyTypes: %q", t.Key)
+		}
+		if t.Level != "" && !slices.Contains([]string{"info", "warn", "error"}, t.Level) {
+			return fmt.Errorf("notifyTypes: %s level=%q", t.Key, t.Level)
+		}
+		if utf8.RuneCountInString(t.Title) > 100 || utf8.RuneCountInString(t.Description) > 300 {
+			return fmt.Errorf("notifyTypes: %s text too long", t.Key)
+		}
+		seenNotify[t.Key] = true
 	}
 	sources := map[string]bool{}
 	for key, old := range mf.RenameSettings {

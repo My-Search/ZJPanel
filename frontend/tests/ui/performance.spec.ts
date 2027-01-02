@@ -8,7 +8,7 @@ const responses: Record<string, unknown> = {
   '/api/plugins/menu': [], '/api/hosts': [host], '/api/hosts/2/events': [],
   '/api/hosts/2/metrics': { online: true, metrics: { cpu: 5, ports: [] } },
   '/api/hosts/2/processes': { processes: [], all: 0 },
-  '/api/sites': [], '/api/compose/scan': [], '/api/compose/hidden': [],
+  '/api/sites': [], '/api/compose/scan': [],
   '/api/docker/containers': [], '/api/docker/containers/stats': [], '/api/logmap/summary': summary,
   '/api/opsagent/sessions': { items: [], total: 0 }, '/api/opsagent/running-count': { count: 2 },
   '/api/opsagent/config': { llm: { ready: true, providers: [], reasoningEfforts: [] }, agent: { defenseMode: 'confirm' }, events: [] },
@@ -459,7 +459,7 @@ test('工作台首次自动选中会话和重新打开各只加载一次会话�
   await expect.poll(requests).toEqual([2, 2, 2, 2])
 })
 
-test('登录页仅加载当前语言和表单，工作台首次点击后才下载，角标仍常驻', async ({ page }) => {
+test('登录页仅加载当前语言和表单，首屏空闲后预下载工作台，角标仍常驻', async ({ page }) => {
   const chunks: string[] = []
   page.on('request', r => { if (r.resourceType() === 'script') chunks.push(new URL(r.url()).pathname) })
   await page.route('**/api/auth/status', r => r.fulfill({ json: { initialized: true, loggedIn: false } }), { times: 1 })
@@ -471,8 +471,8 @@ test('登录页仅加载当前语言和表单，工作台首次点击后才下�
   await expect(page.locator('.ops-btn')).toBeVisible()
   await expect(page.locator('.ant-badge').filter({ has: page.locator('.ops-btn') })).toContainText('2')
   await page.clock.fastForward(6000)
-  expect(chunks.join(' ')).not.toMatch(/OpsAgentWorkbench-|StreamMarkdown-|AppsPage-|SettingsPage-/)
+  expect(chunks.join(' ')).toContain('/OpsAgentWorkbench-')
+  expect(chunks.join(' ')).not.toMatch(/StreamMarkdown-|AppsPage-|SettingsPage-/)
   await page.locator('.ops-btn').click()
   await expect(page.locator('.ops-workbench .ant-modal')).toBeVisible()
-  expect(chunks.join(' ')).toContain('/OpsAgentWorkbench-')
 })

@@ -16,7 +16,7 @@ const api: Record<string, unknown> = {
   '/api/settings/timezone': { initialized: true, timezone: 'Asia/Shanghai' },
   '/api/update/current': { version: '1.0.0' }, '/api/plugins/menu': [],
   '/api/nginx/status': { running: true }, '/api/sites': [site], '/api/compose/scan': [project],
-  '/api/compose/hidden': [], '/api/docker/containers/stats': [],
+  '/api/docker/containers/stats': [],
   '/api/docker/containers': [{ id: 'abc', name: 'gateway-web', image: 'nginx:alpine', state: 'running', status: 'Up', labels: { 'com.docker.compose.project': project.name }, ports: [] }],
   '/api/hosts': [host, { ...host, id: 3, name: 'worker', online: false, agentStatus: 'offline' }],
   '/api/hosts/2/events': [], '/api/hosts/3/events': [], '/api/cert/infos': [],
@@ -72,6 +72,23 @@ test('管理入口只在确认未初始化后展示直接建号，状态查询�
   await password.press('Enter')
   await expect(page).toHaveURL(/\/dashboard$/)
   expect(creates).toBe(1)
+})
+
+test('登录留空时字段内联报错并把焦点送到首个出错字段', async ({ page }) => {
+  await page.route('**/api/auth/status', route => route.fulfill({ json: { initialized: true, loggedIn: false } }))
+  await page.goto('/login')
+  const submit = page.getByRole('button', { name: /登\s*录/ })
+  const usernameError = page.locator('.login-form .ant-form-item:has(input[autocomplete="username"]) .ant-form-item-explain-error')
+  const passwordError = page.locator('.login-form .ant-form-item:has(input[autocomplete="current-password"]) .ant-form-item-explain-error')
+
+  await submit.click()
+  await expect(usernameError).toBeVisible()
+  await expect(page.locator('input[autocomplete="username"]')).toBeFocused()
+
+  await page.locator('input[autocomplete="username"]').fill('operator')
+  await submit.click()
+  await expect(passwordError).toBeVisible()
+  await expect(page.locator('input[autocomplete="current-password"]')).toBeFocused()
 })
 
 test('备份加密状态暂不可用或响应不完整时只允许重试，不显示默认开关', async ({ page }) => {

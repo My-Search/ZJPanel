@@ -136,6 +136,7 @@
   "audit.action.settings.entry": "修改安全入口",
   "audit.action.settings.timezone": "修改面板时区",
   "audit.action.settings.logs": "修改日志保留天数",
+  "audit.action.settings.plugins": "修改插件自动更新开关",
   "audit.action.site.conf.save": "保存站点配置",
   "audit.action.site.create": "创建站点",
   "audit.action.site.delete": "删除站点",

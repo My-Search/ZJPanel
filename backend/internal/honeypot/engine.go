@@ -1,0 +1,260 @@
+package honeypot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"zjpanel/backend/internal/agentproto"
+)
+
+type Config struct {
+	Policy     agentproto.HoneypotPolicy
+	Whitelist  []string
+	BanPrivate bool
+	Exceptions []agentproto.Exception
+	StateDir   string
+	HTTPBind   string
+	Emit       func(agentproto.Event)
+	Ban        func(ip string, seconds int) (bool, string, error)
+}
+
+type Engine struct {
+	mu        sync.Mutex
+	cfg       Config
+	key       string
+	cancel    context.CancelFunc
+	sshLn     net.Listener
+	httpLn    net.Listener
+	status    agentproto.HoneypotStatus
+	ipHits    map[string][]time.Time
+	lastEmit  map[string]time.Time
+	connsByIP map[string]int
+	signer    any
+}
+
+func New(cfg Config) *Engine {
+	e := &Engine{
+		ipHits:    map[string][]time.Time{},
+		lastEmit:  map[string]time.Time{},
+		connsByIP: map[string]int{},
+	}
+	e.Apply(cfg)
+	return e
+}
+
+func (e *Engine) Apply(cfg Config) {
+	_ = cfg.Policy.Normalize()
+	b, _ := json.Marshal(cfg.Policy)
+	key := string(b) + "|" + strings.Join(cfg.Whitelist, ",") + "|" + strconv.FormatBool(cfg.BanPrivate) + "|" + cfg.StateDir + "|" + cfg.HTTPBind
+	for _, ex := range cfg.Exceptions {
+		key += "|" + ex.IP + ex.Until.UTC().Format(time.RFC3339)
+	}
+
+	e.mu.Lock()
+	if key == e.key && e.status.State != "error" {
+		e.mu.Unlock()
+		return
+	}
+	e.stopLocked()
+	e.cfg = cfg
+	e.key = key
+	e.ipHits = map[string][]time.Time{}
+	e.lastEmit = map[string]time.Time{}
+	if !cfg.Policy.Enabled {
+		e.status = agentproto.HoneypotStatus{State: "disabled"}
+		e.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.cancel = cancel
+	e.status = agentproto.HoneypotStatus{
+		State:       "starting",
+		HTTPDecoyOn: cfg.Policy.HTTPDecoy,
+	}
+	e.mu.Unlock()
+
+	if err := e.startSSH(ctx); err != nil {
+		e.mu.Lock()
+		e.status.SSHErr = err.Error()
+		e.mu.Unlock()
+	}
+	if cfg.Policy.HTTPDecoy {
+		if err := e.startHTTP(ctx); err != nil {
+			e.mu.Lock()
+			e.status.HTTPErr = err.Error()
+			e.mu.Unlock()
+		}
+	}
+	e.mu.Lock()
+	switch {
+	case e.status.SSHErr != "" && (e.status.HTTPErr != "" || !cfg.Policy.HTTPDecoy):
+		e.status.State = "error"
+	case e.status.SSHErr != "" || e.status.HTTPErr != "":
+		e.status.State = "partial"
+	default:
+		e.status.State = "running"
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) Close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopLocked()
+	e.status.State = "disabled"
+}
+
+func (e *Engine) stopLocked() {
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	if e.sshLn != nil {
+		_ = e.sshLn.Close()
+		e.sshLn = nil
+	}
+	if e.httpLn != nil {
+		_ = e.httpLn.Close()
+		e.httpLn = nil
+	}
+}
+
+func (e *Engine) Status() agentproto.HoneypotStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status
+}
+
+func (e *Engine) NginxSnippet(edgeWaf bool) string {
+	e.mu.Lock()
+	p := e.cfg.Policy
+	running := e.status.HTTPErr == "" && e.status.HTTPAddr != "" && e.status.State != "disabled"
+	e.mu.Unlock()
+	if !p.Enabled || !p.HTTPDecoy || !running {
+		return ""
+	}
+	return RenderNginxLocations(p.HTTPPort, edgeWaf)
+}
+
+func RenderNginxLocations(httpPort int, edgeWaf bool) string {
+	var b strings.Builder
+	b.WriteString("# ZJPanel native honeypot HTTP decoy (managed automatically)\n")
+	fmt.Fprintf(&b, "location ~* ^/(?:%s)$ {\n", DecoyPattern)
+	if edgeWaf {
+		b.WriteString("    zjp_waf_preread \"off:0\";\n")
+		b.WriteString("    access_by_lua 'return';\n")
+	}
+	fmt.Fprintf(&b, "    proxy_pass http://127.0.0.1:%d;\n", httpPort)
+	b.WriteString(`    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 15s;
+}
+`)
+	return b.String()
+}
+
+func (e *Engine) snapshotCfg() Config {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
+func (e *Engine) hit(ip string) (string, uint64) {
+	cfg := e.snapshotCfg()
+	now := time.Now()
+	var count int
+	e.mu.Lock()
+	cutoff := now.Add(-time.Duration(cfg.Policy.BanWindowSecs) * time.Second)
+	rows := e.ipHits[ip]
+	keep := rows[:0]
+	for _, t := range rows {
+		if t.After(cutoff) {
+			keep = append(keep, t)
+		}
+	}
+	keep = append(keep, now)
+	e.ipHits[ip] = keep
+	count = len(keep)
+	e.mu.Unlock()
+
+	n := uint64(count)
+	if !cfg.Policy.AutoBan || count < cfg.Policy.BanThreshold {
+		return "alert", n
+	}
+	if Protected(ip, cfg.Whitelist, cfg.BanPrivate, cfg.Exceptions, now) {
+		return "alert", n
+	}
+	if cfg.Ban == nil {
+		return "alert", n
+	}
+	ok, _, err := cfg.Ban(ip, cfg.Policy.BanSeconds)
+	e.mu.Lock()
+	if ok && err == nil {
+		e.status.Bans++
+		e.ipHits[ip] = nil
+	}
+	e.mu.Unlock()
+	if ok && err == nil {
+		return "banned", n
+	}
+	return "alert", n
+}
+
+func (e *Engine) allowEmit(ip, channel string, minGap time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	k := ip + "|" + channel
+	now := time.Now()
+	if last, ok := e.lastEmit[k]; ok && now.Sub(last) < minGap {
+		return false
+	}
+	e.lastEmit[k] = now
+	return true
+}
+
+func (e *Engine) emit(ev agentproto.Event) {
+	cfg := e.snapshotCfg()
+	if cfg.Emit != nil {
+		if ev.Time.IsZero() {
+			ev.Time = time.Now()
+		}
+		if ev.Count == 0 {
+			ev.Count = 1
+		}
+		cfg.Emit(ev)
+	}
+}
+
+func (e *Engine) incConns(ip string, delta int) (int, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.connsByIP[ip] += delta
+	if e.connsByIP[ip] <= 0 {
+		delete(e.connsByIP, ip)
+	}
+	total := 0
+	for _, n := range e.connsByIP {
+		total += n
+	}
+	e.status.ActiveConns = total
+	return e.connsByIP[ip], total
+}
+
+func clientIPFromRemote(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
+	if err == nil {
+		return host
+	}
+	return remote
+}

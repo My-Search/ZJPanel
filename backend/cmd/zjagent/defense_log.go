@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zjpanel/backend/internal/agentproto"
+	"zjpanel/backend/internal/pkg"
 )
 
 func logState(ctx context.Context, source, state string) {
@@ -40,7 +41,7 @@ func streamSSH(ctx context.Context, out chan<- string) {
 		if _, err := exec.LookPath("journalctl"); err == nil {
 			// 无权限或不存在日志单元时 journalctl 也可能成功启动，先检查可读性。
 			probe, cancel := context.WithTimeout(ctx, 4*time.Second)
-			last, err := exec.CommandContext(probe, "journalctl", "-q", "-u", "ssh", "-u", "sshd", "-n", "1", "-o", "cat", "--no-pager").Output()
+			last, err := pkg.CommandContext(probe, "journalctl", "-q", "-u", "ssh", "-u", "sshd", "-n", "1", "-o", "cat", "--no-pager").Output()
 			cancel()
 			if err == nil && len(last) > 0 {
 				followJournal(ctx, out)
@@ -64,7 +65,7 @@ func streamSSH(ctx context.Context, out chan<- string) {
 }
 func followJournal(parent context.Context, out chan<- string) {
 	ctx, cancel := context.WithCancel(parent)
-	cmd := exec.CommandContext(ctx, "journalctl", "-f", "-q", "-o", "cat", "-n", "0", "-u", "ssh", "-u", "sshd")
+	cmd := pkg.CommandContext(ctx, "journalctl", "-f", "-q", "-o", "cat", "-n", "0", "-u", "ssh", "-u", "sshd")
 	pipe, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		cancel()

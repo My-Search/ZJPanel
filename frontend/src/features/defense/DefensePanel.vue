@@ -7,7 +7,7 @@
       </div>
       <div class="def-row">
         <a-button :loading="summary.pending || checks.pending" @click="refresh"><ReloadOutlined />{{ t('common.refresh') }}</a-button>
-        <a-button type="primary" :disabled="!canAudit" :loading="!!task || submitting" @click="audit('all')">{{ t('hosts.defense.runAll') }}</a-button>
+        <a-button type="primary" :disabled="!canAudit" :loading="!!task || submitting" @click="audit('all')" v-if="!local">{{ t('hosts.defense.runAll') }}</a-button>
       </div>
     </div>
     <a-alert v-if="failed" show-icon type="warning" :message="t('defense.fetchFailed')" />
@@ -24,7 +24,7 @@
           <span>{{ t('defense.pending') }}</span><b>{{ pending ?? '—' }}</b>
           <small>{{ pending == null ? t('defense.state.unknown') : t('defense.pendingHint', { n: critical }) }}</small>
         </button>
-        <button class="def-tile" type="button" @click="navigate('checks')">
+        <button class="def-tile" type="button" @click="navigate('checks')" v-if="!local">
           <span>{{ t('defense.findings') }}</span><b>{{ assessed ? risks : '—' }}</b>
           <small>{{ t('defense.completeness', { count: complete, total: audits.length }) }}</small>
         </button>
@@ -47,7 +47,7 @@
           <span class="def-hint">{{ health?.error }}</span>
         </div>
       </div>
-      <div class="def-box">
+      <div class="def-box" v-if="!local">
         <div class="def-bar">
           <strong>{{ t('defense.checks') }}</strong>
           <HelpTip :text="t('defense.schedule')" />
@@ -83,7 +83,7 @@
         <a-checkbox v-model:checked="pendingOnly">{{ t('defense.pendingOnly') }}</a-checkbox>
       </div>
       <DefenseEvents :key="`events:${pendingOnly}`" :base="base" category="" :pending-only="pendingOnly" :revision="revision" @review="summary.reload" />
-      <a-collapse v-if="online" class="def-collapse">
+      <a-collapse v-if="online && !local" class="def-collapse">
         <a-collapse-panel key="sessions" :header="t('defense.sessions')">
           <a-alert v-if="!health?.enabled || !desired?.loginAudit || verified !== 'verified'" show-icon type="info" :message="t('defense.loginHint')" style="margin-bottom: 8px" />
           <LiveSessions :base="base" />
@@ -91,8 +91,9 @@
       </a-collapse>
     </template>
 
+    <HoneypotPanel v-if="section === 'honeypot'" :base="base" :host-id="hostId" :honeypot="summary.data?.honeypot" :revision="revision" :local="!!local" :online="online" @open-settings="navigate('settings')" @refresh="summary.reload" />
     <BanPanel v-if="section === 'ban'" :host-id="hostId" :online="online" @changed="refresh" />
-    <PolicyEditor v-if="section === 'settings' && supported" :base="base" :group="group" :online="online" :verified="verified" :health="health" @changed="summary.reload" />
+    <PolicyEditor v-if="section === 'settings' && supported" :base="base" :group="group" :online="online" :verified="verified" :health="health" :honeypot-supported="!!honeypotSupported" @changed="summary.reload" />
   </section>
 </template>
 
@@ -111,21 +112,23 @@ import DefenseEvents from './DefenseEvents.vue'
 import PolicyEditor from './PolicyEditor.vue'
 import BanPanel from './BanPanel.vue'
 import LiveSessions from './LiveSessions.vue'
+import HoneypotPanel from './HoneypotPanel.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 
-const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean }>()
+const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean; local?: boolean; honeypotSupported?: boolean }>()
 const emit = defineEmits<{ firewall: [] }>()
 const { t, locale } = useI18n()
-const sections = ['overview', 'checks', 'events', 'ban', 'settings'] as const
-type Section = typeof sections[number]
-const section = ref<Section>('overview')
+const allSections = ['overview', 'honeypot', 'checks', 'events', 'ban', 'settings'] as const
+type Section = typeof allSections[number]
+const sections = computed<readonly Section[]>(() => props.honeypotSupported ? allSections : allSections.filter(s => s !== 'honeypot'))
+const section = ref<Section>(props.local ? 'honeypot' : 'overview')
 const selectedKind = ref<Kind>('ssh')
 const currentKind = computed(() => selectedKind.value)
 const pendingOnly = ref(false)
 const base = `/api/hosts/${props.hostId}/defense`
 const revision = ref(0)
 const summary = useResource(() => getQuiet<Summary>(base), 5000)
-const checks = useResource(() => getQuiet<Checks>(`/api/hosts/${props.hostId}/checks`), 30000)
+const checks = useResource(() => props.local ? Promise.resolve({} as Checks) : getQuiet<Checks>(`/api/hosts/${props.hostId}/checks`), 30000)
 const failed = computed(() => [checks.phase, summary.phase].some(p => p === 'error' || p === 'stale'))
 const task = computed(() => summary.data?.task)
 const desired = computed(() => summary.phase === 'ready' ? summary.data?.desired : undefined)
@@ -160,7 +163,7 @@ async function refresh() {
   await Promise.all([summary.reload(), checks.reload()])
 }
 const submitting = ref(false)
-const canAudit = computed(() => props.online && !task.value && !submitting.value)
+const canAudit = computed(() => !props.local && props.online && !task.value && !submitting.value)
 async function audit(kind: Kind | 'all') {
   if (!canAudit.value) return
   submitting.value = true

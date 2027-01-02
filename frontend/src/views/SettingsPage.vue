@@ -47,6 +47,31 @@
           </a-form>
           <div class="dim" style="margin-top: 8px">{{ t('settings.logs.hint') }}</div>
         </a-card>
+        <a-card size="small" :title="t('settings.pluginAutoUpdate.title')" style="margin-bottom: 16px">
+          <a-form layout="inline">
+            <a-form-item :label="t('settings.pluginAutoUpdate.label')">
+              <a-switch :checked="pluginAutoUpdate" :loading="pluginAutoSaving" @change="(v: boolean) => savePluginAutoUpdate(v)" />
+            </a-form-item>
+          </a-form>
+          <div class="dim" style="margin-top: 8px">{{ t('settings.pluginAutoUpdate.hint') }}</div>
+        </a-card>
+        <a-card size="small" :title="t('settings.sitecheck.title')" style="margin-bottom: 16px">
+          <a-form layout="inline" class="sitecheck-form">
+            <a-form-item :label="t('settings.sitecheck.enabled')">
+              <a-switch v-model:checked="checkSettings.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('settings.sitecheck.concurrency')">
+              <a-input-number v-model:value="checkSettings.concurrency" :min="1" :max="20" />
+            </a-form-item>
+            <a-form-item :label="t('settings.sitecheck.interval')">
+              <a-input-number v-model:value="checkSettings.intervalSec" :min="30" :max="3600" />
+            </a-form-item>
+            <a-form-item>
+              <a-button type="primary" :loading="checkSaving" @click="saveCheckSettings">{{ t('common.save') }}</a-button>
+            </a-form-item>
+          </a-form>
+          <div class="dim" style="margin-top: 8px">{{ t('settings.sitecheck.hint') }}</div>
+        </a-card>
         <a-card size="small" :title="t('settings.entry.title')" style="margin-bottom: 16px">
           <a-alert type="warning" show-icon style="margin-bottom: 12px"
             :message="t('settings.entry.alert')" />
@@ -73,26 +98,6 @@
           <a-descriptions-item :label="t('settings.general.acmePort')">{{ settings.challengePort }}</a-descriptions-item>
           <a-descriptions-item :label="t('settings.general.updateUrl')" :span="narrow ? 1 : 2">{{ settings.updateUrl }}</a-descriptions-item>
         </a-descriptions>
-      </a-tab-pane>
-
-      <a-tab-pane key="sitecheck" :tab="t('settings.tabs.sitecheck')">
-        <a-card size="small" :title="t('settings.sitecheck.title')">
-          <a-form layout="inline" class="sitecheck-form">
-            <a-form-item :label="t('settings.sitecheck.enabled')">
-              <a-switch v-model:checked="checkSettings.enabled" />
-            </a-form-item>
-            <a-form-item :label="t('settings.sitecheck.concurrency')">
-              <a-input-number v-model:value="checkSettings.concurrency" :min="1" :max="20" />
-            </a-form-item>
-            <a-form-item :label="t('settings.sitecheck.interval')">
-              <a-input-number v-model:value="checkSettings.intervalSec" :min="30" :max="3600" />
-            </a-form-item>
-            <a-form-item>
-              <a-button type="primary" :loading="checkSaving" @click="saveCheckSettings">{{ t('common.save') }}</a-button>
-            </a-form-item>
-          </a-form>
-          <div class="dim" style="margin-top: 8px">{{ t('settings.sitecheck.hint') }}</div>
-        </a-card>
       </a-tab-pane>
 
       <a-tab-pane key="update" :tab="t('settings.tabs.update')">
@@ -622,6 +627,23 @@ const saveLogRetention = async () => {
     message.success(t('settings.logs.saved'))
   } catch { /* 全局拦截器已提示 */ } finally {
     logRetentionSaving.value = false
+  }
+}
+
+// ---- 插件自动更新：默认开启，仅自动升级权限未增加的外部已授权插件 ----
+const pluginAutoUpdate = ref(true)
+const pluginAutoSaving = ref(false)
+const savePluginAutoUpdate = async (checked: boolean) => {
+  if (pluginAutoSaving.value) return
+  pluginAutoSaving.value = true
+  try {
+    const r = await put<{ autoUpdate?: boolean }>('/api/settings/plugins', { autoUpdate: checked })
+    pluginAutoUpdate.value = r?.autoUpdate ?? checked
+    message.success(t('settings.pluginAutoUpdate.saved'))
+  } catch {
+    message.error(t('settings.pluginAutoUpdate.saveFailed'))
+  } finally {
+    pluginAutoSaving.value = false
   }
 }
 
@@ -1177,14 +1199,15 @@ const saveCheckSettings = async () => {
 const load = async () => {
   const tab = new URLSearchParams(location.search).get('tab')
   if (tab) {
-    activeTab.value = tab
+    // 兼容旧深链：站点探测已并入常规页
+    activeTab.value = tab === 'sitecheck' ? 'general' : tab
     if (tab === 'ai') aiSub.value = 'llm' // 深链直达运维Agent：落到默认子页（模型）
   }
   loading.value = true
   try {
     // 六个接口互不依赖：并发拉取，避免版本/审计/维护模板逐个等前面返回。
     // quiet 拉取：单项失败只在设置主体失败时提示，避免一次刷多条 toast。
-    const [setR, verR, auditR, tplR, locR, tzR, checkR, logsR] = await Promise.allSettled([
+    const [setR, verR, auditR, tplR, locR, tzR, checkR, logsR, pluginR] = await Promise.allSettled([
       getQuiet<any>('/api/settings'),
       getQuiet<any>('/api/update/current'),
       getQuiet<any[]>('/api/settings/audit'),
@@ -1193,6 +1216,7 @@ const load = async () => {
       getQuiet<any>('/api/settings/timezone'),
       getQuiet<any>('/api/sites/check-settings'),
       getQuiet<any>('/api/settings/logs'),
+      getQuiet<any>('/api/settings/plugins'),
     ])
     if (setR.status === 'fulfilled') settings.value = setR.value || {}
     if (verR.status === 'fulfilled') version.value = verR.value?.version || ''
@@ -1202,6 +1226,7 @@ const load = async () => {
     if (tzR.status === 'fulfilled') applyTimezoneState(tzR.value)
     if (checkR.status === 'fulfilled' && checkR.value) checkSettings.value = checkR.value
     if (logsR.status === 'fulfilled' && Number(logsR.value?.days) > 0) logRetentionDays.value = Number(logsR.value.days)
+    if (pluginR.status === 'fulfilled' && typeof pluginR.value?.autoUpdate === 'boolean') pluginAutoUpdate.value = pluginR.value.autoUpdate
     if (setR.status === 'rejected') message.error(t('settings.loadFailed'))
     if (!pageVisible.value) { needsSettingsLoad = true; return }
     void loadBackup()

@@ -627,7 +627,8 @@ func (s *Service) ensureSecurityInclude(content string, panel bool) string {
 	if panel {
 		return nginx.EnsurePanelSecurityInclude(content, s.cfg.NginxPrefix)
 	}
-	return nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
+	return nginx.EnsureHoneypotInclude(content, s.cfg.NginxPrefix, true)
 }
 
 // RefreshPanelSecurityInclude 把反代到面板自身的站点（含高级模式手写 conf）切换到

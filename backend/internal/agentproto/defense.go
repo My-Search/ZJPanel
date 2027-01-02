@@ -24,8 +24,9 @@ type DefensePolicy struct {
 	Watch      []string    `json:"watch"`
 	WebRoots   []string    `json:"webRoots"`
 	SiteRoots  []string    `json:"siteRoots,omitempty"` // 只由面板按主机派生，不进入策略模板
-	Exceptions []Exception `json:"exceptions"`
-	Revision   uint        `json:"revision,omitempty"`
+	Exceptions []Exception      `json:"exceptions"`
+	Honeypot   *HoneypotPolicy  `json:"honeypot,omitempty"`
+	Revision   uint             `json:"revision,omitempty"`
 }
 
 type Exception struct {
@@ -126,6 +127,11 @@ func (p *DefensePolicy) Normalize() error {
 	p.SSH.Hours = slices.Clone(p.SSH.Hours)
 	slices.Sort(p.SSH.Hours)
 	p.SSH.Hours = slices.Compact(p.SSH.Hours)
+	if p.Honeypot != nil {
+		if err := p.Honeypot.Normalize(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -144,6 +150,7 @@ type DefenseHealth struct {
 	Lost      uint64        `json:"lost"`
 	Error     string        `json:"error,omitempty"`
 	Scan      *ScanCoverage `json:"scan,omitempty"`
+	Honeypot  *HoneypotStatus `json:"honeypot,omitempty"`
 }
 
 type MonitorStatus struct {

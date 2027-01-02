@@ -9,10 +9,11 @@ package main
 import (
 	"net"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 type banItem struct {
@@ -97,7 +98,7 @@ func isLoopbackAddr(addr string) bool {
 const zjTable = "zjpanel"
 
 func nftRun(args ...string) (string, error) {
-	out, err := exec.Command("nft", args...).CombinedOutput()
+	out, err := pkg.Command("nft", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 

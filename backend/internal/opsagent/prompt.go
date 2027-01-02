@@ -170,7 +170,6 @@ func buildSystemPrompt(sess *model.OpsAgentSession, hosts []model.SshHost, siteD
 	b.WriteString("- await：统一等待后台命令/子代理（可混合）。targets 用 cmd:<id> / sub:<id>，省略 targets=等待本会话全部运行中的后台任务；timeoutSec 默认 180、最大 600。等待过的任务不会再重复通知。\n")
 	b.WriteString("- cancel：终止后台命令/子代理。targets 同 await；不需要后台结果时必须显式终止，不能让任务悬空。\n")
 	b.WriteString("- host_exec：在主机上执行命令，三条通道自动选（Agent 托管主机由 Agent 本机执行、内置本机在面板进程内执行、其余主机走 SSH），对模型没有区别，也不需要先确认主机有没有 SSH 凭据。默认前台阻塞等待 60 秒，可用 timeoutSec 调整（最大 600）；超时后命令自动转后台继续运行并返回 cmd:<id>，不会终止；编译、镜像构建、全量测试等预计耗时的命令转后台后，await 时记得设置足够大的 timeoutSec（最大 600）减少轮询。需要指定解释器时传 shell=sh/bash/cmd/powershell，省略即目标平台默认。\n")
-	b.WriteString("- 旧工具（list_sites/create_proxy_site/host_list 等）仅保留给外部 MCP 客户端；不要再调用，统一用上面的域工具（组内工具）+ action。\n")
 	b.WriteString("- 工具标注【含处置动作】表示该域工具含写操作：先用只读 action 确认现状，再执行写 action。\n")
 
 	// 插件工具收纳组由注册表实时生成，新增/停用插件后 expand_tools 无参调用即可刷新。

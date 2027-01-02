@@ -26,6 +26,7 @@ import (
 	"zjpanel/backend/internal/agentproto"
 	"zjpanel/backend/internal/bus"
 	"zjpanel/backend/internal/firewall/runner"
+	"zjpanel/backend/internal/honeypot"
 	"zjpanel/backend/internal/i18n"
 	"zjpanel/backend/internal/model"
 	"zjpanel/backend/internal/panelself"
@@ -123,6 +124,10 @@ type Service struct {
 	defenseTasks    sync.Map // 主机/类型 → 进行中的后台检查
 	defenseGeo      func(string) string
 	defenseNotify   func(uint, string)
+	hpMu            sync.Mutex
+	hpEngine        *honeypot.Engine
+	hpSnippet       string
+	hpSnippetCB     func(string)
 	cfg             *pkg.Config
 	db              *gorm.DB
 	box             *pkg.SecretBox

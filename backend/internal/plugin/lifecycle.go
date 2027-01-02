@@ -376,6 +376,9 @@ func (m *Manager) releaseFor(rt *runtime, allowRunning bool) error {
 
 // StopAll 不修改用户的启用偏好，依赖者先于被依赖的插件退出。
 func (m *Manager) StopAll() {
+	if m.autoStop != nil {
+		m.autoOnce.Do(func() { close(m.autoStop) })
+	}
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	m.stopped = true

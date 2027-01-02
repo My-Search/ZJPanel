@@ -42,8 +42,13 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	main := filepath.Join(base, "conf.d", "zjp-security.conf")
 	server := filepath.Join(base, nginx.SecurityIncludeRel)
 	panelServer := filepath.Join(base, nginx.PanelSecurityIncludeRel)
-	paths := []string{main, server, panelServer}
-	// 迁移站点 include 同样纳入 Nginx 快照，失败不留下悬空引用。
+	honeypotFile := filepath.Join(base, nginx.HoneypotIncludeRel)
+	hpSnippet := s.honeypotSnippet()
+	hpContent := "# ZJPanel honeypot disabled\n"
+	if hpSnippet != "" {
+		hpContent = hpSnippet
+	}
+	paths := []string{main, server, panelServer, honeypotFile}
 	var folders []string
 	if !s.migrated {
 		folders = []string{"sites-available", "sites-enabled"}
@@ -66,13 +71,17 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if nginx.EnsureSecurityInclude(string(b), base) != string(b) {
+			next := nginx.EnsureSecurityInclude(string(b), base)
+			if !strings.Contains(next, nginx.PanelSecurityIncludeRel) {
+				next = nginx.EnsureHoneypotInclude(next, base, true)
+			}
+			if next != string(b) {
 				paths = append(paths, path)
 			}
 		}
 	}
 	out, err := s.nginx.ApplyProbedConfigChange(paths, func() error {
-		for path, content := range map[string]string{main: conf, server: inc, panelServer: panelInc} {
+		for path, content := range map[string]string{main: conf, server: inc, panelServer: panelInc, honeypotFile: hpContent} {
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				return err
 			}
@@ -80,12 +89,16 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 				return err
 			}
 		}
-		for _, path := range paths[3:] {
+		for _, path := range paths[4:] {
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
-			if err = os.WriteFile(path, []byte(nginx.EnsureSecurityInclude(string(b), base)), 0644); err != nil {
+			next := nginx.EnsureSecurityInclude(string(b), base)
+			if !strings.Contains(next, nginx.PanelSecurityIncludeRel) {
+				next = nginx.EnsureHoneypotInclude(next, base, true)
+			}
+			if err = os.WriteFile(path, []byte(next), 0644); err != nil {
 				return err
 			}
 		}

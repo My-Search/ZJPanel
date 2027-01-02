@@ -7,7 +7,6 @@ import (
 	"zjpanel/backend/plugins/cloudflare"
 	"zjpanel/backend/plugins/cronjobs"
 	"zjpanel/backend/plugins/dbadmin"
-	"zjpanel/backend/plugins/notifywebhook"
 	"zjpanel/backend/plugins/webhooks"
 	sdk "zjpanel/backend/sdk/plugin"
 )
@@ -16,7 +15,7 @@ import (
 func TestBuiltinPluginContracts(t *testing.T) {
 	m, _ := newBadgeTestManager(t)
 	defer m.StopAll()
-	factories := []func() sdk.Plugin{notifywebhook.New, webhooks.New, dbadmin.New, cronjobs.New, cloudflare.New, browser.New}
+	factories := []func() sdk.Plugin{webhooks.New, dbadmin.New, cronjobs.New, cloudflare.New, browser.New}
 	for _, ctor := range factories {
 		m.RegisterBuiltin(ctor)
 	}

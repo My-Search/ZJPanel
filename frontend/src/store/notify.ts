@@ -13,6 +13,25 @@ export interface NotifyItem {
   readAt: string | null
 }
 
+export interface NotifyTypeDef {
+  key: string
+  source: string
+  sourceName?: string
+  title: string
+  description?: string
+  level: 'info' | 'warn' | 'error'
+  default: boolean
+  legacy?: boolean
+}
+
+export interface WebhookTargetView {
+  id: string
+  name: string
+  urlPreview: string
+  enabled: boolean
+  hasSecret: boolean
+}
+
 export interface NotifySettings {
   smtpHost: string
   smtpPort: number
@@ -21,11 +40,18 @@ export interface NotifySettings {
   smtpFrom: string
   smtpFromAlias: string
   rcpt: string
-  subs: Record<string, boolean>
-  types: string[]
+  hasWeComWebhook: boolean
+  hasDingTalkWebhook: boolean
+  hasDingTalkSecret: boolean
+  hasFeishuWebhook: boolean
+  hasFeishuSecret: boolean
+  webhookTargets: WebhookTargetView[]
+  subs: Record<string, Record<string, boolean>>
+  types: NotifyTypeDef[]
+  channels: string[]
 }
 
-/** 统一通知：未读计数 / 站内信列表 / 邮件订阅与 SMTP 设置。 */
+/** 统一通知：未读计数 / 站内信列表 / 多渠道设置与类型订阅。 */
 export const useNotify = defineStore('notify', () => {
   const unread = ref(0)
   // 未读/已读分开缓存：默认只拉未读，切到已读 tab 才请求，避免无谓加载已读数据
@@ -65,9 +91,9 @@ export const useNotify = defineStore('notify', () => {
   async function saveSettings(s: Record<string, any>) {
     await put('/api/notify/settings', s)
   }
-  async function testMail(): Promise<{ ok: boolean; error?: string }> {
-    return post('/api/notify/test', {})
+  async function testChannel(channel: string): Promise<{ ok: boolean; error?: string }> {
+    return post('/api/notify/test', { channel })
   }
 
-  return { unread, unreadList, readList, settings, fetchUnread, fetchList, markRead, markAll, loadSettings, saveSettings, testMail }
+  return { unread, unreadList, readList, settings, fetchUnread, fetchList, markRead, markAll, loadSettings, saveSettings, testChannel }
 })

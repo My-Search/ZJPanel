@@ -77,6 +77,12 @@ const (
 	CtxAcmeKey          = "acme_accounts.key_enc"
 	CtxDnsConfig        = "dns_credentials.config_enc"
 	CtxSMTPPass         = "settings.notify.smtp.pass"
+	CtxNotifyWeComHook  = "settings.notify.wecom.webhook"
+	CtxNotifyDingHook   = "settings.notify.dingtalk.webhook"
+	CtxNotifyDingSecret = "settings.notify.dingtalk.secret"
+	CtxNotifyFeishuHook = "settings.notify.feishu.webhook"
+	CtxNotifyFeishuSec  = "settings.notify.feishu.secret"
+	CtxNotifyWebhooks   = "settings.notify.webhook.targets"
 	CtxMySQLConnPwd     = "mysqladmin.connection.password"
 	CtxBackupRemotePass = "settings.backup.remote.pass"
 	// 云盘 OAuth：客户端密钥与刷新令牌分别绑定上下文，密文不可互换。

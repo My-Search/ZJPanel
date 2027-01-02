@@ -8,6 +8,8 @@ import (
 	"os/exec"
 
 	"github.com/creack/pty"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 type unixShell struct {
@@ -21,7 +23,7 @@ func startShell(cols, rows int) (shellProc, error) {
 	if _, err := os.Stat(shell); err != nil {
 		shell = "/bin/sh"
 	}
-	cmd := exec.Command(shell)
+	cmd := pkg.Command(shell)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "LANG=C.UTF-8")
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{
 		Cols: uint16(orInt(cols, 80)), Rows: uint16(orInt(rows, 24)),

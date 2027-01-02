@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -31,7 +32,7 @@ import (
 	"zjpanel/backend/internal/pkg"
 )
 
-const usage = `zjpanel plugin create ID | validate DIR | test DIR | dev DIR | build DIR ZIP [KEY] | keygen KEY | catalog KEY INDEX ZIP...`
+const usage = `zjpanel plugin create ID | validate DIR | test DIR | dev DIR | build DIR ZIP [KEY] | keygen KEY | catalog KEY INDEX ZIP... (INDEX 已存在时按插件 ID 增量合并)`
 
 // RunCLI 在 boot.Run 之前调用。开发工具绝不连接真实面板数据库或读取面板凭据。
 func RunCLI(ctx context.Context, args []string) error {
@@ -60,7 +61,25 @@ func RunCLI(ctx context.Context, args []string) error {
 			return err
 		}
 		var entries []CatalogEntry
+		if raw, err := os.ReadFile(args[2]); err == nil {
+			var env catalogEnvelope
+			if err := json.Unmarshal(raw, &env); err != nil {
+				return err
+			}
+			if err := checkSignature(key.Public().(ed25519.PublicKey), env.Payload, env.Signature); err != nil {
+				return fmt.Errorf("existing catalog signature: %w", err)
+			}
+			if err := json.Unmarshal(env.Payload, &entries); err != nil {
+				return err
+			}
+			if err := validateCatalogEntries(entries); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		seen := map[string]bool{}
+		var updates []CatalogEntry
 		for _, file := range args[3:] {
 			f, err := os.Open(file)
 			if err != nil {
@@ -80,13 +99,13 @@ func RunCLI(ctx context.Context, args []string) error {
 			}
 			seen[info.ID] = true
 			sum := sha256.Sum256(data)
-			entries = append(entries, CatalogEntry{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, File: filepath.Base(file), SHA256: hex.EncodeToString(sum[:]), Permissions: info.Permissions})
+			updates = append(updates, CatalogEntry{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, File: filepath.Base(file), SHA256: hex.EncodeToString(sum[:]), Permissions: info.Permissions})
 		}
-		data, err := signedCatalog(entries, key)
+		data, err := signedCatalog(mergeCatalog(entries, updates), key)
 		if err != nil {
 			return err
 		}
-		return writeNew(args[2], data)
+		return writeReplace(args[2], data)
 	case "build", "validate", "test", "dev":
 		if args[0] == "dev" {
 			return develop(ctx, name)
@@ -157,6 +176,16 @@ func writeNew(name string, data []byte) error {
 	}
 	_, err = f.Write(data)
 	return errors.Join(err, f.Close())
+}
+
+// 目录索引允许原地升级：先完整写入同目录临时文件再原子替换，避免读者读到半个 JSON。
+func writeReplace(name string, data []byte) error {
+	tmp := name + ".tmp-" + pkg.RandomHex(6)
+	defer os.Remove(tmp)
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, name)
 }
 func signingKey(file string) (ed25519.PrivateKey, error) {
 	raw, err := os.ReadFile(file)

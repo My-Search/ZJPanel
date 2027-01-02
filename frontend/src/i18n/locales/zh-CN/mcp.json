@@ -1,19 +1,48 @@
 {
   "mcp": {
-    "endpoint": {
-      "message": "MCP 端点（核心工具 + 插件工具按组收纳）：POST {origin}/mcp",
-      "description": "鉴权：请求头 X-Api-Key 或 Authorization: Bearer <API Key>。协议：Streamable HTTP（JSON-RPC 2.0）。调用 expand_tools(group=\"all\") 一次获取全部工具定义（或 group=\"core\" / \"plugin:<插件ID>\"），再用 call_tool 或直接按名调用。"
+    "hero": {
+      "title": "MCP 服务接入",
+      "description": "将 ZJPanel 的主机、网站与应用运维能力安全开放给 AI Agent。工具按组收纳、按需展开，兼顾调用能力与上下文效率。"
+    },
+    "copyFailed": "复制失败，请手动选中复制",
+    "connect": {
+      "title": "快速接入",
+      "endpointTitle": "连接端点",
+      "configTitle": "客户端配置",
+      "configHint": "适用于 Claude、Cursor 及任意兼容 Streamable HTTP 的 MCP 客户端",
+      "protocolLabel": "传输协议",
+      "authLabel": "鉴权方式",
+      "endpointHint": "通过 expand_tools 按需加载工具定义，再用 call_tool 或直接按工具名调用。",
+      "apiKeyPlaceholder": "你的 API Key",
+      "stepDiscover": "按需获取工具定义",
+      "stepInvoke": "调用目标工具"
     },
     "apiKeys": {
       "title": "API Keys",
-      "scope": {
-        "read": "只读 read",
-        "write": "可写 write",
-        "admin": "管理 admin"
-      },
       "generate": "生成新 Key",
-      "scopeHint": "外部 MCP 独立授权：read 只读，write 可普通变更，admin 且开启危险动作才可删除或恢复。主机命令另受命令开关约束。全程审计；未指定作用域的 Key 按最小权限 read 处理。",
-      "newKey": "新 Key（仅展示一次，请立即保存）：{key}"
+      "createTitle": "生成新 API Key",
+      "nameLabel": "Key 名称",
+      "namePlaceholder": "例如：claude-desktop",
+      "nameRequired": "请输入 Key 名称后再生成",
+      "scopeLabel": "权限范围",
+      "scope": {
+        "read": "只读",
+        "write": "可写",
+        "admin": "管理"
+      },
+      "scopeDesc": {
+        "read": "查看配置与运行状态",
+        "write": "执行常规配置变更",
+        "admin": "可执行高危操作（需开启危险开关）"
+      },
+      "scopeHint": "密钥独立授权并全程审计；未指定作用域的 Key 按最小权限 read 处理，主机命令另受命令开关约束。",
+      "newKeyTitle": "新 Key 已生成",
+      "newKeyHint": "完整密钥仅展示这一次，请立即复制并妥善保存。",
+      "copyKey": "复制 Key",
+      "copyConfig": "复制含密钥的配置",
+      "done": "我已保存，完成",
+      "empty": "尚未创建 API Key",
+      "emptyHint": "点击「生成新 Key」创建第一把访问密钥。"
     },
     "keys": {
       "scope": "作用域",
@@ -22,65 +51,42 @@
       "lastUsed": "最近使用",
       "neverUsed": "未使用",
       "revoke": "吊销",
-      "revokeConfirm": "吊销该 Key？",
-      "generated": "Key 已生成（{scope}）"
+      "revokeConfirm": "确认吊销该 Key？",
+      "revokeHint": "吊销后使用该密钥的客户端将立即无法连接。",
+      "revoked": "Key 已吊销"
     },
     "tools": {
-      "title": "工具清单",
-      "legacyNotice": "工具组默认收起，点击组标题展开查看组内工具，或在右上搜索自动展开匹配项。Agent 调用 expand_tools(group=\"<组key>\") 按需展开后，按工具名直调或用 call_tool 调用。",
-      "owner": {
-        "core": "核心",
-        "plugin": "插件 {owner}"
-      },
-      "group": {
-        "alwaysVisible": "始终可见"
-      },
+      "title": "工具目录",
       "categoryDefault": "通用",
       "actionCount": "{count} 个动作",
       "risk": {
         "popover": "动作与风险",
         "danger": "危险",
-        "write": "写",
-        "read": "读"
+        "write": "写入",
+        "read": "只读"
       },
       "col": {
         "name": "工具名",
-        "group": "所属组",
-        "owner": "来源",
-        "category": "分类",
         "actions": "动作",
+        "category": "分类",
         "description": "说明"
       },
-      "coreTitle": "常驻工具（默认可见）",
-      "coreHint": "这些基础工具直接出现在 Agent 初始工具表与 /mcp tools/list 中，可直接调用。",
-      "groupedTitle": "收纳工具组（默认全部收起，点击展开）",
+      "coreTitle": "常驻工具",
+      "coreHint": "默认出现在 Agent 初始工具表与 tools/list 中，可直接调用。",
+      "groupedTitle": "可展开工具组",
+      "groupsHint": "点击组标题展开查看；Agent 先调用 expand_tools 获取指定组定义，再按工具名调用。",
+      "filterAll": "全部",
       "searchPlaceholder": "搜索组、工具名、动作或说明",
+      "searchResultCount": "匹配 {count} 个工具",
+      "clearSearch": "清除搜索",
+      "noResults": "没有找到匹配的工具",
+      "noResultsHint": "未找到与「{keyword}」相关的组或工具，试试更短的关键词或工具名。",
       "expandAll": "全部展开",
       "collapseAll": "全部收起",
       "groupTagPlugin": "插件组",
       "groupTagFeature": "功能组",
       "toolCount": "{count} 个工具",
-      "legacyTitle": "旧版兼容工具（Legacy，默认收起）"
-    },
-    "groups": {
-      "title": "可展开工具组",
-      "notice": "expand_tools 无参返回可展开组清单；group=\"all\" 返回全部工具定义；group=\"core\" 或 \"plugin:<插件ID>\" 展开单个组；再用 call_tool 调用。",
-      "col": {
-        "key": "组 key",
-        "plugin": "插件",
-        "toolCount": "工具数",
-        "state": "状态",
-        "summary": "说明"
-      }
-    },
-    "quick": {
-      "title": "快速接入（Claude / 任意 MCP 客户端）",
-      "apiKeyPlaceholder": "你的 API Key",
-      "toolName": "工具名",
-      "usagePrefix": "先调用",
-      "usageThen": "一次取得全部工具定义，再用",
-      "usageSuffix": "调用。",
-      "groupKeyPlaceholder": "组 key，如 site 或 plugin:cloudflare"
+      "callLabel": "展开指令"
     }
   }
 }

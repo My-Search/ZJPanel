@@ -11,7 +11,8 @@
       "checks": "检查",
       "events": "事件",
       "ban": "封禁",
-      "settings": "设置"
+      "settings": "设置",
+      "honeypot": "蜜罐"
     },
     "kind": {
       "ssh": "SSH 配置",
@@ -57,7 +58,8 @@
       "resolved": "已解决",
       "ignored": "已忽略",
       "false_positive": "误报",
-      "recorded": "已记录"
+      "recorded": "已记录",
+      "running": "运行中"
     },
     "pending": "待处理事件",
     "pendingHint": "其中高危 {n} 条",
@@ -195,11 +197,42 @@
       "baseline": "基线风险",
       "manual_ban": "人工封禁",
       "manual_unban": "人工解封",
-      "remediation": "安全处置"
+      "remediation": "安全处置",
+      "hp_ssh_login": "蜜罐 SSH 登录捕获",
+      "hp_ssh_session": "蜜罐 SSH 交互会话",
+      "hp_http_hit": "蜜罐 HTTP 诱饵命中"
     },
     "checks": "检查项",
     "pendingOnly": "只看待处理",
     "advancedRules": "高级规则",
-    "policyTitle": "防御策略"
+    "policyTitle": "防御策略",
+    "honeypot": {
+      "title": "蜜罐诱捕",
+      "hint": "蜜罐是隔离的假服务，不会执行任何真实命令；默认只观察记录，显式开启自动封禁后命中阈值会复用原生 BanIP，回环、私网与白名单来源永不自动封禁。",
+      "enable": "启用蜜罐",
+      "sshPort": "SSH 监听端口（不能为 22）",
+      "httpDecoy": "HTTP 诱饵",
+      "httpPort": "HTTP 诱饵端口",
+      "autoBan": "自动封禁",
+      "banThreshold": "封禁阈值（次）",
+      "banWindowSecs": "统计窗口（秒）",
+      "banSeconds": "封禁时长（秒）",
+      "maxPerIp": "单 IP 并发上限",
+      "observeOnly": "当前仅观察记录，不会自动封禁。",
+      "autoBanHint": "命中阈值后自动封禁，白名单/私网/回环受保护。",
+      "invalid": "蜜罐端口不合法：SSH 端口 1-65535 且不能为 22，HTTP 端口 1024-65535 且不能与 SSH 相同。",
+      "openSettings": "前往策略设置",
+      "logins": "捕获登录",
+      "commands": "执行命令",
+      "httpHits": "HTTP 命中",
+      "bans": "自动封禁",
+      "sshListen": "SSH 监听",
+      "httpListen": "HTTP 诱饵",
+      "active": "活跃连接 / 会话",
+      "events": "蜜罐事件",
+      "localHint": "内置主机由面板进程直接运行蜜罐。",
+      "remoteHint": "远程主机由 Agent 运行蜜罐，需 Agent 支持蜜罐能力。",
+      "evidenceHint": "事件详情包含捕获的口令、命令与下载 URL，仅用于安全取证。"
+    }
   }
 }

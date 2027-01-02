@@ -78,7 +78,7 @@ const columns = computed(() => [
   { title: t('defense.target'), key: 'target' }, { title: t('common.status'), key: 'state', width: 132 },
 ])
 const options = (values: string[], key = 'state') => values.map(value => ({ value, label: t(`defense.${key}.${value}`) }))
-const categories = computed(() => options(['login', 'process', 'files', 'exposure', 'ban', 'health', 'action', 'baseline'], 'tabs'))
+const categories = computed(() => options(['login', 'process', 'files', 'exposure', 'honeypot', 'ban', 'health', 'action', 'baseline'], 'tabs'))
 const reviewStates = ['open', 'investigating', 'verify', 'resolved', 'ignored', 'false_positive']
 const reviewOptions = computed(() => options(reviewStates))
 const states = computed(() => options(['pending', ...reviewStates, 'recorded', 'auto']))

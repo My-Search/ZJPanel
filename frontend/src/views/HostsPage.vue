@@ -167,10 +167,10 @@
                 :message="t('hosts.defense.unsupported')"
               />
               <a-alert
-                v-else-if="!current.online || current.local" type="warning" show-icon
-                :message="current.local ? t('hosts.defense.localNoAgent') : defenseOfflineMessage"
+                v-else-if="!current.local && !current.online" type="warning" show-icon
+                :message="defenseOfflineMessage"
               >
-                <template v-if="!current.local" #action>
+                <template #action>
                   <a-button size="small" :loading="agentChecking" @click="refreshAgentStatus">{{ t('hosts.list.refreshStatus') }}</a-button>
                 </template>
               </a-alert>
@@ -185,9 +185,9 @@
               </a-alert>
 
               <DefensePanel
-                v-if="tab === 'defense' && !current.local" :key="`${current.id}:${current.group || ''}`"
-                :host-id="current.id" :group="current.group || ''" :online="!!current.online && defenseSupported"
-                :supported="defenseSupported"
+                v-if="tab === 'defense' && (current.local || defenseSupported)" :key="`${current.id}:${current.group || ''}`"
+                :host-id="current.id" :group="current.group || ''" :online="current.local || (!!current.online && defenseSupported)"
+                :supported="current.local || defenseSupported" :local="!!current.local" :honeypot-supported="honeypotSupported"
                 @firewall="tab = 'firewall'"
               />
             </div>
@@ -520,6 +520,7 @@ const hostOS = (h: any) => String(h?.os || h?.osArch || '').split('/')[0].toLowe
 const legacyLinux = (h: any) => capsOf(h).length === 0 && (hostOS(h) === 'linux' || hostOS(h) === '')
 const defenseSupported = computed(() => !!current.value && !current.value.local &&
   capsOf(current.value).includes('defense_v2'))
+const honeypotSupported = computed(() => !!current.value && (current.value.local || capsOf(current.value).includes('honeypot')))
 const firewallSupported = computed(() => !!current.value && !current.value.local &&
   (capsOf(current.value).includes('firewall') || legacyLinux(current.value)))
 const portfwdSupported = computed(() => !!current.value && !current.value.local &&
@@ -604,9 +605,8 @@ const load = async (quiet = false) => {
   const raw = await hostApi.list(quiet)
   // 列表请求返回时页面可能已缓存，不能再通过默认选中主机触发整套详情请求。
   if (!pageVisible.value) return
-  // 内置的「本机」不在列表展示，本地 Shell 从完整终端打开。
-  // 本机端口转发/防火墙随该条目一并从主机页隐藏，记录本身保留（插件/AI 仍可用）。
-  const list = raw.filter(h => !h.local)
+  // 内置本机在列表展示：本机原生蜜罐与策略需从主机页进入；本地 Shell 仍可从完整终端打开。
+  const list = raw
   hosts.value = list
   if (!current.value || current.value.local) {
     const savedId = Number(localStorage.getItem(HOST_KEY))

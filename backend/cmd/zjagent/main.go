@@ -259,6 +259,7 @@ func runAgent(args []string) {
 		if hasCap("defense") {
 			// 主动防御：常驻攻击检测（SSH 爆破等），策略在面板、检测在本机。
 			go startDefense(ctx, c)
+			go startHoneypot(ctx, c)
 		}
 		c.loop(ctx)
 	}

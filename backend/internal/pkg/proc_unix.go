@@ -7,6 +7,10 @@ import (
 	"syscall"
 )
 
+// prepareCommand Unix 无「可见控制台窗口」概念，无需额外属性；
+// 需要按进程组回收子进程的调用方显式调用 SetProcessGroup。
+func prepareCommand(*exec.Cmd) {}
+
 // SetProcessGroup 让命令在独立进程组中启动：停止时可按组回收全部子进程
 // （bash -c 派生的 npm/docker 等子进程不会因为只杀 shell 而残留）。
 func SetProcessGroup(cmd *exec.Cmd) {

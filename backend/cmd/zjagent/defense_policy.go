@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"zjpanel/backend/internal/agentproto"
+	"zjpanel/backend/internal/pkg"
 )
 
 type defenseHealthReport = agentproto.DefenseHealth
@@ -174,6 +174,8 @@ func (c *client) defenseHealth() agentproto.DefenseHealth {
 	}
 	checkMonitor(&h.Files, p.Files)
 	checkMonitor(&h.Processes, p.Processes)
+	hp := currentHoneypotStatus()
+	h.Honeypot = &hp
 	return h
 }
 
@@ -184,7 +186,7 @@ func probeEnforcement(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		// 只读检查权限，表由首次封禁创建。不能因二进制存在就报告可用。
-		if err := exec.CommandContext(ctx, "nft", "list", "tables").Run(); err != nil {
+		if err := pkg.CommandContext(ctx, "nft", "list", "tables").Run(); err != nil {
 			state = "error"
 		} else {
 			state = "ready"

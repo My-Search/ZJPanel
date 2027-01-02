@@ -18,6 +18,7 @@ import (
 	"zjpanel/backend/internal/nginx"
 	"zjpanel/backend/internal/paneltz"
 	"zjpanel/backend/internal/pkg"
+	"zjpanel/backend/internal/plugin"
 	"zjpanel/backend/internal/site"
 )
 
@@ -822,6 +823,26 @@ func (s *Server) registerSettingsRoutes() {
 		}
 		s.audit(c, "settings.logs", strconv.Itoa(req.Days)+"d")
 		c.JSON(http.StatusOK, gin.H{"ok": true, "days": req.Days})
+	})
+
+	g.GET("/plugins", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"autoUpdate": plugin.AutoUpdateEnabled(s.db)})
+	})
+	g.PUT("/plugins", func(c *gin.Context) {
+		var req struct {
+			AutoUpdate *bool `json:"autoUpdate"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.AutoUpdate == nil {
+			fail(c, http.StatusBadRequest, "errors.invalid_request", nil)
+			return
+		}
+		rec := model.Setting{Key: plugin.AutoUpdateSettingKey, Value: strconv.FormatBool(*req.AutoUpdate)}
+		if err := s.db.Save(&rec).Error; err != nil {
+			failErr(c, http.StatusInternalServerError, "settings.save_failed", err)
+			return
+		}
+		s.audit(c, "settings.plugins", rec.Value)
+		c.JSON(http.StatusOK, gin.H{"ok": true, "autoUpdate": *req.AutoUpdate})
 	})
 
 	// 安全入口：读取当前入口路径（未配置为空串，表示不启用）

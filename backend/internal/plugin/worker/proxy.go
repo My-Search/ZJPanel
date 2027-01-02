@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"zjpanel/backend/internal/pkg"
 	sdk "zjpanel/backend/sdk/plugin"
 )
 
@@ -46,7 +47,7 @@ func (p *Proxy) OnInit(h sdk.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, Command)
+	cmd := pkg.Command(exe, Command)
 	cmd.Env = []string{"GOMAXPROCS=1", "GOMEMLIMIT=96MiB", "GOTRACEBACK=none"}
 	cmd.Dir = os.TempDir()
 	in, err := cmd.StdinPipe()

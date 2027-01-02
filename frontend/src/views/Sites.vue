@@ -2,7 +2,7 @@
   <PanelSection :title="t('apps.sitesPage.title')">
     <template #extra>
       <a-space wrap>
-        <a-button @click="router.push('/settings?tab=sitecheck')">{{ t('apps.check.globalSettings') }}</a-button>
+        <a-button @click="router.push('/settings?tab=general')">{{ t('apps.check.globalSettings') }}</a-button>
         <a-button type="primary" @click="openCreate">{{ t('apps.sitesPage.create') }}</a-button>
       </a-space>
     </template>

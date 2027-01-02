@@ -1,0 +1,19 @@
+{
+  "mcp.tool.read_file.description": "Read a file: for source snippets use offset+limit in one call (lineNumbers=true prefixes each line with line number<TAB>); for large files use offsetBytes/nextOffsetBytes, or tailLines for log tails; passing a directory returns its entries; images are read from a path or URL and compressed; returns compact JSON (text includes range/content, images include dimensions)",
+  "mcp.tool.write_file.description": "Write a file (overwrite by default, append supported): creates parent directories automatically, mode can set permissions; returns {ok,path,bytes,lines,sha256,firstLine,lastLine,append} to verify the written content",
+  "mcp.tool.edit_file.description": "Edit a text file precisely: replaces the unique match of old_string with new_string; multiple matches require replace_all=true; on mismatch reports the closest match with line numbers and first differing line; returns {ok,path,replacements,bytes,lines,sha256,firstLine,lastLine}",
+  "mcp.tool.panel_notify.description": "Send a unified panel notification (in-app message is always sent; external channels are sent according to per-type subscription settings)",
+  "mcp.tool.panel_info.description": "Get a panel overview (version/site count/container count/expiring certificates/security posture/latest backup job). The first tool to check when troubleshooting",
+  "mcp.tool.get_metrics.description": "Get real-time server metrics",
+  "mcp.tool.update_check.description": "Check whether a new panel version is available (read-only; does not apply updates); when available, includes a partial changelog from the current version to the latest",
+  "mcp.tool.plugin_manage.description": "Manage plugins: action=list lists plugins (including setting definitions); get_config reads the plugin configuration JSON; set_config submits configuration JSON (leave password as ******** to keep it unchanged); enable/disable starts or stops a plugin; install_github installs from GitHub; uninstall removes an external plugin",
+  "mcp.tool.plugin_manage.action.list": "List all plugins and their runtime status",
+  "mcp.tool.plugin_manage.action.get_config": "Read plugin setting definitions and current values (password masked)",
+  "mcp.tool.plugin_manage.action.set_config": "Save plugin configuration and reload only if running",
+  "mcp.tool.plugin_manage.action.enable": "Enable a plugin",
+  "mcp.tool.plugin_manage.action.disable": "Disable a plugin",
+  "mcp.tool.plugin_manage.action.install_github": "Install from GitHub without running code (admin approval required to enable)",
+  "mcp.tool.plugin_manage.action.uninstall": "Uninstall an external plugin (bundled plugins cannot be uninstalled)",
+  "mcp.tool.expand_tools.description": "Expand a plugin tool group: group=plugin:<plugin ID> returns the names, descriptions and input schemas of the group's tools. Core tools are already exposed directly in tools/list and need no expansion; do not call this tool when no plugin tool is needed. Omitting group lists enabled plugin groups only (group=core/all remain accepted for explicit expansion)",
+  "mcp.tool.call_tool.description": "Call a plugin tool from an expanded plugin:* group. name is the full plugin tool name (e.g. cloudflare_create_dns_record), arguments is the parameter object. Core tools are already exposed directly in tools/list; invoke them directly instead of relaying through call_tool"
+}

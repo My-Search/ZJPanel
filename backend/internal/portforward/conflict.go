@@ -3,11 +3,12 @@ package portforward
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"zjpanel/backend/internal/pkg"
 )
 
 var ssUserRe = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
@@ -29,7 +30,7 @@ func DiagnoseConflictOwner(port int, network string) ConflictOwner {
 	if owner, ok := diagnoseConflictOS(port, network); ok {
 		return owner
 	}
-	cmd := exec.Command("ss", "-H", "-tulpn")
+	cmd := pkg.Command("ss", "-H", "-tulpn")
 	out, err := cmd.Output()
 	if err != nil {
 		return ConflictOwner{}

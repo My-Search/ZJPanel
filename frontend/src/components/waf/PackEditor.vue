@@ -1,5 +1,4 @@
 <template>
-  <p class="note">{{ t('edge.packHint') }}</p>
   <div class="row">
     <a-space wrap>
       <a-button @click="addPack">{{ t('edge.packNew') }}</a-button>

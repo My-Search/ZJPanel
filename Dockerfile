@@ -112,7 +112,6 @@ ENV TZ=Asia/Shanghai
 COPY --from=be /out/zjpanel /app/zjpanel
 COPY --from=be /out/licenses/ /app/licenses/
 COPY deploy/entrypoint.sh /app/entrypoint.sh
-COPY backend/plugins/notifywebhook/ /app/plugin-examples/notifywebhook/
 # 内置插件前端资产（/plugin-assets/<id>/ 从此读取）
 COPY plugin-assets/ /app/plugin-assets/
 RUN chmod +x /app/entrypoint.sh /app/zjpanel && \

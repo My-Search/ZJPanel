@@ -78,6 +78,7 @@ func (s *Server) registerDefenseRoutes(parent *gin.RouterGroup) {
 		}
 		// 回执只证明下发时的状态。独立读取期望值，与当前连接的心跳核对。
 		out := gin.H{"health": health, "task": s.Agent.AuditProgress(id), "pending": counts}
+		out["honeypot"] = s.Agent.HoneypotOverview(id)
 		if view, err := s.Agent.DefensePolicy(id, "host", false); err == nil {
 			out["desired"] = gin.H{"hash": view.Hash, "revision": view.Effective.Revision, "source": view.Source, "loginAudit": view.Effective.LoginAudit}
 		}

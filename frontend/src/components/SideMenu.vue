@@ -25,15 +25,9 @@ import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
   SafetyCertificateOutlined, SafetyOutlined,
   ApiOutlined, AppstoreAddOutlined, SettingOutlined, CloudServerOutlined,
-  // 插件菜单图标池（icon 名来自插件 manifest 的 menu.icon，kebab-case）
-  ThunderboltOutlined, DatabaseOutlined, ClockCircleOutlined,
-  CloudOutlined, FileTextOutlined, FolderOutlined, KeyOutlined,
-  LinkOutlined, MailOutlined, BellOutlined, ToolOutlined,
-  GlobalOutlined, HddOutlined, RocketOutlined, SearchOutlined,
-  BugOutlined, BookOutlined, TableOutlined, UserOutlined,
-  TeamOutlined, PushpinOutlined, AlertOutlined, ClearOutlined,
 } from '@ant-design/icons-vue'
 import type { Component } from 'vue'
+import { pluginIcon } from '../utils/pluginIcons'
 
 defineProps<{ selected: string[]; pluginMenus: PluginMenuItem[] }>()
 const emit = defineEmits<{
@@ -57,36 +51,6 @@ const MAIN_MENUS: { key: string; titleKey: string; icon: Component }[] = [
 ]
 const intent = (key: string) => emit('prefetch', key)
 
-// icon 名 → 组件映射；未收录的名字回落闪电（内置插件实际使用：clock-circle / database / thunderbolt）
-const PLUGIN_ICONS: Record<string, Component> = {
-  'thunderbolt': ThunderboltOutlined,
-  'database': DatabaseOutlined,
-  'clock-circle': ClockCircleOutlined,
-  'clock': ClockCircleOutlined,
-  'cloud': CloudOutlined,
-  'cloud-server': CloudOutlined,
-  'file': FileTextOutlined,
-  'file-text': FileTextOutlined,
-  'folder': FolderOutlined,
-  'key': KeyOutlined,
-  'link': LinkOutlined,
-  'mail': MailOutlined,
-  'bell': BellOutlined,
-  'tool': ToolOutlined,
-  'global': GlobalOutlined,
-  'hdd': HddOutlined,
-  'rocket': RocketOutlined,
-  'search': SearchOutlined,
-  'bug': BugOutlined,
-  'book': BookOutlined,
-  'table': TableOutlined,
-  'user': UserOutlined,
-  'team': TeamOutlined,
-  'pushpin': PushpinOutlined,
-  'alert': AlertOutlined,
-  'clear': ClearOutlined,
-}
-const pluginIcon = (name?: string) => PLUGIN_ICONS[(name || '').trim().toLowerCase()] || ThunderboltOutlined
 </script>
 
 <style scoped>

@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"zjpanel/backend/internal/firewall/runner"
+	"zjpanel/backend/internal/pkg"
 )
 
 // fwMu 仅用于防御模块的封禁与规则集重建互斥；runner 内部还有自己的锁。
@@ -83,24 +84,24 @@ func firewallTakeoverCmd(p map[string]any) (bool, string) {
 	var report []string
 
 	if _, err := exec.LookPath("ufw"); err == nil {
-		if out, err := exec.Command("ufw", "status").Output(); err == nil && strings.Contains(string(out), "Status: active") {
+		if out, err := pkg.Command("ufw", "status").Output(); err == nil && strings.Contains(string(out), "Status: active") {
 			_ = os.MkdirAll(stateDir, 0o755)
 			_ = os.WriteFile(filepath.Join(stateDir, "firewall.ufw.bak"), out, 0o600)
-			cmdOut, err := exec.Command("ufw", "--force", "disable").CombinedOutput()
+			cmdOut, err := pkg.Command("ufw", "--force", "disable").CombinedOutput()
 			if err != nil {
 				return false, "停用 ufw 失败: " + strings.TrimSpace(string(cmdOut))
 			}
 			report = append(report, "已停用 ufw（原状态备份到 "+filepath.Join(stateDir, "firewall.ufw.bak")+"）")
 		}
 	}
-	if out, err := exec.Command("systemctl", "is-active", "firewalld").Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
-		snap, _ := exec.Command("firewall-cmd", "--list-all").Output()
+	if out, err := pkg.Command("systemctl", "is-active", "firewalld").Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
+		snap, _ := pkg.Command("firewall-cmd", "--list-all").Output()
 		_ = os.MkdirAll(stateDir, 0o755)
 		_ = os.WriteFile(filepath.Join(stateDir, "firewall.firewalld.bak"), snap, 0o600)
-		if cmdOut, err := exec.Command("systemctl", "stop", "firewalld").CombinedOutput(); err != nil {
+		if cmdOut, err := pkg.Command("systemctl", "stop", "firewalld").CombinedOutput(); err != nil {
 			return false, "停止 firewalld 失败: " + strings.TrimSpace(string(cmdOut))
 		}
-		_ = exec.Command("systemctl", "disable", "firewalld").Run()
+		_ = pkg.Command("systemctl", "disable", "firewalld").Run()
 		report = append(report, "已停止并禁用 firewalld（原状态备份到 "+filepath.Join(stateDir, "firewall.firewalld.bak")+"）")
 	}
 

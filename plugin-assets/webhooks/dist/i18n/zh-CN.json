@@ -17,12 +17,22 @@
     "runNow": "立即执行",
     "disable": "停用",
     "enable": "启用",
-    "logs": "日志",
+    "logs": {
+      "time": "时间",
+      "status": "状态",
+      "tasks": "任务",
+      "duration": "用时",
+      "actions": "操作",
+      "empty": "暂无执行记录",
+      "live": "实时查看",
+      "view": "查看输出",
+      "tasksCount": "{n} 个任务",
+      "tasksSummary": "{ok}/{total} 成功"
+    },
     "showLogs": "日志",
     "edit": "编辑",
     "delete": "删除",
     "meta": {
-      "notify": "通知：",
       "onBusy": "并发：",
       "tasks": "并行任务：",
       "successMode": "成功条件："
@@ -86,7 +96,6 @@
       "newTitle": "新建 Hook",
       "editTitle": "编辑 Hook · {id}",
       "idLabel": "ID（URL 标识，小写字母/数字/短横线）",
-      "mailLabel": "通知邮箱（可选）",
       "pathLabel": "项目路径（工作目录：本机为容器内路径；远端主机时为远端路径）",
       "cmdLabel": "部署命令（bash 执行）",
       "targetLabel": "执行位置（关联主机）",
@@ -134,18 +143,6 @@
       "stop": "停止执行",
       "stopping": "停止中…",
       "close": "关闭"
-    },
-    "logs": {
-      "time": "时间",
-      "status": "状态",
-      "tasks": "任务",
-      "duration": "用时",
-      "actions": "操作",
-      "empty": "暂无执行记录",
-      "live": "实时查看",
-      "view": "查看输出",
-      "tasksCount": "{n} 个任务",
-      "tasksSummary": "{ok}/{total} 成功"
     },
     "toast": {
       "triggered": "已触发执行",

@@ -88,6 +88,10 @@ func (s *Server) registerPluginPlatform(g *gin.RouterGroup) {
 		}
 		c.JSON(200, gin.H{"ok": true})
 	})
+	g.GET("/updates", func(c *gin.Context) {
+		updates := s.Plugins.RefreshUpdates(c.Request.Context(), c.Query("refresh") == "1")
+		c.JSON(200, gin.H{"updates": updates, "autoUpdate": plugin.AutoUpdateEnabled(s.db)})
+	})
 	g.GET("/catalog", func(c *gin.Context) {
 		if !plugin.CatalogConfigured() {
 			c.JSON(200, gin.H{"configured": false})
@@ -102,7 +106,7 @@ func (s *Server) registerPluginPlatform(g *gin.RouterGroup) {
 		c.JSON(200, gin.H{"configured": true, "entries": entries})
 	})
 	g.POST("/inspect", func(c *gin.Context) {
-		data, _, err := pluginPackage(c)
+		data, _, _, err := pluginPackage(c)
 		if err != nil {
 			failErr(c, 400, "plugin.admin.error.inspect", err)
 			return
@@ -116,9 +120,9 @@ func (s *Server) registerPluginPlatform(g *gin.RouterGroup) {
 	})
 	g.POST("/:id/upgrade", func(c *gin.Context) {
 		id := c.Param("id")
-		data, source, err := pluginPackage(c)
+		data, source, sourceURL, err := pluginPackage(c)
 		if err == nil {
-			err = s.Plugins.Upgrade(id, data, c.Query("digest"), source)
+			err = s.Plugins.Upgrade(id, data, c.Query("digest"), source, sourceURL)
 		}
 		if err != nil {
 			s.audit(c, "plugin.upgrade", id+" failed")
@@ -129,7 +133,7 @@ func (s *Server) registerPluginPlatform(g *gin.RouterGroup) {
 		c.JSON(200, gin.H{"ok": true})
 	})
 	g.POST("/install-catalog", func(c *gin.Context) {
-		data, source, err := pluginPackage(c)
+		data, source, _, err := pluginPackage(c)
 		if err != nil || source != "catalog" {
 			failErr(c, 400, "plugin.admin.error.catalog", err)
 			return
@@ -144,16 +148,16 @@ func (s *Server) registerPluginPlatform(g *gin.RouterGroup) {
 	})
 }
 
-func pluginPackage(c *gin.Context) ([]byte, string, error) {
+func pluginPackage(c *gin.Context) ([]byte, string, string, error) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (32<<20)+(1<<20))
 	if c.ContentType() == "multipart/form-data" {
 		f, _, err := c.Request.FormFile("file")
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 		defer f.Close()
 		data, err := io.ReadAll(io.LimitReader(f, (32<<20)+1))
-		return data, "zip", err
+		return data, "zip", "", err
 	}
 	var req struct {
 		URL  string `json:"url"`
@@ -161,15 +165,15 @@ func pluginPackage(c *gin.Context) ([]byte, string, error) {
 		Hash string `json:"sha256"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if req.ID != "" && req.Hash != "" {
 		data, err := plugin.DownloadCatalog(c.Request.Context(), req.ID, req.Hash)
-		return data, "catalog", err
+		return data, "catalog", "", err
 	}
 	if req.URL != "" && c.FullPath() != "/api/plugins/install-catalog" {
 		data, _, err := plugin.DownloadGitHubZip(req.URL)
-		return data, "github", err
+		return data, "github", req.URL, err
 	}
-	return nil, "", errors.New("plugin package")
+	return nil, "", "", errors.New("plugin package")
 }

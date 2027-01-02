@@ -247,6 +247,7 @@ func (s *Service) ChangeDefensePolicy(id uint, in PolicyChange) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	s.syncLocalHoneypot()
 	if in.Scope == "host" {
 		return s.PushDefensePolicy(id), nil
 	}
@@ -257,6 +258,10 @@ func (s *Service) ChangeDefensePolicy(id uint, in PolicyChange) (int, error) {
 func (s *Service) PushDefensePolicy(id uint) int {
 	if id == 0 {
 		return s.pushDefenseGroup("", false)
+	}
+	if local, err := s.hostLocal(id); err == nil && local {
+		s.syncLocalHoneypot()
+		return 1
 	}
 	if !s.Online(id) || !s.Supports(id, "defense") {
 		return 0
@@ -275,13 +280,17 @@ func (s *Service) PushDefensePolicy(id uint) int {
 	if !verified && len(p.Exceptions) > 0 {
 		p.SSH.AutoBan = false
 	}
+	if !s.Supports(id, "honeypot") {
+		p.Honeypot = nil
+	}
+	expected := p.Hash()
 	data, _ := json.Marshal(p)
 	var params map[string]any
 	if json.Unmarshal(data, &params) != nil {
 		return 0
 	}
 	if verified {
-		params["hash"] = v.Hash
+		params["hash"] = expected
 	}
 	res, err := s.Exec(id, "defense_policy", params, 15*time.Second)
 	if err != nil || res == nil || !res.OK {
@@ -289,7 +298,7 @@ func (s *Service) PushDefensePolicy(id uint) int {
 	}
 	if verified {
 		var ack agentproto.DefenseHealth
-		if json.Unmarshal([]byte(res.Output), &ack) != nil || !ack.Persisted || ack.Hash != v.Hash || ack.Revision != p.Revision {
+		if json.Unmarshal([]byte(res.Output), &ack) != nil || !ack.Persisted || ack.Hash != expected || ack.Revision != p.Revision {
 			return 0
 		}
 	}

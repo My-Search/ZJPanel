@@ -12,7 +12,6 @@ import (
 // ===================== MCP 域级运维工具（v1.2） =====================
 // 设计目标：把「一个动作一个工具」收敛为按域划分的 action 工具，让内置 Agent
 // 能在一次工具表内完成日常运维（应用上线、站点/证书变更、主机接入、防火墙、备份恢复等）。
-// 旧工具仍保留在 /mcp 供外部客户端兼容，但标记 Legacy 后不再注入内置 Agent。
 
 // mcpDomainAction 域工具的一个动作定义（同时用于注册 ActionSpec 与生成描述）。
 type mcpDomainAction struct {
@@ -97,27 +96,6 @@ func (s *Server) regDomainTool(name, category, summary string, props map[string]
 			return h(action, args)
 		},
 	})
-}
-
-// markLegacyMCPTools 旧核心工具标记为 Legacy：/mcp 仍可用，内置 Agent 不再注入。
-// 保留少量无域替代或 Agent 基础能力所需的工具（文件、通知、面板概览、指标、更新检查、插件管理）。
-func (s *Server) markLegacyMCPTools() {
-	keep := map[string]bool{
-		"read_file": true, "write_file": true, "edit_file": true,
-		"panel_info": true, "panel_notify": true, "get_metrics": true, "update_check": true,
-		// 插件管理没有域级替代工具：这是用户明确要求的「通用插件 MCP」，必须对 AI 运维可见。
-		"plugin_manage": true,
-	}
-	// 组收纳元工具必须对内置 Agent 常驻可见，不能被 Legacy 过滤掉。
-	for _, name := range mcp.MetaToolNames() {
-		keep[name] = true
-	}
-	for _, t := range s.MCPReg.List() {
-		if t.Owner != "core" || keep[t.Name] {
-			continue
-		}
-		t.Legacy = true
-	}
 }
 
 // mcpJSON 域工具统一返回紧凑 JSON。

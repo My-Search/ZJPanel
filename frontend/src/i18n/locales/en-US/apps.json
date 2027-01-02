@@ -136,7 +136,7 @@
       "deleteTitle": "Delete \"{name}\"?",
       "deleteContent": "This will {parts}. Containers keep running; the directory and Compose files are unaffected.",
       "deleteContentDecl": " zjpanel.json stays in the directory and can restore site management on the next import.",
-      "deleteContentRestore": " You can also restore it from \"Deleted\"."
+      "deleteContentRestore": " You can re-import the directory later with the import wizard."
     },
     "sites": {
       "title": "Sites",
@@ -224,14 +224,6 @@
       "confirmTitle": "Run \"All good?\"",
       "confirmContent": "Each app's own containers will be checked. Apps whose containers are all stopped (or that have no containers) are marked disabled; apps with any running container are restored to normal. This only changes the app's disabled label: it does not start or stop containers, and it does not affect site status notifications (site outages/recoveries still notify on state changes).",
       "start": "Check containers"
-    },
-    "hidden": {
-      "deletedCount": "Deleted {n}",
-      "title": "Deleted projects",
-      "empty": "No deleted projects",
-      "restore": "Restore",
-      "hint": "Deleting only removes the panel association: the project directory, Compose files, containers and zjpanel.json are all kept. After restoring, the project returns to the list in an unimported state; click \"Sync sites from declaration\" or use the import wizard to restore sites from the declaration.",
-      "restored": "Restored to the project list (not imported)"
     },
     "job": {
       "running": "Running · {seconds}s",

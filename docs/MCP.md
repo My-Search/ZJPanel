@@ -8,11 +8,11 @@
 { "mcpServers": { "zjpanel": { "url": "http://面板IP:9000/mcp", "headers": { "X-Api-Key": "<key>" } } } }
 ```
 
-v1.2 起核心能力收敛为 7 个域级工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）。旧工具仍保留在 `/mcp` 兼容，但标记 legacy；内置 AI 运维默认只注入域工具 + 文件/通知/概览等基础工具。
+v1.2 起核心能力收敛为域级 action 工具，统一用 `action` 参数选择动作：`app_admin`（compose 应用/给应用加网站/启停/删除恢复）、`site_admin`（站点/nginx conf/维护页）、`cert_admin`（证书任务/ACME/DNS 凭证）、`host_admin`（主机接入/Agent 安装升级/指标/基线）、`firewall_admin`（主机 nftables/安全中心/WAF）、`backup_admin`（备份/恢复/定时/远程/加密）、`portforward_admin`（端口转发）、`mesh_admin`（虚拟组网）。域工具、`waf` / `host_defense` 精细策略工具与插件工具均按工具组收纳，默认不出现在 `/mcp` 的 `tools/list` 中，经 `expand_tools` 展开后由 `call_tool` 调用；旧版按名直调工具已全部移除，外部客户端与内置 AI 运维使用同一套入口。
 
 **内置运维能力**：内置运维 Agent 的长期记忆（`memory_save / memory_search / memory_forget`）、知识库（`kb_search / kb_read`）、只读子代理与后台任务（`subagent / subagent_list / await / cancel`）、主机命令（`host_exec`）、外部 MCP 管理（`extmcp_list / import / remove / sync`）同样注册在 `/mcp` 注册表里：tools/list 直接可见，`expand_tools(group="all")` 可展开，`call_tool` 可中转，**由无会话实现承接**（不创建面板会话/消息行；子代理与后台命令记在进程内任务表，`await` / `cancel` 用 `cmd:<id>` / `sub:<id>` 目标）。会话专用的 `todo_write`（任务清单）、`ask_user`（结构化提问）和 `ops_context`（运维事实）不对外暴露。外部 `host_exec` 与内置「执行前确认」共用 AI 设置里的主机命令开关（默认关闭，未开启时调用被拒）；省略 `hostId` 时默认在面板内置「本机」执行。
 
-**工具展开**：插件启用后，其 `RegisterMCPToolWithOptions` 声明的工具自动归入 `plugin:<插件ID>` 组，不出现在 `/mcp` 的 `tools/list` 中；核心工具（域级 action 工具、文件/通知/概览等）始终在 `tools/list`，可直接按名调用，**不需要也不要调用 `expand_tools`**。只有需要插件能力时才展开：
+**工具展开**：插件启用后，其 `RegisterMCPToolWithOptions` 声明的工具自动归入 `plugin:<插件ID>` 组，不出现在 `/mcp` 的 `tools/list` 中；核心工具（文件/通知/概览等基础工具与元工具）始终在 `tools/list`，可直接按名调用，**不需要也不要调用 `expand_tools`**。域工具与其他功能组、插件组都按需展开：
 
 1. `expand_tools({})` 无参只列出现已启用的插件组（`plugin:<ID>` + 组内工具数）；没有插件组时返回空清单并说明核心工具已直接可见；
 2. `expand_tools({ "group": "plugin:<插件ID>" })` 取得该组工具的名称、说明、输入 schema 与动作风险（`group: "core"` / `"all"` 仅保留作兼容，不再主动提示）；

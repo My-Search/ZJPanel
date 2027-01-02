@@ -28,6 +28,8 @@ type Meta struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	// Icon 为 kebab-case 图标名（与 menu.icon 同一图标池），用于插件卡片与侧栏菜单展示。
+	Icon string `json:"icon,omitempty" yaml:"icon,omitempty"`
 	// Description 描述插件整体能力（含 iframe 前端页），用于插件列表与设置页。
 	Description string `json:"description"`
 	// MCPToolsSummary 只描述 MCP 工具面，作为收纳组说明下发给模型与 MCP 页。
@@ -37,6 +39,10 @@ type Meta struct {
 	Permissions     []string     `json:"permissions,omitempty"` // 外部插件必须在清单中声明权限，管理员按包授权
 	Menu            []Menu       `json:"menu,omitempty"`
 	Settings        []SettingDef `json:"settings,omitempty"`
+	// NotifyTypes 声明插件可能发出的通知类型。宿主统一加 "<插件ID>." 命名空间，
+	// 在面板通知设置中展示标题/描述，并按 Default 决定管理员未显式设置时是否外发。
+	// 声明需同时具备 notify.send 权限（外部插件）。
+	NotifyTypes []NotifyType `json:"notifyTypes,omitempty" yaml:"notifyTypes,omitempty"`
 
 	// I18n 语言覆盖层：key 为 locale（如 en-US），缺省字段回落上面的默认中文。
 	// 外部 plugin.yaml 同构（yaml 解析同样支持 i18n 块）。
@@ -46,11 +52,40 @@ type Meta struct {
 // MetaI18n 插件元数据的单语言覆盖。列表型贡献按稳定键覆盖：
 // Menu 用 path，Settings 用 setting key，避免数组顺序在翻译时漂移。
 type MetaI18n struct {
-	Name            string                 `json:"name,omitempty" yaml:"name,omitempty"`
-	Description     string                 `json:"description,omitempty" yaml:"description,omitempty"`
-	MCPToolsSummary string                 `json:"mcpToolsSummary,omitempty" yaml:"mcpToolsSummary,omitempty"`
-	Menu            map[string]string      `json:"menu,omitempty" yaml:"menu,omitempty"`         // path -> title
-	Settings        map[string]SettingI18n `json:"settings,omitempty" yaml:"settings,omitempty"` // key -> title/help
+	Name            string                    `json:"name,omitempty" yaml:"name,omitempty"`
+	Description     string                    `json:"description,omitempty" yaml:"description,omitempty"`
+	MCPToolsSummary string                    `json:"mcpToolsSummary,omitempty" yaml:"mcpToolsSummary,omitempty"`
+	Menu            map[string]string         `json:"menu,omitempty" yaml:"menu,omitempty"`         // path -> title
+	Settings        map[string]SettingI18n    `json:"settings,omitempty" yaml:"settings,omitempty"` // key -> title/help
+	NotifyTypes     map[string]NotifyTypeI18n `json:"notifyTypes,omitempty" yaml:"notifyTypes,omitempty"`
+}
+
+// NotifyType 插件声明的一种通知类型。Key 在插件内唯一，宿主拼为 "<pluginID>.<Key>"。
+// Default 表示管理员未显式设置时，是否默认向邮件/企业微信/钉钉/飞书等外发渠道投递；
+// 站内信始终记录，不受该开关影响。
+//
+// 示例（plugin.yaml）：
+//
+//	notifyTypes:
+//	  - key: job_failed
+//	    title: 任务执行失败
+//	    description: Webhook 任务执行失败时通知
+//	    level: error
+//	    default: true
+//
+// 外部插件声明 notifyTypes 时必须同时申请 notify.send 权限。
+type NotifyType struct {
+	Key         string `json:"key" yaml:"key"`
+	Title       string `json:"title" yaml:"title"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Level       string `json:"level,omitempty" yaml:"level,omitempty"`     // info | warn | error，默认 info
+	Default     bool   `json:"default,omitempty" yaml:"default,omitempty"` // 未显式设置时是否默认开启外发
+}
+
+// NotifyTypeI18n 通知类型的单语言覆盖。
+type NotifyTypeI18n struct {
+	Title       string `json:"title,omitempty" yaml:"title,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 }
 
 // SettingI18n 设置项的单语言覆盖。OptionLabels 只覆盖显示标签，存储值仍是 Options 原值。
@@ -196,8 +231,10 @@ type Context interface {
 	RegisterDNSProvider(name, title string, fields []FieldDef, factory func(cfg map[string]string) (DNSProvider, error))
 	// RegisterDeployTarget 注册证书部署目标。
 	RegisterDeployTarget(typ, title string, fields []FieldDef, runner func(args DeployArgs) (string, error))
-	// Notify 发送统一通知：站内信必发；邮件按面板「通知设置」的类型订阅发给收件人。
-	// nType 建议用带前缀的消息类型（如 cron.failed、<pluginId>.something），level 取 info|warn|error。
+	// Notify 发送统一通知：站内信必记录；邮件/企业微信/钉钉/飞书按面板「通知设置」的
+	// 渠道订阅决定是否外发。插件应在 Meta().NotifyTypes 中声明可能发出的类型，
+	// 宿主使用 "<插件ID>.<Key>" 作为最终类型名（内置插件沿用已有核心类型时可直接传核心类型）。
+	// level 取 info|warn|error；未声明的类型仍可发送，但外发订阅默认关闭。
 	Notify(nType, level, title, body string)
 	// SSHExec 在主机页中已保存的主机上执行命令（非交互；登录 shell 包裹，PATH 与手动开终端一致）。
 	// 目标主机 Agent 在线且支持 exec 时优先走 Agent 通道（不依赖 SSH 密码/密钥），否则回退 SSH。

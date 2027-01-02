@@ -417,7 +417,26 @@ func (s *Server) registerHostDefenseMCPTools() {
 		return v, nil
 	})
 
-	reg("host_defense_policy_save", "保存并下发主机防御策略（非继承，使用完整自定义策略）。必填：version（先用 host_defense_policy_get 取得当前 version 防并发覆盖）、policy（完整策略对象）。scope 默认 host（单机覆盖）；group 作用于该主机所在分组（需 hostId 且建议传 scopeKey=group:组名 校验分组未漂移）；global 改全局默认策略。SSH 窗口秒数>=60、失败次数>=3、封禁秒数>=60。policy 字段：enabled、files、processes、loginAudit、banPrivate、ssh{windowSecs,maxFails,banSeconds,autoBan,ladder,hours,trusted}、exceptions[{ip,until}]、whitelist、watch、webRoots。", wafMcpSchema(map[string]any{
+	reg("host_defense_honeypot_status", "读取主机蜜罐运行状态与配置：本机与远程 Linux 主机均可直接使用。返回 status（state 运行状态、sshAddr/httpAddr 监听地址、activeConns/activeSessions 活跃连接与会话、logins/commands/httpHits/bans 捕获计数、sshErr/httpErr 监听错误）、policy（enabled/sshPort/httpDecoy/httpPort/autoBan/banThreshold/banWindowSecs/banSeconds/maxPerIp，autoBan 默认 false 仅观察记录）与 recentEvents（近期蜜罐事件，不含完整证据）。开启或修改蜜罐请用 host_defense_policy_save，在 policy 中传 honeypot 对象；关闭蜜罐传 enabled=false。", wafMcpSchema(map[string]any{
+		"hostId": wafMcpInt("主机 ID（必填）"),
+	}, "hostId"), false, false, func(args map[string]any) (any, error) {
+		id, err := hdMcpScopeHost(args)
+		if err != nil {
+			return nil, err
+		}
+		out := s.Agent.HoneypotOverview(id)
+		page, err := s.Agent.DefenseEvents(id, agent.DefenseFilter{Category: "honeypot", Page: 1, Limit: 5})
+		if err == nil {
+			items := make([]map[string]any, 0, len(page.Items))
+			for _, ev := range page.Items {
+				items = append(items, hdMcpCompactEvent(ev))
+			}
+			out["recentEvents"] = items
+		}
+		return out, nil
+	})
+
+	reg("host_defense_policy_save", "保存并下发主机防御策略（非继承，使用完整自定义策略）。必填：version（先用 host_defense_policy_get 取得当前 version 防并发覆盖）、policy（完整策略对象）。scope 默认 host（单机覆盖）；group 作用于该主机所在分组（需 hostId 且建议传 scopeKey=group:组名 校验分组未漂移）；global 改全局默认策略。SSH 窗口秒数>=60、失败次数>=3、封禁秒数>=60。policy 字段：enabled、files、processes、loginAudit、banPrivate、ssh{windowSecs,maxFails,banSeconds,autoBan,ladder,hours,trusted}、exceptions[{ip,until}]、whitelist、watch、webRoots、honeypot{enabled,sshPort,httpDecoy,httpPort,autoBan,banThreshold,banWindowSecs,banSeconds,maxPerIp}（honeypot.autoBan 默认 false，仅观察记录；显式 true 才自动封禁）。", wafMcpSchema(map[string]any{
 		"hostId": wafMcpInt("目标主机 ID（scope 为 host/group 时必填）"), "scope": wafMcpStr("作用域 global/group/host，默认 host（hostId=0 时默认 global）"),
 		"version": wafMcpInt("当前版本号（必填，乐观锁）"), "scopeKey": wafMcpStr("可选，作用域 key 如 group:web；传入则后端校验与当前分组一致"),
 		"policy": wafMcpObj("完整策略对象（字段见说明）"),

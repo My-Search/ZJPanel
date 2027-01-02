@@ -53,7 +53,7 @@ func TestValidID(t *testing.T) {
 			t.Errorf("非法插件 ID 应被拒绝: %q", bad)
 		}
 	}
-	if !ValidID("notify-webhook") || !ValidID("mysqladmin") {
+	if !ValidID("demo-webhook") || !ValidID("mysqladmin") {
 		t.Error("合法插件 ID 应通过")
 	}
 }

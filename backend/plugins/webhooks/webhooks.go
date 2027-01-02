@@ -1,7 +1,7 @@
 // Package webhooks 内置插件：Webhooks 服务（参考 adnanh/webhook 能力集）。
 // 能力：Hook 管理（CRUD + 密钥自动生成）、GitHub X-Hub-Signature (payload-hash-sha1) 签名校验的
 // 免鉴权接收端点（外部 CI 直接 POST）、多个并行任务、整体成功条件、部署命令执行与运行日志（环形保留）、
-// 可选 SMTP 邮件通知、send_webhook MCP 工具、绑定主机页中的 SSH 主机远端执行（sshHostId，0=面板本机）。
+// 统一通知（面板通知设置决定邮件/企业微信/钉钉/飞书渠道）、send_webhook MCP 工具、绑定主机页中的 SSH 主机远端执行（sshHostId，0=面板本机）。
 // API 挂 /api/plugin/webhooks/*（面板登录态），接收端挂 /api/pub/plugin/webhooks/hook/<id>。
 package webhooks
 
@@ -11,8 +11,6 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/tls"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,7 +18,6 @@ import (
 	stdhash "hash"
 	"io"
 	"net/http"
-	"net/smtp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,14 +98,13 @@ type Task struct {
 }
 
 type Hook struct {
-	ID           string `json:"id"`                  // URL 路径标识：/api/pub/plugin/webhooks/hook/<id>
-	Secret       string `json:"secret"`              // GitHub Webhook Secret（payload-hash-sha1 校验）
-	Tasks        []Task `json:"tasks"`               // 多个任务在触发时并行启动
-	SuccessMode  string `json:"successMode"`         // all(默认) / independent
-	NotifyMail   string `json:"notifyMail"`          // 通知邮箱（空=不发邮件）
-	OnBusy       string `json:"onBusy"`              // 已有执行组在跑时后来者：replace(默认)/skip/queue
-	Enabled      bool   `json:"enabled"`
-	CreatedAt    string `json:"createdAt"`
+	ID          string `json:"id"`          // URL 路径标识：/api/pub/plugin/webhooks/hook/<id>
+	Secret      string `json:"secret"`      // GitHub Webhook Secret（payload-hash-sha1 校验）
+	Tasks       []Task `json:"tasks"`       // 多个任务在触发时并行启动
+	SuccessMode string `json:"successMode"` // all(默认) / independent
+	OnBusy      string `json:"onBusy"`      // 已有执行组在跑时后来者：replace(默认)/skip/queue
+	Enabled     bool   `json:"enabled"`
+	CreatedAt   string `json:"createdAt"`
 }
 
 type TaskRun struct {
@@ -122,12 +118,12 @@ type TaskRun struct {
 }
 
 type RunLog struct {
-	RunID       string    `json:"runId,omitempty"`
-	HookID      string    `json:"hookId"`
-	StartAt     string    `json:"startAt"`
-	ExitCode    int       `json:"exitCode"`
-	Status      string    `json:"status,omitempty"` // queued | running | success | failed | stopped | skipped
-	DurationMs  int64     `json:"durationMs,omitempty"`
+	RunID        string    `json:"runId,omitempty"`
+	HookID       string    `json:"hookId"`
+	StartAt      string    `json:"startAt"`
+	ExitCode     int       `json:"exitCode"`
+	Status       string    `json:"status,omitempty"` // queued | running | success | failed | stopped | skipped
+	DurationMs   int64     `json:"durationMs,omitempty"`
 	SuccessMode  string    `json:"successMode,omitempty"`
 	FailedTaskID string    `json:"failedTaskId,omitempty"` // 首个失败任务的 taskId
 	Message      string    `json:"message,omitempty"`      // 跳过/取消排队等面板侧说明
@@ -204,19 +200,18 @@ func (r *liveRun) snapshot() RunLog {
 }
 
 type Plugin struct {
-	draining   bool // 与执行准入共用 mu，关闭后不可重新打开
-	activeRuns sync.WaitGroup
-	ctx        sdk.Context
-	mu         sync.Mutex
-	hooks      map[string]*Hook
-	logs       map[string][]RunLog   // 每 hook 环形保留最近 10 次（已结束）
-	runs       map[string]*liveRun   // runId → 执行组（含刚结束，供断线重连/历史查看）
-	queues     map[string][]*liveRun // hookId → 等待执行（status=queued，同一 Hook 串行）
-	runOrder   []string              // run 插入顺序，用于淘汰旧记录
-	badgeMu    sync.Mutex            // 串行化菜单角标下发
-	badgeSeq   int64                 // 每次状态变化递增（由 p.mu 保护）
-	badgeDone  int64                 // 已下发到的序号（由 badgeMu 保护）
-	smtp       struct{ server, user, pass, from string }
+	draining      bool // 与执行准入共用 mu，关闭后不可重新打开
+	activeRuns    sync.WaitGroup
+	ctx           sdk.Context
+	mu            sync.Mutex
+	hooks         map[string]*Hook
+	logs          map[string][]RunLog                                    // 每 hook 环形保留最近 10 次（已结束）
+	runs          map[string]*liveRun                                    // runId → 执行组（含刚结束，供断线重连/历史查看）
+	queues        map[string][]*liveRun                                  // hookId → 等待执行（status=queued，同一 Hook 串行）
+	runOrder      []string                                               // run 插入顺序，用于淘汰旧记录
+	badgeMu       sync.Mutex                                             // 串行化菜单角标下发
+	badgeSeq      int64                                                  // 每次状态变化递增（由 p.mu 保护）
+	badgeDone     int64                                                  // 已下发到的序号（由 badgeMu 保护）
 	executeTaskFn func(context.Context, Hook, Task, *liveRun, *liveTask) // 真正执行单个任务（单测可注入）
 }
 
@@ -234,16 +229,15 @@ func (p *Plugin) Meta() sdk.Meta {
 		ID:          "webhooks",
 		Name:        "Webhooks 服务",
 		Version:     "0.4.0",
-		Description: "Webhook 接收端（GitHub 签名校验）+ 多个并行部署任务 + 整体成功/失败即终止策略 + 运行日志（各任务实时输出，默认不限时、可手动停止）+ 同一 Hook 并发策略（打断/跳过/排队）+ 邮件通知 + 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
+		Icon:        "thunderbolt",
+		Description: "Webhook 接收端（GitHub 签名校验）+ 多个并行部署任务 + 整体成功/失败即终止策略 + 运行日志（各任务实时输出，默认不限时、可手动停止）+ 同一 Hook 并发策略（打断/跳过/排队）+ 统一通知（渠道在面板通知设置配置）+ 绑定主机页中的 SSH 主机远端执行；替代独立 webhook 服务",
 		MCPToolsSummary: "Webhooks 的 MCP 工具面只有两项：列出全部 Hook（id/任务/成功条件/启停）与手动触发一次部署。" +
-			"Hook 增删改、运行日志、SMTP 设置只在面板「Webhooks」页操作。",
-		Permissions: []string{"http", "exec"},
+			"Hook 增删改、运行日志只在面板「Webhooks」页操作；通知渠道与订阅在面板「通知设置」统一配置。",
+		Permissions: []string{"http", "exec", "notify.send"},
 		Menu:        []sdk.Menu{{Title: "Webhooks", Icon: "thunderbolt", Path: "/"}},
-		Settings: []sdk.SettingDef{
-			{Key: "smtp_server", Title: "SMTP 服务器", Type: "text", Help: "如 smtp.gmail.com，留空则不发邮件通知"},
-			{Key: "smtp_port", Title: "SMTP 端口", Type: "text", Default: "465", Help: "SSL 端口，默认 465"},
-			{Key: "smtp_user", Title: "SMTP 用户（发件人）", Type: "text"},
-			{Key: "smtp_pass", Title: "SMTP 密码/授权码", Type: "password"},
+		NotifyTypes: []sdk.NotifyType{
+			{Key: "job_failed", Title: "Webhook 执行失败", Description: "Webhook 触发后任务失败或超时时通知", Level: "error", Default: true},
+			{Key: "job_succeeded", Title: "Webhook 执行成功", Description: "Webhook 触发后全部任务成功时通知", Level: "info", Default: false},
 		},
 	}
 }
@@ -251,7 +245,6 @@ func (p *Plugin) Meta() sdk.Meta {
 func (p *Plugin) OnInit(ctx sdk.Context) error {
 	p.ctx = ctx
 	p.loadHooks()
-	p.loadSMTP()
 
 	// 管理面 API（面板登录态）
 	ctx.RegisterRoute("GET", "/hooks", p.apiList)
@@ -273,7 +266,6 @@ func (p *Plugin) OnInit(ctx sdk.Context) error {
 		sdk.MCPToolOptions{Category: "webhook", Mutating: false},
 		func(args map[string]any) (string, error) { return p.mcpList() })
 
-	// 邮件通知走系统 curl smtps（与旧 webhook-manager.sh 同链路，容器自带 curl）
 	ctx.RegisterMCPToolWithOptions("trigger", "手动触发一次 Hook 部署（同一 Hook 已有执行时按该 Hook 的并发策略：打断/跳过/排队；任务按并行策略执行）",
 		map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "Hook ID"}}},
 		sdk.MCPToolOptions{Category: "webhook", Mutating: true},
@@ -381,20 +373,6 @@ func (p *Plugin) saveHooks() error {
 	_ = os.MkdirAll(p.ctx.DataDir(), 0o755)
 	b, _ := json.MarshalIndent(p.hooks, "", "  ")
 	return os.WriteFile(p.hookPath(), b, 0o600)
-}
-
-func (p *Plugin) loadSMTP() {
-	p.smtp.server, _ = p.ctx.SettingGet("smtp_server")
-	port, _ := p.ctx.SettingGet("smtp_port")
-	if port == "" {
-		port = "465"
-	}
-	p.smtp.user, _ = p.ctx.SettingGet("smtp_user")
-	p.smtp.pass, _ = p.ctx.SettingGet("smtp_pass")
-	p.smtp.from = p.smtp.user
-	if p.smtp.server != "" {
-		p.smtp.server = p.smtp.server + ":" + port
-	}
 }
 
 func genSecret() string {
@@ -1227,7 +1205,7 @@ func (p *Plugin) executeTask(ctx context.Context, _ Hook, task Task, run *liveRu
 		exitCode, err = p.ctx.SSHExecStreamCtx(ctx, task.SSHHostID, cmdStr, 0, func(b []byte) { p.appendTaskOut(tr, b) })
 		stopped = errors.Is(err, sdk.ErrExecStopped)
 	} else {
-		cmd := exec.Command("bash", "-c", task.DeployCmd)
+		cmd := pkg.Command("bash", "-c", task.DeployCmd)
 		cmd.Dir = task.ProjectPath
 		cmd.Env = append(os.Environ(), "HOME=/root")
 		cmd.Stdout = taskOutput{p: p, tr: tr}
@@ -1418,7 +1396,6 @@ func (p *Plugin) finalizeRun(run *liveRun) {
 		default:
 		}
 	}
-	hook := run.hook
 	p.mu.Unlock()
 
 	p.syncMenuBadge()
@@ -1427,11 +1404,13 @@ func (p *Plugin) finalizeRun(run *liveRun) {
 		p.ctx.Logf("hook %s 执行完成 run=%s status=%s exit=%d", run.HookID, run.RunID, status, exitCode)
 	}
 	if status == statusSuccess {
-		p.notify(&hook, i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_success", map[string]any{"hookId": run.HookID}), rl)
+		p.notify("job_succeeded", "info",
+			i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_success", map[string]any{"hookId": run.HookID}), rl)
 	} else if status == statusFailed {
-		p.notify(&hook, i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_failure", map[string]any{
-			"hookId": run.HookID, "status": status, "exitCode": exitCode,
-		}), rl)
+		p.notify("job_failed", "error",
+			i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.hook_failure", map[string]any{
+				"hookId": run.HookID, "status": status, "exitCode": exitCode,
+			}), rl)
 	}
 }
 
@@ -1482,89 +1461,16 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// notify SMTP 邮件通知（原生 TLS/STARTTLS，避免 curl --user 在进程命令行暴露密码及邮件头 CRLF 注入）。
-func (p *Plugin) notify(h *Hook, subject string, rl RunLog) {
-	if h.NotifyMail == "" || p.smtp.server == "" || p.smtp.user == "" || p.smtp.pass == "" {
+// notify 走面板统一通知：渠道配置与订阅全部在「通知设置」中管理。
+func (p *Plugin) notify(nType, level, subject string, rl RunLog) {
+	if p.ctx == nil {
 		return
 	}
 	body := i18n.T(i18n.LastSeen(), "plugin.webhooks.notify.mail_body", map[string]any{
 		"hookId": rl.HookID, "startAt": rl.StartAt, "exitCode": rl.ExitCode,
 		"output": formatRunOutput(rl),
 	})
-	if err := sendHookMail(p.smtp.server, p.smtp.user, p.smtp.pass, p.smtp.from, h.NotifyMail, subject, body); err != nil && p.ctx != nil {
-		p.ctx.Logf("邮件通知失败: %v", err)
-	}
-}
-
-func stripCRLF(s string) string {
-	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
-}
-
-func sendHookMail(addr, user, pass, from, to, subject, body string) error {
-	host := addr
-	if i := strings.LastIndex(addr, ":"); i > 0 {
-		host = addr[:i]
-	}
-	from, to = stripCRLF(from), stripCRLF(to)
-	msg := strings.Join([]string{
-		"From: " + from,
-		"To: " + to,
-		"Subject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(subject)) + "?=",
-		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8",
-		"Content-Transfer-Encoding: base64",
-		"",
-		base64.StdEncoding.EncodeToString([]byte(body)),
-	}, "\r\n") + "\r\n"
-
-	var c *smtp.Client
-	if strings.HasSuffix(addr, ":465") {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host})
-		if err != nil {
-			return err
-		}
-		cli, err := smtp.NewClient(conn, host)
-		if err != nil {
-			_ = conn.Close()
-			return err
-		}
-		c = cli
-	} else {
-		cli, err := smtp.Dial(addr)
-		if err != nil {
-			return err
-		}
-		if ok, _ := cli.Extension("STARTTLS"); ok {
-			if err := cli.StartTLS(&tls.Config{ServerName: host}); err != nil {
-				_ = cli.Close()
-				return err
-			}
-		}
-		c = cli
-	}
-	defer c.Close()
-	if ok, _ := c.Extension("AUTH"); ok {
-		if err := c.Auth(smtp.PlainAuth("", user, pass, host)); err != nil {
-			return err
-		}
-	}
-	if err := c.Mail(from); err != nil {
-		return err
-	}
-	if err := c.Rcpt(to); err != nil {
-		return err
-	}
-	w, err := c.Data()
-	if err != nil {
-		return err
-	}
-	if _, err := w.Write([]byte(msg)); err != nil {
-		return err
-	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	return c.Quit()
+	p.ctx.Notify(nType, level, subject, body)
 }
 
 // ---- MCP ----
@@ -1583,8 +1489,8 @@ func (p *Plugin) mcpList() (string, error) {
 		}
 		out = append(out, map[string]any{
 			"id": id, "tasks": tasks, "successMode": normalizeSuccessMode(h.SuccessMode),
-			"enabled": h.Enabled, "notifyMail": h.NotifyMail,
-			"onBusy": normalizeBusy(h.OnBusy),
+			"enabled": h.Enabled,
+			"onBusy":  normalizeBusy(h.OnBusy),
 		})
 	}
 	b, _ := json.Marshal(out)
