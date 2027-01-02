@@ -121,5 +121,6 @@
   "agent.event.kind.remediation": "Remediation",
   "agent.event.kind.hp_ssh_login": "Honeypot SSH credential captured",
   "agent.event.kind.hp_ssh_session": "Honeypot SSH interactive session",
-  "agent.event.kind.hp_http_hit": "Honeypot HTTP decoy hit"
+  "agent.event.kind.hp_http_hit": "Honeypot HTTP decoy hit",
+  "agent.event.kind.hp_auto_ban": "Honeypot auto ban"
 }

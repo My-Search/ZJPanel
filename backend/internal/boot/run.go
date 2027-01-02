@@ -371,6 +371,7 @@ func Run() error {
 			slog.Warn("蜜罐 Nginx 片段刷新失败", "err", err)
 		}
 	})
+	siteSvc.SetHoneypotEnabled(securitySvc.HoneypotEnabled)
 	defer agentSvc.CloseLocalHoneypot()
 	agentSvc.StartDefenseMaintenance()
 	// 安全中心严重事件 → 统一通知（同类事件 5 分钟内只推一次，由 security 内部节流）

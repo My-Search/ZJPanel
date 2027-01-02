@@ -21,10 +21,21 @@ func TestHoneypotSnippetPublishesIndependentInclude(t *testing.T) {
 	if err := os.WriteFile(confPath, []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetHoneypotSnippet("location ~* ^/hp-test$ { return 200; }\n"); err != nil {
+	if err := s.applyPolicyOnly(); err != nil {
 		t.Fatal(err)
 	}
 	hpFile := filepath.Join(base, nginx.HoneypotIncludeRel)
+	if _, err := os.Stat(hpFile); !os.IsNotExist(err) {
+		t.Fatalf("蜜罐关闭时不应生成 honeypot.inc: %v", err)
+	}
+	untouched, _ := os.ReadFile(confPath)
+	if strings.Contains(string(untouched), nginx.HoneypotIncludeRel) {
+		t.Fatalf("蜜罐关闭时不应注入 include: %s", untouched)
+	}
+
+	if err := s.SetHoneypotSnippet("location ~* ^/hp-test$ { return 200; }\n"); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(hpFile)
 	if err != nil || !strings.Contains(string(b), "hp-test") {
 		t.Fatalf("独立 honeypot.inc 未写入: %v %s", err, b)
@@ -33,11 +44,15 @@ func TestHoneypotSnippetPublishesIndependentInclude(t *testing.T) {
 	if err != nil || !strings.Contains(string(site), nginx.HoneypotIncludeRel) {
 		t.Fatalf("业务站点未注入独立 include: %v %s", err, site)
 	}
+
 	if err := s.SetHoneypotSnippet(""); err != nil {
 		t.Fatal(err)
 	}
-	b, _ = os.ReadFile(hpFile)
-	if !strings.Contains(string(b), "disabled") {
-		t.Fatalf("关闭后应写 disabled 占位: %s", b)
+	if _, err := os.Stat(hpFile); !os.IsNotExist(err) {
+		t.Fatalf("关闭后应删除 honeypot.inc: %v", err)
+	}
+	site, _ = os.ReadFile(confPath)
+	if strings.Contains(string(site), nginx.HoneypotIncludeRel) {
+		t.Fatalf("关闭后应从业务站点移除 include: %s", site)
 	}
 }

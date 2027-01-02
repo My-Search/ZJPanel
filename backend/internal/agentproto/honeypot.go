@@ -72,4 +72,5 @@ type HoneypotStatus struct {
 	HTTPHits       uint64 `json:"httpHits"`
 	Bans           uint64 `json:"bans"`
 	HTTPDecoyOn    bool   `json:"httpDecoyOn"`
+	Err            string `json:"err,omitempty"`
 }

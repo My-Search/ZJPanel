@@ -49,6 +49,9 @@ func TestExpandLegacyEventKeys(t *testing.T) {
 		if e.Topic == "security.attack" && events[e.Key] {
 			t.Fatalf("未勾选的大类不应展开 %s", e.Key)
 		}
+		if e.Topic == "host.security" && !events[e.Key] {
+			t.Fatalf("旧版勾选的大类应展开 %s", e.Key)
+		}
 	}
 	if !events["sitecheck.down"] {
 		t.Fatal("普通事件不应受影响")
@@ -56,9 +59,19 @@ func TestExpandLegacyEventKeys(t *testing.T) {
 
 	// 幂等：再展开一次不改变结果
 	expandLegacyEventKeys(events)
-	if len(events) != 3 {
+	if len(events) != 1+len(hostSecurityKeys()) {
 		t.Fatalf("重复展开应幂等，实际 %+v", events)
 	}
+}
+
+func hostSecurityKeys() []string {
+	var keys []string
+	for _, e := range EventCatalog {
+		if e.Topic == "host.security" {
+			keys = append(keys, e.Key)
+		}
+	}
+	return keys
 }
 
 // 事件门控按主题 + kind 精确匹配：只命中已勾选的具体事件。

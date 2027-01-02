@@ -24,7 +24,7 @@ import { useI18n } from 'vue-i18n'
 import {
   AppstoreOutlined, ClusterOutlined, CodeOutlined,
   SafetyCertificateOutlined, SafetyOutlined,
-  ApiOutlined, AppstoreAddOutlined, SettingOutlined, CloudServerOutlined,
+  ApiOutlined, AppstoreAddOutlined, SettingOutlined, CloudServerOutlined, BugOutlined,
 } from '@ant-design/icons-vue'
 import type { Component } from 'vue'
 import { pluginIcon } from '../utils/pluginIcons'
@@ -43,6 +43,7 @@ const MAIN_MENUS: { key: string; titleKey: string; icon: Component }[] = [
   { key: '/apps', titleKey: 'layout.menu.apps', icon: ClusterOutlined },
   { key: '/nginx', titleKey: 'layout.menu.nginx', icon: CodeOutlined },
   { key: '/hosts', titleKey: 'layout.menu.hosts', icon: CloudServerOutlined },
+  { key: '/honeypot', titleKey: 'layout.menu.honeypot', icon: BugOutlined },
   { key: '/certs', titleKey: 'layout.menu.certs', icon: SafetyCertificateOutlined },
   { key: '/waf', titleKey: 'layout.menu.waf', icon: SafetyOutlined },
   { key: '/mcp', titleKey: 'layout.menu.mcp', icon: ApiOutlined },

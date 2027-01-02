@@ -30,7 +30,7 @@ const (
 func (e *Engine) hostSigner() (ssh.Signer, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if s, ok := e.signer.(ssh.Signer); ok && s != nil {
+	if s := e.keys.signer; s != nil {
 		return s, nil
 	}
 	dir := e.cfg.StateDir
@@ -43,7 +43,7 @@ func (e *Engine) hostSigner() (ssh.Signer, error) {
 	path := filepath.Join(dir, "ssh_host_rsa_key")
 	if b, err := os.ReadFile(path); err == nil {
 		if s, err := ssh.ParsePrivateKey(b); err == nil {
-			e.signer = s
+			e.keys.signer = s
 			return s, nil
 		}
 	}
@@ -59,8 +59,12 @@ func (e *Engine) hostSigner() (ssh.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.signer = s
+	e.keys.signer = s
 	return s, nil
+}
+
+type hostKeyCache struct {
+	signer ssh.Signer
 }
 
 func evAction(action string) string {

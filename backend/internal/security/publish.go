@@ -44,44 +44,47 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 	panelServer := filepath.Join(base, nginx.PanelSecurityIncludeRel)
 	honeypotFile := filepath.Join(base, nginx.HoneypotIncludeRel)
 	hpSnippet := s.honeypotSnippet()
-	hpContent := "# ZJPanel honeypot disabled\n"
-	if hpSnippet != "" {
-		hpContent = hpSnippet
-	}
-	paths := []string{main, server, panelServer, honeypotFile}
-	var folders []string
-	if !s.migrated {
-		folders = []string{"sites-available", "sites-enabled"}
-	}
-	for _, folder := range folders {
-		dir := filepath.Join(base, folder)
-		entries, err := os.ReadDir(dir)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		for _, e := range entries {
-			if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".conf") {
+	hpEnabled := hpSnippet != ""
+	var sitePaths []string
+	if !s.migrated || hpEnabled != s.hpApplied {
+		for _, folder := range []string{"sites-available", "sites-enabled"} {
+			dir := filepath.Join(base, folder)
+			entries, err := os.ReadDir(dir)
+			if os.IsNotExist(err) {
 				continue
 			}
-			path := filepath.Join(dir, e.Name())
-			b, err := os.ReadFile(path)
 			if err != nil {
 				return "", err
 			}
-			next := nginx.EnsureSecurityInclude(string(b), base)
-			if !strings.Contains(next, nginx.PanelSecurityIncludeRel) {
-				next = nginx.EnsureHoneypotInclude(next, base, true)
-			}
-			if next != string(b) {
-				paths = append(paths, path)
+			for _, e := range entries {
+				if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".conf") {
+					continue
+				}
+				path := filepath.Join(dir, e.Name())
+				b, err := os.ReadFile(path)
+				if err != nil {
+					return "", err
+				}
+				hasHP := strings.Contains(string(b), nginx.HoneypotIncludeRel)
+				if hasHP == hpEnabled {
+					continue
+				}
+				sitePaths = append(sitePaths, path)
 			}
 		}
 	}
+	paths := append([]string{main, server, panelServer}, sitePaths...)
+	if hpEnabled {
+		paths = append(paths, honeypotFile)
+	} else if _, err := os.Stat(honeypotFile); err == nil {
+		paths = append(paths, honeypotFile)
+	}
 	out, err := s.nginx.ApplyProbedConfigChange(paths, func() error {
-		for path, content := range map[string]string{main: conf, server: inc, panelServer: panelInc, honeypotFile: hpContent} {
+		files := map[string]string{main: conf, server: inc, panelServer: panelInc}
+		if hpEnabled {
+			files[honeypotFile] = hpSnippet
+		}
+		for path, content := range files {
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				return err
 			}
@@ -89,14 +92,21 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 				return err
 			}
 		}
-		for _, path := range paths[4:] {
+		if !hpEnabled {
+			if err := os.Remove(honeypotFile); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		for _, path := range sitePaths {
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			next := nginx.EnsureSecurityInclude(string(b), base)
-			if !strings.Contains(next, nginx.PanelSecurityIncludeRel) {
-				next = nginx.EnsureHoneypotInclude(next, base, true)
+			if hpEnabled {
+				next = nginx.EnsureHoneypotInclude(next, base)
+			} else {
+				next = nginx.RemoveHoneypotInclude(next, base)
 			}
 			if err = os.WriteFile(path, []byte(next), 0644); err != nil {
 				return err
@@ -113,6 +123,7 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 		return out, err
 	}
 	s.migrated = true
+	s.hpApplied = hpEnabled
 	v := s.withRealIPSupport(policyViewOf(p))
 	v.RealIPWarning = strings.Join(warnings, "；")
 	if persist {

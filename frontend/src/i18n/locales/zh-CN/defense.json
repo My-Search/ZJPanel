@@ -200,7 +200,8 @@
       "remediation": "安全处置",
       "hp_ssh_login": "蜜罐 SSH 登录捕获",
       "hp_ssh_session": "蜜罐 SSH 交互会话",
-      "hp_http_hit": "蜜罐 HTTP 诱饵命中"
+      "hp_http_hit": "蜜罐 HTTP 诱饵命中",
+      "hp_auto_ban": "蜜罐自动封禁"
     },
     "checks": "检查项",
     "pendingOnly": "只看待处理",

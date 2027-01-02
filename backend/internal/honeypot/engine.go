@@ -35,7 +35,8 @@ type Engine struct {
 	ipHits    map[string][]time.Time
 	lastEmit  map[string]time.Time
 	connsByIP map[string]int
-	signer    any
+	keys      *hostKeyCache
+	lastSweep time.Time
 }
 
 func New(cfg Config) *Engine {
@@ -43,13 +44,22 @@ func New(cfg Config) *Engine {
 		ipHits:    map[string][]time.Time{},
 		lastEmit:  map[string]time.Time{},
 		connsByIP: map[string]int{},
+		keys:      &hostKeyCache{},
 	}
 	e.Apply(cfg)
 	return e
 }
 
 func (e *Engine) Apply(cfg Config) {
-	_ = cfg.Policy.Normalize()
+	if err := cfg.Policy.Normalize(); err != nil {
+		e.mu.Lock()
+		e.stopLocked()
+		e.cfg = Config{}
+		e.key = ""
+		e.status = agentproto.HoneypotStatus{State: "error", Err: err.Error()}
+		e.mu.Unlock()
+		return
+	}
 	b, _ := json.Marshal(cfg.Policy)
 	key := string(b) + "|" + strings.Join(cfg.Whitelist, ",") + "|" + strconv.FormatBool(cfg.BanPrivate) + "|" + cfg.StateDir + "|" + cfg.HTTPBind
 	for _, ex := range cfg.Exceptions {
@@ -175,6 +185,25 @@ func (e *Engine) hit(ip string) (string, uint64) {
 	now := time.Now()
 	var count int
 	e.mu.Lock()
+	if now.Sub(e.lastSweep) >= time.Minute {
+		e.lastSweep = now
+		window := time.Duration(cfg.Policy.BanWindowSecs) * time.Second
+		for ip, rows := range e.ipHits {
+			if len(rows) == 0 || rows[len(rows)-1].Before(now.Add(-window)) {
+				delete(e.ipHits, ip)
+			}
+		}
+		for k, at := range e.lastEmit {
+			if now.Sub(at) > emitRetention {
+				delete(e.lastEmit, k)
+			}
+		}
+		for ip, n := range e.connsByIP {
+			if n <= 0 {
+				delete(e.connsByIP, ip)
+			}
+		}
+	}
 	cutoff := now.Add(-time.Duration(cfg.Policy.BanWindowSecs) * time.Second)
 	rows := e.ipHits[ip]
 	keep := rows[:0]
@@ -206,10 +235,17 @@ func (e *Engine) hit(ip string) (string, uint64) {
 	}
 	e.mu.Unlock()
 	if ok && err == nil {
+		e.emit(agentproto.Event{
+			Kind: "hp_auto_ban", Severity: "warn", IP: ip, Action: "banned",
+			Detail:   "蜜罐命中阈值自动封禁",
+			Evidence: map[string]any{"hits": count, "seconds": cfg.Policy.BanSeconds},
+		})
 		return "banned", n
 	}
 	return "alert", n
 }
+
+var emitRetention = 10 * time.Minute
 
 func (e *Engine) allowEmit(ip, channel string, minGap time.Duration) bool {
 	e.mu.Lock()

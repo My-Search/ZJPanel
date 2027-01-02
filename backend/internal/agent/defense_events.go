@@ -103,7 +103,7 @@ var defenseCategories = map[string]string{
 	"file_created": "files", "file_changed": "files", "file_removed": "files", "web_hit": "files",
 	"process_anomaly": "process", "process_privilege": "process", "new_listener": "exposure",
 	"health": "health", "baseline": "baseline", "manual_ban": "ban", "manual_unban": "ban", "remediation": "action",
-	"hp_ssh_login": "honeypot", "hp_ssh_session": "honeypot", "hp_http_hit": "honeypot",
+	"hp_ssh_login": "honeypot", "hp_ssh_session": "honeypot", "hp_http_hit": "honeypot", "hp_auto_ban": "honeypot",
 }
 
 func (s *Service) acceptDefenseBatch(id uint, msg map[string]any) error {
@@ -280,7 +280,7 @@ func (s *Service) publishDefenseEvents(hostID uint, accepted []Event) {
 			continue
 		}
 		s.EmitEvent(hostID, e)
-		if (e.Severity == "critical" || e.Kind == "health" || e.Kind == "ssh_login" || strings.HasPrefix(e.Kind, "hp_")) && s.defenseNotify != nil {
+		if (e.Severity == "critical" || e.Kind == "health" || e.Kind == "ssh_login" || e.Kind == "hp_auto_ban" || strings.HasPrefix(e.Kind, "hp_ssh")) && s.defenseNotify != nil {
 			key := fmt.Sprintf("%d:%s", hostID, e.Kind)
 			last, _ := s.defenseNotified.Load(key)
 			if at, ok := last.(time.Time); !ok || time.Since(at) > 10*time.Minute {

@@ -112,5 +112,10 @@
   "opsagent.event.security.attack.l4.desc": "L4 攻击（SYN 半连接堆积/accept 队列溢出）",
   "opsagent.event.security.attack.panel_login.desc": "面板登录暴力破解（登录限速触发）",
   "opsagent.event.security.attack.site_bleed.desc": "站点失血（5xx 比例异常升高）",
-  "opsagent.event.security.attack.region_shift.desc": "地区突变（来源国家占比显著高于基线）"
+  "opsagent.event.security.attack.region_shift.desc": "地区突变（来源国家占比显著高于基线）",
+  "opsagent.event.host.security.hp_ssh_login.desc": "蜜罐捕获 SSH 口令或公钥尝试（高速入口，任何凭据都失败并记录取证）",
+  "opsagent.event.host.security.hp_ssh_session.desc": "蜜罐捕获的 SSH 交互会话，含执行命令与下载 URL",
+  "opsagent.event.host.security.hp_http_hit.desc": "蜜罐捕获的 HTTP 诱饵访问（敏感路径扫描、弱口令探测）",
+  "opsagent.event.host.security.hp_auto_ban.desc": "蜜罐命中阈值后自动封禁来源地址",
+  "agent.event.kind.hp_auto_ban": "蜜罐自动封禁"
 }

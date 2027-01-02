@@ -7,7 +7,7 @@
       </div>
       <div class="def-row">
         <a-button :loading="summary.pending || checks.pending" @click="refresh"><ReloadOutlined />{{ t('common.refresh') }}</a-button>
-        <a-button type="primary" :disabled="!canAudit" :loading="!!task || submitting" @click="audit('all')" v-if="!local">{{ t('hosts.defense.runAll') }}</a-button>
+        <a-button type="primary" :disabled="!canAudit" :loading="!!task || submitting" @click="audit('all')">{{ t('hosts.defense.runAll') }}</a-button>
       </div>
     </div>
     <a-alert v-if="failed" show-icon type="warning" :message="t('defense.fetchFailed')" />
@@ -24,7 +24,7 @@
           <span>{{ t('defense.pending') }}</span><b>{{ pending ?? '—' }}</b>
           <small>{{ pending == null ? t('defense.state.unknown') : t('defense.pendingHint', { n: critical }) }}</small>
         </button>
-        <button class="def-tile" type="button" @click="navigate('checks')" v-if="!local">
+        <button class="def-tile" type="button" @click="navigate('checks')">
           <span>{{ t('defense.findings') }}</span><b>{{ assessed ? risks : '—' }}</b>
           <small>{{ t('defense.completeness', { count: complete, total: audits.length }) }}</small>
         </button>
@@ -47,7 +47,7 @@
           <span class="def-hint">{{ health?.error }}</span>
         </div>
       </div>
-      <div class="def-box" v-if="!local">
+      <div class="def-box">
         <div class="def-bar">
           <strong>{{ t('defense.checks') }}</strong>
           <HelpTip :text="t('defense.schedule')" />
@@ -83,7 +83,7 @@
         <a-checkbox v-model:checked="pendingOnly">{{ t('defense.pendingOnly') }}</a-checkbox>
       </div>
       <DefenseEvents :key="`events:${pendingOnly}`" :base="base" category="" :pending-only="pendingOnly" :revision="revision" @review="summary.reload" />
-      <a-collapse v-if="online && !local" class="def-collapse">
+      <a-collapse v-if="online" class="def-collapse">
         <a-collapse-panel key="sessions" :header="t('defense.sessions')">
           <a-alert v-if="!health?.enabled || !desired?.loginAudit || verified !== 'verified'" show-icon type="info" :message="t('defense.loginHint')" style="margin-bottom: 8px" />
           <LiveSessions :base="base" />
@@ -91,7 +91,7 @@
       </a-collapse>
     </template>
 
-    <HoneypotPanel v-if="section === 'honeypot'" :base="base" :host-id="hostId" :honeypot="summary.data?.honeypot" :revision="revision" :local="!!local" :online="online" @open-settings="navigate('settings')" @refresh="summary.reload" />
+    <HoneypotPanel v-if="section === 'honeypot'" :base="base" :host-id="hostId" :honeypot="summary.data?.honeypot" :revision="revision" @open-settings="navigate('settings')" @refresh="summary.reload" />
     <BanPanel v-if="section === 'ban'" :host-id="hostId" :online="online" @changed="refresh" />
     <PolicyEditor v-if="section === 'settings' && supported" :base="base" :group="group" :online="online" :verified="verified" :health="health" :honeypot-supported="!!honeypotSupported" @changed="summary.reload" />
   </section>
@@ -114,21 +114,22 @@ import BanPanel from './BanPanel.vue'
 import LiveSessions from './LiveSessions.vue'
 import HoneypotPanel from './HoneypotPanel.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
+import './defense.css'
 
-const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean; local?: boolean; honeypotSupported?: boolean }>()
+const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean; honeypotSupported?: boolean }>()
 const emit = defineEmits<{ firewall: [] }>()
 const { t, locale } = useI18n()
 const allSections = ['overview', 'honeypot', 'checks', 'events', 'ban', 'settings'] as const
 type Section = typeof allSections[number]
 const sections = computed<readonly Section[]>(() => props.honeypotSupported ? allSections : allSections.filter(s => s !== 'honeypot'))
-const section = ref<Section>(props.local ? 'honeypot' : 'overview')
+const section = ref<Section>('overview')
 const selectedKind = ref<Kind>('ssh')
 const currentKind = computed(() => selectedKind.value)
 const pendingOnly = ref(false)
 const base = `/api/hosts/${props.hostId}/defense`
 const revision = ref(0)
 const summary = useResource(() => getQuiet<Summary>(base), 5000)
-const checks = useResource(() => props.local ? Promise.resolve({} as Checks) : getQuiet<Checks>(`/api/hosts/${props.hostId}/checks`), 30000)
+const checks = useResource(() => getQuiet<Checks>(`/api/hosts/${props.hostId}/checks`), 30000)
 const failed = computed(() => [checks.phase, summary.phase].some(p => p === 'error' || p === 'stale'))
 const task = computed(() => summary.data?.task)
 const desired = computed(() => summary.phase === 'ready' ? summary.data?.desired : undefined)
@@ -163,7 +164,7 @@ async function refresh() {
   await Promise.all([summary.reload(), checks.reload()])
 }
 const submitting = ref(false)
-const canAudit = computed(() => !props.local && props.online && !task.value && !submitting.value)
+const canAudit = computed(() => props.online && !task.value && !submitting.value)
 async function audit(kind: Kind | 'all') {
   if (!canAudit.value) return
   submitting.value = true
@@ -177,39 +178,3 @@ watch(() => task.value?.kind, (_, previous) => { if (previous) void checks.reloa
 watch([locale, () => props.online], refresh)
 </script>
 
-<style>
-.host-defense { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 8px; overflow-wrap: anywhere; }
-.host-defense .def-row, .host-defense .def-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.host-defense .def-bar { justify-content: space-between; gap: 10px; }
-.host-defense .def-hint, .def-tile small { color: var(--color-slate); font-size: 12px; }
-.host-defense .def-box, .host-defense .def-tile, .host-defense .def-collapse { border: 1px solid var(--border-card); border-radius: 12px; background: var(--surface-card); padding: 14px; }
-.host-defense .def-collapse { padding: 0 14px; }
-.host-defense .def-collapse :deep(.ant-collapse-header) { padding-inline: 0 !important; }
-.host-defense .def-box > .def-bar:first-child { margin-bottom: 10px; }
-.host-defense .def-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border: 0; border-top: 1px solid var(--border-card); padding: 10px 0; width: 100%; background: none; color: inherit; font: inherit; text-align: start; }
-.host-defense .def-line > :first-child { flex: 0 1 155px; }
-.host-defense .def-line > .def-hint { flex: 1 1 160px; }
-.host-defense .def-nav { display: flex; flex-wrap: wrap; gap: 3px; border-bottom: 1px solid var(--border-card); padding-bottom: 8px; }
-.host-defense .def-nav button { cursor: pointer; background: none; border: 0; border-radius: 7px; padding: 6px 10px; font-size: 13px; color: inherit; }
-.host-defense .audit-link { cursor: pointer; }
-.host-defense .audit-link:hover, .def-nav button:hover, .def-nav button[aria-current] { color: var(--color-corporate-blue); background: color-mix(in srgb, var(--color-corporate-blue) 9%, transparent); }
-.def-nav button[aria-current] { font-weight: 600; }
-.def-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 10px; }
-.def-summary .def-tile { display: grid; gap: 6px; justify-items: start; align-items: center; grid-template-rows: auto 32px auto; cursor: pointer; }
-.def-summary .def-tile:hover { border-color: var(--color-corporate-blue); }
-.def-tile b { font-variant-numeric: tabular-nums; font-size: 24px; line-height: 1; }
-.kind-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.kind-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 13px; color: var(--color-slate); background: var(--surface-card); border: 1px solid var(--border-card); border-radius: 8px; cursor: pointer; }
-.kind-btn:hover { color: var(--color-ink); }
-.kind-btn[aria-pressed='true'] { color: var(--color-corporate-blue); border-color: var(--color-corporate-blue); font-weight: 500; }
-.kind-nav .fw-link { margin-inline-start: auto; }
-.events-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.def-evidence { overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
-@media (max-width: 767px) {
-  .def-summary { grid-template-columns: 1fr 1fr; }
-  .def-summary .def-tile:last-child { grid-column: 1/-1; display: flex; flex-wrap: wrap; }
-  .host-defense .def-box, .host-defense .def-tile { padding: 10px; }
-  .host-defense .def-line > :first-child { flex: 1 1 130px; }
-  .host-defense .def-line > .def-hint { flex: 1 1 100%; }
-}
-</style>

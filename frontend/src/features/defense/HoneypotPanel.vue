@@ -8,7 +8,7 @@
         </div>
         <div class="def-row">
           <a-button size="small" :loading="loading" @click="emit('refresh')"><ReloadOutlined />{{ t('common.refresh') }}</a-button>
-          <a-button size="small" type="primary" ghost @click="emit('open-settings')">{{ t('defense.honeypot.openSettings') }}</a-button>
+          <a-button v-if="!standalone" size="small" type="primary" ghost @click="emit('open-settings')">{{ t('defense.honeypot.openSettings') }}</a-button>
         </div>
       </div>
       <div class="def-summary hp-summary">
@@ -33,7 +33,7 @@
         <span>{{ t('defense.honeypot.autoBan') }}</span><StateTag :state="policy?.autoBan ? 'ready' : 'disabled'" />
         <span class="def-hint">{{ policy?.autoBan ? t('defense.honeypot.autoBanHint') : t('defense.honeypot.observeOnly') }}</span>
       </div>
-      <div class="def-hint">{{ local ? t('defense.honeypot.localHint') : t('defense.honeypot.remoteHint') }}</div>
+      <div class="def-hint">{{ t('defense.honeypot.localHint') }}</div>
     </div>
     <div class="def-box">
       <div class="def-bar">
@@ -54,7 +54,7 @@ import DefenseEvents from './DefenseEvents.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import type { HoneypotOverview } from './types'
 
-const props = defineProps<{ base: string; hostId: number; honeypot?: HoneypotOverview; revision: number; local?: boolean; online?: boolean; loading?: boolean }>()
+const props = defineProps<{ base: string; hostId: number; honeypot?: HoneypotOverview; revision: number; loading?: boolean; standalone?: boolean }>()
 const emit = defineEmits<{ 'open-settings': []; refresh: [] }>()
 const { t } = useI18n()
 const status = computed(() => props.honeypot?.status)

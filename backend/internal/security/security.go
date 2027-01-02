@@ -163,6 +163,7 @@ type Service struct {
 	applyMu       sync.Mutex
 	hpMu          sync.Mutex
 	hpSnippet     string
+	hpApplied     bool
 	migrated      bool      // 仅在首次成功下发前扫描存量站点，新站点由 site 写入 include
 	protectWarnAt time.Time // 「拒绝自动封禁 CDN 节点」告警节流（受 applyMu 保护）
 

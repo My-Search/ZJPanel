@@ -121,5 +121,6 @@
   "agent.event.kind.remediation": "安全处置",
   "agent.event.kind.hp_ssh_login": "蜜罐 SSH 登录捕获",
   "agent.event.kind.hp_ssh_session": "蜜罐 SSH 交互会话",
-  "agent.event.kind.hp_http_hit": "蜜罐 HTTP 诱饵命中"
+  "agent.event.kind.hp_http_hit": "蜜罐 HTTP 诱饵命中",
+  "agent.event.kind.hp_auto_ban": "蜜罐自动封禁"
 }

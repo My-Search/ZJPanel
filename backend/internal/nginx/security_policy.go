@@ -59,7 +59,7 @@ func ensureSecurityInclude(content, prefix, rel string) string {
 	if rel == PanelSecurityIncludeRel {
 		// 管理面配置里如果还引用通用片段（含 Edge WAF），直接切换为管理面片段。
 		content = strings.ReplaceAll(content, SecurityIncludeRel, PanelSecurityIncludeRel)
-		content = strings.ReplaceAll(content, HoneypotIncludeLine(prefix)+"\n", "")
+		content = RemoveHoneypotInclude(content, prefix)
 	}
 	line := securityIncludeLine(prefix, rel) + "\n"
 	hasInclude := func(s string) bool {
@@ -96,14 +96,15 @@ func ensureSecurityInclude(content, prefix, rel string) string {
 	return b.String()
 }
 
-// EnsureHoneypotInclude 幂等注入蜜罐独立 include：仅业务站点 server 块注入，
-// 停用时移除已注入行，保证管理面永不引用诱饵片段。
-func EnsureHoneypotInclude(content, prefix string, enabled bool) string {
-	line := HoneypotIncludeLine(prefix) + "\n"
-	if !enabled || strings.Contains(content, PanelSecurityIncludeRel) {
-		return strings.ReplaceAll(content, line, "")
+// EnsureHoneypotInclude 为业务站点 server 块幂等注入蜜罐独立 include；管理面站点永不注入。
+func EnsureHoneypotInclude(content, prefix string) string {
+	if strings.Contains(content, PanelSecurityIncludeRel) {
+		return content
 	}
-	hasInclude := func(s string) bool { return strings.Contains(s, HoneypotIncludeRel) }
+	line := HoneypotIncludeLine(prefix) + "\n"
+	if strings.Contains(content, HoneypotIncludeRel) {
+		return content
+	}
 	var b strings.Builder
 	rest := content
 	for {
@@ -115,7 +116,7 @@ func EnsureHoneypotInclude(content, prefix string, enabled bool) string {
 		end := strings.Index(rest[loc[1]:], "\n")
 		if end < 0 {
 			b.WriteString(rest)
-			if !hasInclude(rest[loc[1]:]) {
+			if !strings.Contains(rest[loc[1]:], HoneypotIncludeRel) {
 				b.WriteString("\n" + line)
 			}
 			break
@@ -126,12 +127,17 @@ func EnsureHoneypotInclude(content, prefix string, enabled bool) string {
 			segEnd = pos + next[0]
 		}
 		b.WriteString(rest[:pos])
-		if !hasInclude(rest[pos:segEnd]) {
+		if !strings.Contains(rest[pos:segEnd], HoneypotIncludeRel) {
 			b.WriteString(line)
 		}
 		rest = rest[pos:]
 	}
 	return b.String()
+}
+
+// RemoveHoneypotInclude 移除所有已注入的蜜罐 include 行（关闭 HTTP 诱饵时使用）。
+func RemoveHoneypotInclude(content, prefix string) string {
+	return strings.ReplaceAll(content, HoneypotIncludeLine(prefix)+"\n", "")
 }
 
 type fileBak struct {

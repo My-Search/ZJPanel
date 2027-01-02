@@ -22,6 +22,9 @@ func (s *Service) syncLocalHoneypot() (string, agentproto.HoneypotStatus) {
 	}
 	s.hpMu.Lock()
 	defer s.hpMu.Unlock()
+	if s.hpClosed {
+		return "", agentproto.HoneypotStatus{State: "disabled"}
+	}
 	h, err := s.localHostRecord()
 	if err != nil {
 		return "", agentproto.HoneypotStatus{State: "disabled"}
@@ -52,7 +55,7 @@ func (s *Service) syncLocalHoneypot() (string, agentproto.HoneypotStatus) {
 			}()
 		},
 		Ban: func(ip string, seconds int) (bool, string, error) {
-			msg, err := s.BanIP(hostID, ip, seconds)
+			msg, err := s.banIPAs(hostID, ip, seconds, "hp_auto_ban")
 			return err == nil, msg, err
 		},
 	}
@@ -85,21 +88,35 @@ func (s *Service) LocalHoneypotNginxSnippet() string {
 func (s *Service) StartLocalHoneypot(onSnippetChange func(string)) {
 	s.hpMu.Lock()
 	s.hpSnippetCB = onSnippetChange
+	if s.hpStop == nil {
+		s.hpStop = make(chan struct{})
+		s.hpClosed = false
+		stop := s.hpStop
+		go func() {
+			t := time.NewTicker(30 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					s.syncLocalHoneypot()
+				}
+			}
+		}()
+	}
 	s.hpMu.Unlock()
-	_, st := s.syncLocalHoneypot()
-	_ = st
-	go func() {
-		t := time.NewTicker(30 * time.Second)
-		defer t.Stop()
-		for range t.C {
-			s.syncLocalHoneypot()
-		}
-	}()
+	s.syncLocalHoneypot()
 }
 
 func (s *Service) CloseLocalHoneypot() {
 	s.hpMu.Lock()
 	defer s.hpMu.Unlock()
+	if s.hpStop != nil {
+		close(s.hpStop)
+		s.hpStop = nil
+	}
+	s.hpClosed = true
 	if s.hpEngine != nil {
 		s.hpEngine.Close()
 		s.hpEngine = nil
@@ -114,6 +131,11 @@ func (s *Service) localHoneypotStatus() agentproto.HoneypotStatus {
 		return agentproto.HoneypotStatus{State: "disabled"}
 	}
 	return s.hpEngine.Status()
+}
+
+func (s *Service) setLocalHoneypotBan(hostID uint, ip string, seconds int) (bool, string, error) {
+	msg, err := s.banIPAs(hostID, ip, seconds, "hp_auto_ban")
+	return err == nil, msg, err
 }
 
 func monitorState(enabled bool) agentproto.MonitorStatus {
@@ -146,12 +168,13 @@ func (s *Service) localDefenseReport(id uint) DefenseReport {
 	if p.Honeypot != nil && p.Honeypot.Enabled && p.Honeypot.AutoBan && hp.State != "disabled" {
 		banStatus = "ready"
 	}
+	files, processes := agentproto.MonitorStatus{State: "na"}, agentproto.MonitorStatus{State: "na"}
 	return DefenseReport{
 		DefenseHealth: agentproto.DefenseHealth{
 			Enabled: p.Enabled, Revision: p.Revision, Hash: v.Hash, Persisted: true,
 			Source: v.Source, LogStatus: logStatus, BanStatus: banStatus,
-			Files:     monitorState(p.Files),
-			Processes: monitorState(p.Processes),
+			Files:     files,
+			Processes: processes,
 			Honeypot:  &hp,
 		},
 		ReceivedAt: time.Now(),

@@ -7,7 +7,7 @@
         <HelpTip :text="t('defense.inheritance')" />
       </div>
       <div class="def-row">
-        <a-radio-group v-model:value="scope" :disabled="busy" size="small">
+        <a-radio-group v-if="!localOnly" v-model:value="scope" :disabled="busy" size="small">
           <a-radio-button value="host">{{ t('defense.scope.host') }}</a-radio-button>
           <a-radio-button v-if="group" value="group">{{ t('defense.scope.group') }} · {{ group }}</a-radio-button>
           <a-radio-button value="global">{{ t('defense.scope.global') }}</a-radio-button>
@@ -27,15 +27,15 @@
     <template v-if="view && policy">
       <div class="def-bar policy-block">
         <strong>{{ view.scope }} · v{{ view.version }}</strong>
-        <a-checkbox v-if="scope !== 'global'" v-model:checked="inherit">{{ t('defense.inherit') }}</a-checkbox>
+        <a-checkbox v-if="!localOnly && scope !== 'global'" v-model:checked="inherit">{{ t('defense.inherit') }}</a-checkbox>
       </div>
       <a-alert v-if="inherit && !view.inherit" type="warning" show-icon :message="t('defense.dropOverride')" />
       <template v-else>
-        <div class="policy-grid policy-block">
+        <div class="policy-grid policy-block" v-if="!localOnly">
           <label v-for="k in switches" :key="k">{{ t(`defense.switch.${k}`) }}<a-switch v-model:checked="policy[k]" :disabled="locked" /></label>
           <label>{{ t('hosts.defense.autoBan') }}<a-switch v-model:checked="policy.ssh.autoBan" :disabled="locked" /></label>
         </div>
-        <div class="policy-block">
+        <div class="policy-block" v-if="!localOnly">
           <div class="sub-title">{{ t('hosts.defense.sshBruteForce') }}<HelpTip :text="t('defense.monitorHint')" /></div>
           <div class="policy-grid">
             <label>{{ t('defense.window') }}<a-input-number v-model:value="policy.ssh.windowSecs" :precision="0" :min="60" :max="86400" :disabled="locked" /></label>
@@ -65,11 +65,11 @@
         <a-collapse ghost class="policy-more">
           <a-collapse-panel key="advanced" :header="t('defense.advancedRules')">
             <div class="policy-fields">
-              <label>{{ t('defense.ladder') }}<a-input v-model:value="ladder" :disabled="locked" placeholder="21600, 86400, 604800" /></label>
+              <label v-if="!localOnly">{{ t('defense.ladder') }}<a-input v-model:value="ladder" :disabled="locked" placeholder="21600, 86400, 604800" /></label>
               <label>{{ t('hosts.defense.whitelist') }}<a-select v-model:value="policy.whitelist" v-bind="tags" :disabled="locked" :placeholder="t('hosts.defense.whitelistPlaceholder')" /></label>
-              <label>{{ t('defense.trusted') }}<a-select v-model:value="policy.ssh.trusted" v-bind="tags" :disabled="locked" /></label>
-              <label>{{ t('defense.watch') }}<a-select v-model:value="policy.watch" v-bind="paths" :disabled="locked" /></label>
-              <label>{{ t('defense.webRoots') }}<a-select v-model:value="policy.webRoots" v-bind="paths" :disabled="locked" /></label>
+              <label v-if="!localOnly">{{ t('defense.trusted') }}<a-select v-model:value="policy.ssh.trusted" v-bind="tags" :disabled="locked" /></label>
+              <label v-if="!localOnly">{{ t('defense.watch') }}<a-select v-model:value="policy.watch" v-bind="paths" :disabled="locked" /></label>
+              <label v-if="!localOnly">{{ t('defense.webRoots') }}<a-select v-model:value="policy.webRoots" v-bind="paths" :disabled="locked" /></label>
             </div>
             <div class="sub-title">{{ t('defense.exceptions') }}</div>
             <div v-for="(ex, i) in policy.exceptions" :key="i" class="def-row exception">
@@ -114,7 +114,7 @@ import type { Health, HoneypotPolicy, Policy, PolicyView } from './types'
 import StateTag from './StateTag.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 
-const props = defineProps<{ base: string; group: string; online: boolean; verified: string; health?: Health; honeypotSupported?: boolean }>()
+const props = defineProps<{ base: string; group: string; online: boolean; verified: string; health?: Health; honeypotSupported?: boolean; localOnly?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const scope = ref('host')
@@ -166,10 +166,12 @@ function askSave(restore: number) {
   let p: Policy | undefined
   if (!restore && !inherit.value) {
     p = JSON.parse(JSON.stringify(policy.value)) as Policy
-    p.ssh.ladder = ladder.value.trim() ? ladder.value.trim().split(/[,\s]+/).map(Number) : []
-    const { windowSecs, maxFails, banSeconds, ladder: steps } = p.ssh
-    if (!windowSecs || !maxFails || !banSeconds || steps.length > 8 || steps.some((v, i) => !Number.isInteger(v) || v < (steps[i - 1] ?? banSeconds) || v > 604800)) {
-      message.warning(t('defense.invalidRules')); return
+    if (!props.localOnly) {
+      p.ssh.ladder = ladder.value.trim() ? ladder.value.trim().split(/[,\s]+/).map(Number) : []
+      const { windowSecs, maxFails, banSeconds, ladder: steps } = p.ssh
+      if (!windowSecs || !maxFails || !banSeconds || steps.length > 8 || steps.some((v, i) => !Number.isInteger(v) || v < (steps[i - 1] ?? banSeconds) || v > 604800)) {
+        message.warning(t('defense.invalidRules')); return
+      }
     }
     if (p.exceptions.some(e => !e.ip.trim() || !/(Z|[+-]\d\d:\d\d)$/.test(e.until) || !Number.isFinite(Date.parse(e.until)))) {
       message.warning(t('defense.invalidException')); return

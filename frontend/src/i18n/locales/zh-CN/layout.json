@@ -9,7 +9,8 @@
       "waf": "WAF",
       "mcp": "MCP",
       "plugins": "插件",
-      "settings": "设置"
+      "settings": "设置",
+      "honeypot": "蜜罐"
     },
     "theme": {
       "title": "主题：{name}",

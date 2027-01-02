@@ -112,5 +112,10 @@
   "opsagent.event.security.attack.l4.desc": "L4 attack (SYN half-open pile-up / accept queue overflow)",
   "opsagent.event.security.attack.panel_login.desc": "Panel login brute force (login rate limit triggered)",
   "opsagent.event.security.attack.site_bleed.desc": "Site draining (5xx ratio rising abnormally)",
-  "opsagent.event.security.attack.region_shift.desc": "Region anomaly (a source country's share is far above the baseline)"
+  "opsagent.event.security.attack.region_shift.desc": "Region anomaly (a source country's share is far above the baseline)",
+  "opsagent.event.host.security.hp_ssh_login.desc": "Honeypot captured an SSH password or public key attempt (always rejected, credentials recorded)",
+  "opsagent.event.host.security.hp_ssh_session.desc": "Honeypot SSH interactive session with executed commands and download URLs",
+  "opsagent.event.host.security.hp_http_hit.desc": "Honeypot HTTP decoy hit (sensitive path scan or weak credential probe)",
+  "opsagent.event.host.security.hp_auto_ban.desc": "Honeypot threshold reached and source was auto-banned",
+  "agent.event.kind.hp_auto_ban": "Honeypot auto ban"
 }

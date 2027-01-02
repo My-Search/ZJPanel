@@ -28,6 +28,12 @@ type Service struct {
 	// OnChange 站点变更钩子（create/update/delete/state 后调用；boot 装配为
 	// compose 声明文件同步——面板侧变化自动写回 zjpanel.json）。
 	OnChange func(site *model.Site)
+	// honeypotEnabled 蜜罐 HTTP 诱饵是否开启；仅开启时为业务站点注入独立 include。
+	honeypotEnabled func() bool
+}
+
+func (s *Service) SetHoneypotEnabled(fn func() bool) {
+	s.honeypotEnabled = fn
 }
 
 func New(cfg *pkg.Config, db *gorm.DB, ng *nginx.Service) *Service {
@@ -628,7 +634,10 @@ func (s *Service) ensureSecurityInclude(content string, panel bool) string {
 		return nginx.EnsurePanelSecurityInclude(content, s.cfg.NginxPrefix)
 	}
 	content = nginx.EnsureSecurityInclude(content, s.cfg.NginxPrefix)
-	return nginx.EnsureHoneypotInclude(content, s.cfg.NginxPrefix, true)
+	if s.honeypotEnabled != nil && s.honeypotEnabled() {
+		return nginx.EnsureHoneypotInclude(content, s.cfg.NginxPrefix)
+	}
+	return nginx.RemoveHoneypotInclude(content, s.cfg.NginxPrefix)
 }
 
 // RefreshPanelSecurityInclude 把反代到面板自身的站点（含高级模式手写 conf）切换到

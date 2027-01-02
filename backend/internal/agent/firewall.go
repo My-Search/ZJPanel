@@ -557,9 +557,13 @@ func (s *Service) PanicFirewall(hostID uint) (string, error) {
 
 // BanIP 下发动态封禁：本机直接写 runner，远程走 zjagent RPC。
 func (s *Service) BanIP(hostID uint, ip string, seconds int) (output string, resultErr error) {
+	return s.banIPAs(hostID, ip, seconds, "manual_ban")
+}
+
+func (s *Service) banIPAs(hostID uint, ip string, seconds int, kind string) (output string, resultErr error) {
 	defer func() {
 		if resultErr == nil {
-			s.recordManualBan(hostID, ip, seconds, "manual_ban")
+			s.recordManualBan(hostID, ip, seconds, kind)
 		}
 	}()
 	local, err := s.hostLocal(hostID)

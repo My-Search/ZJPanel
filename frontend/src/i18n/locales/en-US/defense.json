@@ -200,7 +200,8 @@
       "remediation": "Remediation",
       "hp_ssh_login": "Honeypot SSH credential captured",
       "hp_ssh_session": "Honeypot SSH interactive session",
-      "hp_http_hit": "Honeypot HTTP decoy hit"
+      "hp_http_hit": "Honeypot HTTP decoy hit",
+      "hp_auto_ban": "Honeypot auto ban"
     },
     "checks": "Checks",
     "pendingOnly": "Pending only",

@@ -52,6 +52,10 @@ type (
 var securityEventKinds = map[string]bool{
 	"ssh_bruteforce": true,
 	"ssh_breakin":    true,
+	"hp_ssh_login":   true,
+	"hp_ssh_session": true,
+	"hp_http_hit":    true,
+	"hp_auto_ban":    true,
 }
 
 // quietKinds 高频只读指令：不落 agent_commands、不写事件流。
@@ -128,6 +132,8 @@ type Service struct {
 	hpEngine        *honeypot.Engine
 	hpSnippet       string
 	hpSnippetCB     func(string)
+	hpStop          chan struct{}
+	hpClosed        bool
 	cfg             *pkg.Config
 	db              *gorm.DB
 	box             *pkg.SecretBox
