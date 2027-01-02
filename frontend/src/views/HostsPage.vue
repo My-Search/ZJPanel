@@ -95,7 +95,7 @@
           </a-space>
         </div>
 
-        <a-tabs v-model:activeKey="tab" size="small" class="detail-tabs">
+        <a-tabs :active-key="tab" size="small" class="detail-tabs" @update:activeKey="onHostTabChange">
           <a-tab-pane key="overview">
             <template #tab><DashboardOutlined /><span class="tab-text">{{ t('hosts.list.tabOverview') }}</span></template>
             <div class="pane">
@@ -160,7 +160,21 @@
           </a-tab-pane>
 
           <a-tab-pane key="defense">
-            <template #tab><SafetyCertificateOutlined /><span class="tab-text">{{ t('hosts.list.tabDefense') }}</span></template>
+            <template #tab>
+              <!-- 「防御」页签即子分区入口：直接点名称进概览，点右侧箭头展开其余分区的菜单 -->
+              <span class="def-tab-label" data-testid="def-tab" @click.stop="goDefense('overview')">
+                <SafetyCertificateOutlined /><span class="tab-text">{{ t('hosts.list.tabDefense') }}</span>
+                <a-tag v-if="defSectionLabel" class="def-tab-tag">{{ defSectionLabel }}</a-tag>
+                <a-dropdown v-model:open="defDropdownOpen" :trigger="['click']">
+                  <span class="def-tab-caret" @click.stop><DownOutlined /></span>
+                  <template #overlay>
+                    <a-menu @click="onDefMenuClick">
+                      <a-menu-item v-for="p in defMenuPages" :key="p.key" :data-section="p.key">{{ p.label }}</a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
+              </span>
+            </template>
             <div class="pane defense-pane">
               <a-alert
                 v-if="!current.local && !defenseSupported" type="warning" show-icon
@@ -186,6 +200,7 @@
 
               <DefensePanel
                 v-if="tab === 'defense' && !current.local" :key="`${current.id}:${current.group || ''}`"
+                v-model:section="defenseSection"
                 :host-id="current.id" :group="current.group || ''" :online="!!current.online && defenseSupported"
                 :supported="defenseSupported" :honeypot-supported="honeypotSupported"
                 @firewall="tab = 'firewall'"
@@ -388,12 +403,13 @@ import { Empty, message } from 'ant-design-vue'
 import {
   PlusOutlined, LinkOutlined, ReloadOutlined, SyncOutlined, SearchOutlined,
   DashboardOutlined, SafetyCertificateOutlined, SafetyOutlined, SwapOutlined, AlertOutlined,
-  CodeOutlined, SettingOutlined,
+  CodeOutlined, SettingOutlined, DownOutlined,
   ApartmentOutlined,
   ProfileOutlined, LineChartOutlined,
 } from '@ant-design/icons-vue'
 import HostTerminal from '../components/HostTerminal.vue'
 import DefensePanel from '../features/defense/DefensePanel.vue'
+import { defenseSections, type DefenseSection } from '../features/defense/types'
 import HostFirewall from '../components/HostFirewall.vue'
 import HostPortForward from '../components/HostPortForward.vue'
 import HostTransfer from '../components/HostTransfer.vue'
@@ -525,6 +541,33 @@ const firewallSupported = computed(() => !!current.value && !current.value.local
   (capsOf(current.value).includes('firewall') || legacyLinux(current.value)))
 const portfwdSupported = computed(() => !!current.value && !current.value.local &&
   (capsOf(current.value).includes('portfwd') || legacyLinux(current.value)))
+
+// ---- 「防御」下拉页签：点名称直接进概览（默认页），点箭头展开其它子分区；当前子分区以 tag 跟在名称后 ----
+const defenseSection = ref<DefenseSection>('overview')
+const defDropdownOpen = ref(false)
+const defensePages = computed(() => defenseSections
+  .filter(s => s !== 'honeypot' || honeypotSupported.value)
+  .map(key => ({ key, label: t(`defense.tabs.${key}`) })))
+// 下拉只列可切换的其它子分区，当前子分区不出现；选完收起菜单
+const defMenuPages = computed(() => defensePages.value.filter(p => p.key !== defenseSection.value))
+const defSectionLabel = computed(() => defenseSection.value === 'overview' ? '' : t(`defense.tabs.${defenseSection.value}`))
+const goDefense = (target: DefenseSection) => {
+  defenseSection.value = target
+  defDropdownOpen.value = false
+  tab.value = 'defense'
+}
+const onDefMenuClick = ({ key }: { key: string | number }) => {
+  const target = defensePages.value.find(p => p.key === key)?.key
+  if (target) goDefense(target)
+}
+const onHostTabChange = (k: string | number) => {
+  const key = String(k)
+  // 直接点「防御」页签（非箭头区域的原生点击）按默认进概览
+  if (key === 'defense') defenseSection.value = 'overview'
+  tab.value = key
+}
+// Agent 不支持蜜罐时回落概览，避免停留在已不可用的分区
+watch(honeypotSupported, ok => { if (!ok && defenseSection.value === 'honeypot') defenseSection.value = 'overview' })
 // 缺能力位：Agent 在线但没上报 portfwd/shell（典型是升级前面板时装的旧 Agent）。
 // 这种情况「重新安装 Agent」就能修好，UI 要明确给入口，而不是只说「当前系统暂不支持」。
 const missingCaps = computed(() => {
@@ -646,6 +689,7 @@ const select = async (h: any, userClick = false) => {
   current.value = h
   localStorage.setItem(HOST_KEY, String(h.id))
   tab.value = 'overview'
+  defenseSection.value = 'overview'
   trendOpen.value = false
   edit.name = h.name
   edit.group = h.group || ''
@@ -1016,6 +1060,11 @@ watch(tab, (v) => {
 .detail-tabs :deep(.ant-tabs-tab .anticon) { font-size: 14px; color: #94a3b8; margin-inline-end: 6px; transition: color .15s; }
 .detail-tabs :deep(.ant-tabs-tab-active .anticon) { color: inherit; }
 .tab-text { margin-left: 0; }
+/* 「防御」下拉页签：名称即默认入口（概览），箭头单独展开其它子分区；当前子分区以 tag 跟在名称后 */
+.def-tab-label { display: inline-flex; align-items: center; gap: 3px; }
+.def-tab-tag { margin: 0; font-size: 11px; line-height: 18px; }
+.def-tab-caret { display: inline-flex; align-items: center; padding: 3px 4px; margin-inline-start: -1px; cursor: pointer; }
+.detail-tabs :deep(.ant-tabs-tab .def-tab-caret .anticon) { font-size: 10px; margin-inline-end: 0; color: var(--color-slate); }
 /* 让 tabs 内容区成为可伸缩容器，终端 tab 才能填满卡片剩余高度（而不是固定 62vh 后留白）。
    overflow-x 显式 hidden：只设 overflow-y 时另一轴按规范计算为 auto，gutter 负边距等
    几像素横向溢出就会顶出一条无意义的水平滚动条。 */
@@ -1081,13 +1130,16 @@ html[data-theme='dark'] .sep { color: #475569; }
   .detail-tabs { padding: 0 10px; }
   .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: 10px; }
   /* 页签整体居中：图标+小字等宽排布，两侧留白一致，避免贴左/右侧留一大块空 */
-  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 16px; }
+  .detail-tabs :deep(.ant-tabs-nav-list) { width: 100%; justify-content: center; gap: 8px; }
   .detail-tabs :deep(.ant-tabs-nav-list .ant-tabs-tab) { margin: 0 !important; padding: 6px 0 8px; font-size: 13px; }
-  /* 7 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
+  /* 8 个页签用「图标在上、小字在下」的竖排样式：全部标签都可见，一行放得下 */
   .detail-tabs :deep(.ant-tabs-tab-btn) { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   /* 去掉 antd 给图标预留的右外边距，否则竖排后图标会相对文字偏左 */
   .detail-tabs :deep(.ant-tabs-tab-btn .anticon) { margin: 0 !important; }
   .detail-tabs .tab-text { font-size: 11px; line-height: 1.3; margin-left: 0; }
+  /* 竖排小字页签一行放满 8 个：子分区 tag 让位给内容区，不占窄屏页签宽度 */
+  .def-tab-tag { display: none; }
+  .def-tab-caret { padding: 4px 2px; }
   .term-pane { height: clamp(340px, 56vh, 580px); min-height: 0; }
   .pane { padding: 4px 0 12px; }
 }

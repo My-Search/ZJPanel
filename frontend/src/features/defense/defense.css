@@ -9,11 +9,8 @@
 .host-defense .def-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border: 0; border-top: 1px solid var(--border-card); padding: 10px 0; width: 100%; background: none; color: inherit; font: inherit; text-align: start; }
 .host-defense .def-line > :first-child { flex: 0 1 155px; }
 .host-defense .def-line > .def-hint { flex: 1 1 160px; }
-.host-defense .def-nav { display: flex; flex-wrap: wrap; gap: 3px; border-bottom: 1px solid var(--border-card); padding-bottom: 8px; }
-.host-defense .def-nav button { cursor: pointer; background: none; border: 0; border-radius: 7px; padding: 6px 10px; font-size: 13px; color: inherit; }
 .host-defense .audit-link { cursor: pointer; }
-.host-defense .audit-link:hover, .def-nav button:hover, .def-nav button[aria-current] { color: var(--color-corporate-blue); background: color-mix(in srgb, var(--color-corporate-blue) 9%, transparent); }
-.def-nav button[aria-current] { font-weight: 600; }
+.host-defense .audit-link:hover { color: var(--color-corporate-blue); background: color-mix(in srgb, var(--color-corporate-blue) 9%, transparent); }
 .def-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 10px; }
 .def-summary .def-tile { display: grid; gap: 6px; justify-items: start; align-items: center; grid-template-rows: auto 32px auto; cursor: pointer; }
 .def-summary .def-tile:hover { border-color: var(--color-corporate-blue); }

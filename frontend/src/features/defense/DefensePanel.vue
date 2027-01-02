@@ -14,9 +14,6 @@
     <a-alert v-if="task" type="info" show-icon :message="t('defense.running', { item: t(`defense.kind.${task.kind}`), done: task.done, total: task.total })">
       <template v-if="task.kind === 'webshell' && health?.scan?.running" #description>{{ t('defense.coverage', { ...health.scan }) }}</template>
     </a-alert>
-    <nav :aria-label="t('hosts.list.tabDefense')" class="def-nav">
-      <button v-for="item in sections" :key="item" type="button" :aria-current="section === item ? 'page' : undefined" :data-section="item" @click="navigate(item)">{{ t(`defense.tabs.${item}`) }}</button>
-    </nav>
 
     <template v-if="section === 'overview'">
       <div class="def-summary">
@@ -105,7 +102,7 @@ import { getQuiet, post } from '../../api'
 import { useResource } from '../../composables/useResource'
 import { usePolling } from '../../composables/usePolling'
 import { fmtDateTime } from '../../utils/format'
-import { coverageState, kinds, policyState, riskCount, type Checks, type Kind, type Monitor, type Summary } from './types'
+import { coverageState, kinds, policyState, riskCount, type Checks, type DefenseSection, type Kind, type Monitor, type Summary } from './types'
 import StateTag from './StateTag.vue'
 import AuditResults from './AuditResults.vue'
 import DefenseEvents from './DefenseEvents.vue'
@@ -116,13 +113,10 @@ import HoneypotPanel from './HoneypotPanel.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import './defense.css'
 
-const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean; honeypotSupported?: boolean }>()
-const emit = defineEmits<{ firewall: [] }>()
+// 分区由宿主页的「防御」下拉页签控制（默认概览）；面板内的跳转（概览磁贴、蜜罐设置入口）只发事件。
+const props = defineProps<{ hostId: number; group: string; online: boolean; supported: boolean; honeypotSupported?: boolean; section: DefenseSection }>()
+const emit = defineEmits<{ firewall: []; 'update:section': [section: DefenseSection] }>()
 const { t, locale } = useI18n()
-const allSections = ['overview', 'honeypot', 'checks', 'events', 'ban', 'settings'] as const
-type Section = typeof allSections[number]
-const sections = computed<readonly Section[]>(() => props.honeypotSupported ? allSections : allSections.filter(s => s !== 'honeypot'))
-const section = ref<Section>('overview')
 const selectedKind = ref<Kind>('ssh')
 const currentKind = computed(() => selectedKind.value)
 const pendingOnly = ref(false)
@@ -154,7 +148,17 @@ const monitors = computed(() => {
     { key: 'processes', state: h?.processes?.state, detail: monitorText(h?.processes) },
   ]
 })
-function navigate(target: Section, pending = false) { section.value = target; pendingOnly.value = pending }
+// pendingOnly 跟着「这次导航」走：概览的待处理磁贴带 pending=true，其余入口一律回到全部事件
+let pendingRequest = false
+function navigate(target: DefenseSection, pending = false) {
+  if (target === props.section) { pendingOnly.value = pending; return }
+  pendingRequest = pending
+  emit('update:section', target)
+}
+watch(() => props.section, () => {
+  pendingOnly.value = pendingRequest
+  pendingRequest = false
+})
 function openAudit(kind: Kind) {
   selectedKind.value = kind
   navigate('checks')
