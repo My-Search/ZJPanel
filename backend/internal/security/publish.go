@@ -65,11 +65,15 @@ func (s *Service) publish(p *Policy, persist bool) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				hasHP := strings.Contains(string(b), nginx.HoneypotIncludeRel)
-				if hasHP == hpEnabled {
-					continue
+				next := nginx.EnsureSecurityInclude(string(b), base)
+				if hpEnabled {
+					next = nginx.EnsureHoneypotInclude(next, base)
+				} else {
+					next = nginx.RemoveHoneypotInclude(next, base)
 				}
-				sitePaths = append(sitePaths, path)
+				if next != string(b) {
+					sitePaths = append(sitePaths, path)
+				}
 			}
 		}
 	}

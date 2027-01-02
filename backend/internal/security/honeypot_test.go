@@ -21,8 +21,16 @@ func TestHoneypotSnippetPublishesIndependentInclude(t *testing.T) {
 	if err := os.WriteFile(confPath, []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	plainPath := filepath.Join(dir, "plain.example.com.conf")
+	plain := "server {\n    listen 80;\n    server_name plain.example.com;\n}\n"
+	if err := os.WriteFile(plainPath, []byte(plain), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.applyPolicyOnly(); err != nil {
 		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(plainPath); !strings.Contains(string(b), nginx.SecurityIncludeRel) {
+		t.Fatalf("首次发布应为业务站点注入安全 include: %s", b)
 	}
 	hpFile := filepath.Join(base, nginx.HoneypotIncludeRel)
 	if _, err := os.Stat(hpFile); !os.IsNotExist(err) {
