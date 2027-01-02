@@ -196,20 +196,6 @@ func (e *Engine) relock() {
 	}
 }
 
-func (e *Engine) restoreRealSSH() {
-	cfg := e.snapshotCfg()
-	if cfg.SSH == nil {
-		return
-	}
-	if cfg.SSH.Running() {
-		return
-	}
-	if cfg.Policy.TakeoverSSH || e.realStopped {
-		_ = cfg.SSH.Start()
-		e.realStopped = false
-	}
-}
-
 func (e *Engine) stopRealSSHForTakeover() error {
 	cfg := e.snapshotCfg()
 	if cfg.SSH == nil {

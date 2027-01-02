@@ -230,10 +230,5 @@ func (s *Service) RecoverHoneypot(id uint) error {
 	}
 	p.Honeypot = &hp
 	_, err = s.ChangeDefensePolicy(id, PolicyChange{Scope: "host", Version: &view.Version, Policy: p})
-	if local, lerr := s.hostLocal(id); lerr == nil && local {
-		s.syncLocalHoneypot()
-	} else if err == nil {
-		s.PushDefensePolicy(id)
-	}
 	return err
 }

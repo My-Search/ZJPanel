@@ -69,6 +69,9 @@ func (p *HoneypotPolicy) Normalize() error {
 	if p.SSHPort < 1 || p.SSHPort > 65535 || (!p.TakeoverSSH && p.SSHPort == 22) {
 		return fmt.Errorf("honeypot.sshPort")
 	}
+	if p.UnlockChain == nil {
+		p.UnlockChain = []string{}
+	}
 	if len(p.UnlockChain) > 16 {
 		return fmt.Errorf("honeypot.unlockChain")
 	}

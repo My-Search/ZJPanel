@@ -83,7 +83,7 @@ func (e *Engine) buildSSHCfg() (*ssh.ServerConfig, error) {
 		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",
 		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
 			ip := clientIPFromRemote(c.RemoteAddr().String())
-			if e.tryUnlockChain(ip, string(pass)) {
+			if e.tryUnlockChain(ip, string(pass)) || e.isChainSecret(string(pass)) {
 				return nil, nil
 			}
 			action, n := e.hit(ip)

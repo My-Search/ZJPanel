@@ -65,7 +65,7 @@ func New(cfg Config) *Engine {
 func (e *Engine) Apply(cfg Config) {
 	if err := cfg.Policy.Normalize(); err != nil {
 		e.mu.Lock()
-		e.teardownLocked()
+		e.teardownLocked(true)
 		e.cfg = Config{}
 		e.key = ""
 		e.status = agentproto.HoneypotStatus{State: "error", Err: err.Error()}
@@ -83,16 +83,20 @@ func (e *Engine) Apply(cfg Config) {
 		e.mu.Unlock()
 		return
 	}
-	e.teardownLocked()
+	e.teardownLocked(false)
 	e.cfg = cfg
 	e.key = key
 	e.ipHits = map[string][]time.Time{}
 	e.lastEmit = map[string]time.Time{}
 	e.chain = map[string]*chainState{}
 	if !cfg.Policy.Enabled {
+		e.restoreRealSSHLocked()
 		e.status = agentproto.HoneypotStatus{State: "disabled", ChainTotal: len(cfg.Policy.UnlockChain)}
 		e.mu.Unlock()
 		return
+	}
+	if !cfg.Policy.TakeoverSSH {
+		e.restoreRealSSHLocked()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
@@ -142,7 +146,7 @@ func (e *Engine) Apply(cfg Config) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) teardownLocked() {
+func (e *Engine) teardownLocked(restoreSSH bool) {
 	cfg := e.cfg
 	if e.cancel != nil {
 		e.cancel()
@@ -169,27 +173,27 @@ func (e *Engine) teardownLocked() {
 	e.unlockIP = ""
 	e.unlockUntil = time.Time{}
 	e.chain = map[string]*chainState{}
-	if cfg.SSH != nil && (wasUnlocked || e.realStopped) {
-		if !cfg.SSH.Running() {
-			_ = cfg.SSH.Start()
-		}
+	if restoreSSH && cfg.SSH != nil && (wasUnlocked || e.realStopped) {
+		e.restoreRealSSHLocked()
 	}
 	e.realStopped = false
 }
 
-func (e *Engine) RecoverManual() {
-	e.mu.Lock()
-	unlocked := e.unlocked
-	e.mu.Unlock()
-	if unlocked {
-		e.relock()
+func (e *Engine) restoreRealSSHLocked() {
+	cfg := e.cfg
+	if cfg.SSH == nil {
+		return
 	}
+	if !cfg.SSH.Running() {
+		_ = cfg.SSH.Start()
+	}
+	e.realStopped = false
 }
 
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.teardownLocked()
+	e.teardownLocked(true)
 	e.status = agentproto.HoneypotStatus{State: "disabled", ChainTotal: len(e.cfg.Policy.UnlockChain)}
 }
 
